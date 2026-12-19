@@ -50,6 +50,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     plan.tier === 'phone'
       ? {
           width: '100%',
+          background: 'linear-gradient(180deg, var(--dsh-bg-top) 0%, var(--dsh-bg-bottom) 100%)',
           borderLeftWidth: 0,
           transform: rightVisible ? 'translateX(0)' : 'translateX(104%)',
           opacity: rightVisible ? 1 : 0,
@@ -58,6 +59,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
       : !plan.rightIsDocked
         ? {
             width: rightExpanded ? 'min(680px, 84%)' : 'min(360px, 86%)',
+            background: 'linear-gradient(180deg, var(--dsh-bg-top) 0%, var(--dsh-bg-bottom) 100%)',
             borderLeftWidth: 1,
             transform: rightVisible ? 'translateX(0)' : 'translateX(104%)',
             opacity: rightVisible ? 1 : 0,
@@ -74,12 +76,12 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   return (
     <aside
       aria-hidden={!rightVisible}
-      className={`dsh-right-panel flex flex-col shrink-0 z-30 overflow-hidden dsh-panel-motion ${
+      className={`dsh-right-panel flex flex-col shrink-0 overflow-hidden dsh-panel-motion ${
         plan.tier === 'phone'
-          ? 'absolute inset-0'
+          ? 'absolute inset-0 z-40'
           : !plan.rightIsDocked
-            ? 'absolute inset-y-0 right-0 shadow-2xl'
-            : ''
+            ? 'absolute inset-y-0 right-0 z-40 shadow-2xl'
+            : 'z-30'
       }`}
       style={containerStyle}
     >

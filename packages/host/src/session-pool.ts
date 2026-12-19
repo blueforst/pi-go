@@ -128,6 +128,32 @@ export class SessionPool {
     }
   }
 
+  private isCommandAvailable(cmd: string): boolean {
+    if (path.isAbsolute(cmd) || cmd.includes(path.sep)) {
+      try {
+        fs.accessSync(cmd, fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const pathEnv = process.env.PATH || '';
+    const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+    for (const dir of pathEnv.split(path.delimiter)) {
+      if (!dir) continue;
+      for (const ext of exts) {
+        const candidate = path.join(dir, `${cmd}${ext}`);
+        try {
+          fs.accessSync(candidate, fs.constants.X_OK);
+          return true;
+        } catch {
+          // continue searching PATH
+        }
+      }
+    }
+    return false;
+  }
+
   ensureWorker(sessionId: string, cwd: string): WorkerEntry {
     const existing = this.workers.get(sessionId);
     if (existing) {
@@ -136,12 +162,13 @@ export class SessionPool {
     }
     this.evictIdleIfFull();
     const sessionFile = this.indexer.ensureSessionFile(sessionId, cwd);
+    const hasBinary = !this.forceMock && this.isCommandAvailable(this.piCommand);
     const worker: WorkerEntry = {
       sessionId,
       cwd,
       sessionFile,
       proc: null,
-      mockMode: this.forceMock,
+      mockMode: !hasBinary,
       running: false,
       ring: new EventRingBuffer(2000),
       splitter: new LineSplitter0x0A(),
@@ -150,7 +177,7 @@ export class SessionPool {
       rpcSeq: 1
     };
 
-    if (!this.forceMock) {
+    if (hasBinary) {
       try {
         // Magic Context guardrail §4.4: inherit MAGIC_CONTEXT_STORAGE_DIR and do NOT force auto_compaction
         const proc = spawn(this.piCommand, ['--mode', 'rpc', '--session', sessionFile], {
@@ -160,13 +187,17 @@ export class SessionPool {
         });
         worker.proc = proc;
 
+        proc.stdin.on('error', () => {
+          worker.proc = null;
+          worker.mockMode = true;
+        });
         proc.stdout.on('data', (chunk: Buffer) => {
           for (const line of worker.splitter.push(chunk)) {
             this.handleWorkerLine(worker, line);
           }
         });
         proc.on('error', () => {
-          // Graceful fallback to mock mode if `pi` binary is absent on host
+          // Graceful fallback to mock mode if `pi` binary fails to launch
           worker.proc = null;
           worker.mockMode = true;
         });

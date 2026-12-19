@@ -12,6 +12,8 @@ export function Sheets() {
     setRightView,
     setDetailTab,
     addWorkspaceToActiveHost,
+    hydrateFromLiveHost,
+    handleLiveHostEvent,
     showToast
   } = useAppStore();
 
@@ -104,9 +106,10 @@ export function Sheets() {
           callbacks: {
             onSasReady: (sas) => setPairSas(sas),
             onConnected: (hostId) => {
-              showToast(`已成功绑定主机 ${hostId}（E2EE 就绪）`);
               close();
+              void hydrateFromLiveHost(hostId);
             },
+            onEvent: (msg) => handleLiveHostEvent(msg),
             onError: (msg) => showToast(msg)
           }
         });

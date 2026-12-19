@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type {
+  HostRpcMessage,
   PiModelEntry,
   PiProviderEntry,
   ProviderHeaderEntry,
@@ -418,6 +419,9 @@ export interface AppState {
   revokeDevice: (deviceId: string) => void;
   togglePlugin: (key: string) => void;
   addWorkspaceToActiveHost: (name: string, dirPath: string) => void;
+  connectedHostId: string | null;
+  hydrateFromLiveHost: (hostId: string) => Promise<void>;
+  handleLiveHostEvent: (msg: HostRpcMessage) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -445,6 +449,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedProviderId: null,
 
   hosts: INITIAL_HOSTS,
+  connectedHostId: null,
   activeHostId: 'macbook',
   activeChatId: 'c1',
   blankWsId: 'ws-pigo',
@@ -617,18 +622,74 @@ export const useAppStore = create<AppState>((set, get) => ({
     const curChat = host.chats.find((c) => c.id === s.activeChatId);
 
     if (!curChat) {
-      const newId = `c-${Date.now().toString(36)}`;
+      const wsId = s.blankWsId || host.workspaces[0]?.id || 'ws-pigo';
       const modelObj = s.providers
         .flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, short: m.shortName || m.name })))
         .find((m) => m.key === s.activeModelKey);
+      const modelLabel = `${modelObj?.short || 'Sonnet 4'} · ${THINKING_LABELS[s.activeThinking] || s.activeThinking}`;
+
+      if (liveTransport.isConnected && s.connectedHostId === host.id) {
+        const tempId = `pending-${Date.now().toString(36)}`;
+        const optimistic: ChatItem = {
+          id: tempId,
+          wsId,
+          group: '今天',
+          title: text.slice(0, 24),
+          status: 'running',
+          unread: false,
+          model: modelLabel,
+          userText: text,
+          steps: [{ kind: 'run', text: '已经 E2EE 通道发送至宿主机 pi --mode rpc', running: true }],
+          reply: '',
+          stats: '生成中…',
+          changedFiles: [],
+          queuedMsg: null
+        };
+        set({
+          activeChatId: tempId,
+          hosts: s.hosts.map((h) => (h.id === host.id ? { ...h, chats: [optimistic, ...h.chats] } : h))
+        });
+        void liveTransport
+          .rpc<{ sessionId: string; result?: Record<string, unknown> }>({
+            method: 'sessions.create',
+            params: { workspaceId: wsId, prompt: text, model: s.activeModelKey, thinkingLevel: s.activeThinking }
+          })
+          .then((res) => {
+            set((cur) => ({
+              activeChatId: cur.activeChatId === tempId ? res.sessionId : cur.activeChatId,
+              hosts: cur.hosts.map((h) =>
+                h.id !== host.id
+                  ? h
+                  : {
+                      ...h,
+                      chats: h.chats.map((c) =>
+                        c.id === tempId
+                          ? {
+                              ...c,
+                              id: res.sessionId,
+                              steps: [{ kind: 'run', text: '宿主机 pi --mode rpc 已受理会话', detail: `sessionId: ${res.sessionId}` }]
+                            }
+                          : c
+                      )
+                    }
+              )
+            }));
+          })
+          .catch((err) => {
+            get().showToast(`宿主机 RPC 失败：${err instanceof Error ? err.message : String(err)}`);
+          });
+        return;
+      }
+
+      const newId = `c-${Date.now().toString(36)}`;
       const created: ChatItem = {
         id: newId,
-        wsId: s.blankWsId || host.workspaces[0]?.id || 'ws-pigo',
+        wsId,
         group: '今天',
         title: text.slice(0, 24),
         status: 'idle',
         unread: false,
-        model: `${modelObj?.short || 'Sonnet 4'} · ${THINKING_LABELS[s.activeThinking] || s.activeThinking}`,
+        model: modelLabel,
         userText: text,
         steps: [{ kind: 'read', text: '分析当前工作区上下文', detail: '已读取项目结构并完成分析' }],
         reply: `已收到指令：**${text}**。\n\n在「设置 → 远程主机」配对你的无头 Linux / Mac \`pi-go-host\` 后，所有消息都将经 E2EE 实时送达宿主机的 \`pi --mode rpc\` 执行。`,
@@ -656,6 +717,33 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else {
         s.showToast('已插话（RPC steer），AI 下一步将看到');
       }
+      if (liveTransport.isConnected && s.connectedHostId === host.id) {
+        void liveTransport
+          .rpc({
+            method: 'sessions.prompt',
+            params: { sessionId: curChat.id, text, streamingBehavior: s.steerMode === 'queue' ? 'followUp' : 'steer' }
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (liveTransport.isConnected && s.connectedHostId === host.id) {
+      set({
+        hosts: s.hosts.map((h) =>
+          h.id !== host.id
+            ? h
+            : {
+                ...h,
+                chats: h.chats.map((c) =>
+                  c.id === curChat.id ? { ...c, status: 'running', userText: text, reply: '', stats: '生成中…' } : c
+                )
+              }
+        )
+      });
+      void liveTransport
+        .rpc({ method: 'sessions.prompt', params: { sessionId: curChat.id, text } })
+        .catch((err) => get().showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`));
       return;
     }
 
@@ -909,6 +997,123 @@ export const useAppStore = create<AppState>((set, get) => ({
           : { ...h, workspaces: [...h.workspaces, { id, name, path: dirPath, branch: 'main', files: [] }] }
       )
     }));
+    if (liveTransport.isConnected && get().connectedHostId === get().activeHostId) {
+      void liveTransport.rpc({ method: 'workspaces.add', params: { path: dirPath, name } }).catch(() => {});
+    }
     get().showToast(`已添加工作区「${name}」`);
+  },
+
+  hydrateFromLiveHost: async (hostId) => {
+    try {
+      const [info, wsRes, provRes, devRes, sessRes] = await Promise.all([
+        liveTransport.rpc<{ hostId: string; hostName: string; hostSignPub: string; platform: string; relayUrl?: string }>({ method: 'host.info' }),
+        liveTransport.rpc<{ workspaces: Array<{ id: string; name: string; path: string }> }>({ method: 'workspaces.list' }),
+        liveTransport.rpc<{ providers: PiProviderEntry[] }>({ method: 'providers.list' }),
+        liveTransport.rpc<{ devices: TrustedDeviceSummary[] }>({ method: 'devices.list' }),
+        liveTransport.rpc<{ sessions: Array<{ id: string; workspaceId: string; title: string; running?: boolean }> }>({ method: 'sessions.list', params: {} })
+      ]);
+
+      const workspaces: WorkspaceItem[] = (wsRes.workspaces || []).map((w) => ({
+        id: w.id,
+        name: w.name,
+        path: w.path,
+        branch: 'main',
+        files: []
+      }));
+
+      const chats: ChatItem[] = (sessRes.sessions || []).map((sess) => ({
+        id: sess.id,
+        wsId: sess.workspaceId || workspaces[0]?.id || 'default',
+        group: '今天',
+        title: sess.title || sess.id,
+        status: sess.running ? 'running' : 'idle',
+        unread: false,
+        model: 'Pi RPC',
+        userText: sess.title || '',
+        steps: [],
+        reply: '',
+        stats: '已从宿主机同步',
+        changedFiles: [],
+        queuedMsg: null
+      }));
+
+      const liveHost: HostItem = {
+        id: info.hostId || hostId,
+        name: info.hostName || hostId,
+        status: 'online',
+        shortStatus: 'E2EE 已直连',
+        detail: `已通过自托管 Relay 端到端加密连接 · ${info.platform || 'linux'}`,
+        workspaces: workspaces.length
+          ? workspaces
+          : [{ id: 'ws-default', name: 'home', path: '~', branch: 'main', files: [] }],
+        chats
+      };
+
+      set((s) => {
+        const others = s.hosts.filter((h) => h.id !== liveHost.id);
+        return {
+          connectedHostId: liveHost.id,
+          activeHostId: liveHost.id,
+          activeChatId: chats[0]?.id ?? null,
+          blankWsId: liveHost.workspaces[0]?.id ?? '',
+          hosts: [liveHost, ...others],
+          providers: provRes.providers?.length ? provRes.providers : s.providers,
+          trustedDevices: devRes.devices?.length ? devRes.devices : s.trustedDevices,
+          settingsOpen: false
+        };
+      });
+
+      try {
+        localStorage.setItem(
+          'pigo_paired_hosts_v1',
+          JSON.stringify([{ hostId: liveHost.id, hostName: liveHost.name, hostSignPub: info.hostSignPub, relayUrl: get().relayUrl }])
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+      get().showToast(`已同步宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`);
+    } catch (err) {
+      get().showToast(`拉取宿主机数据失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  handleLiveHostEvent: (msg) => {
+    if (msg.type !== 'session_event') return;
+    const ev = msg.event;
+    const evType = String(ev.type || '');
+    const sessionId = msg.sessionId;
+    const connectedId = get().connectedHostId;
+    if (!connectedId) return;
+
+    set((s) => ({
+      hosts: s.hosts.map((h) => {
+        if (h.id !== connectedId) return h;
+        return {
+          ...h,
+          chats: h.chats.map((c) => {
+            if (c.id !== sessionId && !c.id.startsWith('pending-')) return c;
+            if (evType === 'message_update') {
+              const ame = ev.assistantMessageEvent as { type?: string; delta?: string } | undefined;
+              if (ame?.type === 'text_delta' && typeof ame.delta === 'string') {
+                return { ...c, id: sessionId, reply: `${c.reply}${ame.delta}` };
+              }
+            }
+            if (evType === 'message_delta' && typeof ev.delta === 'string') {
+              return { ...c, id: sessionId, reply: `${c.reply}${ev.delta}` };
+            }
+            if (evType === 'agent_end') {
+              return {
+                ...c,
+                id: sessionId,
+                status: 'idle',
+                steps: c.steps.map((st) => ({ ...st, running: false })),
+                stats: 'E2EE 实时响应完成'
+              };
+            }
+            return c;
+          })
+        };
+      })
+    }));
   }
 }));
