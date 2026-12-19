@@ -1,0 +1,26 @@
+{
+  "name": "@pi-go/host",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "pi-go": "./dist/cli.js",
+    "pi-go-host": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx src/cli.ts daemon",
+    "start": "node dist/cli.js daemon",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pi-go/protocol": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@pi-go/relay": "workspace:*",
+    "@types/ws": "^8.5.13"
+  }
+}

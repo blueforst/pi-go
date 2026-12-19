@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pi-Go",
+  "version": "0.1.0",
+  "identifier": "dev.pigo.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm --filter @pi-go/web dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "pnpm --filter @pi-go/web build",
+    "frontendDist": "../../packages/web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Pi-Go",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 360,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' http: https: ws: wss:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all"
+  }
+}

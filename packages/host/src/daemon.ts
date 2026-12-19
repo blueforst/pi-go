@@ -1,0 +1,703 @@
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import {
+  acceptClientHello,
+  bytesToBase64Url,
+  E2EEChannel,
+  generateShortCode,
+  hashShortCode,
+  MAX_WIRE_FRAME_BYTES,
+  randomBytes,
+  unwrapRelayBinary,
+  utf8ToBytes,
+  wrapRelayBinary,
+  type ClientRpcRequest,
+  type HandshakeInitMessage,
+  type HostRpcMessage,
+  type PairingLinkPayload,
+  type RelayServerToHostMessage
+} from '@pi-go/protocol';
+import { ReadOnlySessionIndexer } from './jsonl-indexer.js';
+import { PiConfigManager } from './pi-config.js';
+import { SessionPool } from './session-pool.js';
+import { HostStore, type HostConfig } from './store.js';
+
+export interface PendingPairRequest {
+  pendingId: string;
+  connId: string;
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  clientSignPub: string;
+  clientIp: string;
+  sasCode: string;
+  via: 'relay' | 'direct';
+  channel: E2EEChannel;
+  directWs?: WebSocket;
+}
+
+export interface HostDaemonOptions {
+  store?: HostStore;
+  piConfig?: PiConfigManager;
+  indexer?: ReadOnlySessionIndexer;
+  forceMockPi?: boolean;
+  onPairRequest?: (req: PendingPairRequest) => void;
+}
+
+interface ActivePeer {
+  connId: string;
+  deviceId: string;
+  clientPubKey: string;
+  via: 'relay' | 'direct';
+  channel: E2EEChannel;
+  directWs?: WebSocket;
+}
+
+function rawDataToUint8Array(data: RawData): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (Array.isArray(data)) return new Uint8Array(Buffer.concat(data));
+  return new Uint8Array(data);
+}
+
+export class PiGoHostDaemon {
+  readonly store: HostStore;
+  readonly piConfig: PiConfigManager;
+  readonly indexer: ReadOnlySessionIndexer;
+  readonly pool: SessionPool;
+  config: HostConfig;
+
+  private readonly httpServer: http.Server;
+  private readonly directWss: WebSocketServer;
+  private relayWs: WebSocket | null = null;
+  private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopping = false;
+
+  private readonly peers = new Map<string, ActivePeer>();
+  private readonly pendingPairs = new Map<string, PendingPairRequest>();
+  private activePairCode: { code: string; codeHash: string; expiresAt: number } | null = null;
+  private readonly onPairRequest?: (req: PendingPairRequest) => void;
+
+  constructor(opts: HostDaemonOptions = {}) {
+    this.store = opts.store ?? new HostStore();
+    this.config = this.store.loadOrCreateConfig();
+    this.piConfig = opts.piConfig ?? new PiConfigManager();
+    this.indexer = opts.indexer ?? new ReadOnlySessionIndexer();
+    this.onPairRequest = opts.onPairRequest;
+    this.pool = new SessionPool({
+      maxWorkers: this.config.maxConcurrentWorkers,
+      piCommand: this.config.piCommand,
+      indexer: this.indexer,
+      forceMock: opts.forceMockPi,
+      onEvent: (sessionId, buffered) => {
+        this.broadcastToPeers({
+          type: 'session_event',
+          sessionId,
+          seq: buffered.seq,
+          event: buffered.event
+        });
+      }
+    });
+
+    this.httpServer = http.createServer((req, res) => this.handleHttp(req, res));
+    this.directWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_FRAME_BYTES + 1024 });
+    this.httpServer.on('upgrade', (req, socket, head) => {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      if (url.pathname === '/ws/direct') {
+        this.directWss.handleUpgrade(req, socket, head, (ws) => this.onDirectSocket(ws, req));
+      } else {
+        socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+        socket.destroy();
+      }
+    });
+  }
+
+  async start(): Promise<{ listenPort: number; listenHost: string; hostId: string }> {
+    this.stopping = false;
+    await new Promise<void>((resolve, reject) => {
+      this.httpServer.once('error', reject);
+      this.httpServer.listen(this.config.listenPort, this.config.listenHost, () => {
+        this.httpServer.off('error', reject);
+        resolve();
+      });
+    });
+    const addr = this.httpServer.address();
+    const listenPort = typeof addr === 'object' && addr ? addr.port : this.config.listenPort;
+    if (this.config.relayUrl && this.config.relaySecret) {
+      this.connectRelay();
+    }
+    return { listenPort, listenHost: this.config.listenHost, hostId: this.config.identity.id };
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    if (this.relayReconnectTimer) {
+      clearTimeout(this.relayReconnectTimer);
+      this.relayReconnectTimer = null;
+    }
+    this.relayWs?.close();
+    this.relayWs = null;
+    for (const peer of this.peers.values()) {
+      peer.directWs?.close();
+    }
+    this.peers.clear();
+    this.pendingPairs.clear();
+    this.pool.stopAll();
+    await new Promise<void>((resolve) => this.httpServer.close(() => resolve()));
+  }
+
+  startPairWindow(ttlSec = 60): { code: string; expiresAt: number; pairLink: string } {
+    const code = generateShortCode();
+    const codeHash = hashShortCode(code);
+    const expiresAt = Date.now() + ttlSec * 1000;
+    this.activePairCode = { code, codeHash, expiresAt };
+
+    if (this.relayWs && this.relayWs.readyState === WebSocket.OPEN) {
+      this.relayWs.send(JSON.stringify({ type: 'host_pair_code_register', codeHash, ttlSec }));
+    }
+
+    const payload: PairingLinkPayload = {
+      v: 1,
+      hostId: this.config.identity.id,
+      hostName: this.config.hostName,
+      hostSignPub: this.config.identity.publicKey,
+      relayUrl: this.config.relayUrl,
+      lanUrls: [`http://127.0.0.1:${this.getBoundPort()}`],
+      code
+    };
+    const encoded = bytesToBase64Url(utf8ToBytes(JSON.stringify(payload)));
+    const base = this.config.relayUrl
+      ? this.config.relayUrl.replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')
+      : `http://127.0.0.1:${this.getBoundPort()}`;
+    return { code, expiresAt, pairLink: `${base}/#pair=${encoded}` };
+  }
+
+  listPendingPairs(): PendingPairRequest[] {
+    return [...this.pendingPairs.values()];
+  }
+
+  decidePair(pendingId: string, approve: boolean): boolean {
+    const req = this.pendingPairs.get(pendingId);
+    if (!req) return false;
+    this.pendingPairs.delete(pendingId);
+
+    if (approve) {
+      this.store.addOrUpdateDevice({
+        id: req.deviceId,
+        name: req.deviceName,
+        platform: req.platform,
+        publicKey: req.clientSignPub
+      });
+      this.peers.set(req.connId, {
+        connId: req.connId,
+        deviceId: req.deviceId,
+        clientPubKey: req.clientSignPub,
+        via: req.via,
+        channel: req.channel,
+        directWs: req.directWs
+      });
+      if (req.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
+        this.relayWs.send(
+          JSON.stringify({ type: 'relay_signal', connId: req.connId, payload: { type: 'pair_approved' } })
+        );
+        this.syncWhitelistToRelay();
+      } else if (req.via === 'direct' && req.directWs?.readyState === WebSocket.OPEN) {
+        req.directWs.send(JSON.stringify({ type: 'pair_approved' }));
+      }
+      return true;
+    }
+
+    if (req.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
+      this.relayWs.send(
+        JSON.stringify({
+          type: 'relay_signal',
+          connId: req.connId,
+          payload: { type: 'pair_rejected', reason: '宿主机拒绝了此设备的绑定请求' }
+        })
+      );
+    } else if (req.via === 'direct' && req.directWs?.readyState === WebSocket.OPEN) {
+      req.directWs.send(JSON.stringify({ type: 'pair_rejected', reason: '宿主机拒绝了绑定请求' }));
+      req.directWs.close();
+    }
+    return true;
+  }
+
+  syncWhitelistToRelay(): void {
+    if (!this.relayWs || this.relayWs.readyState !== WebSocket.OPEN) return;
+    const allowedClientPubKeys = this.store.listDevices().map((d) => d.publicKey);
+    this.relayWs.send(JSON.stringify({ type: 'host_whitelist_sync', allowedClientPubKeys }));
+  }
+
+  private getBoundPort(): number {
+    const addr = this.httpServer.address();
+    return typeof addr === 'object' && addr ? addr.port : this.config.listenPort;
+  }
+
+  private connectRelay(): void {
+    if (this.stopping || !this.config.relayUrl || !this.config.relaySecret) return;
+    const wsBase = this.config.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
+    const wsUrl = wsBase.endsWith('/ws/host') ? wsBase : `${wsBase}/ws/host`;
+    const ws = new WebSocket(wsUrl);
+    this.relayWs = ws;
+
+    ws.on('open', () => {
+      const allowedClientPubKeys = this.store.listDevices().map((d) => d.publicKey);
+      ws.send(
+        JSON.stringify({
+          type: 'host_register',
+          hostId: this.config.identity.id,
+          hostName: this.config.hostName,
+          hostSignPub: this.config.identity.publicKey,
+          relaySecret: this.config.relaySecret,
+          allowedClientPubKeys
+        })
+      );
+      if (this.activePairCode && Date.now() < this.activePairCode.expiresAt) {
+        const remSec = Math.ceil((this.activePairCode.expiresAt - Date.now()) / 1000);
+        ws.send(
+          JSON.stringify({
+            type: 'host_pair_code_register',
+            codeHash: this.activePairCode.codeHash,
+            ttlSec: remSec
+          })
+        );
+      }
+    });
+
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) {
+        try {
+          const { connId, e2eeFrame } = unwrapRelayBinary(rawDataToUint8Array(raw));
+          void this.handlePeerBinaryFrame(connId, e2eeFrame);
+        } catch {
+          // ignore malformed frame
+        }
+        return;
+      }
+
+      let msg: RelayServerToHostMessage;
+      try {
+        msg = JSON.parse(raw.toString('utf8')) as RelayServerToHostMessage;
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'client_connected') {
+        this.handleIncomingHello({
+          connId: msg.connId,
+          clientIp: msg.clientIp,
+          hello: msg.hello,
+          via: 'relay',
+          viaPairCode: Boolean(msg.viaPairCode)
+        });
+      } else if (msg.type === 'client_disconnected') {
+        this.peers.delete(msg.connId);
+        for (const [pid, pending] of this.pendingPairs) {
+          if (pending.connId === msg.connId) this.pendingPairs.delete(pid);
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      if (this.relayWs === ws) this.relayWs = null;
+      if (!this.stopping) {
+        this.relayReconnectTimer = setTimeout(() => this.connectRelay(), 2000);
+      }
+    });
+
+    ws.on('error', () => {
+      // handled by close reconnect
+    });
+  }
+
+  private handleHttp(req: IncomingMessage, res: ServerResponse): void {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (url.pathname === '/healthz') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          hostId: this.config.identity.id,
+          hostName: this.config.hostName,
+          relayConnected: this.relayWs?.readyState === WebSocket.OPEN,
+          trustedDevices: this.store.listDevices().length,
+          workspaces: this.store.listWorkspaces().length
+        })
+      );
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not Found' }));
+  }
+
+  private onDirectSocket(ws: WebSocket, req: IncomingMessage): void {
+    const clientIp = req.socket.remoteAddress || '127.0.0.1';
+    let boundConnId: string | null = null;
+
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) {
+        if (!boundConnId) return;
+        void this.handlePeerBinaryFrame(boundConnId, rawDataToUint8Array(raw));
+        return;
+      }
+
+      let msg: HandshakeInitMessage;
+      try {
+        msg = JSON.parse(raw.toString('utf8')) as HandshakeInitMessage;
+      } catch {
+        return;
+      }
+      if (msg.type === 'e2ee_hello') {
+        boundConnId = msg.connId;
+        this.handleIncomingHello({
+          connId: msg.connId,
+          clientIp,
+          hello: msg,
+          via: 'direct',
+          viaPairCode: Boolean(msg.pairCodeHash),
+          directWs: ws
+        });
+      }
+    });
+
+    ws.on('close', () => {
+      if (boundConnId) {
+        this.peers.delete(boundConnId);
+      }
+    });
+  }
+
+  private handleIncomingHello(params: {
+    connId: string;
+    clientIp: string;
+    hello: HandshakeInitMessage;
+    via: 'relay' | 'direct';
+    viaPairCode: boolean;
+    directWs?: WebSocket;
+  }): void {
+    const trusted = this.store.isDeviceTrusted(params.hello.clientSignPub);
+    const pairValid =
+      params.viaPairCode &&
+      this.activePairCode &&
+      Date.now() < this.activePairCode.expiresAt &&
+      params.hello.pairCodeHash === this.activePairCode.codeHash;
+
+    if (!trusted && !pairValid) {
+      if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
+        this.relayWs.send(
+          JSON.stringify({
+            type: 'relay_signal',
+            connId: params.connId,
+            payload: { type: 'pair_rejected', reason: '设备未授权或配对码已过期' }
+          })
+        );
+      } else {
+        params.directWs?.close(4003, 'Unauthorized');
+      }
+      return;
+    }
+
+    let ack;
+    let channel: E2EEChannel;
+    try {
+      ({ ack, channel } = acceptClientHello({
+        hello: params.hello,
+        hostIdentity: this.config.identity,
+        pairingPending: !trusted
+      }));
+    } catch {
+      params.directWs?.close(4003, 'Bad signature');
+      return;
+    }
+
+    if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
+      this.relayWs.send(JSON.stringify({ type: 'relay_signal', connId: params.connId, payload: ack }));
+    } else if (params.directWs?.readyState === WebSocket.OPEN) {
+      params.directWs.send(JSON.stringify(ack));
+    }
+
+    if (trusted) {
+      this.peers.set(params.connId, {
+        connId: params.connId,
+        deviceId: params.hello.deviceId,
+        clientPubKey: params.hello.clientSignPub,
+        via: params.via,
+        channel,
+        directWs: params.directWs
+      });
+      return;
+    }
+
+    const pendingId = `pair-${bytesToBase64Url(randomBytes(6))}`;
+    const pendingReq: PendingPairRequest = {
+      pendingId,
+      connId: params.connId,
+      deviceId: params.hello.deviceId,
+      deviceName: params.hello.deviceName || '新设备',
+      platform: params.hello.platform || 'web',
+      clientSignPub: params.hello.clientSignPub,
+      clientIp: params.clientIp,
+      sasCode: channel.sasCode,
+      via: params.via,
+      channel,
+      directWs: params.directWs
+    };
+    this.pendingPairs.set(pendingId, pendingReq);
+
+    // Notify existing already-trusted devices so the owner can approve remotely too!
+    this.broadcastToPeers({
+      type: 'pair_request_incoming',
+      pendingId,
+      deviceName: pendingReq.deviceName,
+      platform: pendingReq.platform,
+      clientIp: pendingReq.clientIp,
+      sasCode: pendingReq.sasCode
+    });
+    this.onPairRequest?.(pendingReq);
+  }
+
+  private sendToPeer(peer: ActivePeer, msg: HostRpcMessage): void {
+    const frames = peer.channel.encryptJson(msg);
+    for (const f of frames) {
+      if (peer.via === 'relay') {
+        if (this.relayWs?.readyState === WebSocket.OPEN) {
+          this.relayWs.send(wrapRelayBinary(peer.connId, f), { binary: true });
+        }
+      } else if (peer.directWs?.readyState === WebSocket.OPEN) {
+        peer.directWs.send(f, { binary: true });
+      }
+    }
+  }
+
+  private broadcastToPeers(msg: HostRpcMessage): void {
+    for (const peer of this.peers.values()) {
+      this.sendToPeer(peer, msg);
+    }
+  }
+
+  private async handlePeerBinaryFrame(connId: string, e2eeFrame: Uint8Array): Promise<void> {
+    const peer = this.peers.get(connId);
+    if (!peer) return;
+    let req: ClientRpcRequest | null;
+    try {
+      req = peer.channel.decryptJson<ClientRpcRequest>(e2eeFrame);
+    } catch {
+      return;
+    }
+    if (!req) return; // partial chunk, waiting for remaining chunks
+
+    try {
+      const data = await this.dispatchRpc(req);
+      this.sendToPeer(peer, { type: 'rpc_response', id: req.id, ok: true, data });
+    } catch (err) {
+      this.sendToPeer(peer, {
+        type: 'rpc_response',
+        id: req.id,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }
+
+  private async dispatchRpc(req: ClientRpcRequest): Promise<unknown> {
+    switch (req.method) {
+      case 'host.info':
+        return {
+          hostId: this.config.identity.id,
+          hostName: this.config.hostName,
+          hostSignPub: this.config.identity.publicKey,
+          platform: process.platform,
+          relayUrl: this.config.relayUrl,
+          relayConnected: this.relayWs?.readyState === WebSocket.OPEN
+        };
+
+      case 'workspaces.list':
+        return { workspaces: this.store.listWorkspaces() };
+
+      case 'workspaces.add':
+        return { workspace: this.store.addWorkspace(req.params.path, req.params.name) };
+
+      case 'workspaces.rename':
+        return { workspace: this.store.renameWorkspace(req.params.id, req.params.name) };
+
+      case 'workspaces.remove':
+        return { removed: this.store.removeWorkspace(req.params.id) };
+
+      case 'directoryPicker.list': {
+        const target = path.resolve((req.params.path || os.homedir()).replace(/^~(?=\/|$)/, os.homedir()));
+        const entries = fs
+          .readdirSync(target, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+          .map((e) => ({ name: e.name, path: path.join(target, e.name) }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        return { path: target, parent: path.dirname(target), directories: entries };
+      }
+
+      case 'directoryPicker.createDirectory': {
+        const parent = path.resolve(req.params.parentPath.replace(/^~(?=\/|$)/, os.homedir()));
+        const cleanName = path.basename(req.params.name.trim());
+        if (!cleanName || cleanName === '.' || cleanName === '..') {
+          throw new Error('Invalid directory name');
+        }
+        const created = path.join(parent, cleanName);
+        fs.mkdirSync(created, { recursive: true });
+        return { path: created, name: cleanName };
+      }
+
+      case 'sessions.list': {
+        const all = this.indexer.listSessions(this.store.listWorkspaces(), this.pool.getRunningSessionIds());
+        const sessions = req.params?.workspaceId
+          ? all.filter((s) => s.workspaceId === req.params?.workspaceId)
+          : all;
+        return { sessions };
+      }
+
+      case 'sessions.get': {
+        const replay =
+          typeof req.params.lastSeq === 'number'
+            ? this.pool.replay(req.params.sessionId, req.params.lastSeq)
+            : { mode: 'snapshot' as const, minSeq: 1, maxSeq: 0 };
+        if (replay.mode === 'delta') {
+          return { mode: 'delta', events: replay.events, maxSeq: replay.maxSeq };
+        }
+        return {
+          mode: 'snapshot',
+          entries: this.indexer.readSessionEntries(req.params.sessionId),
+          maxSeq: replay.maxSeq
+        };
+      }
+
+      case 'sessions.create': {
+        const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
+        const cwd = ws?.path || os.homedir();
+        const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
+        const res = await this.pool.sendRpc(sessionId, cwd, {
+          type: 'prompt',
+          message: req.params.prompt
+        });
+        return { sessionId, result: res };
+      }
+
+      case 'sessions.prompt': {
+        const cwd = this.resolveSessionCwd(req.params.sessionId);
+        return this.pool.sendRpc(req.params.sessionId, cwd, {
+          type: 'prompt',
+          message: req.params.text,
+          ...(req.params.streamingBehavior ? { streamingBehavior: req.params.streamingBehavior } : {})
+        });
+      }
+
+      case 'sessions.abort': {
+        const cwd = this.resolveSessionCwd(req.params.sessionId);
+        return this.pool.sendRpc(req.params.sessionId, cwd, { type: 'abort' });
+      }
+
+      case 'sessions.compact': {
+        const cwd = this.resolveSessionCwd(req.params.sessionId);
+        return this.pool.sendRpc(req.params.sessionId, cwd, { type: 'compact' });
+      }
+
+      case 'sessions.rename': {
+        const cwd = this.resolveSessionCwd(req.params.sessionId);
+        return this.pool.sendRpc(req.params.sessionId, cwd, {
+          type: 'set_session_name',
+          name: req.params.title
+        });
+      }
+
+      case 'sessions.fork': {
+        const cwd = this.resolveSessionCwd(req.params.sessionId);
+        return this.pool.sendRpc(req.params.sessionId, cwd, {
+          type: 'fork',
+          ...(req.params.entryId ? { entryId: req.params.entryId } : {})
+        });
+      }
+
+      case 'sessions.setModel': {
+        const cwd = this.resolveSessionCwd(req.params.sessionId);
+        await this.pool.sendRpc(req.params.sessionId, cwd, {
+          type: 'set_model',
+          provider: req.params.providerId,
+          modelId: req.params.modelId
+        });
+        if (req.params.thinkingLevel) {
+          await this.pool.sendRpc(req.params.sessionId, cwd, {
+            type: 'set_thinking_level',
+            level: req.params.thinkingLevel
+          });
+        }
+        return { ok: true };
+      }
+
+      case 'commands.list': {
+        const ws = req.params.workspaceId
+          ? this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId)
+          : undefined;
+        return { commands: this.pool.getCachedCommands(ws?.path) };
+      }
+
+      case 'providers.list':
+        return this.piConfig.listProviders();
+
+      case 'providers.upsert':
+        this.piConfig.upsertProvider(req.params.provider);
+        return this.piConfig.listProviders();
+
+      case 'providers.delete':
+        this.piConfig.deleteCustomProvider(req.params.providerId);
+        return this.piConfig.listProviders();
+
+      case 'models.addCustom':
+        this.piConfig.addCustomModel(req.params.providerId, req.params.model);
+        return this.piConfig.listProviders();
+
+      case 'models.deleteCustom':
+        this.piConfig.deleteCustomModel(req.params.providerId, req.params.modelId);
+        return this.piConfig.listProviders();
+
+      case 'models.setEnabled':
+        this.piConfig.setEnabledModels(req.params.enabledModels, req.params.defaultModel);
+        return this.piConfig.listProviders();
+
+      case 'devices.list':
+        return { devices: this.store.listDevices() };
+
+      case 'devices.revoke': {
+        const revoked = this.store.revokeDevice(req.params.deviceId);
+        if (revoked) this.syncWhitelistToRelay();
+        return { revoked, devices: this.store.listDevices() };
+      }
+
+      case 'pair.startWindow':
+        return this.startPairWindow(req.params?.ttlSec ?? 60);
+
+      case 'pair.decide':
+        return { handled: this.decidePair(req.params.pendingId, req.params.approve) };
+
+      case 'extensionUi.respond': {
+        const cwd = this.resolveSessionCwd(req.params.sessionId);
+        const res = await this.pool.sendRpc(req.params.sessionId, cwd, {
+          type: 'extension_ui_response',
+          id: req.params.requestId,
+          value: req.params.value,
+          cancelled: Boolean(req.params.cancelled)
+        });
+        this.broadcastToPeers({
+          type: 'ui_request_resolved',
+          sessionId: req.params.sessionId,
+          requestId: req.params.requestId
+        });
+        return res;
+      }
+    }
+  }
+
+  private resolveSessionCwd(sessionId: string): string {
+    const entries = this.indexer.readSessionEntries(sessionId);
+    const header = entries.find((e) => e.type === 'session');
+    if (header?.cwd) return header.cwd;
+    return this.store.listWorkspaces()[0]?.path || os.homedir();
+  }
+}

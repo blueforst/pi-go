@@ -1,0 +1,228 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { ChatPane } from './components/ChatPane';
+import { RightPanel } from './components/RightPanel';
+import { SettingsPane } from './components/SettingsPane';
+import { Sheets } from './components/Sheets';
+import { Sidebar } from './components/Sidebar';
+import { clampNum, computeTier, LAYOUT_LIMITS, resolveAdaptiveLayout } from './lib/layout';
+import { applyDshThemeToRoot, resolveThemeMode } from './lib/theme';
+import { useAppStore } from './store/useAppStore';
+
+export function App() {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageSize, setStageSize] = useState({ width: window.innerWidth, height: window.innerHeight });
+
+  const {
+    themePref,
+    accentSource,
+    preset,
+    customHue,
+    motionLevel,
+    leftPref,
+    leftOpenOverlay,
+    rightOpen,
+    rightExpanded,
+    leftWidth,
+    rightWidth,
+    resizingSide,
+    willCollapse,
+    settingsOpen,
+    toastText,
+    setLeftPref,
+    setLeftOpenOverlay,
+    setRightOpen,
+    setRightExpanded,
+    setLeftWidth,
+    setRightWidth,
+    setResizing,
+    showToast
+  } = useAppStore();
+
+  useEffect(() => {
+    const mode = resolveThemeMode(themePref);
+    applyDshThemeToRoot({ mode, accentSource, preset, customHue, motionLevel });
+  }, [themePref, accentSource, preset, customHue, motionLevel]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    let prevTier = computeTier(el.clientWidth || window.innerWidth, el.clientHeight || window.innerHeight);
+    const update = () => {
+      const w = el.clientWidth || window.innerWidth;
+      const h = el.clientHeight || window.innerHeight;
+      setStageSize({ width: w, height: h });
+      const nextTier = computeTier(w, h);
+      if (nextTier !== prevTier) {
+        prevTier = nextTier;
+        setRightOpen(nextTier === 'tablet' || nextTier === 'expanded');
+        setRightExpanded(false);
+        setLeftOpenOverlay(false);
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [setRightOpen, setRightExpanded, setLeftOpenOverlay]);
+
+  const plan = resolveAdaptiveLayout({
+    width: stageSize.width,
+    height: stageSize.height,
+    settingsOpen,
+    leftPref,
+    rightOpen,
+    rightExpanded,
+    leftWidth,
+    rightWidth,
+    resizingSide
+  });
+
+  const handleToggleLeft = () => {
+    if (plan.leftMode === 'sidebar') {
+      setLeftPref(plan.threeColFits ? 'closed' : 'auto');
+    } else if (plan.sidebarFits) {
+      setLeftPref(plan.threeColFits ? 'auto' : 'open');
+    } else {
+      const next = !leftOpenOverlay;
+      setLeftOpenOverlay(next);
+      if (next && !plan.rightIsDocked) setRightOpen(false);
+    }
+  };
+
+  const handleToggleRight = () => {
+    const next = !rightOpen;
+    setRightOpen(next);
+    if (next) {
+      setLeftOpenOverlay(false);
+      if (!plan.threeColFits && leftPref === 'open') setLeftPref('auto');
+    }
+  };
+
+  const startResize = (side: 'left' | 'right') => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !stageRef.current) return;
+    e.preventDefault();
+    const target = e.currentTarget;
+    target.setPointerCapture(e.pointerId);
+    setResizing(side, false);
+
+    const onMove = (ev: PointerEvent) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      if (side === 'left') {
+        const raw = ev.clientX - rect.left;
+        const collapse = raw < LAYOUT_LIMITS.leftCollapse;
+        setResizing('left', collapse);
+        if (!collapse) setLeftWidth(clampNum(raw, LAYOUT_LIMITS.leftMin, LAYOUT_LIMITS.leftMax));
+      } else {
+        const raw = rect.right - ev.clientX;
+        const collapse = raw < LAYOUT_LIMITS.rightCollapse;
+        setResizing('right', collapse);
+        if (!collapse) {
+          const cap = Math.max(
+            LAYOUT_LIMITS.rightMin,
+            Math.min(LAYOUT_LIMITS.rightMaxAbs, Math.floor(rect.width * LAYOUT_LIMITS.rightMaxRatio))
+          );
+          setRightWidth(clampNum(raw, LAYOUT_LIMITS.rightMin, cap));
+        }
+      }
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      try { target.releasePointerCapture(ev.pointerId); } catch {}
+      target.removeEventListener('pointermove', onMove);
+      target.removeEventListener('pointerup', onUp);
+      target.removeEventListener('pointercancel', onUp);
+      const st = useAppStore.getState();
+      const collapse = st.willCollapse;
+      setResizing(null, false);
+      if (collapse) {
+        if (side === 'left') {
+          setLeftPref(plan.threeColFits ? 'closed' : 'auto');
+          showToast('已收起左侧栏为 68px 图标轨');
+        } else {
+          setRightOpen(false);
+          showToast('已收起右侧栏');
+        }
+      } else {
+        if (side === 'left') setLeftWidth(st.leftWidth, true);
+        else setRightWidth(st.rightWidth, true);
+      }
+    };
+
+    target.addEventListener('pointermove', onMove);
+    target.addEventListener('pointerup', onUp);
+    target.addEventListener('pointercancel', onUp);
+  };
+
+  const leftDockedVisible = plan.leftMode === 'sidebar';
+  const rightDockedVisible = plan.rightIsDocked && plan.effectiveRightOpen;
+  const showScrim =
+    (plan.leftMode !== 'sidebar' && leftOpenOverlay) ||
+    (!plan.rightIsDocked && plan.effectiveRightOpen && plan.tier !== 'phone');
+
+  return (
+    <div
+      ref={stageRef}
+      className={`dsh-canvas w-full h-full flex overflow-hidden relative ${resizingSide ? 'is-resizing' : ''}`}
+    >
+      {showScrim && (
+        <div
+          onClick={() => {
+            setLeftOpenOverlay(false);
+            if (!plan.rightIsDocked || rightExpanded) {
+              setRightOpen(false);
+              setRightExpanded(false);
+            }
+          }}
+          className="absolute inset-0 z-20"
+          style={{ background: 'rgba(16, 22, 36, 0.28)', backdropFilter: 'blur(2px)' }}
+        />
+      )}
+
+      <Sidebar plan={plan} onToggleLeft={handleToggleLeft} />
+
+      {leftDockedVisible && (
+        <div
+          onPointerDown={startResize('left')}
+          onDoubleClick={() => {
+            setLeftWidth(LAYOUT_LIMITS.leftDefault, true);
+            showToast(`左侧栏宽度已复位（${LAYOUT_LIMITS.leftDefault}px）`);
+          }}
+          className={`sidebar-resizer ${resizingSide === 'left' ? 'is-dragging' : ''} ${
+            resizingSide === 'left' && willCollapse ? 'will-collapse' : ''
+          }`}
+        />
+      )}
+
+      <main className="flex-1 flex min-w-0 relative h-full">
+        {settingsOpen ? (
+          <SettingsPane />
+        ) : (
+          <ChatPane plan={plan} onToggleLeft={handleToggleLeft} onToggleRight={handleToggleRight} />
+        )}
+      </main>
+
+      {rightDockedVisible && (
+        <div
+          onPointerDown={startResize('right')}
+          onDoubleClick={() => {
+            setRightWidth(0, true);
+            showToast('右侧栏宽度已复位为 DSH 自适应默认宽');
+          }}
+          className={`sidebar-resizer ${resizingSide === 'right' ? 'is-dragging' : ''} ${
+            resizingSide === 'right' && willCollapse ? 'will-collapse' : ''
+          }`}
+        />
+      )}
+
+      <RightPanel plan={plan} />
+      <Sheets />
+
+      {toastText && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 dsh-glass-pill rounded-full px-4 py-2 text-xs font-medium shadow-lg">
+          {toastText}
+        </div>
+      )}
+    </div>
+  );
+}

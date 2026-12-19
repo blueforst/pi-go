@@ -1,0 +1,1037 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  CaretRight,
+  Check,
+  CloudArrowUp,
+  Cube,
+  Desktop,
+  DeviceMobile,
+  FolderSimple,
+  Info,
+  Layout,
+  MagnifyingGlass,
+  Palette,
+  SlidersHorizontal,
+  Sparkle,
+  TextAa,
+  X
+} from '@phosphor-icons/react';
+import type { ProviderHeaderEntry } from '@pi-go/protocol';
+import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
+import { platformBridge, useAppStore } from '../store/useAppStore';
+
+function maskHeaderVal(key: string, val: string): string {
+  if (!val) return '';
+  if (val.startsWith('$') || val.startsWith('!')) return val;
+  if (/auth|key|token|secret|cookie/i.test(key)) {
+    return val.length > 10 ? `${val.slice(0, 4)}…${val.slice(-3)}` : '••••••';
+  }
+  return val;
+}
+
+function ToggleSwitch({ on }: { on: boolean }) {
+  return (
+    <span
+      className="w-[42px] h-[25px] rounded-full p-[2.5px] transition-colors inline-flex items-center shrink-0"
+      style={{ background: on ? 'var(--dsh-accent)' : 'var(--dsh-pill-bg)' }}
+    >
+      <span
+        className="w-5 h-5 rounded-full bg-white shadow-sm transition-transform"
+        style={{ transform: `translateX(${on ? '17px' : '0px'})` }}
+      />
+    </span>
+  );
+}
+
+function HeadersEditor({
+  rows,
+  onChange
+}: {
+  rows: ProviderHeaderEntry[];
+  onChange: (next: ProviderHeaderEntry[]) => void;
+}) {
+  return (
+    <div className="space-y-1.5 pt-0.5">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="dsh-text-sec font-medium">自定义请求头（Headers · 支持 $ENV_VAR）</span>
+        <button
+          type="button"
+          onClick={() => onChange([...rows, { key: '', value: '' }])}
+          className="font-medium pressable"
+          style={{ color: 'var(--dsh-accent)' }}
+        >
+          ＋ 添加请求头
+        </button>
+      </div>
+      {rows.map((h, idx) => (
+        <div key={idx} className="flex items-center gap-1.5">
+          <input
+            type="text"
+            value={h.key}
+            onChange={(e) => {
+              const next = [...rows];
+              next[idx] = { ...h, key: e.target.value };
+              onChange(next);
+            }}
+            placeholder="Header 名称（如 HTTP-Referer）"
+            className="w-[42%] rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+            style={{ background: 'var(--dsh-pill-bg)' }}
+          />
+          <input
+            type="text"
+            value={h.value}
+            onChange={(e) => {
+              const next = [...rows];
+              next[idx] = { ...h, value: e.target.value };
+              onChange(next);
+            }}
+            placeholder="值（支持 $ENV_VAR）"
+            className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+            style={{ background: 'var(--dsh-pill-bg)' }}
+          />
+          <button
+            type="button"
+            onClick={() => onChange(rows.filter((_, i) => i !== idx))}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-xs shrink-0 hover:bg-[var(--dsh-pill-bg)] dsh-text-ter"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function SettingsPane() {
+  const {
+    settingsPage,
+    selectedProviderId,
+    themePref,
+    accentSource,
+    preset,
+    customHue,
+    motionLevel,
+    chatFontSize,
+    foldCompletedSteps,
+    steerMode,
+    hosts,
+    activeHostId,
+    providers,
+    defaultModelKey,
+    relayUrl,
+    trustedDevices,
+    enabledPlugins,
+    closeSettings,
+    setSettingsPage,
+    setThemePref,
+    setPreset,
+    setCustomHue,
+    cycleFontSize,
+    cycleMotion,
+    toggleFoldSteps,
+    toggleSteerMode,
+    resetLayoutWidths,
+    selectHost,
+    setRelayUrl,
+    togglePinModel,
+    setDefaultModel,
+    updateProviderConfig,
+    addCustomProvider,
+    deleteCustomProvider,
+    addCustomModel,
+    deleteCustomModel,
+    revokeDevice,
+    togglePlugin,
+    setActiveSheet,
+    showToast
+  } = useAppStore();
+
+  const [hubQuery, setHubQuery] = useState('');
+  const [providerQuery, setProviderQuery] = useState('');
+  const [modelQuery, setModelQuery] = useState('');
+
+  // Add Custom Provider inline state
+  const [addingProvider, setAddingProvider] = useState(false);
+  const [newProvName, setNewProvName] = useState('');
+  const [newProvId, setNewProvId] = useState('');
+  const [newProvApi, setNewProvApi] = useState('openai-completions');
+  const [newProvUrl, setNewProvUrl] = useState('');
+  const [newProvKey, setNewProvKey] = useState('');
+  const [newProvHeaders, setNewProvHeaders] = useState<ProviderHeaderEntry[]>([]);
+
+  // Provider Detail edit auth & add model state
+  const [editingAuth, setEditingAuth] = useState(false);
+  const [editUrl, setEditUrl] = useState('');
+  const [editKey, setEditKey] = useState('');
+  const [editHeaders, setEditHeaders] = useState<ProviderHeaderEntry[]>([]);
+
+  const [addingModel, setAddingModel] = useState(false);
+  const [newModelId, setNewModelId] = useState('');
+  const [newModelName, setNewModelName] = useState('');
+  const [newModelCtx, setNewModelCtx] = useState('200K');
+  const [newModelReasoning, setNewModelReasoning] = useState(true);
+  const [newModelVision, setNewModelVision] = useState(true);
+
+  const [relayDraft, setRelayDraft] = useState(relayUrl);
+
+  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0]!;
+  const mode = resolveThemeMode(themePref);
+  const isDark = mode === 'dark';
+  const activeAccent = getActiveAccent(mode, accentSource, preset, customHue);
+  const activeProv = providers.find((p) => p.id === selectedProviderId) ?? null;
+
+  const pinnedModels = useMemo(
+    () =>
+      providers.flatMap((p) =>
+        p.authType === 'none'
+          ? []
+          : p.models.filter((m) => m.pinned).map((m) => ({ key: `${p.id}/${m.id}`, short: m.shortName || m.name, name: m.name }))
+      ),
+    [providers]
+  );
+
+  const PAGE_TITLES: Record<string, string> = {
+    hub: '设置',
+    models: '模型与供应商',
+    'provider-detail': activeProv?.name || '供应商详情',
+    appearance: '主题',
+    hosts: '远程主机',
+    relay: '自托管 Relay',
+    devices: '已信任设备',
+    plugins: '插件与扩展',
+    about: '关于 Pi-Go'
+  };
+
+  const handleBack = () => {
+    if (settingsPage === 'provider-detail') {
+      setEditingAuth(false);
+      setAddingModel(false);
+      setSettingsPage('models');
+    } else if (settingsPage !== 'hub') {
+      setAddingProvider(false);
+      setSettingsPage('hub');
+    } else {
+      closeSettings();
+    }
+  };
+
+  const HUE = {
+    ai: isDark ? { bg: 'rgba(130, 152, 224, 0.18)', fg: '#A3B8F5' } : { bg: 'rgba(75, 103, 180, 0.13)', fg: '#415BA3' },
+    plugins: isDark ? { bg: 'rgba(176, 154, 214, 0.18)', fg: '#C7B6E8' } : { bg: 'rgba(114, 98, 145, 0.14)', fg: '#635382' },
+    appearance: isDark ? { bg: 'rgba(128, 188, 180, 0.18)', fg: '#9AD0C8' } : { bg: 'rgba(52, 118, 111, 0.13)', fg: '#2B6761' },
+    hosts: isDark ? { bg: 'rgba(124, 174, 212, 0.18)', fg: '#9AC6E6' } : { bg: 'rgba(35, 97, 133, 0.13)', fg: '#1F5677' },
+    help: isDark ? { bg: 'rgba(164, 172, 188, 0.16)', fg: '#B9C1D1' } : { bg: 'rgba(92, 99, 112, 0.12)', fg: '#505766' }
+  };
+
+  const openProvider = (provId: string) => {
+    setModelQuery('');
+    setEditingAuth(false);
+    setAddingModel(false);
+    setSettingsPage('provider-detail', provId);
+  };
+
+  // Configured providers ALWAYS sorted to top
+  const pq = providerQuery.trim().toLowerCase();
+  const matchedProvs = providers.filter(
+    (p) => !pq || `${p.name} ${p.id} ${p.api} ${p.baseUrl} ${p.custom ? '自定义 custom' : '内置 builtin'}`.toLowerCase().includes(pq)
+  );
+  const configuredProvs = matchedProvs
+    .filter((p) => p.authType !== 'none')
+    .sort((a, b) => Number(b.models.some((m) => m.pinned)) - Number(a.models.some((m) => m.pinned)));
+  const unconfiguredProvs = matchedProvs.filter((p) => p.authType === 'none');
+
+  const mq = modelQuery.trim().toLowerCase();
+  const filteredProvModels = (activeProv?.models ?? []).filter((m) => {
+    if (!mq) return true;
+    const hay = `${m.name} ${m.id} ${m.reasoning ? '推理 reasoning' : ''} ${m.vision ? '视觉 vision' : ''} ${m.custom ? '自定义 custom' : ''}`.toLowerCase();
+    return hay.includes(mq);
+  });
+
+  const renderProviderRow = (prov: (typeof providers)[number], idx: number) => {
+    const configured = prov.authType !== 'none';
+    const pinnedCnt = prov.models.filter((m) => m.pinned && configured).length;
+    return (
+      <React.Fragment key={prov.id}>
+        {idx > 0 && <div className="dsh-settings-divider" />}
+        <button
+          type="button"
+          onClick={() => openProvider(prov.id)}
+          className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-8 h-8 flex items-center justify-center shrink-0 dsh-text-sec">
+              <Sparkle size={20} />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[15px] font-medium truncate flex items-center gap-1.5">
+                <span className="truncate">{prov.name}</span>
+                {prov.custom && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-normal shrink-0" style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}>
+                    自定义
+                  </span>
+                )}
+                <span
+                  className="px-2 py-0.5 rounded-full text-[11px] font-normal shrink-0"
+                  style={{
+                    background: configured ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)' : 'var(--dsh-pill-bg)',
+                    color: configured ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)'
+                  }}
+                >
+                  {prov.authLabel}
+                </span>
+              </div>
+              <div className="text-xs dsh-text-ter font-mono truncate mt-0.5">
+                {prov.models.length} 个模型{pinnedCnt ? ` · 已勾 ${pinnedCnt} 个至主页` : ''} · {prov.id}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 shrink-0 text-xs dsh-text-sec">
+            <span>{pinnedCnt ? `已勾 ${pinnedCnt}` : configured ? '进入' : '配置'}</span>
+            <CaretRight size={15} className="dsh-text-ter" />
+          </div>
+        </button>
+      </React.Fragment>
+    );
+  };
+
+  return (
+    <div className="flex-1 flex flex-col min-w-0 relative h-full">
+      <div className="absolute inset-x-0 top-0 h-20 dsh-top-fade z-10" />
+      <header className="absolute inset-x-0 top-0 z-20 px-4 pt-3 flex items-center justify-between gap-2 pointer-events-none">
+        <div className="flex items-center gap-2 pointer-events-auto">
+          <button
+            type="button"
+            onClick={handleBack}
+            className="w-10 h-10 rounded-full dsh-glass-pill flex items-center justify-center pressable"
+          >
+            <ArrowLeft size={18} />
+          </button>
+          <span className="h-10 px-4 rounded-full dsh-glass-pill flex items-center text-[15px] font-semibold">
+            {PAGE_TITLES[settingsPage] || '设置'}
+          </span>
+        </div>
+        {settingsPage === 'hub' && (
+          <button
+            type="button"
+            onClick={closeSettings}
+            className="dsh-glass-pill rounded-full px-3.5 py-1.5 text-xs font-medium pointer-events-auto pressable"
+          >
+            完成
+          </button>
+        )}
+      </header>
+
+      <div className="flex-1 overflow-y-auto quiet-scroll px-4 pt-20 pb-12">
+        <div className="max-w-[640px] mx-auto space-y-6">
+          {/* 1. SETTINGS HUB */}
+          {settingsPage === 'hub' && (
+            <>
+              <div className="flex items-center gap-2.5 px-4 h-11 rounded-full dsh-glass-card">
+                <MagnifyingGlass size={16} className="dsh-text-ter shrink-0" />
+                <input
+                  type="text"
+                  value={hubQuery}
+                  onChange={(e) => setHubQuery(e.target.value)}
+                  placeholder="搜索设置…"
+                  className="w-full bg-transparent text-[14px] focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+                />
+                {hubQuery && (
+                  <button type="button" onClick={() => setHubQuery('')} className="dsh-text-ter text-xs">
+                    ✕
+                  </button>
+                )}
+              </div>
+
+              {/* DSH Go OverviewCard (52px avatar + 14px gap + 44px footer aligned with title) */}
+              {!hubQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSettingsPage('hosts')}
+                  className="w-full text-left dsh-glass-card rounded-[22px] overflow-hidden pressable"
+                >
+                  <div className="p-4 flex items-center gap-[14px]">
+                    <div
+                      className="w-[52px] h-[52px] rounded-full flex items-center justify-center font-bold text-xl shrink-0"
+                      style={{ background: 'color-mix(in srgb, var(--dsh-accent) 14%, transparent)', color: 'var(--dsh-accent)' }}
+                    >
+                      π
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[16px] font-semibold truncate">{host.name}</div>
+                      <div className="text-xs dsh-text-sec truncate mt-0.5">{host.detail}</div>
+                    </div>
+                    <CaretRight size={16} className="dsh-text-ter shrink-0" />
+                  </div>
+                  <div className="h-[44px] px-4 dsh-hair-t flex items-center gap-[14px]">
+                    <div className="w-[52px] flex justify-center shrink-0">
+                      <span className="w-2.5 h-2.5 rounded-full" style={{ background: 'var(--dsh-ok)' }} />
+                    </div>
+                    <div className="text-xs dsh-text-sec truncate">Pi RPC 引擎就绪 · E2EE 双向加密</div>
+                  </div>
+                </button>
+              )}
+
+              {[
+                {
+                  label: 'AI',
+                  hue: HUE.ai,
+                  rows: [
+                    { title: '模型与供应商', val: `已勾 ${pinnedModels.length} 个`, icon: <Sparkle size={18} />, onClick: () => setSettingsPage('models') },
+                    { title: '运行中发消息策略', val: steerMode === 'steer' ? '插话' : '排队', icon: <SlidersHorizontal size={18} />, onClick: toggleSteerMode },
+                    { title: '工作区目录', val: `${host.workspaces.length} 个`, icon: <FolderSimple size={18} />, onClick: () => setActiveSheet('picker') }
+                  ]
+                },
+                {
+                  label: '能力与扩展',
+                  hue: HUE.plugins,
+                  rows: [
+                    { title: '前端插件与右侧页签', val: `已启用 ${Object.values(enabledPlugins).filter(Boolean).length} 项`, icon: <Cube size={18} />, onClick: () => setSettingsPage('plugins') },
+                    { title: '侧栏宽度与自适应布局', val: '恢复默认', icon: <Layout size={18} />, onClick: resetLayoutWidths }
+                  ]
+                },
+                {
+                  label: '外观',
+                  hue: HUE.appearance,
+                  rows: [
+                    { title: '主题', val: `${accentSource === 'custom' ? `自定义 ${customHue}°` : (DSH_PRESETS.find((p) => p.id === preset)?.name ?? '雾蓝')} · ${mode === 'light' ? '浅色' : '深色'}`, icon: <Palette size={18} />, onClick: () => setSettingsPage('appearance') },
+                    { title: '对话字号', val: { compact: '紧凑', normal: '标准', large: '偏大' }[chatFontSize], icon: <TextAa size={18} />, onClick: cycleFontSize },
+                    { title: '折叠已完成步骤', toggle: foldCompletedSteps, icon: <Layout size={18} />, onClick: toggleFoldSteps },
+                    { title: '动效', val: { standard: '标准', lively: '灵动', reduced: '减弱' }[motionLevel], icon: <Sparkle size={18} />, onClick: cycleMotion }
+                  ]
+                },
+                {
+                  label: '连接与安全',
+                  hue: HUE.hosts,
+                  rows: [
+                    { title: '远程主机', val: `${hosts.filter((h) => h.status === 'online').length} 台在线`, icon: <Desktop size={18} />, onClick: () => setSettingsPage('hosts') },
+                    { title: '自托管 Relay', val: relayUrl.replace(/^https?:\/\//, ''), icon: <CloudArrowUp size={18} />, onClick: () => setSettingsPage('relay') },
+                    { title: '已信任设备', val: `${trustedDevices.length} 台`, icon: <DeviceMobile size={18} />, onClick: () => setSettingsPage('devices') }
+                  ]
+                },
+                {
+                  label: '帮助',
+                  hue: HUE.help,
+                  rows: [
+                    { title: '关于 Pi-Go', val: 'v0.1.0', icon: <Info size={18} />, onClick: () => setSettingsPage('about') }
+                  ]
+                }
+              ]
+                .map((g) => ({
+                  ...g,
+                  rows: g.rows.filter((r) => !hubQuery.trim() || r.title.toLowerCase().includes(hubQuery.trim().toLowerCase()))
+                }))
+                .filter((g) => g.rows.length > 0)
+                .map((g) => (
+                  <div key={g.label}>
+                    <div className="px-4 pb-2 text-[13px] font-medium dsh-text-sec">{g.label}</div>
+                    <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                      {g.rows.map((r, ri) => (
+                        <React.Fragment key={r.title}>
+                          {ri > 0 && <div className="dsh-settings-divider" />}
+                          <button
+                            type="button"
+                            onClick={r.onClick}
+                            className="w-full px-4 h-[52px] flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span
+                                className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+                                style={{ background: g.hue.bg, color: g.hue.fg }}
+                              >
+                                {r.icon}
+                              </span>
+                              <span className="text-[15px] truncate">{r.title}</span>
+                            </div>
+                            {'toggle' in r && typeof r.toggle === 'boolean' ? (
+                              <ToggleSwitch on={r.toggle} />
+                            ) : (
+                              <div className="flex items-center gap-1 shrink-0 text-[13.5px] dsh-text-sec">
+                                <span className="truncate max-w-[140px]">{r.val}</span>
+                                <CaretRight size={15} className="dsh-text-ter" />
+                              </div>
+                            )}
+                          </button>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+            </>
+          )}
+
+          {/* 2. PROVIDERS LIST (Level 1: Search + Configured-First + Add Custom Provider w/ Headers) */}
+          {settingsPage === 'models' && (
+            <>
+              <div className="flex items-center gap-2.5 px-4 h-11 rounded-full dsh-glass-card">
+                <MagnifyingGlass size={16} className="dsh-text-ter shrink-0" />
+                <input
+                  type="text"
+                  value={providerQuery}
+                  onChange={(e) => setProviderQuery(e.target.value)}
+                  placeholder="搜索供应商（名称、ID、协议、地址）…"
+                  className="w-full bg-transparent text-[14px] focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+                />
+                {providerQuery && (
+                  <button type="button" onClick={() => setProviderQuery('')} className="dsh-text-ter text-xs">
+                    ✕
+                  </button>
+                )}
+              </div>
+
+              {!pq && (
+                <div className="dsh-glass-card rounded-[20px] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">主页快捷切换栏（已勾选 {pinnedModels.length} 个）</span>
+                    <span className="text-[11px] font-mono dsh-text-ter">Pi enabledModels</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {pinnedModels.map((m) => {
+                      const isDef = m.key === defaultModelKey;
+                      return (
+                        <button
+                          key={m.key}
+                          type="button"
+                          onClick={() => setDefaultModel(m.key)}
+                          className="px-2.5 py-1 rounded-full text-xs font-medium pressable"
+                          style={{
+                            background: isDef ? 'var(--dsh-active-row)' : 'var(--dsh-pill-bg)',
+                            color: isDef ? 'var(--dsh-accent)' : 'var(--dsh-text)'
+                          }}
+                        >
+                          {isDef ? '★ ' : '✦ '}
+                          {m.short}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="text-[11px] dsh-text-ter">点击标签设为默认模型；已配置供应商固定置顶展示。</div>
+                </div>
+              )}
+
+              {configuredProvs.length > 0 && (
+                <div>
+                  <div className="px-4 pb-2 flex items-center justify-between">
+                    <span className="text-[13px] font-medium dsh-text-sec">已配置供应商</span>
+                    <span className="text-xs dsh-text-ter">{configuredProvs.length} 个</span>
+                  </div>
+                  <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                    {configuredProvs.map(renderProviderRow)}
+                  </div>
+                </div>
+              )}
+
+              {unconfiguredProvs.length > 0 && (
+                <div>
+                  <div className="px-4 pb-2 flex items-center justify-between">
+                    <span className="text-[13px] font-medium dsh-text-sec">未配置供应商（Pi 内置）</span>
+                    <span className="text-xs dsh-text-ter">{unconfiguredProvs.length} 个</span>
+                  </div>
+                  <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                    {unconfiguredProvs.map(renderProviderRow)}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <div className="px-4 pb-2 flex items-center justify-between">
+                  <span className="text-[13px] font-medium dsh-text-sec">自定义供应商</span>
+                  <span className="text-[11px] font-mono dsh-text-ter">~/.pi/agent/models.json</span>
+                </div>
+                <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                  {addingProvider ? (
+                    <div className="p-4 space-y-3" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 4%, transparent)' }}>
+                      <div className="text-xs font-semibold">添加自定义供应商</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input value={newProvName} onChange={(e) => setNewProvName(e.target.value)} placeholder="显示名称（如 My Proxy）" className="rounded-xl px-3 py-2 text-xs focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                        <input value={newProvId} onChange={(e) => setNewProvId(e.target.value)} placeholder="Provider ID（如 my-proxy）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <select value={newProvApi} onChange={(e) => setNewProvApi(e.target.value)} className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }}>
+                          <option value="openai-completions">openai-completions</option>
+                          <option value="openai-responses">openai-responses</option>
+                          <option value="anthropic-messages">anthropic-messages</option>
+                        </select>
+                        <input value={newProvUrl} onChange={(e) => setNewProvUrl(e.target.value)} placeholder="Base URL（https://.../v1）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      </div>
+                      <input type="password" value={newProvKey} onChange={(e) => setNewProvKey(e.target.value)} placeholder="API Key（可选）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      <HeadersEditor rows={newProvHeaders} onChange={setNewProvHeaders} />
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button type="button" onClick={() => setAddingProvider(false)} className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newProvName.trim() || !newProvUrl.trim()) {
+                              showToast('请至少填写名称和 Base URL');
+                              return;
+                            }
+                            const id = addCustomProvider({
+                              name: newProvName,
+                              id: newProvId,
+                              api: newProvApi,
+                              baseUrl: newProvUrl,
+                              apiKey: newProvKey,
+                              headers: newProvHeaders.filter((h) => h.key.trim())
+                            });
+                            setAddingProvider(false);
+                            setNewProvName('');
+                            setNewProvId('');
+                            setNewProvUrl('');
+                            setNewProvKey('');
+                            setNewProvHeaders([]);
+                            openProvider(id);
+                            setAddingModel(true);
+                          }}
+                          className="px-4 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                        >
+                          创建并进入
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setAddingProvider(true)}
+                      className="w-full px-4 h-[52px] flex items-center justify-center text-sm font-medium pressable hover:bg-[var(--dsh-pill-bg)]"
+                      style={{ color: 'var(--dsh-accent)' }}
+                    >
+                      ＋ 添加自定义供应商
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* 3. PROVIDER DETAIL (Level 2: Auth & Headers + Model Search + Add Custom Model) */}
+          {settingsPage === 'provider-detail' && activeProv && (
+            <>
+              <div>
+                <div className="px-4 pb-2 flex items-center justify-between">
+                  <span className="text-[13px] font-medium dsh-text-sec">认证与连接</span>
+                  <span className="text-[11px] font-mono dsh-text-ter">{activeProv.custom ? '自定义 · models.json' : 'Pi 内置供应商'}</span>
+                </div>
+                <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                  <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-medium flex items-center gap-2 flex-wrap">
+                        <span>认证状态</span>
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[11px]"
+                          style={{
+                            background: activeProv.authType !== 'none' ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)' : 'var(--dsh-pill-bg)',
+                            color: activeProv.authType !== 'none' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)'
+                          }}
+                        >
+                          {activeProv.authLabel}
+                        </span>
+                        {activeProv.headers.length > 0 && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px]" style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}>
+                            {activeProv.headers.length} 个请求头
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs dsh-text-ter font-mono truncate mt-0.5">
+                        {activeProv.baseUrl} · {activeProv.api}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!editingAuth) {
+                          setEditUrl(activeProv.baseUrl);
+                          setEditKey('');
+                          setEditHeaders(activeProv.headers.map((h) => ({ ...h })));
+                        }
+                        setEditingAuth((v) => !v);
+                      }}
+                      className="px-3 py-1.5 rounded-full text-xs font-medium pressable shrink-0"
+                      style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-accent)' }}
+                    >
+                      {editingAuth ? '收起' : activeProv.authType !== 'none' ? '修改' : '配置'}
+                    </button>
+                  </div>
+
+                  {!editingAuth && activeProv.headers.length > 0 && (
+                    <div className="px-4 py-2.5 dsh-hair-t space-y-1">
+                      <div className="text-[11px] font-medium dsh-text-ter">已配置请求头（models.json headers）</div>
+                      {activeProv.headers.map((h, i) => (
+                        <div key={i} className="flex items-center justify-between gap-3 text-xs font-mono">
+                          <span className="dsh-text-sec truncate">{h.key}</span>
+                          <span className="dsh-text-ter truncate">{maskHeaderVal(h.key, h.value)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {editingAuth && (
+                    <div className="px-4 py-3.5 dsh-hair-t space-y-3" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 4%, transparent)' }}>
+                      <input value={editUrl} onChange={(e) => setEditUrl(e.target.value)} placeholder="Base URL" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      <input type="password" value={editKey} onChange={(e) => setEditKey(e.target.value)} placeholder="输入新 API Key（留空保持原密钥）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      <HeadersEditor rows={editHeaders} onChange={setEditHeaders} />
+                      <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setEditingAuth(false)} className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateProviderConfig(activeProv.id, {
+                              baseUrl: editUrl,
+                              apiKey: editKey,
+                              headers: editHeaders.filter((h) => h.key.trim())
+                            });
+                            setEditingAuth(false);
+                          }}
+                          className="px-4 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                        >
+                          保存配置
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="px-4 flex items-center justify-between">
+                  <span className="text-[13px] font-medium dsh-text-sec">模型列表（勾选加入主页快捷切换）</span>
+                  <span className="text-xs dsh-text-ter">
+                    {mq ? `匹配 ${filteredProvModels.length} / ${activeProv.models.length} 个` : `${activeProv.models.length} 个`}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2.5 px-4 h-11 rounded-full dsh-glass-card">
+                  <MagnifyingGlass size={16} className="dsh-text-ter shrink-0" />
+                  <input
+                    type="text"
+                    value={modelQuery}
+                    onChange={(e) => setModelQuery(e.target.value)}
+                    placeholder={`搜索 ${activeProv.name} 下的模型（名称、ID、推理/视觉）…`}
+                    className="w-full bg-transparent text-[14px] focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+                  />
+                  {modelQuery && (
+                    <button type="button" onClick={() => setModelQuery('')} className="dsh-text-ter text-xs">
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                  {filteredProvModels.map((m, idx) => {
+                    const key = `${activeProv.id}/${m.id}`;
+                    const isDef = key === defaultModelKey;
+                    const configured = activeProv.authType !== 'none';
+                    return (
+                      <React.Fragment key={m.id}>
+                        {idx > 0 && <div className="dsh-settings-divider" />}
+                        <div className={`px-4 py-3 flex items-center justify-between gap-2 ${!configured ? 'opacity-60' : ''}`}>
+                          <button
+                            type="button"
+                            onClick={() => togglePinModel(activeProv.id, m.id)}
+                            className="flex-1 min-w-0 flex items-center gap-3 text-left pressable"
+                          >
+                            <span
+                              className="w-5 h-5 rounded-full flex items-center justify-center shrink-0"
+                              style={{
+                                background: m.pinned && configured ? 'var(--dsh-accent)' : 'transparent',
+                                border: `1.8px solid ${m.pinned && configured ? 'var(--dsh-accent)' : 'var(--dsh-text-tertiary)'}`,
+                                color: '#fff'
+                              }}
+                            >
+                              {m.pinned && configured && <Check size={11} weight="bold" />}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-[14.5px] font-medium truncate flex items-center gap-1.5">
+                                <span className="truncate">{m.name}</span>
+                                {m.custom && <span className="px-1.5 py-0.5 rounded-full text-[10px]" style={{ background: 'var(--dsh-pill-bg)' }}>自定义</span>}
+                                {isDef && <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold" style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}>默认</span>}
+                              </div>
+                              <div className="text-xs dsh-text-ter font-mono truncate mt-0.5">
+                                {m.id}{m.reasoning ? ' · 推理' : ''}{m.vision ? ' · 视觉' : ''}
+                              </div>
+                            </div>
+                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {configured && m.pinned && !isDef && (
+                              <button type="button" onClick={() => setDefaultModel(key)} className="px-2.5 py-1 rounded-full text-[11px] dsh-text-sec hover:bg-[var(--dsh-pill-bg)]">
+                                设为默认
+                              </button>
+                            )}
+                            {m.custom && (
+                              <button type="button" onClick={() => deleteCustomModel(activeProv.id, m.id)} className="w-7 h-7 rounded-full flex items-center justify-center text-xs hover:bg-[var(--dsh-pill-bg)]" style={{ color: 'var(--dsh-err)' }}>
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </React.Fragment>
+                    );
+                  })}
+
+                  {filteredProvModels.length === 0 && (
+                    <div className="px-4 py-6 text-center space-y-2 text-xs dsh-text-ter">
+                      <div>{mq ? `未找到匹配「${modelQuery.trim()}」的模型` : '该供应商下还没有模型'}</div>
+                      {mq && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewModelId(modelQuery.trim());
+                            setAddingModel(true);
+                          }}
+                          className="px-3 py-1.5 rounded-full font-medium"
+                          style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+                        >
+                          ＋ 将「{modelQuery.trim()}」添加为自定义模型
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {addingModel ? (
+                    <div className="dsh-hair-t p-4 space-y-3" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 4%, transparent)' }}>
+                      <div className="text-xs font-semibold">向「{activeProv.name}」添加自定义模型</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input value={newModelId} onChange={(e) => setNewModelId(e.target.value)} placeholder="Model ID（如 claude-4.5-sonnet）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                        <input value={newModelName} onChange={(e) => setNewModelName(e.target.value)} placeholder="显示名称（选填）" className="rounded-xl px-3 py-2 text-xs focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <label className="flex items-center gap-1.5">
+                          <span className="dsh-text-sec">上下文</span>
+                          <input value={newModelCtx} onChange={(e) => setNewModelCtx(e.target.value)} className="w-20 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" checked={newModelReasoning} onChange={(e) => setNewModelReasoning(e.target.checked)} />
+                          <span>支持推理</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" checked={newModelVision} onChange={(e) => setNewModelVision(e.target.checked)} />
+                          <span>支持视觉</span>
+                        </label>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setAddingModel(false)} className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newModelId.trim()) {
+                              showToast('请填写 Model ID');
+                              return;
+                            }
+                            const name = newModelName.trim() || newModelId.trim();
+                            addCustomModel(activeProv.id, {
+                              id: newModelId.trim(),
+                              name,
+                              shortName: name.slice(0, 16),
+                              contextWindow: parseInt(newModelCtx, 10) * 1000 || 128_000,
+                              reasoning: newModelReasoning,
+                              thinkingLevels: newModelReasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
+                              vision: newModelVision
+                            });
+                            setNewModelId('');
+                            setNewModelName('');
+                            setAddingModel(false);
+                            setModelQuery('');
+                          }}
+                          className="px-4 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                        >
+                          添加并勾选
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="dsh-hair-t">
+                      <button
+                        type="button"
+                        onClick={() => setAddingModel(true)}
+                        className="w-full px-4 h-[52px] flex items-center justify-center text-sm font-medium pressable hover:bg-[var(--dsh-pill-bg)]"
+                        style={{ color: 'var(--dsh-accent)' }}
+                      >
+                        ＋ 自定义添加模型
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {activeProv.custom && (
+                <button
+                  type="button"
+                  onClick={() => deleteCustomProvider(activeProv.id)}
+                  className="w-full h-11 rounded-full text-xs font-medium pressable"
+                  style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
+                >
+                  删除自定义供应商「{activeProv.name}」
+                </button>
+              )}
+            </>
+          )}
+
+          {/* 4. APPEARANCE PAGE (Live OKLCH full-canvas preview) */}
+          {settingsPage === 'appearance' && (
+            <>
+              <div>
+                <div className="px-4 pb-2 text-[13px] font-medium dsh-text-sec">明暗</div>
+                <div className="dsh-glass-card rounded-[20px] p-4 grid grid-cols-3 gap-3">
+                  {([
+                    { id: 'light', label: '浅色', bg: '#F2F4FA', card: '#FFFFFF', bar: '#4B67B4' },
+                    { id: 'dark', label: '深色', bg: '#141720', card: '#1F2433', bar: '#97B1F0' },
+                    { id: 'system', label: '跟随系统', bg: 'linear-gradient(135deg,#F2F4FA 50%,#141720 50%)', card: '#FFFFFF', bar: '#4B67B4' }
+                  ] as const).map((m) => {
+                    const active = themePref === m.id;
+                    return (
+                      <button key={m.id} type="button" onClick={() => setThemePref(m.id)} className="flex flex-col items-center gap-2 pressable">
+                        <div className="w-full aspect-[4/3] rounded-2xl p-2 flex flex-col justify-between" style={{ background: m.bg, border: `2px solid ${active ? 'var(--dsh-accent)' : 'var(--dsh-hairline)'}` }}>
+                          <div className="w-8 h-1.5 rounded-full" style={{ background: m.bar, opacity: 0.75 }} />
+                          <div className="space-y-1">
+                            <div className="w-3/4 h-2 rounded-full ml-auto" style={{ background: m.bar, opacity: 0.28 }} />
+                            <div className="w-full h-2.5 rounded-full" style={{ background: m.card, opacity: 0.85 }} />
+                          </div>
+                        </div>
+                        <span className="text-xs font-medium" style={{ color: active ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)' }}>{m.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="px-4 pb-2 text-[13px] font-medium dsh-text-sec">配色</div>
+                <div className="dsh-glass-card rounded-[20px] p-4 space-y-5">
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
+                    {DSH_PRESETS.map((p) => {
+                      const active = accentSource === 'preset' && preset === p.id;
+                      const dot = mode === 'light' ? p.light : p.dark;
+                      return (
+                        <button key={p.id} type="button" onClick={() => setPreset(p.id)} className="flex flex-col items-center gap-2 pressable py-1">
+                          <span
+                            className="w-10 h-10 rounded-full flex items-center justify-center"
+                            style={{
+                              background: dot,
+                              boxShadow: active ? `0 0 0 3px var(--dsh-bg-top), 0 0 0 5px ${dot}` : 'inset 0 0 0 1px rgba(0,0,0,0.08)'
+                            }}
+                          >
+                            {active && <Check size={15} weight="bold" color="#fff" />}
+                          </span>
+                          <span className={`text-xs ${active ? 'font-semibold' : 'dsh-text-sec'}`}>{p.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="pt-4 dsh-hair-t space-y-2.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-medium">自定义色相（OKLCH 对比度守卫）</span>
+                      <span className="font-mono dsh-text-sec">{accentSource === 'custom' ? `${customHue}°` : '拖动启用'}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={360}
+                      value={customHue}
+                      onChange={(e) => setCustomHue(Number(e.target.value))}
+                      className="dsh-hue-slider"
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="px-4 text-xs dsh-text-ter">当前主色：<span className="font-mono">{activeAccent}</span></div>
+            </>
+          )}
+
+          {/* 5. HOSTS / RELAY / DEVICES / PLUGINS / ABOUT */}
+          {settingsPage === 'hosts' && (
+            <>
+              <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                {hosts.map((h, i) => (
+                  <React.Fragment key={h.id}>
+                    {i > 0 && <div className="dsh-settings-divider" />}
+                    <button type="button" onClick={() => selectHost(h.id)} className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Desktop size={20} className="dsh-text-sec shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[15px] font-medium truncate">{h.name}</div>
+                          <div className="text-xs dsh-text-ter truncate">{h.detail}</div>
+                        </div>
+                      </div>
+                      <span className="text-xs font-medium" style={{ color: h.id === host.id ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)' }}>
+                        {h.id === host.id ? '当前' : '切换'}
+                      </span>
+                    </button>
+                  </React.Fragment>
+                ))}
+              </div>
+              <button type="button" onClick={() => setActiveSheet('pair')} className="w-full h-12 rounded-full dsh-accent-btn text-sm font-semibold">
+                ＋ 连接新主机（8 位码 / 扫码 / 链接）
+              </button>
+            </>
+          )}
+
+          {settingsPage === 'relay' && (
+            <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
+              <div className="text-xs font-semibold">自托管 Relay 地址</div>
+              <input value={relayDraft} onChange={(e) => setRelayDraft(e.target.value)} className="w-full rounded-xl px-3.5 py-2.5 text-sm font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+              <div className="flex items-center justify-between text-xs dsh-text-ter">
+                <span>Web 端自动同源发现 · 零数据库盲转发</span>
+                <button type="button" onClick={() => setRelayUrl(relayDraft.trim())} className="px-4 py-1.5 rounded-full dsh-accent-btn font-semibold">保存</button>
+              </div>
+            </div>
+          )}
+
+          {settingsPage === 'devices' && (
+            <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+              {trustedDevices.map((d, i) => (
+                <React.Fragment key={d.id}>
+                  {i > 0 && <div className="dsh-settings-divider" />}
+                  <div className="px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-medium truncate">{d.name}</div>
+                      <div className="text-xs dsh-text-ter font-mono truncate">{d.platform} · {d.publicKey}</div>
+                    </div>
+                    {!d.name.includes('当前') && (
+                      <button type="button" onClick={() => revokeDevice(d.id)} className="px-3 py-1.5 rounded-full text-xs font-medium" style={{ background: 'color-mix(in srgb, var(--dsh-err) 12%, transparent)', color: 'var(--dsh-err)' }}>
+                        吊销
+                      </button>
+                    )}
+                  </div>
+                </React.Fragment>
+              ))}
+            </div>
+          )}
+
+          {settingsPage === 'plugins' && (
+            <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+              {[
+                { key: 'trajectory', name: '执行轨迹', desc: '步骤耗时与调用明细（内置 · rightPanelTabs）' },
+                { key: 'changes', name: '代码改动 Diff', desc: '工作区文件增删与宽幅 Diff（内置 · rightPanelTabs）' },
+                { key: 'files', name: '工作区文件树', desc: '远端目录浏览与代码预览（内置 · rightPanelTabs）' },
+                { key: 'tree', name: '对话分支树', desc: '映射 Pi 原生 get_tree / fork（内置 · rightPanelTabs）' },
+                { key: 'usage', name: '用量统计', desc: 'Token 与缓存命中率（内置 · rightPanelTabs）' },
+                { key: 'magicContext', name: 'Magic Context · Ctx', desc: 'Phase 4 插件 · visibleWhen(/ctx-status)' }
+              ].map((p, i) => (
+                <React.Fragment key={p.key}>
+                  {i > 0 && <div className="dsh-settings-divider" />}
+                  <button type="button" onClick={() => togglePlugin(p.key)} className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]">
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-medium truncate">{p.name}</div>
+                      <div className="text-xs dsh-text-ter truncate mt-0.5">{p.desc}</div>
+                    </div>
+                    <ToggleSwitch on={Boolean(enabledPlugins[p.key])} />
+                  </button>
+                </React.Fragment>
+              ))}
+            </div>
+          )}
+
+          {settingsPage === 'about' && (
+            <div className="dsh-glass-card rounded-[22px] p-6 text-center space-y-2">
+              <div className="w-14 h-14 mx-auto rounded-full flex items-center justify-center font-bold text-2xl" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 14%, transparent)', color: 'var(--dsh-accent)' }}>
+                π
+              </div>
+              <div className="text-lg font-bold">Pi-Go</div>
+              <div className="text-xs dsh-text-sec">Web · Mobile (Capacitor) · Desktop (Tauri v2) 统一客户端</div>
+              <div className="text-xs font-mono dsh-text-ter">v0.1.0 · 运行环境：{platformBridge.kind}</div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

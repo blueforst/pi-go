@@ -1,0 +1,14 @@
+[package]
+name = "pi-go-desktop"
+version = "0.1.0"
+description = "Pi-Go unified desktop client (Tauri v2 wrapper over @pi-go/web)"
+edition = "2021"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }

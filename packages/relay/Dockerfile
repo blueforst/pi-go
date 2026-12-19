@@ -1,0 +1,28 @@
+FROM node:22-alpine AS builder
+WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/protocol/package.json packages/protocol/
+COPY packages/relay/package.json packages/relay/
+COPY packages/web/package.json packages/web/
+RUN pnpm install --frozen-lockfile || pnpm install
+COPY packages/protocol packages/protocol
+COPY packages/relay packages/relay
+COPY packages/web packages/web
+RUN pnpm --filter @pi-go/protocol build \
+ && pnpm --filter @pi-go/relay build \
+ && pnpm --filter @pi-go/web build
+
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production PORT=8787 WEB_DIST_DIR=/app/packages/web/dist
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/protocol/package.json ./packages/protocol/package.json
+COPY --from=builder /app/packages/protocol/dist ./packages/protocol/dist
+COPY --from=builder /app/packages/protocol/node_modules ./packages/protocol/node_modules
+COPY --from=builder /app/packages/relay/package.json ./packages/relay/package.json
+COPY --from=builder /app/packages/relay/dist ./packages/relay/dist
+COPY --from=builder /app/packages/relay/node_modules ./packages/relay/node_modules
+COPY --from=builder /app/packages/web/dist ./packages/web/dist
+EXPOSE 8787
+CMD ["node", "packages/relay/dist/cli.js"]

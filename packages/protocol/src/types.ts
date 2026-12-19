@@ -1,0 +1,219 @@
+import type { HandshakeAckMessage, HandshakeInitMessage } from './channel.js';
+
+// ============================================================================
+// 1. Pairing Payload (QR / #pair=<base64url> / 8-char code)
+// ============================================================================
+export interface PairingLinkPayload {
+  v: 1;
+  hostId: string;
+  hostName: string;
+  hostSignPub: string;
+  relayUrl?: string;
+  lanUrls?: string[];
+  /** Optional 8-char Crockford Base32 short code (60s TTL) */
+  code?: string;
+}
+
+// ============================================================================
+// 2. Relay Control Protocol (Zero-DB, Blind Forwarding)
+// ============================================================================
+export type RelayHostToServerMessage =
+  | {
+      type: 'host_register';
+      hostId: string;
+      hostName: string;
+      hostSignPub: string;
+      relaySecret: string;
+      allowedClientPubKeys: string[];
+    }
+  | {
+      type: 'host_whitelist_sync';
+      allowedClientPubKeys: string[];
+    }
+  | {
+      type: 'host_pair_code_register';
+      codeHash: string;
+      ttlSec: number;
+    }
+  | {
+      type: 'host_pair_code_clear';
+    }
+  | {
+      type: 'relay_signal';
+      connId: string;
+      payload: HandshakeAckMessage | { type: 'pair_approved' } | { type: 'pair_rejected'; reason?: string };
+    };
+
+export type RelayClientToServerMessage =
+  | {
+      type: 'client_presence_init';
+      clientPubKey: string;
+      hostIds: string[];
+    }
+  | {
+      type: 'client_presence_auth';
+      signature: string;
+    }
+  | {
+      type: 'client_connect_host';
+      connId: string;
+      hostId: string;
+      hello: HandshakeInitMessage;
+    }
+  | {
+      type: 'client_pair_lookup';
+      connId: string;
+      codeHash: string;
+      hello: HandshakeInitMessage;
+    };
+
+export type RelayServerToHostMessage =
+  | { type: 'host_registered'; hostId: string }
+  | { type: 'host_error'; error: string }
+  | { type: 'client_connected'; connId: string; clientIp: string; hello: HandshakeInitMessage; viaPairCode?: boolean }
+  | { type: 'client_disconnected'; connId: string };
+
+export type RelayServerToClientMessage =
+  | { type: 'presence_challenge'; nonce: string }
+  | { type: 'presence_snapshot'; onlineHostIds: string[] }
+  | { type: 'host_presence'; hostId: string; online: boolean }
+  | { type: 'relay_signal'; connId: string; payload: HandshakeAckMessage | { type: 'pair_approved' } | { type: 'pair_rejected'; reason?: string } }
+  | { type: 'relay_error'; connId?: string; code: string; message: string }
+  | { type: 'peer_disconnected'; connId: string };
+
+/**
+ * Binary relay envelope wrapping an E2EE wire frame for multiplexing over one Host WS:
+ * [0]      0x52 ('R')
+ * [1]      connId UTF-8 byte length (<= 255)
+ * [2..2+L] connId UTF-8 bytes
+ * [2+L..]  raw E2EE wire frame (Relay cannot decrypt!)
+ */
+export function wrapRelayBinary(connId: string, e2eeFrame: Uint8Array): Uint8Array {
+  const idBytes = new TextEncoder().encode(connId);
+  if (idBytes.length > 255) throw new Error('connId too long');
+  const out = new Uint8Array(2 + idBytes.length + e2eeFrame.length);
+  out[0] = 0x52;
+  out[1] = idBytes.length;
+  out.set(idBytes, 2);
+  out.set(e2eeFrame, 2 + idBytes.length);
+  return out;
+}
+
+export function unwrapRelayBinary(packet: Uint8Array): { connId: string; e2eeFrame: Uint8Array } {
+  if (packet.length < 3 || packet[0] !== 0x52) {
+    throw new Error('Invalid relay binary envelope');
+  }
+  const len = packet[1]!;
+  if (packet.length < 2 + len) {
+    throw new Error('Truncated relay binary envelope');
+  }
+  const connId = new TextDecoder().decode(packet.subarray(2, 2 + len));
+  return { connId, e2eeFrame: packet.subarray(2 + len) };
+}
+
+// ============================================================================
+// 3. E2EE Application Protocol (Client <-> Host inside encrypted frames)
+// ============================================================================
+export interface WorkspaceRecord {
+  id: string;
+  name: string;
+  path: string;
+  branch?: string;
+  createdAt: string;
+}
+
+export interface SessionSummary {
+  id: string;
+  workspaceId: string;
+  workspacePath: string;
+  title: string;
+  updatedAt: string;
+  messageCount: number;
+  running: boolean;
+  model?: string;
+  preview?: string;
+}
+
+export interface SlashCommandInfo {
+  name: string;
+  description: string;
+  source: 'builtin' | 'extension' | 'skill' | 'prompt';
+  usage?: string;
+}
+
+export interface ProviderHeaderEntry {
+  key: string;
+  value: string;
+}
+
+export interface PiModelEntry {
+  id: string;
+  name: string;
+  shortName?: string;
+  contextWindow?: number;
+  reasoning?: boolean;
+  thinkingLevels?: string[];
+  vision?: boolean;
+  pinned?: boolean;
+  custom?: boolean;
+}
+
+export interface PiProviderEntry {
+  id: string;
+  name: string;
+  custom: boolean;
+  api: string;
+  baseUrl: string;
+  authType: 'none' | 'oauth' | 'apikey' | 'env' | 'custom';
+  authLabel: string;
+  headers: ProviderHeaderEntry[];
+  models: PiModelEntry[];
+}
+
+export interface TrustedDeviceSummary {
+  id: string;
+  name: string;
+  platform: string;
+  publicKey: string;
+  addedAt: string;
+  lastSeenAt?: string;
+}
+
+export type ClientRpcRequest =
+  | { id: string; method: 'host.info' }
+  | { id: string; method: 'workspaces.list' }
+  | { id: string; method: 'workspaces.add'; params: { path: string; name?: string } }
+  | { id: string; method: 'workspaces.rename'; params: { id: string; name: string } }
+  | { id: string; method: 'workspaces.remove'; params: { id: string } }
+  | { id: string; method: 'directoryPicker.list'; params: { path?: string } }
+  | { id: string; method: 'directoryPicker.createDirectory'; params: { parentPath: string; name: string } }
+  | { id: string; method: 'sessions.list'; params?: { workspaceId?: string } }
+  | { id: string; method: 'sessions.get'; params: { sessionId: string; lastSeq?: number } }
+  | { id: string; method: 'sessions.create'; params: { workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }
+  | { id: string; method: 'sessions.prompt'; params: { sessionId: string; text: string; streamingBehavior?: 'steer' | 'followUp' } }
+  | { id: string; method: 'sessions.abort'; params: { sessionId: string } }
+  | { id: string; method: 'sessions.compact'; params: { sessionId: string } }
+  | { id: string; method: 'sessions.rename'; params: { sessionId: string; title: string } }
+  | { id: string; method: 'sessions.fork'; params: { sessionId: string; entryId?: string } }
+  | { id: string; method: 'sessions.setModel'; params: { sessionId: string; providerId: string; modelId: string; thinkingLevel?: string } }
+  | { id: string; method: 'commands.list'; params: { workspaceId?: string; sessionId?: string } }
+  | { id: string; method: 'providers.list' }
+  | { id: string; method: 'providers.upsert'; params: { provider: { id: string; name: string; custom: boolean; api: string; baseUrl: string; apiKey?: string; headers: ProviderHeaderEntry[] } } }
+  | { id: string; method: 'providers.delete'; params: { providerId: string } }
+  | { id: string; method: 'models.addCustom'; params: { providerId: string; model: PiModelEntry } }
+  | { id: string; method: 'models.deleteCustom'; params: { providerId: string; modelId: string } }
+  | { id: string; method: 'models.setEnabled'; params: { enabledModels: string[]; defaultModel?: string } }
+  | { id: string; method: 'devices.list' }
+  | { id: string; method: 'devices.revoke'; params: { deviceId: string } }
+  | { id: string; method: 'pair.startWindow'; params?: { ttlSec?: number } }
+  | { id: string; method: 'pair.decide'; params: { pendingId: string; approve: boolean } }
+  | { id: string; method: 'extensionUi.respond'; params: { sessionId: string; requestId: string; value: unknown; cancelled?: boolean } };
+
+export type HostRpcMessage =
+  | { type: 'rpc_response'; id: string; ok: true; data: unknown }
+  | { type: 'rpc_response'; id: string; ok: false; error: string }
+  | { type: 'session_event'; sessionId: string; seq: number; event: Record<string, unknown> }
+  | { type: 'extension_ui_request'; sessionId: string; requestId: string; kind: 'select' | 'confirm' | 'input' | 'editor'; payload: Record<string, unknown> }
+  | { type: 'ui_request_resolved'; sessionId: string; requestId: string }
+  | { type: 'pair_request_incoming'; pendingId: string; deviceName: string; platform: string; clientIp: string; sasCode: string }
+  | { type: 'endpoints_updated'; relayUrl?: string; lanUrls?: string[] };
