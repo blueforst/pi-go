@@ -100,6 +100,85 @@ WantedBy=default.target
   }
 
   if (cmd === 'daemon' || cmd === 'pair') {
+    const cfg = store.loadOrCreateConfig({
+      ...(process.env.PI_GO_HOST_NAME ? { hostName: process.env.PI_GO_HOST_NAME } : {}),
+      ...(process.env.PI_GO_RELAY_URL ? { relayUrl: process.env.PI_GO_RELAY_URL } : {}),
+      ...(process.env.RELAY_SECRET ? { relaySecret: process.env.RELAY_SECRET } : {}),
+      ...(process.env.PI_GO_LISTEN_PORT ? { listenPort: Number(process.env.PI_GO_LISTEN_PORT) } : {})
+    });
+
+    if (process.env.PI_GO_WORKSPACES) {
+      const existingPaths = new Set(store.listWorkspaces().map((w) => path.resolve(w.path)));
+      for (const rawEntry of process.env.PI_GO_WORKSPACES.split(',')) {
+        const p = rawEntry.trim();
+        if (p && !existingPaths.has(path.resolve(p))) {
+          store.addWorkspace(p);
+        }
+      }
+    }
+
+    if (cmd === 'pair') {
+      const localBase = `http://127.0.0.1:${cfg.listenPort}`;
+      let daemonRunning = false;
+      try {
+        const res = await fetch(`${localBase}/healthz`);
+        daemonRunning = res.ok;
+      } catch {
+        daemonRunning = false;
+      }
+
+      if (daemonRunning) {
+        const startRes = await fetch(`${localBase}/__local/pair/start`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ttlSec: 60 })
+        });
+        const win = (await startRes.json()) as { code: string; expiresAt: number; pairLink: string };
+        console.log(`[pi-go] Attached to running daemon on ${localBase}`);
+        console.log(`[pi-go] 60s Rolling Pairing Code : ${win.code}`);
+        console.log(`[pi-go] One-Click Pair Link      : ${win.pairLink}`);
+        console.log(`[pi-go] Waiting for incoming pairing request (Ctrl+C to exit)...`);
+
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        const seen = new Set<string>();
+        let asking = false;
+        const timer = setInterval(() => {
+          if (asking) return;
+          void fetch(`${localBase}/__local/pair/pending`)
+            .then((r) => r.json() as Promise<{ pending: Array<{ pendingId: string; deviceName: string; platform: string; clientIp: string; sasCode: string }> }>)
+            .then(({ pending }) => {
+              const next = pending.find((p) => !seen.has(p.pendingId));
+              if (!next) return;
+              seen.add(next.pendingId);
+              asking = true;
+              console.log(`\n[pi-go] Incoming pair request from "${next.deviceName}" (${next.platform}, IP ${next.clientIp})`);
+              console.log(`[pi-go] 4-digit SAS security fingerprint: ${next.sasCode}`);
+              rl.question('Approve this device? [y/N] ', (answer) => {
+                const approve = answer.trim().toLowerCase() === 'y';
+                void fetch(`${localBase}/__local/pair/decide`, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ pendingId: next.pendingId, approve })
+                }).then(() => {
+                  console.log(approve ? '[pi-go] Device approved and saved to devices.json' : '[pi-go] Device rejected');
+                  clearInterval(timer);
+                  rl.close();
+                  process.exit(0);
+                });
+              });
+            })
+            .catch(() => {});
+        }, 500);
+
+        process.on('SIGINT', () => {
+          clearInterval(timer);
+          rl.close();
+          process.exit(0);
+        });
+        return;
+      }
+    }
+
     const rl = cmd === 'pair' ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
     const daemon = new PiGoHostDaemon({
       store,

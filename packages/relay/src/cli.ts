@@ -18,7 +18,7 @@ server.start().then(({ port: boundPort, host: boundHost }) => {
   if (!process.env.RELAY_SECRET) {
     console.log(`[pi-go-relay] Generated ephemeral RELAY_SECRET=${relaySecret}`);
   }
-  console.log(`[pi-go-relay] Connect host with: pi-go init --relay wss://<your-domain> --secret ${relaySecret}`);
+  console.log(`[pi-go-relay] Connect host with: pi-go init --relay wss://<your-domain> --secret <RELAY_SECRET>`);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {

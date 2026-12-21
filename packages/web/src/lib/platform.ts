@@ -62,7 +62,8 @@ export function detectPlatformBridge(): PlatformBridge {
       const saved = localStorage.getItem('pigo_relay_url');
       if (saved) return saved;
       if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
-        return window.location.origin;
+        const dirUrl = new URL('./', window.location.href).href.replace(/\/+$/, '');
+        return dirUrl;
       }
       return 'https://pi.yourdomain.com';
     }

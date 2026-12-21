@@ -158,18 +158,19 @@ export class PiGoHostDaemon {
       this.relayWs.send(JSON.stringify({ type: 'host_pair_code_register', codeHash, ttlSec }));
     }
 
+    const publicRelay = process.env.PI_GO_PUBLIC_RELAY_URL?.trim() || this.config.relayUrl;
     const payload: PairingLinkPayload = {
       v: 1,
       hostId: this.config.identity.id,
       hostName: this.config.hostName,
       hostSignPub: this.config.identity.publicKey,
-      relayUrl: this.config.relayUrl,
+      relayUrl: publicRelay,
       lanUrls: [`http://127.0.0.1:${this.getBoundPort()}`],
       code
     };
     const encoded = bytesToBase64Url(utf8ToBytes(JSON.stringify(payload)));
-    const base = this.config.relayUrl
-      ? this.config.relayUrl.replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')
+    const base = publicRelay
+      ? publicRelay.replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')
       : `http://127.0.0.1:${this.getBoundPort()}`;
     return { code, expiresAt, pairLink: `${base}/#pair=${encoded}` };
   }
@@ -312,6 +313,27 @@ export class PiGoHostDaemon {
     });
   }
 
+  private isLoopback(req: IncomingMessage): boolean {
+    const ip = req.socket.remoteAddress || '';
+    return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  }
+
+  private readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+    return new Promise((resolve) => {
+      let body = '';
+      req.on('data', (c) => {
+        if (body.length < 16384) body += String(c);
+      });
+      req.on('end', () => {
+        try {
+          resolve(body ? (JSON.parse(body) as Record<string, unknown>) : {});
+        } catch {
+          resolve({});
+        }
+      });
+    });
+  }
+
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname === '/healthz') {
@@ -328,6 +350,47 @@ export class PiGoHostDaemon {
       );
       return;
     }
+
+    if (url.pathname.startsWith('/__local/pair/')) {
+      if (!this.isLoopback(req)) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Loopback only' }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/__local/pair/start') {
+        void this.readJsonBody(req).then((body) => {
+          const ttlSec = typeof body.ttlSec === 'number' ? body.ttlSec : 60;
+          const win = this.startPairWindow(ttlSec);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(win));
+        });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/__local/pair/pending') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            pending: this.listPendingPairs().map((p) => ({
+              pendingId: p.pendingId,
+              deviceName: p.deviceName,
+              platform: p.platform,
+              clientIp: p.clientIp,
+              sasCode: p.sasCode
+            }))
+          })
+        );
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/__local/pair/decide') {
+        void this.readJsonBody(req).then((body) => {
+          const handled = this.decidePair(String(body.pendingId || ''), Boolean(body.approve));
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ handled }));
+        });
+        return;
+      }
+    }
+
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not Found' }));
   }

@@ -101,6 +101,9 @@ export class PiGoTransport {
           params.callbacks.onError?.(msg.payload.reason || '配对请求被拒绝');
           this.disconnect();
         }
+      } else if (msg.type === 'peer_disconnected' && msg.connId === connId) {
+        params.callbacks.onError?.('宿主机已断开连接或设备已被吊销');
+        this.disconnect();
       }
     };
 
@@ -169,6 +172,9 @@ export class PiGoTransport {
           expectedHostSignPub: params.expectedHostSignPub
         });
         params.callbacks.onConnected?.(this.channel.hostId);
+      } else if (msg.type === 'peer_disconnected' && msg.connId === connId) {
+        params.callbacks.onError?.('宿主机已断开连接或设备已被吊销');
+        this.disconnect();
       } else if (msg.type === 'relay_error') {
         params.callbacks.onError?.(msg.message);
       }
