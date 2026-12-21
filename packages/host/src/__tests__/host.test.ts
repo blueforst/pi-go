@@ -145,6 +145,24 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     expect(gw?.models[0]?.id).toBe('qwen3-coder-480b');
     expect(gw?.models[0]?.pinned).toBe(true);
     expect(listed.defaultModel).toBe('my-gateway/qwen3-coder-480b');
+
+    // Adding a custom model to a built-in provider must keep all built-in models + append the custom one
+    const builtinBefore = listed.providers.find((p) => !p.custom && p.models.length > 0)!;
+    const prevCount = builtinBefore.models.length;
+    mgr.addCustomModel(builtinBefore.id, {
+      id: 'custom-extra-model',
+      name: 'Custom Extra',
+      contextWindow: 128_000,
+      reasoning: true,
+      vision: false,
+      pinned: true
+    });
+    const afterAdd = mgr.listProviders().providers.find((p) => p.id === builtinBefore.id)!;
+    expect(afterAdd.models.length).toBe(prevCount + 1);
+    expect(afterAdd.models.find((m) => m.id === 'custom-extra-model')).toMatchObject({
+      custom: true,
+      pinned: true
+    });
   });
 
   it('updates model contextWindow, maxTokens, image/video multimodal, and reasoning levels while keeping models.json schema-valid', () => {

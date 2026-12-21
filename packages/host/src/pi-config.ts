@@ -217,7 +217,20 @@ let cachedCatalog: {
   modelMeta: Map<string, BuiltinModelMeta>;
 } | null = null;
 
-function resolvePiAiEntryPath(): string | null {
+interface RawPiAiModel {
+  id: string;
+  name?: string;
+  api?: string;
+  baseUrl?: string;
+  headers?: Record<string, string>;
+  reasoning?: boolean;
+  input?: string[];
+  contextWindow?: number;
+  maxTokens?: number;
+  type?: string;
+}
+
+function resolvePiAiDistDir(): string | null {
   try {
     const whichCmd = process.platform === 'win32' ? 'where' : 'which';
     const raw = execFileSync(whichCmd, ['pi'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
@@ -225,14 +238,31 @@ function resolvePiAiEntryPath(): string | null {
       ?.trim();
     if (!raw) return null;
     const real = fs.realpathSync(raw);
-    const pkgRoot = path.resolve(path.dirname(real), '..');
-    const candidates = [
-      path.join(pkgRoot, 'node_modules/@mariozechner/pi-ai/dist/index.js'),
-      path.join(pkgRoot, 'node_modules/@earendil-works/pi-ai/dist/index.js'),
-      path.join(pkgRoot, '../pi-ai/dist/index.js')
-    ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
+
+    // Walk upward from the resolved `pi` binary (supports dist/cli.js AND dist/bundle/cli.js)
+    const roots: string[] = [];
+    let cur = path.dirname(real);
+    for (let depth = 0; depth < 5; depth++) {
+      roots.push(cur);
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+
+    for (const root of roots) {
+      const candidates = [
+        path.join(root, 'node_modules/@earendil-works/pi-ai/dist'),
+        path.join(root, 'node_modules/@mariozechner/pi-ai/dist'),
+        path.join(root, '../pi-ai/dist')
+      ];
+      for (const dir of candidates) {
+        if (
+          fs.existsSync(path.join(dir, 'models.generated.js')) ||
+          fs.existsSync(path.join(dir, 'index.js'))
+        ) {
+          return dir;
+        }
+      }
     }
   } catch {
     // pi CLI not installed on this host; fallback catalog will be used
@@ -240,53 +270,105 @@ function resolvePiAiEntryPath(): string | null {
   return null;
 }
 
-export async function preloadPiBuiltinCatalog(): Promise<void> {
-  if (cachedCatalog) return;
-  const entry = resolvePiAiEntryPath();
-  if (!entry) return;
-  try {
-    const mod = (await import(pathToFileURL(entry).href)) as Partial<LoadedPiAiModule>;
-    if (typeof mod.getProviders !== 'function' || typeof mod.getModels !== 'function') return;
-    const providerIds = mod.getProviders();
-    const defs: BuiltinProviderDef[] = [];
-    const modelMeta = new Map<string, BuiltinModelMeta>();
-    for (const id of providerIds) {
-      const rawModels = mod.getModels(id) || [];
-      const first = rawModels[0];
-      const builtinHeaderMap: Record<string, string> = {};
-      for (const m of rawModels) {
-        modelMeta.set(`${id}/${m.id}`, {
-          api: m.api,
-          baseUrl: m.baseUrl,
-          headers: m.headers
-        });
-        if (m.headers) {
-          for (const [k, v] of Object.entries(m.headers)) {
-            if (!(k in builtinHeaderMap)) builtinHeaderMap[k] = v;
-          }
+function buildBuiltinCatalog(
+  providerEntries: Array<[string, RawPiAiModel[]]>,
+  getEnvApiKey?: (provider: string) => string | undefined
+): {
+  defs: BuiltinProviderDef[];
+  getEnvApiKey?: (p: string) => string | undefined;
+  modelMeta: Map<string, BuiltinModelMeta>;
+} {
+  const defs: BuiltinProviderDef[] = [];
+  const modelMeta = new Map<string, BuiltinModelMeta>();
+  for (const [id, rawModels] of providerEntries) {
+    const chatModels = rawModels.filter((m) => !m.type || m.type === 'chat');
+    if (chatModels.length === 0) continue;
+    const first = chatModels[0];
+    const builtinHeaderMap: Record<string, string> = {};
+    for (const m of chatModels) {
+      modelMeta.set(`${id}/${m.id}`, {
+        api: m.api,
+        baseUrl: m.baseUrl,
+        headers: m.headers
+      });
+      if (m.headers) {
+        for (const [k, v] of Object.entries(m.headers)) {
+          if (!(k in builtinHeaderMap)) builtinHeaderMap[k] = v;
         }
       }
-      const builtinHeaders = recordToHeaders(builtinHeaderMap);
-      defs.push({
-        id,
-        name: formatProviderName(id),
-        api: first?.api || 'openai-completions',
-        baseUrl: first?.baseUrl || '',
-        ...(builtinHeaders.length > 0 ? { builtinHeaders } : {}),
-        models: rawModels.map((m) => ({
-          id: m.id,
-          name: m.name || m.id,
-          shortName: makeShortName(m.name || m.id, m.id),
-          contextWindow: m.contextWindow ?? 128_000,
-          ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
-          reasoning: Boolean(m.reasoning),
-          thinkingLevels: m.reasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
-          vision: Boolean(m.input?.includes('image'))
-        }))
-      });
     }
-    if (defs.length > 0) {
-      cachedCatalog = { defs, getEnvApiKey: mod.getEnvApiKey, modelMeta };
+    const builtinHeaders = recordToHeaders(builtinHeaderMap);
+    defs.push({
+      id,
+      name: formatProviderName(id),
+      api: first?.api || 'openai-completions',
+      baseUrl: first?.baseUrl || '',
+      ...(builtinHeaders.length > 0 ? { builtinHeaders } : {}),
+      models: chatModels.map((m) => ({
+        id: m.id,
+        name: m.name || m.id,
+        shortName: makeShortName(m.name || m.id, m.id),
+        contextWindow: m.contextWindow ?? 128_000,
+        ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
+        reasoning: Boolean(m.reasoning),
+        thinkingLevels: m.reasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
+        vision: Boolean(m.input?.includes('image'))
+      }))
+    });
+  }
+  return { defs, getEnvApiKey, modelMeta };
+}
+
+export async function preloadPiBuiltinCatalog(): Promise<void> {
+  if (cachedCatalog) return;
+  const distDir = resolvePiAiDistDir();
+  if (!distDir) return;
+
+  // 1. Pi 1.x (@earendil-works/pi-ai): models.generated.js (MODELS) + env-api-keys.js (getEnvApiKey)
+  const generatedPath = path.join(distDir, 'models.generated.js');
+  if (fs.existsSync(generatedPath)) {
+    try {
+      const genMod = (await import(pathToFileURL(generatedPath).href)) as {
+        MODELS?: Record<string, Record<string, RawPiAiModel>>;
+      };
+      let getEnvApiKey: ((p: string) => string | undefined) | undefined;
+      const envKeysPath = path.join(distDir, 'env-api-keys.js');
+      if (fs.existsSync(envKeysPath)) {
+        try {
+          const envMod = (await import(pathToFileURL(envKeysPath).href)) as {
+            getEnvApiKey?: (p: string) => string | undefined;
+          };
+          getEnvApiKey = envMod.getEnvApiKey;
+        } catch {
+          // optional
+        }
+      }
+      if (genMod.MODELS && typeof genMod.MODELS === 'object') {
+        const entries: Array<[string, RawPiAiModel[]]> = Object.entries(genMod.MODELS).map(([provId, modelMap]) => [
+          provId,
+          modelMap && typeof modelMap === 'object' ? Object.values(modelMap) : []
+        ]);
+        const built = buildBuiltinCatalog(entries, getEnvApiKey);
+        if (built.defs.length > 0) {
+          cachedCatalog = built;
+          return;
+        }
+      }
+    } catch {
+      // fall through to legacy index.js loader
+    }
+  }
+
+  // 2. Legacy Pi 0.x (@mariozechner/pi-ai): index.js (getProviders / getModels / getEnvApiKey)
+  const indexPath = path.join(distDir, 'index.js');
+  if (!fs.existsSync(indexPath)) return;
+  try {
+    const mod = (await import(pathToFileURL(indexPath).href)) as Partial<LoadedPiAiModule>;
+    if (typeof mod.getProviders !== 'function' || typeof mod.getModels !== 'function') return;
+    const entries: Array<[string, RawPiAiModel[]]> = mod.getProviders().map((id) => [id, mod.getModels!(id) || []]);
+    const built = buildBuiltinCatalog(entries, mod.getEnvApiKey);
+    if (built.defs.length > 0) {
+      cachedCatalog = built;
     }
   } catch {
     // keep static fallback
@@ -592,6 +674,16 @@ export class PiConfigManager {
     });
     modelsFile.providers[providerId] = { ...prev, models: list };
     writeJsonSafe(this.modelsPath, modelsFile, 0o600);
+
+    if (model.pinned) {
+      const settings = readJsonSafe<PiSettingsFile>(this.settingsPath, {});
+      const key = `${providerId}/${model.id}`;
+      const existing = Array.isArray(settings.enabledModels) ? settings.enabledModels : [];
+      if (!existing.includes(key)) {
+        settings.enabledModels = [...existing, key];
+        writeJsonSafe(this.settingsPath, settings, 0o644);
+      }
+    }
   }
 
   updateModel(

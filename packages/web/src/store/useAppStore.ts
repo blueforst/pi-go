@@ -1420,13 +1420,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     const s = get();
     const prov = s.providers.find((p) => p.id === providerId);
     if (!prov) return;
+    if (prov.models.some((m) => m.id === model.id)) {
+      s.showToast(`模型 ${model.id} 已存在于「${prov.name}」列表中`);
+      return;
+    }
     const configured = prov.authType !== 'none';
     const nextModel: PiModelEntry = { ...model, pinned: configured, custom: true };
     set({
       providers: s.providers.map((p) => (p.id === providerId ? { ...p, models: [...p.models, nextModel] } : p))
     });
     if (liveTransport.isConnected) {
-      void liveTransport.rpc({ method: 'models.addCustom', params: { providerId, model: nextModel } }).catch(() => {});
+      void liveTransport
+        .rpc<{ providers: PiProviderEntry[] }>({
+          method: 'models.addCustom',
+          params: { providerId, model: nextModel }
+        })
+        .then((res) => {
+          if (res.providers?.length) set({ providers: res.providers });
+        })
+        .catch((err) => {
+          get().showToast(`添加模型失败：${err instanceof Error ? err.message : String(err)}`);
+        });
     }
     s.showToast(`已添加模型 ${model.name}`);
   },
