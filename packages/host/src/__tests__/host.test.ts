@@ -450,7 +450,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
       id: 'rpc-disk',
       ok: true
     });
-    if (diskResp.type === 'rpc_response' && diskResp.ok) {
+    if (diskResp && diskResp.type === 'rpc_response' && diskResp.ok) {
       const d = diskResp.data as { totalBytes: number; categories: Array<{ key: string }> };
       expect(typeof d.totalBytes).toBe('number');
       expect(d.categories.map((c) => c.key)).toContain('sessions');
