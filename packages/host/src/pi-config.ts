@@ -47,6 +47,7 @@ interface BuiltinProviderDef {
   api: string;
   baseUrl: string;
   envVar?: string;
+  builtinHeaders?: ProviderHeaderEntry[];
   models: PiModelEntry[];
 }
 
@@ -184,6 +185,7 @@ interface LoadedPiAiModule {
     name?: string;
     api?: string;
     baseUrl?: string;
+    headers?: Record<string, string>;
     reasoning?: boolean;
     input?: string[];
     contextWindow?: number;
@@ -228,11 +230,21 @@ export async function preloadPiBuiltinCatalog(): Promise<void> {
     for (const id of providerIds) {
       const rawModels = mod.getModels(id) || [];
       const first = rawModels[0];
+      const builtinHeaderMap: Record<string, string> = {};
+      for (const m of rawModels) {
+        if (m.headers) {
+          for (const [k, v] of Object.entries(m.headers)) {
+            if (!(k in builtinHeaderMap)) builtinHeaderMap[k] = v;
+          }
+        }
+      }
+      const builtinHeaders = recordToHeaders(builtinHeaderMap);
       defs.push({
         id,
         name: formatProviderName(id),
         api: first?.api || 'openai-completions',
         baseUrl: first?.baseUrl || '',
+        ...(builtinHeaders.length > 0 ? { builtinHeaders } : {}),
         models: rawModels.map((m) => ({
           id: m.id,
           name: m.name || m.id,
@@ -373,6 +385,7 @@ export class PiConfigManager {
         authType,
         authLabel,
         headers: recordToHeaders(override?.headers),
+        ...(def.builtinHeaders?.length ? { builtinHeaders: def.builtinHeaders } : {}),
         models: mergedModels
       });
     }
@@ -442,12 +455,14 @@ export class PiConfigManager {
     const builtinDef = builtins.find((p) => p.id === params.id);
     const headerRec = headersToRecord(params.headers);
     const baseUrlChanged = Boolean(builtinDef && params.baseUrl.trim() && params.baseUrl.trim() !== builtinDef.baseUrl);
-    const shouldWriteModelsJson = params.custom || Boolean(headerRec) || baseUrlChanged;
+    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+    const existingOverride = modelsFile.providers?.[params.id];
+    const hadCustomHeaders = Boolean(existingOverride?.headers && Object.keys(existingOverride.headers).length > 0);
+    const shouldWriteModelsJson = params.custom || Boolean(headerRec) || baseUrlChanged || hadCustomHeaders;
 
     if (shouldWriteModelsJson) {
-      const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
       modelsFile.providers = modelsFile.providers ?? {};
-      const prev = modelsFile.providers[params.id] ?? {};
+      const prev = existingOverride ?? {};
 
       modelsFile.providers[params.id] = {
         ...prev,

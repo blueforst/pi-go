@@ -167,6 +167,7 @@ export interface PiProviderEntry {
   authType: 'none' | 'oauth' | 'apikey' | 'env' | 'custom';
   authLabel: string;
   headers: ProviderHeaderEntry[];
+  builtinHeaders?: ProviderHeaderEntry[];
   models: PiModelEntry[];
 }
 

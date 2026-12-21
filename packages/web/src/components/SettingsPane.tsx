@@ -700,9 +700,17 @@ export function SettingsPane() {
                         >
                           {activeProv.authLabel}
                         </span>
+                        {(activeProv.builtinHeaders?.length ?? 0) > 0 && (
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[11px]"
+                            style={{ background: 'color-mix(in srgb, var(--dsh-accent) 11%, transparent)', color: 'var(--dsh-accent)' }}
+                          >
+                            内置 {activeProv.builtinHeaders!.length} 个请求头
+                          </span>
+                        )}
                         {activeProv.headers.length > 0 && (
                           <span className="px-2 py-0.5 rounded-full text-[11px]" style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}>
-                            {activeProv.headers.length} 个请求头
+                            自定义 {activeProv.headers.length} 个请求头
                           </span>
                         )}
                       </div>
@@ -728,9 +736,24 @@ export function SettingsPane() {
                     </button>
                   </div>
 
+                  {!editingAuth && (activeProv.builtinHeaders?.length ?? 0) > 0 && (
+                    <div className="px-4 py-2.5 dsh-hair-t space-y-1">
+                      <div className="text-[11px] font-medium dsh-text-ter">Pi 内置默认请求头（自动附带）</div>
+                      {activeProv.builtinHeaders!.map((h, i) => {
+                        const overridden = activeProv.headers.some((u) => u.key.trim().toLowerCase() === h.key.toLowerCase());
+                        return (
+                          <div key={i} className={`flex items-center justify-between gap-3 text-xs font-mono ${overridden ? 'opacity-50 line-through' : ''}`}>
+                            <span className="dsh-text-sec truncate">{h.key}</span>
+                            <span className="dsh-text-ter truncate">{maskHeaderVal(h.key, h.value)}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {!editingAuth && activeProv.headers.length > 0 && (
                     <div className="px-4 py-2.5 dsh-hair-t space-y-1">
-                      <div className="text-[11px] font-medium dsh-text-ter">已配置请求头（models.json headers）</div>
+                      <div className="text-[11px] font-medium dsh-text-ter">自定义 / 覆盖请求头（models.json headers）</div>
                       {activeProv.headers.map((h, i) => (
                         <div key={i} className="flex items-center justify-between gap-3 text-xs font-mono">
                           <span className="dsh-text-sec truncate">{h.key}</span>
@@ -745,6 +768,28 @@ export function SettingsPane() {
                       <div className="px-4 py-3.5 dsh-hair-t space-y-3" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 4%, transparent)' }}>
                         <input value={editUrl} onChange={(e) => setEditUrl(e.target.value)} placeholder="Base URL（内置供应商可保持默认）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
                         <input type="password" value={editKey} onChange={(e) => setEditKey(e.target.value)} placeholder="输入 API Key（留空保持原密钥）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                        {(activeProv.builtinHeaders?.length ?? 0) > 0 && (
+                          <div className="rounded-xl p-2.5 space-y-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+                            <div className="text-[11px] dsh-text-ter">Pi 内置默认请求头（未覆盖时自动生效）</div>
+                            {activeProv.builtinHeaders!.map((h, i) => {
+                              const alreadyAdded = editHeaders.some((u) => u.key.trim().toLowerCase() === h.key.toLowerCase());
+                              return (
+                                <div key={i} className="flex items-center justify-between gap-2 text-[11.5px] font-mono">
+                                  <span className="truncate dsh-text-sec">{h.key}: <span className="dsh-text-ter">{h.value}</span></span>
+                                  <button
+                                    type="button"
+                                    disabled={alreadyAdded}
+                                    onClick={() => setEditHeaders([...editHeaders, { key: h.key, value: h.value }])}
+                                    className="px-2 py-0.5 rounded-full text-[10.5px] font-sans font-medium shrink-0 pressable disabled:opacity-45"
+                                    style={{ background: 'var(--dsh-glass-bg)', color: 'var(--dsh-accent)' }}
+                                  >
+                                    {alreadyAdded ? '已覆盖' : '覆盖'}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                         <HeadersEditor rows={editHeaders} onChange={setEditHeaders} />
                         <div className="flex justify-end gap-2">
                           <button type="button" onClick={() => setEditingAuth(false)} className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
