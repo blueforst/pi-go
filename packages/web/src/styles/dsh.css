@@ -142,6 +142,54 @@ html, body, #root {
   border-left: 1px solid var(--dsh-hairline);
 }
 
+/* DSH Go quiet borderless icon key (DesktopKey) */
+.dsh-key-btn {
+  border-radius: 10px;
+  color: var(--dsh-text-secondary);
+  transition:
+    background-color var(--dsh-dur-fast) ease,
+    color var(--dsh-dur-fast) ease,
+    transform var(--dsh-dur-fast) var(--dsh-ease-spring);
+}
+.dsh-key-btn:hover {
+  background: var(--dsh-pill-bg);
+  color: var(--dsh-text);
+}
+.dsh-key-btn:active {
+  transform: scale(0.94);
+}
+.dsh-key-btn[data-active="true"] {
+  background: var(--dsh-active-row);
+  color: var(--dsh-accent);
+}
+
+/* DSH Go session tile & calm selection highlight */
+.dsh-session-tile {
+  border-radius: 11px;
+  border: 1px solid transparent;
+  transition:
+    background-color var(--dsh-dur-fast) ease,
+    border-color var(--dsh-dur-fast) ease,
+    color var(--dsh-dur-fast) ease,
+    transform 140ms var(--dsh-ease-spring);
+}
+.dsh-session-tile:hover {
+  background: var(--dsh-pill-bg);
+}
+.dsh-session-tile:active {
+  transform: scale(0.985);
+}
+.dsh-session-tile[data-active="true"] {
+  background: var(--dsh-active-row);
+  border-color: color-mix(in srgb, var(--dsh-accent) 18%, transparent);
+}
+
+/* DSH Go ScrollEdgeFade mask */
+.dsh-scroll-fade {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 12px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 12px), transparent 100%);
+}
+
 .dsh-panel-motion {
   will-change: width, transform, opacity;
   transition:

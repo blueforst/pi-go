@@ -275,12 +275,12 @@ export function ChatPane({
       <div className="absolute inset-x-0 top-0 h-14 dsh-top-fade z-10" />
       <header className="absolute inset-x-0 top-0 z-20 px-2.5 sm:px-3.5 pt-2 flex items-center justify-between gap-1.5 pointer-events-none">
         <div className="flex-1 min-w-0 flex items-center gap-1.5 pointer-events-auto">
-          {plan.leftMode !== 'rail' && (
+          {plan.leftMode !== 'sidebar' && (
             <button
               type="button"
               onClick={onToggleLeft}
               className="w-8 h-8 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
-              title="切换侧边栏"
+              title="展开侧边栏"
             >
               <List size={16} />
             </button>
