@@ -63,7 +63,6 @@ export function ChatPane({
     foldCompletedSteps,
     setBlankWsId,
     selectModel,
-    toggleSteerMode,
     sendMessageOrCommand,
     abortActiveChat,
     openSettings,
@@ -908,17 +907,6 @@ export function ChatPane({
               }
               className="flex-1 min-w-0 bg-transparent text-[14.5px] leading-[1.45] py-1.5 px-1 resize-none max-h-[160px] quiet-scroll focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
             />
-
-            {isRunning && (
-              <button
-                type="button"
-                onClick={toggleSteerMode}
-                className="h-8 px-2.5 rounded-full text-xs font-medium pressable shrink-0"
-                style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
-              >
-                {steerMode === 'steer' ? '插话' : '排队'}
-              </button>
-            )}
 
             <button
               type="button"
