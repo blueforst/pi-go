@@ -1209,52 +1209,54 @@ export function ConversationDetail({
     return (
       <div className="space-y-2">
         {/* Context Window Gauge */}
-        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="min-w-0">
-              <div className="font-semibold flex items-center gap-1.5">
-                <Gauge size={14} className="dsh-text-sec shrink-0" />
-                <span className="truncate">上下文窗口</span>
-                <span className="font-mono text-[11px] font-normal dsh-text-ter tabular">{ctxPct.toFixed(1)}%</span>
+        <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
+          <div className="px-3 pt-2.5 pb-2 space-y-2">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="min-w-0">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <Gauge size={14} className="dsh-text-sec shrink-0" />
+                  <span className="truncate">上下文窗口</span>
+                  <span className="font-mono text-[11px] font-normal dsh-text-ter tabular">{ctxPct.toFixed(1)}%</span>
+                </div>
+                <div className="text-[11px] dsh-text-ter mt-0.5 tabular">
+                  当前 {fmtNum(latestInput)} / {fmtCtx(ctxLimit)} · 剩余 {fmtNum(remainingCtx)}
+                </div>
               </div>
-              <div className="text-[11px] dsh-text-ter mt-0.5 tabular">
-                当前 {fmtNum(latestInput)} / {fmtCtx(ctxLimit)} · 剩余 {fmtNum(remainingCtx)}
-              </div>
+              {chat && (
+                <button
+                  type="button"
+                  onClick={() => sendMessageOrCommand('/compact')}
+                  className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0"
+                  title="触发会话上下文压缩"
+                >
+                  压缩
+                </button>
+              )}
             </div>
-            {chat && (
-              <button
-                type="button"
-                onClick={() => sendMessageOrCommand('/compact')}
-                className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0"
-                title="触发会话上下文压缩"
-              >
-                压缩
-              </button>
-            )}
+
+            <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{ width: `${Math.max(latestInput > 0 ? 2 : 0, ctxPct)}%`, background: barColor }}
+              />
+            </div>
           </div>
 
-          <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-            <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{ width: `${Math.max(latestInput > 0 ? 2 : 0, ctxPct)}%`, background: barColor }}
-            />
-          </div>
-
-          <div className="grid grid-cols-3 gap-1.5 text-center">
+          <div className="grid grid-cols-3 border-t border-[var(--dsh-hairline)] text-center">
             {[
               ['当前占用', fmtNum(latestInput)],
               ['窗口上限', fmtCtx(ctxLimit)],
               ['最大输出', activeModelMeta?.maxTokens ? fmtCtx(activeModelMeta.maxTokens) : '跟随模型']
-            ].map(([label, val]) => (
-              <div key={label} className="rounded-xl py-1.5 px-1" style={{ background: 'var(--dsh-pill-bg)' }}>
+            ].map(([label, val], idx) => (
+              <div key={label} className={`py-2 px-1.5 ${idx > 0 ? 'border-l border-[var(--dsh-hairline)]' : ''}`}>
                 <div className="text-[10.5px] dsh-text-ter">{label}</div>
-                <div className="text-[11.5px] font-mono font-semibold tabular mt-0.5">{val}</div>
+                <div className="text-[12px] font-mono font-semibold tabular mt-0.5">{val}</div>
               </div>
             ))}
           </div>
 
           {activeModelMeta && (
-            <div className="flex items-center justify-between text-[11px] dsh-text-ter pt-0.5">
+            <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] flex items-center justify-between text-[11px] dsh-text-ter">
               <span className="truncate">{activeModelMeta.name}</span>
               <button
                 type="button"
@@ -1268,30 +1270,27 @@ export function ConversationDetail({
         </div>
 
         {/* Compaction & Cache Summary */}
-        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
-          <div className="flex items-center justify-between">
+        <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
+          <div className="px-3 py-2 flex items-center justify-between">
             <span className="font-semibold">压缩与缓存</span>
             <span className="text-[11px] dsh-text-ter tabular">
               {compactionNodes.length > 0 ? `已压缩 ${compactionNodes.length} 次` : '尚未压缩'}
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <div className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)]">
+            <div className="px-3 py-2">
               <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
-              <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">
+              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
                 {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
               </div>
             </div>
-            <div className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
               <div className="text-[10.5px] dsh-text-ter">缓存读取</div>
-              <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">{fmtNum(cacheRead)}</div>
+              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtNum(cacheRead)}</div>
             </div>
           </div>
           {latestCompaction?.preview && (
-            <div
-              className="rounded-xl px-2.5 py-1.5 text-[11px] dsh-text-sec leading-relaxed line-clamp-3"
-              style={{ background: 'var(--dsh-pill-bg)' }}
-            >
+            <div className="px-3 py-2 border-t border-[var(--dsh-hairline)] text-[11px] dsh-text-sec leading-relaxed line-clamp-3">
               最近压缩：{latestCompaction.preview}
             </div>
           )}
@@ -1351,9 +1350,9 @@ export function ConversationDetail({
 
   return (
     <div className="space-y-2">
-      {/* 4-Metric KPI Grid */}
-      <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-1.5">
-        <div className="flex items-center justify-between text-xs">
+      {/* 6-Metric Hairline KPI Grid */}
+      <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+        <div className="px-3 py-2 flex items-center justify-between text-xs">
           <span className="font-semibold flex items-center gap-1.5">
             <Sparkle size={14} className="dsh-text-sec shrink-0" />
             <span>会话累计用量</span>
@@ -1364,29 +1363,30 @@ export function ConversationDetail({
             </span>
           )}
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)]">
           {[
             ['输入 Token', fmtNum(totalInput)],
             ['输出 Token', fmtNum(totalOutput)],
             ['缓存读取', fmtNum(cacheRead)],
             ['累计总计', fmtNum(totalTokens)]
-          ].map(([label, val]) => (
-            <div key={label} className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+          ].map(([label, val], idx) => (
+            <div
+              key={label}
+              className={`px-3 py-2 ${idx % 2 === 1 ? 'border-l border-[var(--dsh-hairline)]' : ''} ${idx >= 2 ? 'border-t border-[var(--dsh-hairline)]' : ''}`}
+            >
               <div className="text-[10.5px] dsh-text-ter">{label}</div>
               <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{val}</div>
             </div>
           ))}
-        </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          <div className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
             <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
-            <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
+            <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
               {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
             </div>
           </div>
-          <div className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <div className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)]">
             <div className="text-[10.5px] dsh-text-ter">生成速度</div>
-            <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
+            <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
               {latestTps !== undefined ? (
                 <>
                   {latestTps}
