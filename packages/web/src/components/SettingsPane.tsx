@@ -17,7 +17,7 @@ import {
   TextAa,
   X
 } from '@phosphor-icons/react';
-import type { ProviderHeaderEntry } from '@pi-go/protocol';
+import type { ProviderHeaderEntry, ProviderTestResult } from '@pi-go/protocol';
 import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
 import { platformBridge, useAppStore } from '../store/useAppStore';
 
@@ -137,6 +137,7 @@ export function SettingsPane() {
     togglePinModel,
     setDefaultModel,
     updateProviderConfig,
+    testProvider,
     addCustomProvider,
     deleteCustomProvider,
     addCustomModel,
@@ -174,7 +175,39 @@ export function SettingsPane() {
   const [newModelReasoning, setNewModelReasoning] = useState(true);
   const [newModelVision, setNewModelVision] = useState(true);
 
+  const [providerTests, setProviderTests] = useState<Record<string, { loading: boolean; result?: ProviderTestResult }>>({});
+  const [modelTests, setModelTests] = useState<Record<string, { loading: boolean; result?: ProviderTestResult }>>({});
+
   const [relayDraft, setRelayDraft] = useState(relayUrl);
+
+  const runProviderTest = async (params: {
+    providerId: string;
+    api?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    headers?: ProviderHeaderEntry[];
+  }) => {
+    setProviderTests((m) => ({ ...m, [params.providerId]: { loading: true } }));
+    const res = await testProvider(params);
+    setProviderTests((m) => ({ ...m, [params.providerId]: { loading: false, result: res } }));
+  };
+
+  const runModelTest = async (providerId: string, modelId: string) => {
+    const key = `${providerId}/${modelId}`;
+    setModelTests((m) => ({ ...m, [key]: { loading: true } }));
+    const res = await testProvider({
+      providerId,
+      modelId,
+      ...(editingAuth
+        ? {
+            baseUrl: editUrl || undefined,
+            apiKey: editKey || undefined,
+            headers: editHeaders.filter((h) => h.key.trim())
+          }
+        : {})
+    });
+    setModelTests((m) => ({ ...m, [key]: { loading: false, result: res } }));
+  };
 
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
   const mode = resolveThemeMode(themePref);
@@ -719,22 +752,56 @@ export function SettingsPane() {
                       </div>
                       <div className="text-[11px] dsh-text-ter font-mono">协议：{activeProv.api}</div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!editingAuth) {
-                          setEditUrl(activeProv.baseUrl);
-                          setEditKey('');
-                          setEditHeaders(activeProv.headers.map((h) => ({ ...h })));
-                        }
-                        setEditingAuth((v) => !v);
-                      }}
-                      className="px-3.5 py-1.5 rounded-full text-xs font-medium pressable shrink-0"
-                      style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-accent)' }}
-                    >
-                      {editingAuth ? '收起' : activeProv.authType !== 'none' ? '修改' : '配置密钥'}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!editingAuth && activeProv.authType !== 'none' && (
+                        <button
+                          type="button"
+                          disabled={providerTests[activeProv.id]?.loading}
+                          onClick={() => void runProviderTest({ providerId: activeProv.id })}
+                          className="px-3 py-1.5 rounded-full text-xs font-medium pressable inline-flex items-center gap-1.5 disabled:opacity-60"
+                          style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
+                        >
+                          {providerTests[activeProv.id]?.loading ? <span className="quiet-arc" /> : null}
+                          <span>{providerTests[activeProv.id]?.loading ? '测试中' : '测试密钥'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!editingAuth) {
+                            setEditUrl(activeProv.baseUrl);
+                            setEditKey('');
+                            setEditHeaders(activeProv.headers.map((h) => ({ ...h })));
+                          }
+                          setEditingAuth((v) => !v);
+                        }}
+                        className="px-3.5 py-1.5 rounded-full text-xs font-medium pressable shrink-0"
+                        style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-accent)' }}
+                      >
+                        {editingAuth ? '收起' : activeProv.authType !== 'none' ? '修改' : '配置密钥'}
+                      </button>
+                    </div>
                   </div>
+
+                  {providerTests[activeProv.id]?.result && (
+                    <div
+                      className="px-4 py-2 dsh-hair-t flex items-center justify-between gap-2 text-xs dsh-tab-enter"
+                      style={{
+                        background: providerTests[activeProv.id]!.result!.ok
+                          ? 'color-mix(in srgb, var(--dsh-ok) 10%, transparent)'
+                          : 'color-mix(in srgb, var(--dsh-err) 10%, transparent)',
+                        color: providerTests[activeProv.id]!.result!.ok ? 'var(--dsh-ok)' : 'var(--dsh-err)'
+                      }}
+                    >
+                      <span className="truncate font-medium">
+                        {providerTests[activeProv.id]!.result!.ok ? '✓ ' : '✕ '}
+                        {providerTests[activeProv.id]!.result!.message}
+                      </span>
+                      <span className="font-mono text-[11px] tabular opacity-80 shrink-0">
+                        {providerTests[activeProv.id]!.result!.latencyMs}ms
+                      </span>
+                    </div>
+                  )}
 
                   {!editingAuth && (activeProv.builtinHeaders?.length ?? 0) > 0 && (
                     <div className="px-4 py-2.5 dsh-hair-t space-y-1">
@@ -791,22 +858,41 @@ export function SettingsPane() {
                           </div>
                         )}
                         <HeadersEditor rows={editHeaders} onChange={setEditHeaders} />
-                        <div className="flex justify-end gap-2">
-                          <button type="button" onClick={() => setEditingAuth(false)} className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                        <div className="flex items-center justify-between gap-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              updateProviderConfig(activeProv.id, {
-                                baseUrl: editUrl,
-                                apiKey: editKey,
+                            disabled={providerTests[activeProv.id]?.loading}
+                            onClick={() =>
+                              void runProviderTest({
+                                providerId: activeProv.id,
+                                baseUrl: editUrl || undefined,
+                                apiKey: editKey || undefined,
                                 headers: editHeaders.filter((h) => h.key.trim())
-                              });
-                              setEditingAuth(false);
-                            }}
-                            className="px-4 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                              })
+                            }
+                            className="px-3.5 py-1.5 rounded-full text-xs font-medium pressable inline-flex items-center gap-1.5 disabled:opacity-60"
+                            style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-accent)' }}
                           >
-                            保存配置
+                            {providerTests[activeProv.id]?.loading ? <span className="quiet-arc" /> : null}
+                            <span>{providerTests[activeProv.id]?.loading ? '测试中…' : '测试密钥'}</span>
                           </button>
+                          <div className="flex items-center gap-2">
+                            <button type="button" onClick={() => setEditingAuth(false)} className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateProviderConfig(activeProv.id, {
+                                  baseUrl: editUrl,
+                                  apiKey: editKey,
+                                  headers: editHeaders.filter((h) => h.key.trim())
+                                });
+                                setEditingAuth(false);
+                              }}
+                              className="px-4 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                            >
+                              保存配置
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -913,62 +999,112 @@ export function SettingsPane() {
                     const isDef = key === defaultModelKey;
                     const configured = activeProv.authType !== 'none';
                     const ctxLabel = fmtCtx(m.contextWindow);
+                    const mTest = modelTests[key];
                     return (
                       <React.Fragment key={m.id}>
                         {idx > 0 && <div className="dsh-settings-divider" />}
-                        <div className={`px-4 py-3 flex items-center justify-between gap-2.5 transition-colors hover:bg-[var(--dsh-pill-bg)] ${!configured ? 'opacity-65' : ''}`}>
-                          <button
-                            type="button"
-                            onClick={() => togglePinModel(activeProv.id, m.id)}
-                            className="flex-1 min-w-0 flex items-center gap-3 text-left pressable"
-                          >
-                            <span
-                              className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors duration-200"
+                        <div className={`transition-colors hover:bg-[var(--dsh-pill-bg)] ${!configured ? 'opacity-65' : ''}`}>
+                          <div className="px-4 py-3 flex items-center justify-between gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => togglePinModel(activeProv.id, m.id)}
+                              className="flex-1 min-w-0 flex items-center gap-3 text-left pressable"
+                            >
+                              <span
+                                className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors duration-200"
+                                style={{
+                                  background: m.pinned && configured ? 'var(--dsh-accent)' : 'transparent',
+                                  border: `1.8px solid ${m.pinned && configured ? 'var(--dsh-accent)' : 'var(--dsh-text-tertiary)'}`,
+                                  color: '#fff'
+                                }}
+                              >
+                                {m.pinned && configured && <Check size={11} weight="bold" className="dsh-check-pop" />}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[14px] font-medium truncate">{m.name}</span>
+                                  {m.custom && (
+                                    <span className="px-1.5 py-0.5 rounded-md text-[10px] shrink-0" style={{ background: 'var(--dsh-pill-bg)' }}>
+                                      自定义
+                                    </span>
+                                  )}
+                                  {isDef && (
+                                    <span
+                                      className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0 dsh-check-pop"
+                                      style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+                                    >
+                                      默认
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11.5px] dsh-text-ter font-mono truncate mt-0.5">
+                                  {m.id}
+                                  {ctxLabel ? ` · ${ctxLabel}` : ''}
+                                  {m.reasoning ? ' · 推理' : ''}
+                                  {m.vision ? ' · 视觉' : ''}
+                                </div>
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {configured && m.pinned && !isDef && (
+                                <button type="button" onClick={() => setDefaultModel(key)} className="px-2.5 py-1 rounded-full text-[11px] dsh-text-sec hover:bg-[var(--dsh-pill-bg)] pressable">
+                                  设为默认
+                                </button>
+                              )}
+                              {configured && (
+                                <button
+                                  type="button"
+                                  disabled={mTest?.loading}
+                                  onClick={() => void runModelTest(activeProv.id, m.id)}
+                                  className="px-2.5 py-1 rounded-full text-[11px] font-medium pressable inline-flex items-center gap-1 disabled:opacity-60"
+                                  style={{
+                                    background: mTest?.result
+                                      ? mTest.result.ok
+                                        ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                                        : 'color-mix(in srgb, var(--dsh-err) 12%, transparent)'
+                                      : 'var(--dsh-pill-bg)',
+                                    color: mTest?.result
+                                      ? mTest.result.ok
+                                        ? 'var(--dsh-ok)'
+                                        : 'var(--dsh-err)'
+                                      : 'var(--dsh-text-secondary)'
+                                  }}
+                                  title="发送最小探测请求测试该模型是否可用"
+                                >
+                                  {mTest?.loading ? (
+                                    <>
+                                      <span className="quiet-arc" style={{ width: 11, height: 11 }} />
+                                      <span>测试中</span>
+                                    </>
+                                  ) : mTest?.result ? (
+                                    mTest.result.ok ? (
+                                      <span className="tabular">✓ {mTest.result.latencyMs}ms</span>
+                                    ) : (
+                                      <span>✕ 不可用</span>
+                                    )
+                                  ) : (
+                                    <span>测试</span>
+                                  )}
+                                </button>
+                              )}
+                              {m.custom && (
+                                <button type="button" onClick={() => deleteCustomModel(activeProv.id, m.id)} className="w-7 h-7 rounded-full flex items-center justify-center text-xs hover:bg-[var(--dsh-pill-bg)] pressable" style={{ color: 'var(--dsh-err)' }}>
+                                  ✕
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {mTest?.result && !mTest.result.ok && (
+                            <div
+                              className="mx-4 mb-2.5 px-3 py-1.5 rounded-xl text-[11.5px] font-mono break-all dsh-tab-enter"
                               style={{
-                                background: m.pinned && configured ? 'var(--dsh-accent)' : 'transparent',
-                                border: `1.8px solid ${m.pinned && configured ? 'var(--dsh-accent)' : 'var(--dsh-text-tertiary)'}`,
-                                color: '#fff'
+                                background: 'color-mix(in srgb, var(--dsh-err) 9%, transparent)',
+                                color: 'var(--dsh-err)'
                               }}
                             >
-                              {m.pinned && configured && <Check size={11} weight="bold" className="dsh-check-pop" />}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-[14px] font-medium truncate">{m.name}</span>
-                                {m.custom && (
-                                  <span className="px-1.5 py-0.5 rounded-md text-[10px] shrink-0" style={{ background: 'var(--dsh-pill-bg)' }}>
-                                    自定义
-                                  </span>
-                                )}
-                                {isDef && (
-                                  <span
-                                    className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0 dsh-check-pop"
-                                    style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
-                                  >
-                                    默认
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11.5px] dsh-text-ter font-mono truncate mt-0.5">
-                                {m.id}
-                                {ctxLabel ? ` · ${ctxLabel}` : ''}
-                                {m.reasoning ? ' · 推理' : ''}
-                                {m.vision ? ' · 视觉' : ''}
-                              </div>
+                              {mTest.result.message}
                             </div>
-                          </button>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {configured && m.pinned && !isDef && (
-                              <button type="button" onClick={() => setDefaultModel(key)} className="px-2.5 py-1 rounded-full text-[11px] dsh-text-sec hover:bg-[var(--dsh-pill-bg)] pressable">
-                                设为默认
-                              </button>
-                            )}
-                            {m.custom && (
-                              <button type="button" onClick={() => deleteCustomModel(activeProv.id, m.id)} className="w-7 h-7 rounded-full flex items-center justify-center text-xs hover:bg-[var(--dsh-pill-bg)] pressable" style={{ color: 'var(--dsh-err)' }}>
-                                ✕
-                              </button>
-                            )}
-                          </div>
+                          )}
                         </div>
                       </React.Fragment>
                     );

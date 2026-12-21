@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { PiModelEntry, PiProviderEntry, ProviderHeaderEntry } from '@pi-go/protocol';
+import type { PiModelEntry, PiProviderEntry, ProviderHeaderEntry, ProviderTestResult } from '@pi-go/protocol';
 
 interface PiAuthFile {
   [providerId: string]: {
@@ -193,7 +193,17 @@ interface LoadedPiAiModule {
   getEnvApiKey?: (provider: string) => string | undefined;
 }
 
-let cachedCatalog: { defs: BuiltinProviderDef[]; getEnvApiKey?: (p: string) => string | undefined } | null = null;
+interface BuiltinModelMeta {
+  api?: string;
+  baseUrl?: string;
+  headers?: Record<string, string>;
+}
+
+let cachedCatalog: {
+  defs: BuiltinProviderDef[];
+  getEnvApiKey?: (p: string) => string | undefined;
+  modelMeta: Map<string, BuiltinModelMeta>;
+} | null = null;
 
 function resolvePiAiEntryPath(): string | null {
   try {
@@ -227,11 +237,17 @@ export async function preloadPiBuiltinCatalog(): Promise<void> {
     if (typeof mod.getProviders !== 'function' || typeof mod.getModels !== 'function') return;
     const providerIds = mod.getProviders();
     const defs: BuiltinProviderDef[] = [];
+    const modelMeta = new Map<string, BuiltinModelMeta>();
     for (const id of providerIds) {
       const rawModels = mod.getModels(id) || [];
       const first = rawModels[0];
       const builtinHeaderMap: Record<string, string> = {};
       for (const m of rawModels) {
+        modelMeta.set(`${id}/${m.id}`, {
+          api: m.api,
+          baseUrl: m.baseUrl,
+          headers: m.headers
+        });
         if (m.headers) {
           for (const [k, v] of Object.entries(m.headers)) {
             if (!(k in builtinHeaderMap)) builtinHeaderMap[k] = v;
@@ -257,7 +273,7 @@ export async function preloadPiBuiltinCatalog(): Promise<void> {
       });
     }
     if (defs.length > 0) {
-      cachedCatalog = { defs, getEnvApiKey: mod.getEnvApiKey };
+      cachedCatalog = { defs, getEnvApiKey: mod.getEnvApiKey, modelMeta };
     }
   } catch {
     // keep static fallback
@@ -527,5 +543,298 @@ export class PiConfigManager {
       settings.defaultModel = defaultModel.slice(idx + 1);
     }
     writeJsonSafe(this.settingsPath, settings, 0o644);
+  }
+
+  async testProvider(params: {
+    providerId: string;
+    api?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    headers?: ProviderHeaderEntry[];
+    modelId?: string;
+  }): Promise<ProviderTestResult> {
+    const startedAt = Date.now();
+    const auth = readJsonSafe<PiAuthFile>(this.authPath, {});
+    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+    const override = modelsFile.providers?.[params.providerId];
+    const builtinDef = getActiveBuiltinProviders().find((p) => p.id === params.providerId);
+    const modelMeta = params.modelId
+      ? cachedCatalog?.modelMeta.get(`${params.providerId}/${params.modelId}`)
+      : undefined;
+
+    const expandEnv = (val: string): string => {
+      const trimmed = val.trim();
+      if (trimmed.startsWith('$') && /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed.slice(1))) {
+        return process.env[trimmed.slice(1)] ?? trimmed;
+      }
+      return val;
+    };
+
+    const authEntry = auth[params.providerId];
+    const isOAuth = Boolean(!params.apiKey?.trim() && (authEntry?.type === 'oauth' || authEntry?.access));
+    const detectedEnvKey =
+      cachedCatalog?.getEnvApiKey?.(params.providerId) ||
+      (builtinDef?.envVar ? process.env[builtinDef.envVar] : undefined);
+    const rawKey =
+      params.apiKey?.trim() ||
+      authEntry?.access ||
+      authEntry?.key ||
+      override?.apiKey ||
+      detectedEnvKey ||
+      '';
+    const resolvedKey = rawKey ? expandEnv(rawKey) : '';
+
+    const api = params.api?.trim() || modelMeta?.api || override?.api || builtinDef?.api || 'openai-completions';
+    const rawBaseUrl =
+      params.baseUrl?.trim() ||
+      override?.baseUrl ||
+      modelMeta?.baseUrl ||
+      builtinDef?.baseUrl ||
+      '';
+    const baseUrl = rawBaseUrl.replace(/\/+$/, '');
+
+    if (!baseUrl) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        message: '未配置 Base URL，无法发起连接测试'
+      };
+    }
+
+    const isLocalEndpoint = /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::|\/|$)/i.test(baseUrl);
+    if (!resolvedKey && !isLocalEndpoint) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        message: '尚未配置 API Key / OAuth 或对应环境变量'
+      };
+    }
+
+    const headers: Record<string, string> = {};
+    for (const h of builtinDef?.builtinHeaders ?? []) {
+      headers[h.key] = expandEnv(h.value);
+    }
+    if (modelMeta?.headers) {
+      for (const [k, v] of Object.entries(modelMeta.headers)) {
+        headers[k] = expandEnv(v);
+      }
+    }
+    const userHeaders = params.headers ?? recordToHeaders(override?.headers);
+    for (const h of userHeaders) {
+      const k = h.key.trim();
+      if (k) headers[k] = expandEnv(h.value);
+    }
+
+    const parseErrorText = (bodyText: string, status: number): string => {
+      try {
+        const j = JSON.parse(bodyText) as {
+          error?: { message?: string; type?: string } | string;
+          message?: string;
+          detail?: string;
+        };
+        const msg =
+          (typeof j.error === 'object' && j.error?.message) ||
+          (typeof j.error === 'string' && j.error) ||
+          j.message ||
+          j.detail;
+        if (msg) return String(msg).slice(0, 220);
+      } catch {
+        // non-JSON body
+      }
+      const clean = bodyText.replace(/\s+/g, ' ').trim();
+      return clean ? clean.slice(0, 180) : `HTTP ${status}`;
+    };
+
+    const doFetch = async (url: string, init: RequestInit) => {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
+      const text = await res.text().catch(() => '');
+      return { res, text };
+    };
+
+    try {
+      // 1. Model-level real availability test (minimal 1-token request to the exact model)
+      if (params.modelId) {
+        const modelId = params.modelId;
+        if (api === 'anthropic-messages') {
+          const url = baseUrl.endsWith('/v1') ? `${baseUrl}/messages` : `${baseUrl}/v1/messages`;
+          const reqHeaders: Record<string, string> = {
+            'content-type': 'application/json',
+            'anthropic-version': '2023-06-01',
+            ...headers
+          };
+          if (resolvedKey) {
+            if (isOAuth) reqHeaders.authorization = `Bearer ${resolvedKey}`;
+            else reqHeaders['x-api-key'] = resolvedKey;
+          }
+          const { res, text } = await doFetch(url, {
+            method: 'POST',
+            headers: reqHeaders,
+            body: JSON.stringify({
+              model: modelId,
+              max_tokens: 1,
+              messages: [{ role: 'user', content: 'hi' }]
+            })
+          });
+          const latencyMs = Date.now() - startedAt;
+          if (res.ok) {
+            return { ok: true, latencyMs, statusCode: res.status, endpoint: url, message: '模型可用' };
+          }
+          return {
+            ok: false,
+            latencyMs,
+            statusCode: res.status,
+            endpoint: url,
+            message: `HTTP ${res.status}：${parseErrorText(text, res.status)}`
+          };
+        }
+
+        if (api === 'google-generative-ai') {
+          const url = `${baseUrl}/models/${encodeURIComponent(modelId)}:generateContent`;
+          const reqHeaders: Record<string, string> = {
+            'content-type': 'application/json',
+            ...headers
+          };
+          if (resolvedKey) reqHeaders['x-goog-api-key'] = resolvedKey;
+          const { res, text } = await doFetch(url, {
+            method: 'POST',
+            headers: reqHeaders,
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+              generationConfig: { maxOutputTokens: 1 }
+            })
+          });
+          const latencyMs = Date.now() - startedAt;
+          if (res.ok) {
+            return { ok: true, latencyMs, statusCode: res.status, endpoint: url, message: '模型可用' };
+          }
+          return {
+            ok: false,
+            latencyMs,
+            statusCode: res.status,
+            endpoint: url,
+            message: `HTTP ${res.status}：${parseErrorText(text, res.status)}`
+          };
+        }
+
+        if (api === 'openai-responses') {
+          const url = `${baseUrl}/responses`;
+          const reqHeaders: Record<string, string> = {
+            'content-type': 'application/json',
+            ...headers
+          };
+          if (resolvedKey && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'authorization')) {
+            reqHeaders.authorization = `Bearer ${resolvedKey}`;
+          }
+          const { res, text } = await doFetch(url, {
+            method: 'POST',
+            headers: reqHeaders,
+            body: JSON.stringify({
+              model: modelId,
+              input: 'hi',
+              max_output_tokens: 16
+            })
+          });
+          const latencyMs = Date.now() - startedAt;
+          if (res.ok) {
+            return { ok: true, latencyMs, statusCode: res.status, endpoint: url, message: '模型可用' };
+          }
+          return {
+            ok: false,
+            latencyMs,
+            statusCode: res.status,
+            endpoint: url,
+            message: `HTTP ${res.status}：${parseErrorText(text, res.status)}`
+          };
+        }
+
+        // Default: openai-completions & compatible APIs
+        const url = `${baseUrl}/chat/completions`;
+        const reqHeaders: Record<string, string> = {
+          'content-type': 'application/json',
+          ...headers
+        };
+        if (resolvedKey && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'authorization')) {
+          reqHeaders.authorization = `Bearer ${resolvedKey}`;
+        }
+        const { res, text } = await doFetch(url, {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify({
+            model: modelId,
+            messages: [{ role: 'user', content: 'hi' }],
+            max_tokens: 1
+          })
+        });
+        const latencyMs = Date.now() - startedAt;
+        if (res.ok) {
+          return { ok: true, latencyMs, statusCode: res.status, endpoint: url, message: '模型可用' };
+        }
+        return {
+          ok: false,
+          latencyMs,
+          statusCode: res.status,
+          endpoint: url,
+          message: `HTTP ${res.status}：${parseErrorText(text, res.status)}`
+        };
+      }
+
+      // 2. Provider-level key & endpoint check (zero-token /models or /auth/key probe)
+      let probeUrl = `${baseUrl}/models`;
+      const probeHeaders: Record<string, string> = { ...headers };
+      if (params.providerId === 'openrouter') {
+        probeUrl = `${baseUrl}/auth/key`;
+        if (resolvedKey) probeHeaders.authorization = `Bearer ${resolvedKey}`;
+      } else if (api === 'anthropic-messages') {
+        probeUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
+        probeHeaders['anthropic-version'] = '2023-06-01';
+        if (resolvedKey) {
+          if (isOAuth) probeHeaders.authorization = `Bearer ${resolvedKey}`;
+          else probeHeaders['x-api-key'] = resolvedKey;
+        }
+      } else if (api === 'google-generative-ai') {
+        probeUrl = `${baseUrl}/models`;
+        if (resolvedKey) probeHeaders['x-goog-api-key'] = resolvedKey;
+      } else {
+        if (resolvedKey && !Object.keys(probeHeaders).some((k) => k.toLowerCase() === 'authorization')) {
+          probeHeaders.authorization = `Bearer ${resolvedKey}`;
+        }
+      }
+
+      const { res, text } = await doFetch(probeUrl, { method: 'GET', headers: probeHeaders });
+      const latencyMs = Date.now() - startedAt;
+      if (res.ok) {
+        let modelCount: number | undefined;
+        try {
+          const j = JSON.parse(text) as { data?: unknown[]; models?: unknown[] };
+          if (Array.isArray(j.data)) modelCount = j.data.length;
+          else if (Array.isArray(j.models)) modelCount = j.models.length;
+        } catch {
+          // ignore
+        }
+        return {
+          ok: true,
+          latencyMs,
+          statusCode: res.status,
+          endpoint: probeUrl,
+          modelCount,
+          message: modelCount !== undefined ? `连接正常 · 发现 ${modelCount} 个模型` : '密钥验证通过'
+        };
+      }
+
+      return {
+        ok: false,
+        latencyMs,
+        statusCode: res.status,
+        endpoint: probeUrl,
+        message: `HTTP ${res.status}：${parseErrorText(text, res.status)}`
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        message: `连接失败：${msg}`
+      };
+    }
   }
 }

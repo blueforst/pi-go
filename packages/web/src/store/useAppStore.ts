@@ -7,6 +7,7 @@ import {
   type PiModelEntry,
   type PiProviderEntry,
   type ProviderHeaderEntry,
+  type ProviderTestResult,
   type SlashCommandInfo,
   type TrustedDeviceSummary
 } from '@pi-go/protocol';
@@ -322,6 +323,14 @@ export interface AppState {
     providerId: string,
     patch: { baseUrl?: string; apiKey?: string; headers?: ProviderHeaderEntry[] }
   ) => void;
+  testProvider: (params: {
+    providerId: string;
+    api?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    headers?: ProviderHeaderEntry[];
+    modelId?: string;
+  }) => Promise<ProviderTestResult>;
   addCustomProvider: (prov: {
     name: string;
     id: string;
@@ -1011,6 +1020,24 @@ export const useAppStore = create<AppState>((set, get) => ({
         .catch(() => {});
     }
     s.showToast('已保存到宿主机 ~/.pi/agent 配置');
+  },
+
+  testProvider: async (params) => {
+    if (!liveTransport.isConnected) {
+      return { ok: false, latencyMs: 0, message: '请先连接宿主机后再测试' };
+    }
+    try {
+      return await liveTransport.rpc<ProviderTestResult>({
+        method: 'providers.test',
+        params
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        message: err instanceof Error ? err.message : String(err)
+      };
+    }
   },
 
   addCustomProvider: (prov) => {

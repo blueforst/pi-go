@@ -760,6 +760,9 @@ export class PiGoHostDaemon {
         this.piConfig.upsertProvider(req.params.provider);
         return this.piConfig.listProviders();
 
+      case 'providers.test':
+        return this.piConfig.testProvider(req.params);
+
       case 'providers.delete':
         this.piConfig.deleteCustomProvider(req.params.providerId);
         return this.piConfig.listProviders();

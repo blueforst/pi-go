@@ -180,6 +180,15 @@ export interface TrustedDeviceSummary {
   lastSeenAt?: string;
 }
 
+export interface ProviderTestResult {
+  ok: boolean;
+  latencyMs: number;
+  statusCode?: number;
+  message: string;
+  endpoint?: string;
+  modelCount?: number;
+}
+
 export type ClientRpcRequest =
   | { id: string; method: 'host.info' }
   | { id: string; method: 'workspaces.list' }
@@ -200,6 +209,7 @@ export type ClientRpcRequest =
   | { id: string; method: 'commands.list'; params: { workspaceId?: string; sessionId?: string } }
   | { id: string; method: 'providers.list' }
   | { id: string; method: 'providers.upsert'; params: { provider: { id: string; name: string; custom: boolean; api: string; baseUrl: string; apiKey?: string; headers: ProviderHeaderEntry[] } } }
+  | { id: string; method: 'providers.test'; params: { providerId: string; api?: string; baseUrl?: string; apiKey?: string; headers?: ProviderHeaderEntry[]; modelId?: string } }
   | { id: string; method: 'providers.delete'; params: { providerId: string } }
   | { id: string; method: 'models.addCustom'; params: { providerId: string; model: PiModelEntry } }
   | { id: string; method: 'models.deleteCustom'; params: { providerId: string; modelId: string } }
