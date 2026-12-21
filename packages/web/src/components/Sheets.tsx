@@ -8,6 +8,7 @@ export function Sheets() {
     mermaidModalSvg,
     relayUrl,
     prefillPairCode,
+    motionLevel,
     setActiveSheet,
     setRightOpen,
     setRightView,
@@ -34,13 +35,19 @@ export function Sheets() {
       return;
     }
     if (!renderedSheet) return;
+    const exitMs = motionLevel === 'reduced' ? 0 : motionLevel === 'lively' ? 230 : 190;
+    if (exitMs === 0) {
+      setRenderedSheet(null);
+      setClosing(false);
+      return;
+    }
     setClosing(true);
     const timer = window.setTimeout(() => {
       setRenderedSheet(null);
       setClosing(false);
-    }, 210);
+    }, exitMs);
     return () => window.clearTimeout(timer);
-  }, [activeSheet, renderedSheet]);
+  }, [activeSheet, renderedSheet, motionLevel]);
 
   useEffect(() => {
     if (activeSheet === 'pair' && prefillPairCode) {
@@ -93,7 +100,7 @@ export function Sheets() {
             </div>
           </div>
           <div className="flex-1 overflow-auto quiet-scroll p-3.5 flex items-center justify-center" style={{ background: 'var(--dsh-code-bg)' }}>
-            <div style={{ transform: `scale(${mmdZoom})` }} className="transition-transform duration-200 origin-center" dangerouslySetInnerHTML={{ __html: mermaidModalSvg }} />
+            <div style={{ transform: `scale(${mmdZoom})` }} className="dsh-motion-transform origin-center" dangerouslySetInnerHTML={{ __html: mermaidModalSvg }} />
           </div>
         </div>
       </div>

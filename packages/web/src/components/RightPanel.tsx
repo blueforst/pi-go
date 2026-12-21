@@ -380,7 +380,11 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
             pointerEvents: rightVisible ? 'auto' : 'none'
           };
 
-  const dockedMinWidth = plan.rightIsDocked ? `${Math.max(280, plan.rightWidth)}px` : undefined;
+  const lastRightWidthRef = useRef(360);
+  if (plan.rightWidth > 0) {
+    lastRightWidthRef.current = Math.max(280, plan.rightWidth);
+  }
+  const dockedMinWidth = plan.rightIsDocked ? `${lastRightWidthRef.current}px` : undefined;
 
   return (
     <aside
@@ -551,7 +555,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                                       transform: `translateY(${dragState.offsetY}px) scale(1.015)`,
                                       boxShadow: '0 10px 26px rgba(16, 24, 48, 0.16)',
                                       borderColor: 'color-mix(in srgb, var(--dsh-accent) 42%, var(--dsh-hairline))',
-                                      transition: 'box-shadow 140ms ease, border-color 140ms ease'
+                                      transition: 'box-shadow var(--dsh-dur-fast) var(--dsh-ease), border-color var(--dsh-dur-fast) var(--dsh-ease)'
                                     }
                                   : undefined
                               }

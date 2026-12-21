@@ -148,7 +148,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             <div className="px-3 py-2 space-y-1.5">
               <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
                 <div
-                  className="h-full rounded-full transition-all duration-300"
+                  className="h-full rounded-full dsh-bar-fill"
                   style={{ width: `${Math.max(latestIn > 0 ? 2 : 0, pct)}%`, background: barColor }}
                 />
               </div>

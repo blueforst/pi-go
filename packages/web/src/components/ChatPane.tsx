@@ -873,7 +873,7 @@ export function ChatPane({
           </div>
 
           <div
-            className={`dsh-composer px-2 py-1.5 flex gap-1.5 transition-[border-radius] duration-200 ${
+            className={`dsh-composer px-2 py-1.5 flex gap-1.5 ${
               isMultiLine ? 'rounded-[16px] items-end' : 'rounded-[22px] items-center'
             }`}
           >

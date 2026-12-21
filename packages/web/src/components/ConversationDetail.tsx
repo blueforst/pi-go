@@ -1235,7 +1235,7 @@ export function ConversationDetail({
 
             <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
               <div
-                className="h-full rounded-full transition-all duration-300"
+                className="h-full rounded-full dsh-bar-fill"
                 style={{ width: `${Math.max(latestInput > 0 ? 2 : 0, ctxPct)}%`, background: barColor }}
               />
             </div>
@@ -1326,7 +1326,7 @@ export function ConversationDetail({
                     {inp > 0 && (
                       <div className="h-1 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
                         <div
-                          className="h-full rounded-full transition-all duration-300"
+                          className="h-full rounded-full dsh-bar-fill"
                           style={{ width: `${Math.max(2, pct)}%`, background: rowBarColor }}
                         />
                       </div>

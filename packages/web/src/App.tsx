@@ -173,7 +173,7 @@ export function App() {
   const leftDockedVisible = plan.leftMode === 'sidebar';
   const rightDockedVisible = plan.rightIsDocked && plan.effectiveRightOpen;
   const showScrim =
-    (plan.leftMode !== 'sidebar' && leftOpenOverlay) ||
+    (!plan.sidebarFits && leftOpenOverlay) ||
     (!plan.rightIsDocked && plan.effectiveRightOpen && plan.tier !== 'phone');
 
   return (

@@ -1130,7 +1130,7 @@ export function SettingsPane() {
                             aria-label={`勾选 ${m.name}`}
                           >
                             <span
-                              className="w-5 h-5 rounded-full flex items-center justify-center transition-colors duration-200"
+                              className="w-5 h-5 rounded-full flex items-center justify-center transition-colors"
                               style={{
                                 background: m.pinned && configured ? 'var(--dsh-accent)' : 'transparent',
                                 border: `1.8px solid ${m.pinned && configured ? 'var(--dsh-accent)' : 'var(--dsh-text-tertiary)'}`,
@@ -1604,7 +1604,7 @@ export function SettingsPane() {
                     const active = themePref === m.id;
                     return (
                       <button key={m.id} type="button" onClick={() => setThemePref(m.id)} className="flex flex-col items-center gap-2 pressable">
-                        <div className="w-full aspect-[4/3] rounded-xl p-2 flex flex-col justify-between transition-colors duration-200" style={{ background: m.bg, border: `2px solid ${active ? 'var(--dsh-accent)' : 'var(--dsh-hairline)'}` }}>
+                        <div className="w-full aspect-[4/3] rounded-xl p-2 flex flex-col justify-between transition-colors" style={{ background: m.bg, border: `2px solid ${active ? 'var(--dsh-accent)' : 'var(--dsh-hairline)'}` }}>
                           <div className="w-8 h-1.5 rounded-full" style={{ background: m.bar, opacity: 0.75 }} />
                           <div className="space-y-1">
                             <div className="w-3/4 h-2 rounded-full ml-auto" style={{ background: m.bar, opacity: 0.28 }} />

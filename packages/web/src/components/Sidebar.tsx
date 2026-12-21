@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   CaretDown,
   ClockCounterClockwise,
@@ -10,7 +10,7 @@ import {
   SquaresFour,
   X
 } from '@phosphor-icons/react';
-import type { AdaptiveLayoutPlan } from '../lib/layout';
+import { LAYOUT_LIMITS, type AdaptiveLayoutPlan } from '../lib/layout';
 import { useAppStore } from '../store/useAppStore';
 
 export function Sidebar({
@@ -29,6 +29,7 @@ export function Sidebar({
     sidebarSearch,
     groupByWorkspace,
     leftOpenOverlay,
+    leftWidth,
     settingsOpen,
     selectHost,
     selectChat,
@@ -45,7 +46,13 @@ export function Sidebar({
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
   const activeWs =
     host?.workspaces.find((w) => w.id === blankWsId) ?? host?.workspaces[0] ?? null;
-  const leftIsOverlay = plan.leftMode !== 'sidebar';
+  const leftIsDocked = plan.sidebarFits;
+  const leftDockedVisible = leftIsDocked && plan.leftMode === 'sidebar';
+  const lastDockedWidthRef = useRef(Math.max(LAYOUT_LIMITS.leftMin, leftWidth));
+  if (plan.leftWidth > 0) {
+    lastDockedWidthRef.current = Math.max(LAYOUT_LIMITS.leftMin, plan.leftWidth);
+  }
+  const dockedMinWidth = leftIsDocked ? `${lastDockedWidthRef.current}px` : undefined;
 
   const allChats = host?.chats ?? [];
   const runningCount = allChats.filter((c) => c.status === 'running').length;
@@ -69,26 +76,33 @@ export function Sidebar({
     groups.set(key, arr);
   }
 
+  const leftVisible = leftIsDocked ? leftDockedVisible : leftOpenOverlay;
+
   return (
     <aside
-      className={`dsh-sidebar flex flex-col shrink-0 z-30 dsh-panel-motion ${
-        leftIsOverlay ? 'absolute inset-y-0 left-0 shadow-2xl' : ''
+      aria-hidden={!leftVisible}
+      className={`dsh-sidebar flex flex-col shrink-0 overflow-hidden z-30 dsh-panel-motion ${
+        !leftIsDocked ? 'absolute inset-y-0 left-0 shadow-2xl' : ''
       }`}
       style={
-        leftIsOverlay
+        !leftIsDocked
           ? {
               width: plan.tier === 'phone' ? 'min(284px, 84%)' : '280px',
+              borderRightWidth: 1,
               transform: leftOpenOverlay ? 'translateX(0)' : 'translateX(-104%)',
               opacity: leftOpenOverlay ? 1 : 0,
               pointerEvents: leftOpenOverlay ? 'auto' : 'none'
             }
           : {
-              width: `${plan.leftWidth}px`,
-              transform: 'none',
-              opacity: 1
+              width: leftDockedVisible ? `${plan.leftWidth}px` : '0px',
+              borderRightWidth: leftDockedVisible ? 1 : 0,
+              transform: 'translateX(0)',
+              opacity: leftDockedVisible ? 1 : 0,
+              pointerEvents: leftDockedVisible ? 'auto' : 'none'
             }
       }
     >
+      <div className="flex flex-col flex-1 min-h-0" style={{ minWidth: dockedMinWidth }}>
       {/* 1. Brand & Quiet Action Keys (DSH Go top bar) */}
       <div className="px-2.5 pt-2.5 pb-1.5 flex items-center justify-between gap-1 shrink-0">
         <div className="flex items-center gap-2 pl-1.5 min-w-0">
@@ -121,7 +135,7 @@ export function Sidebar({
               title="收起侧边栏"
               aria-label="收起侧边栏"
             >
-              {leftIsOverlay ? <X size={16} /> : <SidebarSimple size={17} />}
+              {!leftIsDocked ? <X size={16} /> : <SidebarSimple size={17} />}
             </button>
           )}
         </div>
@@ -368,6 +382,7 @@ export function Sidebar({
             <GearSix size={17} />
           </button>
         </div>
+      </div>
       </div>
     </aside>
   );

@@ -25,15 +25,22 @@
   --dsh-warn: #B8721D;
   --dsh-err: #C44747;
   --dsh-brand-blue: #3D6CE6;
-  --dsh-panel-dur: 340ms;
-  --dsh-panel-ease: cubic-bezier(0.32, 0.72, 0, 1);
-  --dsh-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --dsh-ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
-  --dsh-ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --dsh-dur-fast: 180ms;
-  --dsh-dur-base: 260ms;
-  --dsh-dur-sheet: 320ms;
-  --dsh-dur-exit: 200ms;
+  /* Unified 3-tier DSH Go motion system (smooth default) */
+  --dsh-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dsh-ease-spring: cubic-bezier(0.22, 1.08, 0.36, 1);
+  --dsh-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --dsh-dur-fast: 160ms;
+  --dsh-dur-base: 240ms;
+  --dsh-dur-panel: 280ms;
+  --dsh-dur-exit: 180ms;
+  /* Legacy aliases & Tailwind v4 default transition sync */
+  --dsh-panel-dur: var(--dsh-dur-panel);
+  --dsh-panel-ease: var(--dsh-ease);
+  --dsh-ease-out: var(--dsh-ease);
+  --dsh-ease-in: var(--dsh-ease-exit);
+  --dsh-dur-sheet: var(--dsh-dur-panel);
+  --default-transition-duration: var(--dsh-dur-fast);
+  --default-transition-timing-function: var(--dsh-ease);
   --dsh-code-bg: rgba(255, 255, 255, 0.74);
   --dsh-code-head: rgba(16, 24, 48, 0.032);
   --dsh-inline-bg: rgba(16, 24, 48, 0.058);
@@ -82,19 +89,16 @@
 }
 
 .motion-lively {
-  --dsh-panel-dur: 420ms;
-  --dsh-panel-ease: cubic-bezier(0.22, 1.06, 0.32, 1);
-  --dsh-ease-spring: cubic-bezier(0.18, 1.22, 0.32, 1);
-  --dsh-dur-fast: 220ms;
-  --dsh-dur-base: 320ms;
-  --dsh-dur-sheet: 380ms;
-  --dsh-dur-exit: 230ms;
+  --dsh-ease-spring: cubic-bezier(0.2, 1.14, 0.34, 1);
+  --dsh-dur-fast: 200ms;
+  --dsh-dur-base: 300ms;
+  --dsh-dur-panel: 360ms;
+  --dsh-dur-exit: 220ms;
 }
 .motion-reduced {
-  --dsh-panel-dur: 0ms;
   --dsh-dur-fast: 0ms;
   --dsh-dur-base: 0ms;
-  --dsh-dur-sheet: 0ms;
+  --dsh-dur-panel: 0ms;
   --dsh-dur-exit: 0ms;
 }
 .motion-reduced *,
@@ -102,13 +106,13 @@
 .motion-reduced *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
 }
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --dsh-panel-dur: 0ms;
     --dsh-dur-fast: 0ms;
     --dsh-dur-base: 0ms;
-    --dsh-dur-sheet: 0ms;
+    --dsh-dur-panel: 0ms;
     --dsh-dur-exit: 0ms;
   }
 }
@@ -125,7 +129,7 @@ html, body, #root {
     radial-gradient(62% 52% at 12% 86%, var(--dsh-glow), transparent 72%),
     linear-gradient(180deg, var(--dsh-bg-top) 0%, var(--dsh-bg-bottom) 100%);
   color: var(--dsh-text);
-  transition: background 0.38s var(--dsh-ease-out), color 0.24s ease;
+  transition: background var(--dsh-dur-panel) var(--dsh-ease), color var(--dsh-dur-base) var(--dsh-ease);
 }
 
 .dsh-sidebar {
@@ -147,8 +151,8 @@ html, body, #root {
   border-radius: 10px;
   color: var(--dsh-text-secondary);
   transition:
-    background-color var(--dsh-dur-fast) ease,
-    color var(--dsh-dur-fast) ease,
+    background-color var(--dsh-dur-fast) var(--dsh-ease),
+    color var(--dsh-dur-fast) var(--dsh-ease),
     transform var(--dsh-dur-fast) var(--dsh-ease-spring);
 }
 .dsh-key-btn:hover {
@@ -168,10 +172,10 @@ html, body, #root {
   border-radius: 11px;
   border: 1px solid transparent;
   transition:
-    background-color var(--dsh-dur-fast) ease,
-    border-color var(--dsh-dur-fast) ease,
-    color var(--dsh-dur-fast) ease,
-    transform 140ms var(--dsh-ease-spring);
+    background-color var(--dsh-dur-fast) var(--dsh-ease),
+    border-color var(--dsh-dur-fast) var(--dsh-ease),
+    color var(--dsh-dur-fast) var(--dsh-ease),
+    transform var(--dsh-dur-fast) var(--dsh-ease-spring);
 }
 .dsh-session-tile:hover {
   background: var(--dsh-pill-bg);
@@ -193,11 +197,12 @@ html, body, #root {
 .dsh-panel-motion {
   will-change: width, transform, opacity;
   transition:
-    width var(--dsh-panel-dur) var(--dsh-panel-ease),
-    transform var(--dsh-panel-dur) var(--dsh-panel-ease),
-    opacity calc(var(--dsh-panel-dur) * 0.85) var(--dsh-ease-out),
-    border-color var(--dsh-panel-dur) ease,
-    box-shadow var(--dsh-panel-dur) ease;
+    width var(--dsh-dur-panel) var(--dsh-ease),
+    transform var(--dsh-dur-panel) var(--dsh-ease),
+    opacity var(--dsh-dur-panel) var(--dsh-ease),
+    border-width var(--dsh-dur-panel) var(--dsh-ease),
+    border-color var(--dsh-dur-panel) var(--dsh-ease),
+    box-shadow var(--dsh-dur-panel) var(--dsh-ease);
 }
 .is-resizing .dsh-panel-motion {
   transition: none !important;
@@ -210,8 +215,8 @@ html, body, #root {
   opacity: 0;
   pointer-events: none;
   transition:
-    opacity var(--dsh-panel-dur) var(--dsh-ease-out),
-    backdrop-filter var(--dsh-panel-dur) var(--dsh-ease-out);
+    opacity var(--dsh-dur-panel) var(--dsh-ease),
+    backdrop-filter var(--dsh-dur-panel) var(--dsh-ease);
 }
 .dsh-scrim[data-open="true"] {
   opacity: 1;
@@ -226,10 +231,10 @@ html, body, #root {
   box-shadow: var(--dsh-shadow);
   color: var(--dsh-text);
   transition:
-    background-color var(--dsh-dur-fast) ease,
-    border-color var(--dsh-dur-fast) ease,
-    color var(--dsh-dur-fast) ease,
-    box-shadow var(--dsh-dur-fast) var(--dsh-ease-out),
+    background-color var(--dsh-dur-fast) var(--dsh-ease),
+    border-color var(--dsh-dur-fast) var(--dsh-ease),
+    color var(--dsh-dur-fast) var(--dsh-ease),
+    box-shadow var(--dsh-dur-fast) var(--dsh-ease),
     transform var(--dsh-dur-fast) var(--dsh-ease-spring);
 }
 
@@ -240,9 +245,9 @@ html, body, #root {
   border: 1px solid var(--dsh-hairline);
   color: var(--dsh-text);
   transition:
-    background-color var(--dsh-dur-fast) ease,
-    border-color var(--dsh-dur-fast) ease,
-    box-shadow var(--dsh-dur-fast) var(--dsh-ease-out),
+    background-color var(--dsh-dur-fast) var(--dsh-ease),
+    border-color var(--dsh-dur-fast) var(--dsh-ease),
+    box-shadow var(--dsh-dur-fast) var(--dsh-ease),
     transform var(--dsh-dur-fast) var(--dsh-ease-spring);
 }
 
@@ -254,8 +259,9 @@ html, body, #root {
   box-shadow: var(--dsh-shadow);
   color: var(--dsh-text);
   transition:
-    border-color var(--dsh-dur-fast) ease,
-    box-shadow var(--dsh-dur-fast) var(--dsh-ease-out);
+    border-color var(--dsh-dur-fast) var(--dsh-ease),
+    box-shadow var(--dsh-dur-fast) var(--dsh-ease),
+    border-radius var(--dsh-dur-base) var(--dsh-ease);
 }
 .dsh-composer:focus-within {
   border-color: color-mix(in srgb, var(--dsh-accent) 34%, var(--dsh-hairline));
@@ -268,9 +274,9 @@ html, body, #root {
   box-shadow: 0 2px 8px rgba(18, 24, 38, 0.12);
   transition:
     transform var(--dsh-dur-fast) var(--dsh-ease-spring),
-    opacity var(--dsh-dur-fast) ease,
-    background-color var(--dsh-dur-fast) ease,
-    box-shadow var(--dsh-dur-fast) ease;
+    opacity var(--dsh-dur-fast) var(--dsh-ease),
+    background-color var(--dsh-dur-fast) var(--dsh-ease),
+    box-shadow var(--dsh-dur-fast) var(--dsh-ease);
 }
 .dsh-accent-btn:hover {
   opacity: 0.9;
@@ -285,9 +291,9 @@ html, body, #root {
   box-shadow: 0 1px 3px rgba(20, 30, 56, 0.05);
   transition:
     transform var(--dsh-dur-fast) var(--dsh-ease-spring),
-    background-color var(--dsh-dur-fast) ease,
-    border-color var(--dsh-dur-fast) ease,
-    box-shadow var(--dsh-dur-fast) ease;
+    background-color var(--dsh-dur-fast) var(--dsh-ease),
+    border-color var(--dsh-dur-fast) var(--dsh-ease),
+    box-shadow var(--dsh-dur-fast) var(--dsh-ease);
 }
 .dsh-soft-btn:hover {
   background: var(--dsh-glass-bg);
@@ -327,10 +333,10 @@ html, body, #root {
 .pressable {
   transition:
     transform var(--dsh-dur-fast) var(--dsh-ease-spring),
-    background-color var(--dsh-dur-fast) ease,
-    color var(--dsh-dur-fast) ease,
-    border-color var(--dsh-dur-fast) ease,
-    opacity var(--dsh-dur-fast) ease;
+    background-color var(--dsh-dur-fast) var(--dsh-ease),
+    color var(--dsh-dur-fast) var(--dsh-ease),
+    border-color var(--dsh-dur-fast) var(--dsh-ease),
+    opacity var(--dsh-dur-fast) var(--dsh-ease);
 }
 .pressable:active { transform: scale(0.968); }
 
@@ -340,7 +346,7 @@ html, body, #root {
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 .dsh-view-enter {
-  animation: dshViewEnter var(--dsh-dur-base) var(--dsh-ease-out) both;
+  animation: dshViewEnter var(--dsh-dur-base) var(--dsh-ease) both;
 }
 
 @keyframes dshPagePush {
@@ -352,10 +358,10 @@ html, body, #root {
   to { opacity: 1; transform: translateX(0); }
 }
 .dsh-page-push {
-  animation: dshPagePush var(--dsh-dur-base) var(--dsh-ease-out) both;
+  animation: dshPagePush var(--dsh-dur-base) var(--dsh-ease) both;
 }
 .dsh-page-pop {
-  animation: dshPagePop var(--dsh-dur-base) var(--dsh-ease-out) both;
+  animation: dshPagePop var(--dsh-dur-base) var(--dsh-ease) both;
 }
 
 @keyframes dshTitleEnter {
@@ -363,7 +369,7 @@ html, body, #root {
   to { opacity: 1; transform: translateY(0); }
 }
 .dsh-title-enter {
-  animation: dshTitleEnter var(--dsh-dur-fast) var(--dsh-ease-out) both;
+  animation: dshTitleEnter var(--dsh-dur-fast) var(--dsh-ease) both;
 }
 
 @keyframes dshTabEnter {
@@ -371,7 +377,7 @@ html, body, #root {
   to { opacity: 1; transform: translateY(0); }
 }
 .dsh-tab-enter {
-  animation: dshTabEnter var(--dsh-dur-base) var(--dsh-ease-out) both;
+  animation: dshTabEnter var(--dsh-dur-base) var(--dsh-ease) both;
 }
 
 @keyframes dshTurnEnter {
@@ -379,27 +385,27 @@ html, body, #root {
   to { opacity: 1; transform: translateY(0); }
 }
 .dsh-turn-enter {
-  animation: dshTurnEnter var(--dsh-dur-base) var(--dsh-ease-out) both;
+  animation: dshTurnEnter var(--dsh-dur-base) var(--dsh-ease) both;
 }
 
 @keyframes dshCheckPop {
-  from { opacity: 0; transform: scale(0.45); }
+  from { opacity: 0; transform: scale(0.5); }
   to { opacity: 1; transform: scale(1); }
 }
 .dsh-check-pop {
-  animation: dshCheckPop 220ms var(--dsh-ease-spring) both;
+  animation: dshCheckPop var(--dsh-dur-base) var(--dsh-ease-spring) both;
 }
 
-/* Smooth persistent popovers (animate both open AND close) */
+/* Smooth persistent popovers (opacity & transform locked to --dsh-dur-base) */
 .dsh-popover {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translateY(var(--pop-y, -8px)) scale(0.95);
+  transform: translateY(var(--pop-y, -8px)) scale(0.96);
   transition:
-    opacity var(--dsh-dur-fast) var(--dsh-ease-out),
-    transform var(--dsh-dur-base) var(--dsh-ease-spring),
-    visibility var(--dsh-dur-fast) linear;
+    opacity var(--dsh-dur-base) var(--dsh-ease),
+    transform var(--dsh-dur-base) var(--dsh-ease),
+    visibility var(--dsh-dur-base) linear;
   will-change: transform, opacity;
 }
 .dsh-popover[data-open="true"] {
@@ -412,14 +418,14 @@ html, body, #root {
 .dsh-popover-bottom-left { transform-origin: bottom left; --pop-y: 8px; }
 .dsh-popover-bottom { transform-origin: bottom center; --pop-y: 8px; }
 
-/* Smooth height + opacity CSS grid accordion */
+/* Smooth height + opacity CSS grid accordion (locked to .dsh-chevron) */
 .dsh-collapse {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows var(--dsh-dur-base) var(--dsh-panel-ease),
-    opacity calc(var(--dsh-dur-base) * 0.85) var(--dsh-ease-out);
+    grid-template-rows var(--dsh-dur-base) var(--dsh-ease),
+    opacity var(--dsh-dur-base) var(--dsh-ease);
 }
 .dsh-collapse[data-open="true"] {
   grid-template-rows: 1fr;
@@ -430,7 +436,7 @@ html, body, #root {
   min-height: 0;
 }
 
-/* Smooth Sheets & Modals (enter + exit, mobile bottom sheet / desktop spring card) */
+/* Smooth Sheets & Modals (enter at --dsh-dur-panel, exit at --dsh-dur-exit) */
 @keyframes dshBackdropIn {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -440,15 +446,15 @@ html, body, #root {
   to { opacity: 0; }
 }
 @keyframes dshSheetUpIn {
-  from { opacity: 0; transform: translateY(34px); }
+  from { opacity: 0; transform: translateY(28px); }
   to { opacity: 1; transform: translateY(0); }
 }
 @keyframes dshSheetUpOut {
   from { opacity: 1; transform: translateY(0); }
-  to { opacity: 0; transform: translateY(24px); }
+  to { opacity: 0; transform: translateY(20px); }
 }
 @keyframes dshModalIn {
-  from { opacity: 0; transform: translateY(10px) scale(0.95); }
+  from { opacity: 0; transform: translateY(10px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes dshModalOut {
@@ -456,36 +462,36 @@ html, body, #root {
   to { opacity: 0; transform: translateY(8px) scale(0.96); }
 }
 .dsh-modal-backdrop {
-  animation: dshBackdropIn var(--dsh-dur-base) var(--dsh-ease-out) both;
+  animation: dshBackdropIn var(--dsh-dur-panel) var(--dsh-ease) both;
 }
 .dsh-modal-backdrop.is-closing {
-  animation: dshBackdropOut var(--dsh-dur-exit) var(--dsh-ease-in) both;
+  animation: dshBackdropOut var(--dsh-dur-exit) var(--dsh-ease-exit) both;
   pointer-events: none;
 }
 .dsh-modal-sheet {
-  animation: dshSheetUpIn var(--dsh-dur-sheet) var(--dsh-panel-ease) both;
+  animation: dshSheetUpIn var(--dsh-dur-panel) var(--dsh-ease) both;
   will-change: transform, opacity;
 }
 .dsh-modal-backdrop.is-closing .dsh-modal-sheet {
-  animation: dshSheetUpOut var(--dsh-dur-exit) var(--dsh-ease-in) both;
+  animation: dshSheetUpOut var(--dsh-dur-exit) var(--dsh-ease-exit) both;
 }
 @media (min-width: 640px) {
   .dsh-modal-sheet {
-    animation: dshModalIn var(--dsh-dur-sheet) var(--dsh-ease-spring) both;
+    animation: dshModalIn var(--dsh-dur-panel) var(--dsh-ease) both;
   }
   .dsh-modal-backdrop.is-closing .dsh-modal-sheet {
-    animation: dshModalOut var(--dsh-dur-exit) var(--dsh-ease-in) both;
+    animation: dshModalOut var(--dsh-dur-exit) var(--dsh-ease-exit) both;
   }
 }
 
-/* Smooth floating toast (persistent mount for graceful enter & exit) */
+/* Smooth floating toast (opacity & transform locked to --dsh-dur-base) */
 .dsh-toast {
   opacity: 0;
   pointer-events: none;
-  transform: translate(-50%, -10px) scale(0.94);
+  transform: translate(-50%, -10px) scale(0.95);
   transition:
-    opacity var(--dsh-dur-fast) var(--dsh-ease-out),
-    transform var(--dsh-dur-base) var(--dsh-ease-spring);
+    opacity var(--dsh-dur-base) var(--dsh-ease),
+    transform var(--dsh-dur-base) var(--dsh-ease);
   will-change: transform, opacity;
 }
 .dsh-toast[data-open="true"] {
@@ -493,27 +499,35 @@ html, body, #root {
   transform: translate(-50%, 0) scale(1);
 }
 
-/* Spring ToggleSwitch & Segmented Control Thumb */
+/* ToggleSwitch, Segmented Control Thumb, Chevron, Swatch & Progress Bars */
 .dsh-toggle-track {
-  transition: background-color 240ms var(--dsh-ease-out);
+  transition: background-color var(--dsh-dur-base) var(--dsh-ease);
 }
 .dsh-toggle-knob {
   transition:
-    transform 280ms var(--dsh-ease-spring),
-    width 180ms var(--dsh-ease-out);
+    transform var(--dsh-dur-base) var(--dsh-ease-spring),
+    width var(--dsh-dur-fast) var(--dsh-ease);
   will-change: transform;
 }
 .dsh-seg-thumb {
-  transition: transform 280ms var(--dsh-ease-spring);
+  transition: transform var(--dsh-dur-base) var(--dsh-ease-spring);
   will-change: transform;
 }
 .dsh-chevron {
-  transition: transform 240ms var(--dsh-ease-out);
+  transition: transform var(--dsh-dur-base) var(--dsh-ease);
 }
 .dsh-swatch {
   transition:
-    box-shadow 220ms var(--dsh-ease-out),
-    transform 220ms var(--dsh-ease-spring);
+    box-shadow var(--dsh-dur-fast) var(--dsh-ease),
+    transform var(--dsh-dur-fast) var(--dsh-ease-spring);
+}
+.dsh-bar-fill {
+  transition:
+    width var(--dsh-dur-base) var(--dsh-ease),
+    background-color var(--dsh-dur-base) var(--dsh-ease);
+}
+.dsh-motion-transform {
+  transition: transform var(--dsh-dur-base) var(--dsh-ease);
 }
 
 .quiet-scroll::-webkit-scrollbar { width: 4px; height: 4px; }
@@ -550,7 +564,7 @@ html, body, #root {
   width: 2px;
   background: var(--dsh-accent);
   opacity: 0;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--dsh-dur-fast) var(--dsh-ease);
 }
 .sidebar-resizer:hover::after,
 .sidebar-resizer.is-dragging::after { opacity: 0.72; }
@@ -562,7 +576,7 @@ html, body, #root {
   padding: 2.5px 6px;
   min-height: 26px;
   border-radius: 8px;
-  transition: background-color 0.14s ease;
+  transition: background-color var(--dsh-dur-fast) var(--dsh-ease);
 }
 .dsh-stream-row:hover { background: var(--dsh-pill-bg); }
 .dsh-stream-guide { position: relative; padding-left: 26px; }
@@ -645,7 +659,7 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   color: var(--dsh-text-tertiary);
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color var(--dsh-dur-fast) var(--dsh-ease), color var(--dsh-dur-fast) var(--dsh-ease);
 }
 .dsh-code-btn:hover { background: var(--dsh-pill-bg); color: var(--dsh-text); }
 .dsh-code-btn.is-on { color: var(--dsh-accent); background: var(--dsh-active-row); }
@@ -665,7 +679,10 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   color: var(--dsh-text-tertiary);
-  transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+  transition:
+    background-color var(--dsh-dur-fast) var(--dsh-ease),
+    color var(--dsh-dur-fast) var(--dsh-ease),
+    transform var(--dsh-dur-fast) var(--dsh-ease-spring);
 }
 .dsh-act-btn:hover { background: var(--dsh-pill-bg); color: var(--dsh-text-secondary); }
 .dsh-act-btn:active { transform: scale(0.94); }

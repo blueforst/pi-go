@@ -261,7 +261,7 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
               </div>
               <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
                 <div
-                  className="h-full rounded-full transition-all duration-300"
+                  className="h-full rounded-full dsh-bar-fill"
                   style={{ width: `${pct > 0 ? Math.max(2, pct) : 0}%`, background: barColor }}
                 />
               </div>
@@ -464,7 +464,7 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
             </div>
             <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
               <div
-                className="h-full rounded-full transition-all duration-300"
+                className="h-full rounded-full dsh-bar-fill"
                 style={{ width: `${pct > 0 ? Math.max(2, pct) : 0}%`, background: barColor }}
               />
             </div>
