@@ -12,6 +12,7 @@ import {
   type TrustedDeviceSummary
 } from '@pi-go/protocol';
 import { LAYOUT_LIMITS, type LeftPref } from '../lib/layout';
+import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewWidgets';
 import { detectPlatformBridge } from '../lib/platform';
 import { PiGoTransport } from '../lib/transport';
 
@@ -116,6 +117,8 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandInfo[] = [
 ];
 
 const PAIRED_HOSTS_KEY = 'pigo_paired_hosts_v1';
+const OVERVIEW_WIDGETS_KEY = 'pigo_overview_widgets_v1';
+const OVERVIEW_DISMISSED_KEY = 'pigo_overview_dismissed_v1';
 
 function loadNum(key: string, fallback: number): number {
   try {
@@ -124,6 +127,26 @@ function loadNum(key: string, fallback: number): number {
     return Number.isFinite(n) ? n : fallback;
   } catch {
     return fallback;
+  }
+}
+
+function loadStrArray(key: string, fallback: string[]): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return fallback;
+    return parsed.filter((x): x is string => typeof x === 'string');
+  } catch {
+    return fallback;
+  }
+}
+
+function saveStrArray(key: string, arr: string[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(arr));
+  } catch {
+    // ignore storage quota errors
   }
 }
 
@@ -240,6 +263,8 @@ export interface AppState {
   rightExpanded: boolean;
   rightView: 'overview' | 'detail';
   detailTab: string;
+  overviewWidgetIds: string[];
+  dismissedOverviewWidgetIds: string[];
   leftWidth: number;
   rightWidth: number;
   resizingSide: null | 'left' | 'right';
@@ -296,11 +321,14 @@ export interface AppState {
   setRightExpanded: (exp: boolean) => void;
   setRightView: (v: 'overview' | 'detail') => void;
   setDetailTab: (tab: string) => void;
+  toggleOverviewWidget: (widgetId: string, currentActiveIds: string[]) => void;
+  moveOverviewWidget: (widgetId: string, dir: -1 | 1, currentActiveIds: string[]) => void;
+  resetOverviewWidgets: () => void;
   setLeftWidth: (w: number, persist?: boolean) => void;
   setRightWidth: (w: number, persist?: boolean) => void;
   setResizing: (side: null | 'left' | 'right', willCollapse?: boolean) => void;
   resetLayoutWidths: () => void;
-  openSettings: (page?: SettingsPage) => void;
+  openSettings: (page?: SettingsPage, providerId?: string | null, modelId?: string | null) => void;
   closeSettings: () => void;
   setSettingsPage: (page: SettingsPage, providerId?: string | null, modelId?: string | null) => void;
   selectHost: (hostId: string) => void;
@@ -379,6 +407,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   rightExpanded: false,
   rightView: 'overview',
   detailTab: 'trajectory',
+  overviewWidgetIds: loadStrArray(OVERVIEW_WIDGETS_KEY, DEFAULT_OVERVIEW_WIDGET_IDS),
+  dismissedOverviewWidgetIds: loadStrArray(OVERVIEW_DISMISSED_KEY, []),
   leftWidth: loadNum('pigo_left_w', LAYOUT_LIMITS.leftDefault),
   rightWidth: loadNum('pigo_right_w', 0),
   resizingSide: null,
@@ -548,6 +578,40 @@ export const useAppStore = create<AppState>((set, get) => ({
   setRightExpanded: (rightExpanded) => set({ rightExpanded }),
   setRightView: (rightView) => set({ rightView, ...(rightView === 'overview' ? { rightExpanded: false } : {}) }),
   setDetailTab: (detailTab) => set({ detailTab }),
+  toggleOverviewWidget: (widgetId, currentActiveIds) => {
+    const s = get();
+    const isEnabled = currentActiveIds.includes(widgetId);
+    const nextIds = isEnabled
+      ? currentActiveIds.filter((id) => id !== widgetId)
+      : [...currentActiveIds, widgetId];
+    const nextDismissed = isEnabled
+      ? [...new Set([...s.dismissedOverviewWidgetIds, widgetId])]
+      : s.dismissedOverviewWidgetIds.filter((id) => id !== widgetId);
+    saveStrArray(OVERVIEW_WIDGETS_KEY, nextIds);
+    saveStrArray(OVERVIEW_DISMISSED_KEY, nextDismissed);
+    set({ overviewWidgetIds: nextIds, dismissedOverviewWidgetIds: nextDismissed });
+  },
+  moveOverviewWidget: (widgetId, dir, currentActiveIds) => {
+    const idx = currentActiveIds.indexOf(widgetId);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= currentActiveIds.length) return;
+    const nextIds = [...currentActiveIds];
+    const [item] = nextIds.splice(idx, 1);
+    nextIds.splice(target, 0, item!);
+    saveStrArray(OVERVIEW_WIDGETS_KEY, nextIds);
+    set({ overviewWidgetIds: nextIds });
+  },
+  resetOverviewWidgets: () => {
+    try {
+      localStorage.removeItem(OVERVIEW_WIDGETS_KEY);
+      localStorage.removeItem(OVERVIEW_DISMISSED_KEY);
+    } catch {}
+    set({
+      overviewWidgetIds: [...DEFAULT_OVERVIEW_WIDGET_IDS],
+      dismissedOverviewWidgetIds: []
+    });
+    get().showToast('已恢复默认概览组件');
+  },
   setLeftWidth: (w, persist) => {
     set({ leftWidth: Math.round(w) });
     if (persist) {
@@ -575,7 +639,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().showToast('已恢复 DSH 默认侧栏宽度');
   },
 
-  openSettings: (page = 'hub') => set({ settingsOpen: true, settingsPage: page, leftOpenOverlay: false, activeSheet: null }),
+  openSettings: (page = 'hub', providerId, modelId) =>
+    set((s) => ({
+      settingsOpen: true,
+      settingsPage: page,
+      selectedProviderId: providerId !== undefined ? providerId : s.selectedProviderId,
+      selectedModelId: modelId !== undefined ? modelId : s.selectedModelId,
+      leftOpenOverlay: false,
+      activeSheet: null
+    })),
   closeSettings: () => set({ settingsOpen: false }),
   setSettingsPage: (settingsPage, providerId, modelId) =>
     set((s) => ({

@@ -1,8 +1,19 @@
-import React from 'react';
-import { ArrowsOutSimple, CaretRight, X } from '@phosphor-icons/react';
+import React, { useMemo, useState, useSyncExternalStore } from 'react';
+import {
+  ArrowDown,
+  ArrowsOutSimple,
+  ArrowUp,
+  Check,
+  Minus,
+  PencilSimple,
+  Plus,
+  PuzzlePiece,
+  X
+} from '@phosphor-icons/react';
 import type { AdaptiveLayoutPlan } from '../lib/layout';
-import { pluginRegistry } from '../lib/plugins';
-import { BUILTIN_SLASH_COMMANDS, useAppStore } from '../store/useAppStore';
+import { BUILTIN_OVERVIEW_WIDGETS, resolveOrderedOverviewWidgets } from '../lib/overviewWidgets';
+import { pluginRegistry, type OverviewWidgetContext } from '../lib/plugins';
+import { BUILTIN_SLASH_COMMANDS, type SettingsPage, useAppStore } from '../store/useAppStore';
 
 const BUILTIN_TABS = [
   { id: 'trajectory', label: '轨迹' },
@@ -18,19 +29,34 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     activeHostId,
     activeChatId,
     blankWsId,
+    providers,
+    activeModelKey,
+    activeThinking,
     rightView,
     detailTab,
     rightExpanded,
     steerMode,
     enabledPlugins,
+    hostCommands,
+    overviewWidgetIds,
+    dismissedOverviewWidgetIds,
     setRightOpen,
     setRightExpanded,
     setRightView,
     setDetailTab,
+    toggleOverviewWidget,
+    moveOverviewWidget,
+    resetOverviewWidgets,
     toggleSteerMode,
     openSettings,
-    setActiveSheet
+    setActiveSheet,
+    sendMessageOrCommand
   } = useAppStore();
+
+  const [editingOverview, setEditingOverview] = useState(false);
+
+  // Re-render automatically whenever a plugin registers/unregisters custom overview widgets or tabs
+  const pluginVersion = useSyncExternalStore(pluginRegistry.subscribe, pluginRegistry.getVersion);
 
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
   const chat = host?.chats.find((c) => c.id === activeChatId) ?? null;
@@ -39,14 +65,143 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   const allChanged = chat ? chat.turns.flatMap((t) => t.changedFiles) : [];
 
   const rightVisible = plan.effectiveRightOpen;
-  const pluginTabs = pluginRegistry.getRightPanelTabs({
-    commands: BUILTIN_SLASH_COMMANDS,
-    statusKeys: enabledPlugins.magicContext ? ['magic-context'] : []
-  });
+  const caps = useMemo(
+    () => ({
+      commands: [...BUILTIN_SLASH_COMMANDS, ...hostCommands],
+      statusKeys: enabledPlugins.magicContext ? ['magic-context'] : []
+    }),
+    [hostCommands, enabledPlugins.magicContext]
+  );
+
+  const pluginTabs = useMemo(
+    () => pluginRegistry.getRightPanelTabs(caps),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [caps, pluginVersion]
+  );
+
+  const pluginOverviewWidgets = useMemo(
+    () => pluginRegistry.getOverviewCards(caps),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [caps, pluginVersion]
+  );
+
+  const allOverviewWidgets = useMemo(
+    () => [...BUILTIN_OVERVIEW_WIDGETS, ...pluginOverviewWidgets],
+    [pluginOverviewWidgets]
+  );
+
+  const { active: activeWidgets, available: availableWidgets } = useMemo(
+    () => resolveOrderedOverviewWidgets(allOverviewWidgets, overviewWidgetIds, dismissedOverviewWidgetIds),
+    [allOverviewWidgets, overviewWidgetIds, dismissedOverviewWidgetIds]
+  );
+
+  const activeWidgetIds = useMemo(() => activeWidgets.map((w) => w.id), [activeWidgets]);
+
+  const activeModelObj = useMemo(() => {
+    if (!activeModelKey || !activeModelKey.includes('/')) return null;
+    const slash = activeModelKey.indexOf('/');
+    const providerId = activeModelKey.slice(0, slash);
+    const modelId = activeModelKey.slice(slash + 1);
+    const prov = providers.find((p) => p.id === providerId);
+    const model = prov?.models.find((m) => m.id === modelId);
+    if (!prov || !model) return null;
+    return {
+      key: activeModelKey,
+      providerId,
+      modelId,
+      name: model.shortName || model.name,
+      contextWindow: model.contextWindow,
+      maxTokens: model.maxTokens,
+      reasoning: model.reasoning,
+      vision: model.vision,
+      video: model.video,
+      thinking: activeThinking,
+      thinkingLevels: model.thinkingLevels
+    };
+  }, [activeModelKey, activeThinking, providers]);
+
+  const overviewCtx: OverviewWidgetContext = useMemo(
+    () => ({
+      sessionId: activeChatId,
+      host: host
+        ? {
+            id: host.id,
+            name: host.name,
+            status: host.status,
+            detail: host.detail
+          }
+        : null,
+      workspace: ws
+        ? {
+            id: ws.id,
+            name: ws.name,
+            path: ws.path,
+            branch: ws.branch
+          }
+        : null,
+      chat: chat
+        ? {
+            id: chat.id,
+            title: chat.title,
+            status: chat.status,
+            model: chat.model,
+            turnCount: chat.turns.length,
+            stepCount: allSteps.length,
+            changedFileCount: allChanged.length,
+            changedFiles: allChanged.map((f) => ({
+              name: f.name,
+              path: f.path,
+              add: f.add,
+              del: f.del
+            })),
+            recentSteps: allSteps.map((s) => ({
+              kind: s.kind,
+              text: s.text,
+              running: s.running
+            }))
+          }
+        : null,
+      activeModel: activeModelObj,
+      steerMode,
+      actions: {
+        openDetailTab: (tabId: string) => {
+          setEditingOverview(false);
+          setRightView('detail');
+          setDetailTab(tabId);
+        },
+        openSettings: (page?: string, providerId?: string | null, modelId?: string | null) => {
+          openSettings((page as SettingsPage | undefined) ?? 'hub', providerId, modelId);
+        },
+        openSheet: (sheet) => setActiveSheet(sheet),
+        toggleSteerMode,
+        sendCommand: (text: string) => sendMessageOrCommand(text)
+      }
+    }),
+    [
+      activeChatId,
+      host,
+      ws,
+      chat,
+      allSteps,
+      allChanged,
+      activeModelObj,
+      steerMode,
+      setRightView,
+      setDetailTab,
+      openSettings,
+      setActiveSheet,
+      toggleSteerMode,
+      sendMessageOrCommand
+    ]
+  );
+
   const detailTabs = [
     ...BUILTIN_TABS.filter((t) => enabledPlugins[t.id] !== false),
     ...pluginTabs.map((t) => ({ id: t.id, label: t.label }))
   ];
+
+  const availableBuiltins = availableWidgets.filter((w) => w.category !== 'plugin');
+  const availablePluginWidgets = availableWidgets.filter((w) => w.category === 'plugin');
 
   const containerStyle: React.CSSProperties =
     plan.tier === 'phone'
@@ -104,7 +259,10 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               <button
                 key={v}
                 type="button"
-                onClick={() => setRightView(v)}
+                onClick={() => {
+                  if (v === 'detail') setEditingOverview(false);
+                  setRightView(v);
+                }}
                 className="relative z-10 px-3 py-1 rounded-full font-medium transition-colors text-center whitespace-nowrap"
                 style={{
                   color: rightView === v ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)'
@@ -115,6 +273,29 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
             ))}
           </div>
           <div className="flex items-center gap-1">
+            {rightView === 'overview' && (
+              editingOverview ? (
+                <button
+                  type="button"
+                  onClick={() => setEditingOverview(false)}
+                  className="h-8 px-2.5 rounded-full dsh-soft-btn text-xs font-medium inline-flex items-center gap-1"
+                  title="完成自定义"
+                >
+                  <Check size={13} weight="bold" />
+                  <span>完成</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setEditingOverview(true)}
+                  className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
+                  title="自定义概览组件"
+                  aria-label="自定义概览组件"
+                >
+                  <PencilSimple size={15} />
+                </button>
+              )
+            )}
             {plan.tier !== 'phone' && (
               <button
                 type="button"
@@ -129,6 +310,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
             <button
               type="button"
               onClick={() => {
+                setEditingOverview(false);
                 setRightOpen(false);
                 setRightExpanded(false);
               }}
@@ -165,123 +347,257 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
         </div>
 
         <div className="flex-1 overflow-y-auto quiet-scroll p-3.5">
-          <div key={`${rightView}:${rightView === 'detail' ? detailTab : 'ov'}`} className="space-y-4 dsh-tab-enter">
+          <div
+            key={`${rightView}:${rightView === 'detail' ? detailTab : editingOverview ? 'ov-edit' : 'ov'}`}
+            className="space-y-4 dsh-tab-enter"
+          >
             {rightView === 'overview' ? (
-              <>
-                <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
-                  <div className="text-[15px] font-semibold truncate">
-                    {chat?.title || (host ? '新空白对话' : '未连接宿主机')}
+              editingOverview ? (
+                <>
+                  {/* Active widgets with reorder + hide */}
+                  <div className="space-y-2">
+                    <div className="px-1 flex items-center justify-between text-xs">
+                      <span className="font-semibold">已启用组件（{activeWidgets.length}）</span>
+                      <span className="text-[11px] dsh-text-ter">可调整顺序或移除</span>
+                    </div>
+                    <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                      {activeWidgets.length === 0 ? (
+                        <div className="px-4 py-5 text-center text-xs dsh-text-ter">
+                          暂无已启用组件，请从下方预设或插件库添加
+                        </div>
+                      ) : (
+                        activeWidgets.map((w, idx) => (
+                          <React.Fragment key={w.id}>
+                            {idx > 0 && <div className="dsh-hair-t mx-3.5" />}
+                            <div className="px-3.5 py-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-[13px] font-medium truncate">{w.title}</span>
+                                    <span
+                                      className="px-1.5 py-0.5 rounded-md text-[10px] shrink-0"
+                                      style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
+                                    >
+                                      {w.category === 'plugin' ? `插件 · ${w.pluginName || w.pluginId}` : '预设'}
+                                    </span>
+                                  </div>
+                                  {w.description && (
+                                    <div className="text-[11px] dsh-text-ter truncate mt-0.5">{w.description}</div>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() => moveOverviewWidget(w.id, -1, activeWidgetIds)}
+                                    className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-30"
+                                    title="上移"
+                                  >
+                                    <ArrowUp size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === activeWidgets.length - 1}
+                                    onClick={() => moveOverviewWidget(w.id, 1, activeWidgetIds)}
+                                    className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-30"
+                                    title="下移"
+                                  >
+                                    <ArrowDown size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleOverviewWidget(w.id, activeWidgetIds)}
+                                    className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
+                                    style={{ color: 'var(--dsh-err)' }}
+                                    title="移除组件"
+                                  >
+                                    <Minus size={13} weight="bold" />
+                                  </button>
+                                </div>
+                              </div>
+                              {w.renderPreview && (
+                                <div className="rounded-xl p-2 text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
+                                  {w.renderPreview(overviewCtx)}
+                                </div>
+                              )}
+                            </div>
+                          </React.Fragment>
+                        ))
+                      )}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 text-center">
-                    {[
-                      ['轮次', chat ? String(chat.turns.length) : '0'],
-                      ['工具调用', String(allSteps.length)],
-                      ['改动文件', String(allChanged.length)]
-                    ].map(([k, v]) => (
-                      <div key={k} className="rounded-xl py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
-                        <div className="text-[11px] dsh-text-ter">{k}</div>
-                        <div className="text-xs font-semibold tabular mt-0.5">{v}</div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="text-[11px] dsh-text-ter">
-                    {host ? host.detail : '点击左下角或中间按钮通过 8 位滚动配对码连接你的 pi-go-host。'}
-                  </div>
-                </div>
 
-            <div className="dsh-glass-card rounded-[20px] overflow-hidden text-xs">
-              <button
-                type="button"
-                onClick={() => setActiveSheet(host ? 'picker' : 'pair')}
-                className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)]"
-              >
-                <span className="dsh-text-sec">工作区</span>
-                <span className="font-mono flex items-center gap-1">
-                  {ws?.name || '未绑定'} <CaretRight size={13} className="dsh-text-ter" />
-                </span>
-              </button>
-              <div className="dsh-hair-t mx-4" />
-              <button
-                type="button"
-                onClick={() => openSettings('models')}
-                className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)]"
-              >
-                <span className="dsh-text-sec">模型与思考深度</span>
-                <span className="flex items-center gap-1">
-                  {chat?.model || '未选择'} <CaretRight size={13} className="dsh-text-ter" />
-                </span>
-              </button>
-              <div className="dsh-hair-t mx-4" />
-              <div className="px-4 h-12 flex items-center justify-between">
-                <span className="dsh-text-sec">执行主机</span>
-                <span className="font-mono">{host?.name || '未连接'}</span>
-              </div>
-              <div className="dsh-hair-t mx-4" />
-              <button
-                type="button"
-                onClick={toggleSteerMode}
-                className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)]"
-              >
-                <span className="dsh-text-sec">运行中发消息</span>
-                <span>{steerMode === 'steer' ? '直接插话' : '加入排队'}</span>
-              </button>
-            </div>
-          </>
-        ) : detailTab === 'trajectory' ? (
-          <div className="space-y-2.5">
-            {allSteps.length === 0 && (
-              <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">暂无工具执行记录</div>
-            )}
-            {allSteps.map((st, idx) => (
-              <div key={idx} className="dsh-glass-card rounded-2xl p-3 space-y-1">
-                <div className="flex items-center justify-between text-xs font-medium">
-                  <span className="truncate font-mono">{st.text}</span>
-                  <span className="dsh-text-ter tabular">{st.running ? '运行中' : '完成'}</span>
+                  {/* Built-in Presets Library */}
+                  {availableBuiltins.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="px-1 text-xs font-semibold">可添加预设组件</div>
+                      <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                        {availableBuiltins.map((w, idx) => (
+                          <React.Fragment key={w.id}>
+                            {idx > 0 && <div className="dsh-hair-t mx-3.5" />}
+                            <div className="px-3.5 py-3 flex items-center justify-between gap-2.5">
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[13px] font-medium truncate">{w.title}</div>
+                                {w.description && (
+                                  <div className="text-[11px] dsh-text-ter mt-0.5 line-clamp-2">{w.description}</div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => toggleOverviewWidget(w.id, activeWidgetIds)}
+                                className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 shrink-0"
+                              >
+                                <Plus size={12} />
+                                <span>添加</span>
+                              </button>
+                            </div>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Plugin Custom Preview Widgets */}
+                  <div className="space-y-2">
+                    <div className="px-1 flex items-center justify-between text-xs">
+                      <span className="font-semibold flex items-center gap-1.5">
+                        <PuzzlePiece size={13} className="dsh-text-sec" />
+                        <span>插件预览组件</span>
+                      </span>
+                      <span className="text-[11px] dsh-text-ter">
+                        {pluginOverviewWidgets.length} 个已注册
+                      </span>
+                    </div>
+                    {availablePluginWidgets.length > 0 ? (
+                      <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                        {availablePluginWidgets.map((w, idx) => (
+                          <React.Fragment key={w.id}>
+                            {idx > 0 && <div className="dsh-hair-t mx-3.5" />}
+                            <div className="px-3.5 py-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2.5">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-[13px] font-medium truncate">{w.title}</span>
+                                    <span
+                                      className="px-1.5 py-0.5 rounded-md text-[10px] shrink-0"
+                                      style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
+                                    >
+                                      {w.pluginName || w.pluginId}
+                                    </span>
+                                  </div>
+                                  {w.description && (
+                                    <div className="text-[11px] dsh-text-ter mt-0.5 line-clamp-2">{w.description}</div>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleOverviewWidget(w.id, activeWidgetIds)}
+                                  className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 shrink-0"
+                                >
+                                  <Plus size={12} />
+                                  <span>添加</span>
+                                </button>
+                              </div>
+                              {w.renderPreview && (
+                                <div className="rounded-xl p-2 text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
+                                  {w.renderPreview(overviewCtx)}
+                                </div>
+                              )}
+                            </div>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="dsh-glass-card rounded-[20px] px-3.5 py-3 text-[11.5px] dsh-text-ter leading-relaxed">
+                        {pluginOverviewWidgets.length > 0
+                          ? '已注册的插件预览组件均已添加到概览。'
+                          : '前端插件可通过 pluginRegistry.registerOverviewCard(...) 或 overviewCards 槽位注册自定义预览组件。'}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={resetOverviewWidgets}
+                    className="w-full h-9 rounded-full text-xs font-medium dsh-text-sec pressable hover:bg-[var(--dsh-pill-bg)]"
+                  >
+                    恢复默认概览布局
+                  </button>
+                </>
+              ) : activeWidgets.length === 0 ? (
+                <div className="dsh-glass-card rounded-[20px] p-5 text-center space-y-3">
+                  <div className="text-xs dsh-text-ter">当前未显示任何概览组件</div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingOverview(true)}
+                    className="dsh-soft-btn px-3.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <PencilSimple size={13} />
+                    <span>自定义概览组件</span>
+                  </button>
                 </div>
-                {st.detail && <div className="text-[11.5px] dsh-text-sec whitespace-pre-wrap">{st.detail}</div>}
+              ) : (
+                <>
+                  {activeWidgets.map((w) => (
+                    <React.Fragment key={w.id}>{w.render(overviewCtx)}</React.Fragment>
+                  ))}
+                </>
+              )
+            ) : detailTab === 'trajectory' ? (
+              <div className="space-y-2.5">
+                {allSteps.length === 0 && (
+                  <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">暂无工具执行记录</div>
+                )}
+                {allSteps.map((st, idx) => (
+                  <div key={idx} className="dsh-glass-card rounded-2xl p-3 space-y-1">
+                    <div className="flex items-center justify-between text-xs font-medium">
+                      <span className="truncate font-mono">{st.text}</span>
+                      <span className="dsh-text-ter tabular">{st.running ? '运行中' : '完成'}</span>
+                    </div>
+                    {st.detail && <div className="text-[11.5px] dsh-text-sec whitespace-pre-wrap">{st.detail}</div>}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        ) : detailTab === 'changes' ? (
-          <div className="space-y-2.5">
-            {allChanged.length === 0 && (
-              <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">当前对话暂无文件改动</div>
-            )}
-            {allChanged.map((f) => (
-              <div key={f.path} className="dsh-glass-card rounded-2xl overflow-hidden">
-                <div className="px-3.5 py-2.5 flex items-center justify-between text-xs font-mono">
-                  <span className="truncate">{f.path}</span>
-                  <span>
-                    <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>{' '}
-                    <span style={{ color: 'var(--dsh-err)' }}>{f.del}</span>
-                  </span>
-                </div>
+            ) : detailTab === 'changes' ? (
+              <div className="space-y-2.5">
+                {allChanged.length === 0 && (
+                  <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">当前对话暂无文件改动</div>
+                )}
+                {allChanged.map((f) => (
+                  <div key={f.path} className="dsh-glass-card rounded-2xl overflow-hidden">
+                    <div className="px-3.5 py-2.5 flex items-center justify-between text-xs font-mono">
+                      <span className="truncate">{f.path}</span>
+                      <span>
+                        <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>{' '}
+                        <span style={{ color: 'var(--dsh-err)' }}>{f.del}</span>
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        ) : detailTab === 'files' ? (
-          <div className="space-y-2">
-            {ws ? (
-              <div className="dsh-glass-card rounded-2xl p-4 text-xs space-y-1.5">
-                <div className="font-semibold">{ws.name}</div>
-                <div className="font-mono dsh-text-ter break-all">{ws.path}</div>
+            ) : detailTab === 'files' ? (
+              <div className="space-y-2">
+                {ws ? (
+                  <div className="dsh-glass-card rounded-2xl p-4 text-xs space-y-1.5">
+                    <div className="font-semibold">{ws.name}</div>
+                    <div className="font-mono dsh-text-ter break-all">{ws.path}</div>
+                  </div>
+                ) : (
+                  <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">暂无绑定工作区</div>
+                )}
+              </div>
+            ) : detailTab === 'tree' ? (
+              <div className="dsh-glass-card rounded-2xl p-4 space-y-2 text-xs">
+                <div className="font-semibold">Pi 原生会话分支树（get_tree）</div>
+                <div className="dsh-text-ter">{chat ? `当前会话：${chat.id}` : '开始对话后可在此查看分支树'}</div>
+              </div>
+            ) : detailTab === 'usage' ? (
+              <div className="dsh-glass-card rounded-2xl p-4 space-y-2 text-xs dsh-text-ter">
+                <div>连接宿主机并发起对话后，将实时展示 Pi 会话 Token 用量。</div>
               </div>
             ) : (
-              <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">暂无绑定工作区</div>
+              pluginTabs.find((p) => p.id === detailTab)?.render({ sessionId: activeChatId }) ?? null
             )}
-          </div>
-        ) : detailTab === 'tree' ? (
-          <div className="dsh-glass-card rounded-2xl p-4 space-y-2 text-xs">
-            <div className="font-semibold">Pi 原生会话分支树（get_tree）</div>
-            <div className="dsh-text-ter">{chat ? `当前会话：${chat.id}` : '开始对话后可在此查看分支树'}</div>
-          </div>
-        ) : detailTab === 'usage' ? (
-          <div className="dsh-glass-card rounded-2xl p-4 space-y-2 text-xs dsh-text-ter">
-            <div>连接宿主机并发起对话后，将实时展示 Pi 会话 Token 用量。</div>
-          </div>
-        ) : (
-          pluginTabs.find((p) => p.id === detailTab)?.render({ sessionId: activeChatId }) ?? null
-        )}
           </div>
         </div>
       </div>

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { resolveAdaptiveLayout } from '../lib/layout';
 import { parseMarkdownBlocks, tokenizeCode } from '../lib/markdown';
+import { BUILTIN_OVERVIEW_WIDGETS, DEFAULT_OVERVIEW_WIDGET_IDS, resolveOrderedOverviewWidgets } from '../lib/overviewWidgets';
+import { PluginRegistry } from '../lib/plugins';
 
 describe('@pi-go/web layout & markdown core', () => {
   it('defaults portrait tablet (820px) to 2 columns and never auto-pops left sidebar on medium screens', () => {
@@ -69,5 +71,65 @@ flowchart LR
 
     const toks = tokenizeCode('const mode = "snapshot";', 'ts');
     expect(toks.some((t) => t.kind === 'str' && t.text === '"snapshot"')).toBe(true);
+  });
+
+  it('supports custom plugin overview preview widgets, reactive registration, ordering, and dismissal', () => {
+    const reg = new PluginRegistry();
+    let notifications = 0;
+    const unsub = reg.subscribe(() => {
+      notifications += 1;
+    });
+
+    const unregisterCard = reg.registerOverviewCard(
+      {
+        id: 'plugin-ctx-preview',
+        title: 'Context Meter',
+        description: 'Live plugin preview',
+        defaultEnabled: true,
+        order: 5,
+        render: () => 'ctx-card'
+      },
+      { pluginId: 'magic-ctx', pluginName: 'Magic Context' }
+    );
+    reg.register({
+      id: 'git-extra',
+      name: 'Git Extra',
+      version: '1.0.0',
+      overviewCards: [
+        {
+          id: 'git-stash-preview',
+          title: 'Stash Preview',
+          defaultEnabled: false,
+          render: () => 'stash-card'
+        }
+      ]
+    });
+
+    expect(notifications).toBe(2);
+    expect(reg.getVersion()).toBe(2);
+
+    const pluginCards = reg.getOverviewCards({ commands: [], statusKeys: [] });
+    expect(pluginCards.map((c) => c.id)).toEqual(['plugin-ctx-preview', 'git-stash-preview']);
+    expect(pluginCards[0]?.pluginName).toBe('Magic Context');
+
+    const allWidgets = [...BUILTIN_OVERVIEW_WIDGETS, ...pluginCards];
+    // Auto-surfaces defaultEnabled plugin widget while keeping opt-in presets & plugin widgets in available
+    const initial = resolveOrderedOverviewWidgets(allWidgets, DEFAULT_OVERVIEW_WIDGET_IDS, []);
+    expect(initial.active.map((w) => w.id)).toEqual([...DEFAULT_OVERVIEW_WIDGET_IDS, 'plugin-ctx-preview']);
+    expect(initial.available.some((w) => w.id === 'git-stash-preview')).toBe(true);
+    expect(initial.available.some((w) => w.id === 'model-context')).toBe(true);
+
+    // Dismissing the plugin widget keeps it out of active and puts it in available
+    const afterDismiss = resolveOrderedOverviewWidgets(
+      allWidgets,
+      DEFAULT_OVERVIEW_WIDGET_IDS,
+      ['plugin-ctx-preview']
+    );
+    expect(afterDismiss.active.map((w) => w.id)).toEqual(DEFAULT_OVERVIEW_WIDGET_IDS);
+    expect(afterDismiss.available.some((w) => w.id === 'plugin-ctx-preview')).toBe(true);
+
+    unregisterCard();
+    unsub();
+    expect(reg.getOverviewCards({ commands: [], statusKeys: [] }).map((c) => c.id)).toEqual(['git-stash-preview']);
   });
 });

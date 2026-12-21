@@ -7,6 +7,54 @@ export interface PluginHostCapabilities {
   statusKeys: string[];
 }
 
+export interface OverviewWidgetContext {
+  sessionId: string | null;
+  host: {
+    id: string;
+    name: string;
+    status: 'online' | 'offline' | 'connecting';
+    detail: string;
+  } | null;
+  workspace: {
+    id: string;
+    name: string;
+    path: string;
+    branch: string;
+  } | null;
+  chat: {
+    id: string;
+    title: string;
+    status: 'idle' | 'running';
+    model: string;
+    turnCount: number;
+    stepCount: number;
+    changedFileCount: number;
+    changedFiles: Array<{ name: string; path: string; add: string; del: string }>;
+    recentSteps: Array<{ kind: 'read' | 'edit' | 'run' | 'think'; text: string; running?: boolean }>;
+  } | null;
+  activeModel: {
+    key: string;
+    providerId: string;
+    modelId: string;
+    name: string;
+    contextWindow?: number;
+    maxTokens?: number;
+    reasoning?: boolean;
+    vision?: boolean;
+    video?: boolean;
+    thinking: string;
+    thinkingLevels?: string[];
+  } | null;
+  steerMode: 'steer' | 'queue';
+  actions: {
+    openDetailTab: (tabId: string) => void;
+    openSettings: (page?: string, providerId?: string | null, modelId?: string | null) => void;
+    openSheet: (sheet: 'features' | 'pair' | 'picker') => void;
+    toggleSteerMode: () => void;
+    sendCommand: (text: string) => void;
+  };
+}
+
 export interface RightPanelTabSlot {
   id: string;
   label: string;
@@ -17,9 +65,17 @@ export interface RightPanelTabSlot {
 
 export interface OverviewCardSlot {
   id: string;
+  title: string;
+  description?: string;
+  category?: 'builtin' | 'plugin';
+  pluginId?: string;
+  pluginName?: string;
+  defaultEnabled?: boolean;
   order?: number;
   visibleWhen?: (caps: PluginHostCapabilities) => boolean;
-  render: (ctx: { sessionId: string | null }) => ReactNode;
+  render: (ctx: OverviewWidgetContext) => ReactNode;
+  /** Optional compact preview rendered inside the overview widget customizer */
+  renderPreview?: (ctx: OverviewWidgetContext) => ReactNode;
 }
 
 export interface ToolRendererSlot {
@@ -60,18 +116,66 @@ export interface PiGoFrontendPlugin {
 }
 
 /**
- * 7-Slot PluginRegistry skeleton (Architecture Spec §6.2).
- * Built-in tabs and future @pi-go/plugin-magic-context both register via this same interface.
+ * 7-Slot PluginRegistry (Architecture Spec §6.2).
+ * Built-in presets and third-party plugins (e.g. @pi-go/plugin-magic-context)
+ * can register custom overview preview widgets, right-panel detail tabs, tool renderers, and slash commands.
  */
 export class PluginRegistry {
   private readonly plugins = new Map<string, PiGoFrontendPlugin>();
+  private readonly standaloneOverviewCards = new Map<string, OverviewCardSlot>();
+  private readonly listeners = new Set<() => void>();
+  private version = 0;
+
+  private notify(): void {
+    this.version += 1;
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getVersion = (): number => this.version;
 
   register(plugin: PiGoFrontendPlugin): void {
     this.plugins.set(plugin.id, plugin);
+    this.notify();
   }
 
   unregister(pluginId: string): void {
-    this.plugins.delete(pluginId);
+    if (this.plugins.delete(pluginId)) {
+      this.notify();
+    }
+  }
+
+  /**
+   * Shorthand helper allowing plugins to register a single custom overview/preview widget
+   * without scaffolding a full PiGoFrontendPlugin manifest.
+   */
+  registerOverviewCard(
+    card: OverviewCardSlot,
+    meta?: { pluginId?: string; pluginName?: string }
+  ): () => void {
+    const normalized: OverviewCardSlot = {
+      ...card,
+      category: card.category ?? 'plugin',
+      pluginId: meta?.pluginId ?? card.pluginId ?? 'external-plugin',
+      pluginName: meta?.pluginName ?? card.pluginName ?? '插件扩展'
+    };
+    this.standaloneOverviewCards.set(normalized.id, normalized);
+    this.notify();
+    return () => this.unregisterOverviewCard(normalized.id);
+  }
+
+  unregisterOverviewCard(cardId: string): void {
+    if (this.standaloneOverviewCards.delete(cardId)) {
+      this.notify();
+    }
   }
 
   listPlugins(): PiGoFrontendPlugin[] {
@@ -86,10 +190,21 @@ export class PluginRegistry {
   }
 
   getOverviewCards(caps: PluginHostCapabilities): OverviewCardSlot[] {
-    return this.listPlugins()
-      .flatMap((p) => p.overviewCards ?? [])
-      .filter((c) => !c.visibleWhen || c.visibleWhen(caps))
-      .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+    const fromPlugins = this.listPlugins().flatMap((p) =>
+      (p.overviewCards ?? []).map((c) => ({
+        ...c,
+        category: c.category ?? ('plugin' as const),
+        pluginId: c.pluginId ?? p.id,
+        pluginName: c.pluginName ?? p.name
+      }))
+    );
+    const dedup = new Map<string, OverviewCardSlot>();
+    for (const c of [...fromPlugins, ...this.standaloneOverviewCards.values()]) {
+      if (!c.visibleWhen || c.visibleWhen(caps)) {
+        dedup.set(c.id, c);
+      }
+    }
+    return [...dedup.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
   }
 
   getComposerCommands(): SlashCommandInfo[] {
@@ -101,3 +216,13 @@ export class PluginRegistry {
 }
 
 export const pluginRegistry = new PluginRegistry();
+
+declare global {
+  interface Window {
+    __PIGO_PLUGINS__?: PluginRegistry;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.__PIGO_PLUGINS__ = pluginRegistry;
+}

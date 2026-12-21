@@ -1,0 +1,360 @@
+import React from 'react';
+import { CaretRight, FileText, GitDiff, Lightning, PencilSimpleLine, Sparkle, TerminalWindow } from '@phosphor-icons/react';
+import type { OverviewCardSlot, OverviewWidgetContext } from './plugins';
+
+function fmtTok(n?: number): string {
+  if (!n) return '默认';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}K`;
+  return String(n);
+}
+
+const THINKING_LABEL_MAP: Record<string, string> = {
+  off: '关',
+  minimal: '极简',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高',
+  max: '最大'
+};
+
+export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
+  {
+    id: 'session-summary',
+    title: '会话概览',
+    description: '当前对话标题、轮次、工具调用与改动文件统计',
+    category: 'builtin',
+    defaultEnabled: true,
+    order: 10,
+    render: (ctx: OverviewWidgetContext) => (
+      <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-[15px] font-semibold truncate">
+            {ctx.chat?.title || (ctx.host ? '新空白对话' : '未连接宿主机')}
+          </div>
+          {ctx.chat?.status === 'running' && <span className="quiet-arc shrink-0" />}
+        </div>
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-xl py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div className="text-[11px] dsh-text-ter">轮次</div>
+            <div className="text-xs font-semibold tabular mt-0.5">{ctx.chat ? String(ctx.chat.turnCount) : '0'}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => ctx.actions.openDetailTab('trajectory')}
+            className="rounded-xl py-2 pressable hover:opacity-85"
+            style={{ background: 'var(--dsh-pill-bg)' }}
+          >
+            <div className="text-[11px] dsh-text-ter">工具调用</div>
+            <div className="text-xs font-semibold tabular mt-0.5">{ctx.chat ? String(ctx.chat.stepCount) : '0'}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => ctx.actions.openDetailTab('changes')}
+            className="rounded-xl py-2 pressable hover:opacity-85"
+            style={{ background: 'var(--dsh-pill-bg)' }}
+          >
+            <div className="text-[11px] dsh-text-ter">改动文件</div>
+            <div className="text-xs font-semibold tabular mt-0.5">{ctx.chat ? String(ctx.chat.changedFileCount) : '0'}</div>
+          </button>
+        </div>
+        <div className="text-[11px] dsh-text-ter">
+          {ctx.host ? ctx.host.detail : '点击左下角或中间按钮通过 8 位滚动配对码连接你的 pi-go-host。'}
+        </div>
+      </div>
+    )
+  },
+  {
+    id: 'quick-settings',
+    title: '环境与运行设置',
+    description: '工作区目录、当前模型、执行主机与运行中发消息策略',
+    category: 'builtin',
+    defaultEnabled: true,
+    order: 20,
+    render: (ctx: OverviewWidgetContext) => (
+      <div className="dsh-glass-card rounded-[20px] overflow-hidden text-xs">
+        <button
+          type="button"
+          onClick={() => ctx.actions.openSheet(ctx.host ? 'picker' : 'pair')}
+          className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
+        >
+          <span className="dsh-text-sec">工作区</span>
+          <span className="font-mono flex items-center gap-1 truncate max-w-[170px]">
+            <span className="truncate">{ctx.workspace?.name || '未绑定'}</span>
+            <CaretRight size={13} className="dsh-text-ter shrink-0" />
+          </span>
+        </button>
+        <div className="dsh-hair-t mx-4" />
+        <button
+          type="button"
+          onClick={() => ctx.actions.openSettings('models')}
+          className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
+        >
+          <span className="dsh-text-sec">模型与思考深度</span>
+          <span className="flex items-center gap-1 truncate max-w-[170px]">
+            <span className="truncate">
+              {ctx.activeModel
+                ? `${ctx.activeModel.name} · ${THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}`
+                : ctx.chat?.model || '未选择'}
+            </span>
+            <CaretRight size={13} className="dsh-text-ter shrink-0" />
+          </span>
+        </button>
+        <div className="dsh-hair-t mx-4" />
+        <div className="px-4 h-12 flex items-center justify-between">
+          <span className="dsh-text-sec">执行主机</span>
+          <span className="font-mono truncate max-w-[170px]">{ctx.host?.name || '未连接'}</span>
+        </div>
+        <div className="dsh-hair-t mx-4" />
+        <button
+          type="button"
+          onClick={ctx.actions.toggleSteerMode}
+          className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
+        >
+          <span className="dsh-text-sec">运行中发消息</span>
+          <span>{ctx.steerMode === 'steer' ? '直接插话' : '加入排队'}</span>
+        </button>
+      </div>
+    )
+  },
+  {
+    id: 'changed-files',
+    title: '改动文件预览',
+    description: '实时展示本次会话修改的文件与增删行摘要',
+    category: 'builtin',
+    defaultEnabled: true,
+    order: 30,
+    render: (ctx: OverviewWidgetContext) => {
+      const files = ctx.chat?.changedFiles ?? [];
+      return (
+        <div className="dsh-glass-card rounded-[20px] p-4 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold flex items-center gap-1.5">
+              <GitDiff size={14} className="dsh-text-sec" />
+              <span>改动文件</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => ctx.actions.openDetailTab('changes')}
+              className="text-[11px] dsh-text-sec hover:underline pressable"
+            >
+              {files.length > 0 ? `全部 ${files.length} 个` : '详情'}
+            </button>
+          </div>
+          {files.length === 0 ? (
+            <div className="text-[11.5px] dsh-text-ter py-1">当前对话暂无文件改动</div>
+          ) : (
+            <div className="space-y-1.5">
+              {files.slice(0, 4).map((f) => (
+                <button
+                  key={f.path}
+                  type="button"
+                  onClick={() => ctx.actions.openDetailTab('changes')}
+                  className="w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left pressable hover:opacity-85"
+                  style={{ background: 'var(--dsh-pill-bg)' }}
+                >
+                  <span className="font-mono truncate text-[11.5px]">{f.path}</span>
+                  <span className="font-mono text-[11px] shrink-0 tabular">
+                    <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>{' '}
+                    <span style={{ color: 'var(--dsh-err)' }}>{f.del}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+  },
+  {
+    id: 'model-context',
+    title: '模型参数与能力',
+    description: '显示当前模型的上下文窗口、最大输出、多模态与推理档位',
+    category: 'builtin',
+    defaultEnabled: false,
+    order: 40,
+    render: (ctx: OverviewWidgetContext) => (
+      <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold flex items-center gap-1.5 truncate">
+            <Sparkle size={14} className="dsh-text-sec shrink-0" />
+            <span className="truncate">{ctx.activeModel?.name || '未选择模型'}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              ctx.activeModel
+                ? ctx.actions.openSettings('model-detail', ctx.activeModel.providerId, ctx.activeModel.modelId)
+                : ctx.actions.openSettings('models')
+            }
+            className="text-[11px] dsh-text-sec hover:underline shrink-0 pressable"
+          >
+            编辑参数
+          </button>
+        </div>
+        {ctx.activeModel ? (
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <div className="text-[10.5px] dsh-text-ter">上下文窗口</div>
+                <div className="font-mono font-semibold mt-0.5">{fmtTok(ctx.activeModel.contextWindow)}</div>
+              </div>
+              <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <div className="text-[10.5px] dsh-text-ter">最大输出</div>
+                <div className="font-mono font-semibold mt-0.5">{fmtTok(ctx.activeModel.maxTokens)}</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <span className="px-2 py-0.5 rounded-full text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
+                推理：{THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}
+              </span>
+              {ctx.activeModel.vision && (
+                <span className="px-2 py-0.5 rounded-full text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
+                  图片
+                </span>
+              )}
+              {ctx.activeModel.video && (
+                <span className="px-2 py-0.5 rounded-full text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
+                  视频
+                </span>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="text-[11.5px] dsh-text-ter">连接宿主机并勾选模型后可在此快速预览能力</div>
+        )}
+      </div>
+    )
+  },
+  {
+    id: 'recent-activity',
+    title: '最近工具轨迹',
+    description: '紧凑展示最近执行的读/改/命令步骤与运行状态',
+    category: 'builtin',
+    defaultEnabled: false,
+    order: 50,
+    render: (ctx: OverviewWidgetContext) => {
+      const steps = ctx.chat?.recentSteps ?? [];
+      return (
+        <div className="dsh-glass-card rounded-[20px] p-4 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold flex items-center gap-1.5">
+              <TerminalWindow size={14} className="dsh-text-sec" />
+              <span>最近工具轨迹</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => ctx.actions.openDetailTab('trajectory')}
+              className="text-[11px] dsh-text-sec hover:underline pressable"
+            >
+              全部轨迹
+            </button>
+          </div>
+          {steps.length === 0 ? (
+            <div className="text-[11.5px] dsh-text-ter py-1">暂无工具执行记录</div>
+          ) : (
+            <div className="space-y-1.5">
+              {steps.slice(-4).reverse().map((st, idx) => (
+                <div
+                  key={idx}
+                  className="px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2"
+                  style={{ background: 'var(--dsh-pill-bg)' }}
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    {st.kind === 'read' ? (
+                      <FileText size={12} className="dsh-text-sec shrink-0" />
+                    ) : st.kind === 'edit' ? (
+                      <PencilSimpleLine size={12} className="dsh-text-sec shrink-0" />
+                    ) : (
+                      <TerminalWindow size={12} className="dsh-text-sec shrink-0" />
+                    )}
+                    <span className="font-mono text-[11.5px] truncate">{st.text}</span>
+                  </span>
+                  {st.running ? (
+                    <span className="quiet-arc shrink-0" style={{ width: 11, height: 11 }} />
+                  ) : (
+                    <span className="text-[10.5px] dsh-text-ter shrink-0">完成</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+  },
+  {
+    id: 'quick-commands',
+    title: '快捷指令',
+    description: '一键触发 /compact、/fork、/tree 与新建对话',
+    category: 'builtin',
+    defaultEnabled: false,
+    order: 60,
+    render: (ctx: OverviewWidgetContext) => (
+      <div className="dsh-glass-card rounded-[20px] p-4 space-y-2.5 text-xs">
+        <div className="font-semibold flex items-center gap-1.5">
+          <Lightning size={14} className="dsh-text-sec" />
+          <span>快捷指令</span>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {[
+            { cmd: '/compact', label: '压缩上下文' },
+            { cmd: '/fork', label: '分叉对话' },
+            { cmd: '/tree', label: '查看分支树' },
+            { cmd: '/new', label: '新建对话' }
+          ].map((item) => (
+            <button
+              key={item.cmd}
+              type="button"
+              onClick={() => ctx.actions.sendCommand(item.cmd)}
+              className="dsh-soft-btn px-2.5 py-2 rounded-xl text-left space-y-0.5"
+            >
+              <div className="font-mono text-[11px] dsh-text-sec">{item.cmd}</div>
+              <div className="text-[11.5px] font-medium truncate">{item.label}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+  }
+];
+
+export const DEFAULT_OVERVIEW_WIDGET_IDS = BUILTIN_OVERVIEW_WIDGETS.filter((w) => w.defaultEnabled !== false).map(
+  (w) => w.id
+);
+
+/**
+ * Resolves the active ordered overview widget list by combining:
+ * 1. User's saved custom ordering (`savedIds`), filtered to widgets currently available.
+ * 2. Any newly registered plugin widgets with `defaultEnabled !== false` that the user has not dismissed.
+ */
+export function resolveOrderedOverviewWidgets(
+  allWidgets: OverviewCardSlot[],
+  savedIds: string[],
+  dismissedIds: string[]
+): { active: OverviewCardSlot[]; available: OverviewCardSlot[] } {
+  const byId = new Map(allWidgets.map((w) => [w.id, w]));
+  const dismissedSet = new Set(dismissedIds);
+  const active: OverviewCardSlot[] = [];
+  const seen = new Set<string>();
+
+  for (const id of savedIds) {
+    const w = byId.get(id);
+    if (w && !seen.has(id)) {
+      active.push(w);
+      seen.add(id);
+    }
+  }
+
+  // Auto-surface plugin widgets marked defaultEnabled !== false unless explicitly dismissed
+  for (const w of allWidgets) {
+    if (w.category === 'plugin' && w.defaultEnabled !== false && !seen.has(w.id) && !dismissedSet.has(w.id)) {
+      active.push(w);
+      seen.add(w.id);
+    }
+  }
+
+  const available = allWidgets.filter((w) => !seen.has(w.id));
+  return { active, available };
+}
