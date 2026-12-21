@@ -168,6 +168,7 @@ export function ConversationDetail({
   // Trajectory state
   const [stepFilter, setStepFilter] = useState<'all' | 'read' | 'edit' | 'run'>('all');
   const [openStepKey, setOpenStepKey] = useState<string | null>(null);
+  const [turnOpenMap, setTurnOpenMap] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Git Changes state
@@ -370,6 +371,33 @@ export function ConversationDetail({
     return model ? { providerId: pId, modelId: mId, name: model.shortName || model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens } : null;
   }, [activeModelKey, providers]);
 
+  const filterStep = useCallback(
+    (s: ChatStep) => {
+      if (stepFilter === 'all') return true;
+      if (stepFilter === 'run') return s.kind === 'run' || s.kind === 'think';
+      return s.kind === stepFilter;
+    },
+    [stepFilter]
+  );
+
+  const trajectoryTurns = useMemo(() => {
+    const turns = chat?.turns ?? [];
+    return turns
+      .map((turn, tIdx) => ({
+        turn,
+        turnNumber: tIdx + 1,
+        matched: turn.steps.map((st, sIdx) => ({ st, sIdx })).filter(({ st }) => filterStep(st))
+      }))
+      .filter((item) => item.matched.length > 0)
+      .reverse();
+  }, [chat?.turns, filterStep]);
+
+  const latestTrajectoryTurnId = trajectoryTurns[0]?.turn.id ?? null;
+
+  useEffect(() => {
+    setTurnOpenMap({});
+  }, [chat?.id, latestTrajectoryTurnId]);
+
   // ──────────────────────── 1. TRAJECTORY ────────────────────────
   if (tab === 'trajectory') {
     const turns = chat?.turns ?? [];
@@ -381,12 +409,6 @@ export function ConversationDetail({
       run: allSteps.filter((s) => s.kind === 'run' || s.kind === 'think').length
     };
     const runningCount = allSteps.filter((s) => s.running).length;
-
-    const filterStep = (s: ChatStep) => {
-      if (stepFilter === 'all') return true;
-      if (stepFilter === 'run') return s.kind === 'run' || s.kind === 'think';
-      return s.kind === stepFilter;
-    };
 
     const kindMeta = (k: ChatStep['kind']) => {
       if (k === 'read') return { label: '读取', icon: <FileText size={13} /> };
@@ -438,88 +460,110 @@ export function ConversationDetail({
               当 Pi 调用读文件、编辑代码或终端命令时，每一步的参数与输出会实时记录在这里。
             </div>
           </div>
+        ) : trajectoryTurns.length === 0 ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 text-center space-y-1">
+            <div className="text-xs font-medium">当前筛选下暂无步骤</div>
+            <div className="text-[11.5px] dsh-text-ter">可切换到「全部」查看本会话的完整轨迹。</div>
+          </div>
         ) : (
-          turns.map((turn, tIdx) => {
-            const matched = turn.steps.map((st, sIdx) => ({ st, sIdx })).filter(({ st }) => filterStep(st));
-            if (matched.length === 0) return null;
+          trajectoryTurns.map(({ turn, turnNumber, matched }) => {
+            const isLatest = turn.id === latestTrajectoryTurnId;
+            const isTurnOpen = turnOpenMap[turn.id] ?? isLatest;
+            const hasRunning = matched.some(({ st }) => st.running);
+            const hasError = matched.some(({ st }) => st.isError);
             return (
               <div key={turn.id} className="dsh-glass-card rounded-[20px] overflow-hidden">
-                <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between gap-2 text-[11.5px]">
-                  <span className="font-medium truncate">
-                    <span className="dsh-text-ter mr-1.5">#{tIdx + 1}</span>
+                <button
+                  type="button"
+                  onClick={() => setTurnOpenMap((prev) => ({ ...prev, [turn.id]: !isTurnOpen }))}
+                  className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left text-[11.5px] hover:bg-[var(--dsh-pill-bg)] transition-colors ${
+                    isTurnOpen ? 'dsh-hair-b' : ''
+                  }`}
+                >
+                  <span className="font-medium truncate min-w-0 flex-1">
+                    <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
                     {turn.userText || '对话轮次'}
                   </span>
-                  <span className="dsh-text-ter shrink-0 tabular">{matched.length} 步</span>
-                </div>
-                <div className="divide-y divide-[var(--dsh-hairline)]">
-                  {matched.map(({ st, sIdx }) => {
-                    const key = `${turn.id}:${sIdx}`;
-                    const open = openStepKey === key;
-                    const meta = kindMeta(st.kind);
-                    return (
-                      <div key={key}>
-                        <button
-                          type="button"
-                          onClick={() => setOpenStepKey(open ? null : key)}
-                          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                        >
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <span
-                              className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
-                              style={{
-                                background: st.isError
-                                  ? 'color-mix(in srgb, var(--dsh-err) 14%, transparent)'
-                                  : 'var(--dsh-pill-bg)',
-                                color: st.isError ? 'var(--dsh-err)' : 'var(--dsh-text-secondary)'
-                              }}
+                  <span className="dsh-text-ter shrink-0 tabular inline-flex items-center gap-1.5">
+                    {hasRunning && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
+                    {!hasRunning && hasError && <WarningCircle size={12} style={{ color: 'var(--dsh-err)' }} />}
+                    <span>{matched.length} 步</span>
+                    <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${isTurnOpen ? 'rotate-180' : ''}`} />
+                  </span>
+                </button>
+                <div className="dsh-collapse" data-open={isTurnOpen ? 'true' : 'false'}>
+                  <div className="dsh-collapse-inner">
+                    <div className="divide-y divide-[var(--dsh-hairline)]">
+                      {matched.map(({ st, sIdx }) => {
+                        const key = `${turn.id}:${sIdx}`;
+                        const open = openStepKey === key;
+                        const meta = kindMeta(st.kind);
+                        return (
+                          <div key={key}>
+                            <button
+                              type="button"
+                              onClick={() => setOpenStepKey(open ? null : key)}
+                              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
                             >
-                              {st.isError ? <WarningCircle size={13} /> : meta.icon}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs font-mono truncate">{st.text}</div>
-                              <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5">
-                                <span>{meta.label}</span>
-                                {st.durationMs !== undefined && <span className="tabular">· {st.durationMs}ms</span>}
-                                {st.isError && <span style={{ color: 'var(--dsh-err)' }}>· 失败</span>}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {st.running ? (
-                              <span className="quiet-arc" style={{ width: 12, height: 12 }} />
-                            ) : st.detail ? (
-                              <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-180' : ''}`} />
-                            ) : null}
-                          </div>
-                        </button>
-                        {st.detail && (
-                          <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
-                            <div className="dsh-collapse-inner">
-                              <div className="px-3.5 pb-3 pt-1 space-y-1.5">
-                                <div className="flex items-center justify-between text-[10.5px] dsh-text-ter">
-                                  <span>参数与输出</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => copyText(key, st.detail!)}
-                                    className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)]"
-                                  >
-                                    {copiedKey === key ? <Check size={11} /> : <Copy size={11} />}
-                                    <span>{copiedKey === key ? '已复制' : '复制'}</span>
-                                  </button>
-                                </div>
-                                <pre
-                                  className="text-[11px] font-mono dsh-text-sec whitespace-pre-wrap break-all rounded-xl p-2.5 max-h-56 overflow-y-auto quiet-scroll select-text"
-                                  style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <span
+                                  className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                                  style={{
+                                    background: st.isError
+                                      ? 'color-mix(in srgb, var(--dsh-err) 14%, transparent)'
+                                      : 'var(--dsh-pill-bg)',
+                                    color: st.isError ? 'var(--dsh-err)' : 'var(--dsh-text-secondary)'
+                                  }}
                                 >
-                                  {st.detail}
-                                </pre>
+                                  {st.isError ? <WarningCircle size={13} /> : meta.icon}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-mono truncate">{st.text}</div>
+                                  <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5">
+                                    <span>{meta.label}</span>
+                                    {st.durationMs !== undefined && <span className="tabular">· {st.durationMs}ms</span>}
+                                    {st.isError && <span style={{ color: 'var(--dsh-err)' }}>· 失败</span>}
+                                  </div>
+                                </div>
                               </div>
-                            </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {st.running ? (
+                                  <span className="quiet-arc" style={{ width: 12, height: 12 }} />
+                                ) : st.detail ? (
+                                  <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-180' : ''}`} />
+                                ) : null}
+                              </div>
+                            </button>
+                            {st.detail && (
+                              <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
+                                <div className="dsh-collapse-inner">
+                                  <div className="px-3.5 pb-3 pt-1 space-y-1.5">
+                                    <div className="flex items-center justify-between text-[10.5px] dsh-text-ter">
+                                      <span>参数与输出</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => copyText(key, st.detail!)}
+                                        className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)]"
+                                      >
+                                        {copiedKey === key ? <Check size={11} /> : <Copy size={11} />}
+                                        <span>{copiedKey === key ? '已复制' : '复制'}</span>
+                                      </button>
+                                    </div>
+                                    <pre
+                                      className="text-[11px] font-mono dsh-text-sec whitespace-pre-wrap break-all rounded-xl p-2.5 max-h-56 overflow-y-auto quiet-scroll select-text"
+                                      style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
+                                    >
+                                      {st.detail}
+                                    </pre>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               </div>
             );
