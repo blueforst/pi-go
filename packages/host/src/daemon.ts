@@ -93,6 +93,7 @@ export class PiGoHostDaemon {
     this.pool = new SessionPool({
       maxWorkers: this.config.maxConcurrentWorkers,
       piCommand: this.config.piCommand,
+      agentDir: this.piConfig.agentDir,
       indexer: this.indexer,
       forceMock: opts.forceMockPi,
       onEvent: (sessionId, buffered) => {

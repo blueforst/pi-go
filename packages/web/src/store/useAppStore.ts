@@ -200,6 +200,19 @@ function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
       }
       if (thinking) current.thinking = current.thinking ? `${current.thinking}\n${thinking}` : thinking;
       if (text) current.reply = current.reply ? `${current.reply}\n\n${text}` : text;
+      const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : '';
+      const errMsg = typeof msg.errorMessage === 'string' ? msg.errorMessage : '';
+      if (stopReason === 'error' && errMsg) {
+        current.reply = current.reply
+          ? `${current.reply}\n\n> **模型调用失败**：\`${errMsg}\``
+          : `> **模型调用失败**\n>\n> \`${errMsg}\``;
+        current.stats = '调用失败';
+      } else {
+        const usage = msg.usage as { input?: number; output?: number } | undefined;
+        if (usage && ((usage.input ?? 0) > 0 || (usage.output ?? 0) > 0)) {
+          current.stats = `${usage.input ?? 0} in · ${usage.output ?? 0} out`;
+        }
+      }
     }
   }
   return turns;
@@ -1304,10 +1317,27 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
 
             if (evType === 'agent_end' || evType === 'agent_settled') {
+              const msgs = Array.isArray(ev.messages) ? (ev.messages as Array<Record<string, unknown>>) : [];
+              const lastAsst = [...msgs].reverse().find((m) => m.role === 'assistant');
+              const stopReason = typeof lastAsst?.stopReason === 'string' ? lastAsst.stopReason : '';
+              const errMsg = typeof lastAsst?.errorMessage === 'string' ? lastAsst.errorMessage : '';
+              const usage = lastAsst?.usage as { input?: number; output?: number; totalTokens?: number } | undefined;
+
+              let reply = last.reply;
+              let stats = last.stats === '生成中…' ? 'E2EE 实时响应完成' : last.stats;
+
+              if (stopReason === 'error' && errMsg) {
+                reply = reply ? `${reply}\n\n> **模型调用失败**：\`${errMsg}\`` : `> **模型调用失败**\n>\n> \`${errMsg}\``;
+                stats = '调用失败';
+              } else if (usage && ((usage.input ?? 0) > 0 || (usage.output ?? 0) > 0)) {
+                stats = `${usage.input ?? 0} in · ${usage.output ?? 0} out`;
+              }
+
               turns[turns.length - 1] = {
                 ...last,
                 steps: last.steps.map((st) => ({ ...st, running: false })),
-                stats: last.stats === '生成中…' ? 'E2EE 实时响应完成' : last.stats
+                reply,
+                stats
               };
               return { ...c, id: sessionId, status: 'idle', turns };
             }

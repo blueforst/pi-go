@@ -30,16 +30,19 @@ export class SessionPool {
   private readonly indexer: ReadOnlySessionIndexer;
   private readonly onEvent: SessionEventListener;
   private readonly forceMock: boolean;
+  private readonly agentDir?: string;
 
   constructor(opts: {
     maxWorkers?: number;
     piCommand?: string;
+    agentDir?: string;
     indexer: ReadOnlySessionIndexer;
     onEvent: SessionEventListener;
     forceMock?: boolean;
   }) {
     this.maxWorkers = opts.maxWorkers ?? 4;
     this.piCommand = opts.piCommand ?? 'pi';
+    this.agentDir = opts.agentDir;
     this.indexer = opts.indexer;
     this.onEvent = opts.onEvent;
     this.forceMock = opts.forceMock ?? process.env.PIGO_MOCK_PI === '1';
@@ -182,7 +185,10 @@ export class SessionPool {
         // Magic Context guardrail §4.4: inherit MAGIC_CONTEXT_STORAGE_DIR and do NOT force auto_compaction
         const proc = spawn(this.piCommand, ['--mode', 'rpc', '--session', sessionFile], {
           cwd,
-          env: { ...process.env },
+          env: {
+            ...process.env,
+            ...(this.agentDir ? { PI_CODING_AGENT_DIR: this.agentDir } : {})
+          },
           stdio: ['pipe', 'pipe', 'pipe']
         });
         worker.proc = proc;
