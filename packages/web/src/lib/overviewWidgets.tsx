@@ -39,44 +39,44 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
       const cacheHitRate = ctx.chat?.usage.cacheHitRate;
       const tps = ctx.chat?.usage.tps;
       return (
-        <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold">会话概览</span>
             <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
-              {ctx.chat?.status === 'running' && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
+              {ctx.chat?.status === 'running' && <span className="quiet-arc" style={{ width: 10, height: 10 }} />}
               <span>{ctx.chat ? `${ctx.chat.turnCount} 轮` : '未开始'}</span>
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={() => ctx.actions.openDetailTab('trajectory')}
-              className="rounded-xl px-3 py-2 text-left pressable hover:opacity-85"
+              className="rounded-lg px-2.5 py-1.5 text-left pressable hover:opacity-85"
               style={{ background: 'var(--dsh-pill-bg)' }}
             >
-              <div className="text-[10.5px] dsh-text-ter">步数</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{steps}</div>
+              <div className="text-[10px] dsh-text-ter">步数</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">{steps}</div>
             </button>
             <button
               type="button"
               onClick={() => ctx.actions.openDetailTab('usage')}
-              className="rounded-xl px-3 py-2 text-left pressable hover:opacity-85"
+              className="rounded-lg px-2.5 py-1.5 text-left pressable hover:opacity-85"
               style={{ background: 'var(--dsh-pill-bg)' }}
             >
-              <div className="text-[10.5px] dsh-text-ter">Token 消耗</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtNum(totalTokens)}</div>
+              <div className="text-[10px] dsh-text-ter">Token 消耗</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">{fmtNum(totalTokens)}</div>
             </button>
-            <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
+            <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10px] dsh-text-ter">缓存命中率</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
                 {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
               </div>
             </div>
-            <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <div className="text-[10.5px] dsh-text-ter">TPS</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
+            <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10px] dsh-text-ter">TPS</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
                 {tps !== undefined ? `${tps}` : '—'}
-                {tps !== undefined && <span className="text-[10.5px] font-normal dsh-text-ter ml-0.5">tok/s</span>}
+                {tps !== undefined && <span className="text-[10px] font-normal dsh-text-ter ml-0.5">tok/s</span>}
               </div>
             </div>
           </div>
@@ -106,10 +106,10 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
       const barColor = pct >= 85 ? 'var(--dsh-err)' : pct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
 
       return (
-        <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold flex items-center gap-1.5 min-w-0">
-              <Gauge size={14} className="dsh-text-sec shrink-0" />
+            <span className="font-semibold flex items-center gap-1 min-w-0">
+              <Gauge size={13} className="dsh-text-sec shrink-0" />
               <span>上下文</span>
               <span className="font-mono text-[11px] font-normal dsh-text-ter tabular">
                 {pct.toFixed(1)}%
@@ -120,7 +120,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                 <button
                   type="button"
                   onClick={() => ctx.actions.sendCommand('/compact')}
-                  className="dsh-soft-btn px-2 py-0.5 rounded-full text-[11px] font-medium"
+                  className="dsh-soft-btn px-2 py-0.5 rounded-full text-[10.5px] font-medium"
                   title="压缩当前上下文"
                 >
                   压缩
@@ -136,28 +136,28 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <div className="space-y-1">
+            <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
               <div
                 className="h-full rounded-full transition-all duration-300"
                 style={{ width: `${Math.max(latestIn > 0 ? 2 : 0, pct)}%`, background: barColor }}
               />
             </div>
-            <div className="flex items-center justify-between text-[11px] dsh-text-ter font-mono tabular">
+            <div className="flex items-center justify-between text-[10.5px] dsh-text-ter font-mono tabular">
               <span>{fmtNum(latestIn)} / {fmtTok(limit)}</span>
               <span className="truncate max-w-[120px] font-sans">{ctx.activeModel?.name || '默认模型'}</span>
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5 text-center">
+          <div className="grid grid-cols-3 gap-1 text-center">
             {[
               ['输入', fmtNum(totalIn)],
               ['输出', fmtNum(totalOut)],
               ['缓存', fmtNum(cacheRead)]
             ].map(([k, v]) => (
-              <div key={k} className="rounded-xl py-1.5 px-1" style={{ background: 'var(--dsh-pill-bg)' }}>
-                <div className="text-[10.5px] dsh-text-ter">{k}</div>
-                <div className="text-[11.5px] font-mono font-semibold tabular mt-0.5">{v}</div>
+              <div key={k} className="rounded-lg py-1 px-1" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <div className="text-[10px] dsh-text-ter">{k}</div>
+                <div className="text-[11px] font-mono font-semibold tabular mt-0.5">{v}</div>
               </div>
             ))}
           </div>
@@ -173,23 +173,23 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     defaultEnabled: true,
     order: 20,
     render: (ctx: OverviewWidgetContext) => (
-      <div className="dsh-glass-card rounded-[20px] overflow-hidden text-xs">
+      <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
         <button
           type="button"
           onClick={() => ctx.actions.openSheet(ctx.host ? 'picker' : 'pair')}
-          className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
+          className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
         >
           <span className="dsh-text-sec">工作区</span>
           <span className="font-mono flex items-center gap-1 truncate max-w-[170px]">
             <span className="truncate">{ctx.workspace?.name || '未绑定'}</span>
-            <CaretRight size={13} className="dsh-text-ter shrink-0" />
+            <CaretRight size={12} className="dsh-text-ter shrink-0" />
           </span>
         </button>
-        <div className="dsh-hair-t mx-4" />
+        <div className="dsh-hair-t mx-3" />
         <button
           type="button"
           onClick={() => ctx.actions.openSettings('models')}
-          className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
+          className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
         >
           <span className="dsh-text-sec">模型与思考深度</span>
           <span className="flex items-center gap-1 truncate max-w-[170px]">
@@ -198,19 +198,19 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                 ? `${ctx.activeModel.name} · ${THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}`
                 : ctx.chat?.model || '未选择'}
             </span>
-            <CaretRight size={13} className="dsh-text-ter shrink-0" />
+            <CaretRight size={12} className="dsh-text-ter shrink-0" />
           </span>
         </button>
-        <div className="dsh-hair-t mx-4" />
-        <div className="px-4 h-12 flex items-center justify-between">
+        <div className="dsh-hair-t mx-3" />
+        <div className="px-3 h-9 flex items-center justify-between">
           <span className="dsh-text-sec">执行主机</span>
           <span className="font-mono truncate max-w-[170px]">{ctx.host?.name || '未连接'}</span>
         </div>
-        <div className="dsh-hair-t mx-4" />
+        <div className="dsh-hair-t mx-3" />
         <button
           type="button"
           onClick={ctx.actions.toggleSteerMode}
-          className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
+          className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
         >
           <span className="dsh-text-sec">运行中发消息</span>
           <span>{ctx.steerMode === 'steer' ? '直接插话' : '加入排队'}</span>
@@ -228,10 +228,10 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     render: (ctx: OverviewWidgetContext) => {
       const files = ctx.chat?.changedFiles ?? [];
       return (
-        <div className="dsh-glass-card rounded-[20px] p-4 space-y-2.5 text-xs">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold flex items-center gap-1.5">
-              <GitDiff size={14} className="dsh-text-sec" />
+              <GitDiff size={13} className="dsh-text-sec" />
               <span>改动文件</span>
             </span>
             <button
@@ -243,19 +243,19 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             </button>
           </div>
           {files.length === 0 ? (
-            <div className="text-[11.5px] dsh-text-ter py-1">当前对话暂无文件改动</div>
+            <div className="text-[11px] dsh-text-ter py-0.5">当前对话暂无文件改动</div>
           ) : (
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               {files.slice(0, 4).map((f) => (
                 <button
                   key={f.path}
                   type="button"
                   onClick={() => ctx.actions.openDetailTab('changes')}
-                  className="w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left pressable hover:opacity-85"
+                  className="w-full px-2 py-1 rounded-lg flex items-center justify-between gap-2 text-left pressable hover:opacity-85"
                   style={{ background: 'var(--dsh-pill-bg)' }}
                 >
-                  <span className="font-mono truncate text-[11.5px]">{f.path}</span>
-                  <span className="font-mono text-[11px] shrink-0 tabular">
+                  <span className="font-mono truncate text-[11px]">{f.path}</span>
+                  <span className="font-mono text-[10.5px] shrink-0 tabular">
                     <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>{' '}
                     <span style={{ color: 'var(--dsh-err)' }}>{f.del}</span>
                   </span>
@@ -275,10 +275,10 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     defaultEnabled: false,
     order: 40,
     render: (ctx: OverviewWidgetContext) => (
-      <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
+      <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
         <div className="flex items-center justify-between gap-2">
           <span className="font-semibold flex items-center gap-1.5 truncate">
-            <Sparkle size={14} className="dsh-text-sec shrink-0" />
+            <Sparkle size={13} className="dsh-text-sec shrink-0" />
             <span className="truncate">{ctx.activeModel?.name || '未选择模型'}</span>
           </span>
           <button
@@ -295,34 +295,34 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
         </div>
         {ctx.activeModel ? (
           <>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
-                <div className="text-[10.5px] dsh-text-ter">上下文窗口</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <div className="text-[10px] dsh-text-ter">上下文窗口</div>
                 <div className="font-mono font-semibold mt-0.5">{fmtTok(ctx.activeModel.contextWindow)}</div>
               </div>
-              <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
-                <div className="text-[10.5px] dsh-text-ter">最大输出</div>
+              <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <div className="text-[10px] dsh-text-ter">最大输出</div>
                 <div className="font-mono font-semibold mt-0.5">{fmtTok(ctx.activeModel.maxTokens)}</div>
               </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              <span className="px-2 py-0.5 rounded-full text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div className="flex flex-wrap gap-1">
+              <span className="px-2 py-0.5 rounded-full text-[10.5px]" style={{ background: 'var(--dsh-pill-bg)' }}>
                 推理：{THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}
               </span>
               {ctx.activeModel.vision && (
-                <span className="px-2 py-0.5 rounded-full text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <span className="px-2 py-0.5 rounded-full text-[10.5px]" style={{ background: 'var(--dsh-pill-bg)' }}>
                   图片
                 </span>
               )}
               {ctx.activeModel.video && (
-                <span className="px-2 py-0.5 rounded-full text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <span className="px-2 py-0.5 rounded-full text-[10.5px]" style={{ background: 'var(--dsh-pill-bg)' }}>
                   视频
                 </span>
               )}
             </div>
           </>
         ) : (
-          <div className="text-[11.5px] dsh-text-ter">连接宿主机并勾选模型后可在此快速预览能力</div>
+          <div className="text-[11px] dsh-text-ter">连接宿主机并勾选模型后可在此快速预览能力</div>
         )}
       </div>
     )
@@ -337,10 +337,10 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     render: (ctx: OverviewWidgetContext) => {
       const steps = ctx.chat?.recentSteps ?? [];
       return (
-        <div className="dsh-glass-card rounded-[20px] p-4 space-y-2.5 text-xs">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold flex items-center gap-1.5">
-              <TerminalWindow size={14} className="dsh-text-sec" />
+              <TerminalWindow size={13} className="dsh-text-sec" />
               <span>最近工具轨迹</span>
             </span>
             <button
@@ -352,13 +352,13 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             </button>
           </div>
           {steps.length === 0 ? (
-            <div className="text-[11.5px] dsh-text-ter py-1">暂无工具执行记录</div>
+            <div className="text-[11px] dsh-text-ter py-0.5">暂无工具执行记录</div>
           ) : (
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               {steps.slice(-4).reverse().map((st, idx) => (
                 <div
                   key={idx}
-                  className="px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2"
+                  className="px-2 py-1 rounded-lg flex items-center justify-between gap-2"
                   style={{ background: 'var(--dsh-pill-bg)' }}
                 >
                   <span className="flex items-center gap-1.5 min-w-0">
@@ -369,12 +369,12 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                     ) : (
                       <TerminalWindow size={12} className="dsh-text-sec shrink-0" />
                     )}
-                    <span className="font-mono text-[11.5px] truncate">{st.text}</span>
+                    <span className="font-mono text-[11px] truncate">{st.text}</span>
                   </span>
                   {st.running ? (
-                    <span className="quiet-arc shrink-0" style={{ width: 11, height: 11 }} />
+                    <span className="quiet-arc shrink-0" style={{ width: 10, height: 10 }} />
                   ) : (
-                    <span className="text-[10.5px] dsh-text-ter shrink-0">完成</span>
+                    <span className="text-[10px] dsh-text-ter shrink-0">完成</span>
                   )}
                 </div>
               ))}
@@ -392,9 +392,9 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     defaultEnabled: false,
     order: 60,
     render: (ctx: OverviewWidgetContext) => (
-      <div className="dsh-glass-card rounded-[20px] p-4 space-y-2.5 text-xs">
+      <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
         <div className="font-semibold flex items-center gap-1.5">
-          <Lightning size={14} className="dsh-text-sec" />
+          <Lightning size={13} className="dsh-text-sec" />
           <span>快捷指令</span>
         </div>
         <div className="grid grid-cols-2 gap-1.5">
@@ -408,10 +408,10 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
               key={item.cmd}
               type="button"
               onClick={() => ctx.actions.sendCommand(item.cmd)}
-              className="dsh-soft-btn px-2.5 py-2 rounded-xl text-left space-y-0.5"
+              className="dsh-soft-btn px-2 py-1.5 rounded-lg text-left space-y-0.5"
             >
-              <div className="font-mono text-[11px] dsh-text-sec">{item.cmd}</div>
-              <div className="text-[11.5px] font-medium truncate">{item.label}</div>
+              <div className="font-mono text-[10.5px] dsh-text-sec">{item.cmd}</div>
+              <div className="text-[11px] font-medium truncate">{item.label}</div>
             </button>
           ))}
         </div>

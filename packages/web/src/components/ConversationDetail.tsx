@@ -85,7 +85,7 @@ function DiffBlock({ diff }: { diff: string }) {
   const lines = diff.split('\n');
   return (
     <div
-      className="overflow-x-auto quiet-scroll font-mono text-[11px] leading-[1.55] py-2 select-text"
+      className="overflow-x-auto quiet-scroll font-mono text-[11px] leading-[1.55] py-1.5 select-text"
       style={{ background: 'var(--dsh-code-bg)' }}
     >
       {lines.map((line, i) => {
@@ -96,7 +96,7 @@ function DiffBlock({ diff }: { diff: string }) {
         return (
           <div
             key={i}
-            className="px-3 whitespace-pre"
+            className="px-2.5 whitespace-pre"
             style={{
               background: isAdd
                 ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
@@ -129,13 +129,13 @@ function CodePreview({ content, filePath }: { content: string; filePath: string 
   const lines = content.split('\n');
   return (
     <div
-      className="overflow-x-auto quiet-scroll font-mono text-[11.5px] leading-[1.6] py-2.5 select-text"
+      className="overflow-x-auto quiet-scroll font-mono text-[11.5px] leading-[1.6] py-1.5 select-text"
       style={{ background: 'var(--dsh-code-bg)' }}
     >
       {lines.map((line, idx) => {
         const tokens = tokenizeCode(line, lang);
         return (
-          <div key={idx} className="px-3 flex gap-3 whitespace-pre">
+          <div key={idx} className="px-2.5 flex gap-2 whitespace-pre">
             <span className="w-7 text-right shrink-0 select-none dsh-text-ter opacity-55 tabular">{idx + 1}</span>
             <span className="flex-1 min-w-0">
               {tokens.length === 0
@@ -418,9 +418,9 @@ export function ConversationDetail({
     };
 
     return (
-      <div className="space-y-3">
+      <div className="space-y-2">
         {/* Filter bar */}
-        <div className="dsh-glass-card rounded-[20px] p-3 space-y-2.5">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-1.5">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold">工具执行轨迹</span>
             <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
@@ -455,14 +455,14 @@ export function ConversationDetail({
         </div>
 
         {allSteps.length === 0 ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 text-center space-y-1.5">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center space-y-1.5">
             <div className="text-xs font-medium">暂无工具调用记录</div>
             <div className="text-[11.5px] dsh-text-ter leading-relaxed">
               当 Pi 调用读文件、编辑代码或终端命令时，每一步的参数与输出会实时记录在这里。
             </div>
           </div>
         ) : trajectoryTurns.length === 0 ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 text-center space-y-1">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center space-y-1">
             <div className="text-xs font-medium">当前筛选下暂无步骤</div>
             <div className="text-[11.5px] dsh-text-ter">可切换到「全部」查看本会话的完整轨迹。</div>
           </div>
@@ -473,11 +473,11 @@ export function ConversationDetail({
             const hasRunning = matched.some(({ st }) => st.running);
             const hasError = matched.some(({ st }) => st.isError);
             return (
-              <div key={turn.id} className="dsh-glass-card rounded-[20px] overflow-hidden">
+              <div key={turn.id} className="dsh-glass-card rounded-[14px] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setTurnOpenMap((prev) => ({ ...prev, [turn.id]: !isTurnOpen }))}
-                  className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left text-[11.5px] hover:bg-[var(--dsh-pill-bg)] transition-colors ${
+                  className={`w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-left text-[11.5px] hover:bg-[var(--dsh-pill-bg)] transition-colors ${
                     isTurnOpen ? 'dsh-hair-b' : ''
                   }`}
                 >
@@ -504,9 +504,9 @@ export function ConversationDetail({
                             <button
                               type="button"
                               onClick={() => setOpenStepKey(open ? null : key)}
-                              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                              className="w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
                             >
-                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
                                 <span
                                   className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
                                   style={{
@@ -538,7 +538,7 @@ export function ConversationDetail({
                             {st.detail && (
                               <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
                                 <div className="dsh-collapse-inner">
-                                  <div className="px-3.5 pb-3 pt-1 space-y-1.5">
+                                  <div className="px-2.5 pb-2 pt-1 space-y-1.5">
                                     <div className="flex items-center justify-between text-[10.5px] dsh-text-ter">
                                       <span>参数与输出</span>
                                       <button
@@ -588,8 +588,8 @@ export function ConversationDetail({
     };
 
     return (
-      <div className="space-y-3">
-        <div className="dsh-glass-card rounded-[20px] p-3.5 flex items-center justify-between gap-2 text-xs">
+      <div className="space-y-2">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 flex items-center justify-between gap-1.5 text-xs">
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-1.5 font-semibold">
               <GitDiff size={14} className="dsh-text-sec shrink-0" />
@@ -630,7 +630,7 @@ export function ConversationDetail({
 
         {gitError && (
           <div
-            className="rounded-2xl px-3.5 py-2.5 text-xs"
+            className="rounded-xl px-2.5 py-1.5 text-xs"
             style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
           >
             读取 Git 状态失败：{gitError}
@@ -638,23 +638,23 @@ export function ConversationDetail({
         )}
 
         {!isConnected ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center text-xs dsh-text-ter">
             连接宿主机后可实时查看工作区 Git 改动与 Diff
           </div>
         ) : gitLoading && !gitData ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 flex items-center justify-center gap-2 text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
             <span className="quiet-arc" />
             <span>正在检查工作区改动…</span>
           </div>
         ) : files.length === 0 ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 text-center space-y-1">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center space-y-1">
             <div className="text-xs font-medium">{gitData?.isGitRepo === false ? '未检测到 Git 仓库' : '工作区干净'}</div>
             <div className="text-[11.5px] dsh-text-ter">
               {workspace ? `目录：${workspace.path}` : '请先绑定工作区目录'}
             </div>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-1.5">
             {files.map((f) => {
               const open = expandedDiffPath === f.path;
               const badge = statusBadge(f.status);
@@ -664,9 +664,9 @@ export function ConversationDetail({
                   <button
                     type="button"
                     onClick={() => setExpandedDiffPath(open ? null : f.path)}
-                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                    className="w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       <span
                         className="w-5 h-5 rounded-md text-[10px] font-semibold flex items-center justify-center shrink-0"
                         style={{
@@ -681,7 +681,7 @@ export function ConversationDetail({
                         {dir && <div className="text-[10.5px] font-mono dsh-text-ter truncate">{dir}</div>}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <span className="text-[11px] font-mono tabular">
                         {f.added > 0 && <span style={{ color: 'var(--dsh-ok)' }}>+{f.added}</span>}
                         {f.deleted > 0 && (
@@ -698,7 +698,7 @@ export function ConversationDetail({
                       <div className="dsh-hair-t">
                         {f.diff ? (
                           <>
-                            <div className="px-3 py-1.5 flex items-center justify-between text-[10.5px] dsh-text-ter dsh-hair-b">
+                            <div className="px-2.5 py-1.5 flex items-center justify-between text-[10.5px] dsh-text-ter dsh-hair-b">
                               <span className="font-mono truncate">{f.path}</span>
                               <button
                                 type="button"
@@ -712,7 +712,7 @@ export function ConversationDetail({
                             <DiffBlock diff={f.diff} />
                           </>
                         ) : (
-                          <div className="px-3.5 py-3 text-[11.5px] dsh-text-ter">二进制文件或暂无文本差异</div>
+                          <div className="px-2.5 py-3 text-[11.5px] dsh-text-ter">二进制文件或暂无文本差异</div>
                         )}
                       </div>
                     </div>
@@ -736,8 +736,8 @@ export function ConversationDetail({
 
     if (previewFile) {
       return (
-        <div className="space-y-3">
-          <div className="dsh-glass-card rounded-[20px] p-3 flex items-center justify-between gap-2 text-xs">
+        <div className="space-y-2">
+          <div className="dsh-glass-card rounded-[14px] p-2.5 flex items-center justify-between gap-1.5 text-xs">
             <button
               type="button"
               onClick={() => setPreviewFile(null)}
@@ -765,9 +765,9 @@ export function ConversationDetail({
             )}
           </div>
 
-          <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+          <div className="dsh-glass-card rounded-[14px] overflow-hidden">
             {previewFile.binary ? (
-              <div className="p-5 text-center text-xs dsh-text-ter">
+              <div className="p-3.5 text-center text-xs dsh-text-ter">
                 不支持预览二进制文件（{fmtBytes(previewFile.size)}）
               </div>
             ) : (
@@ -779,9 +779,9 @@ export function ConversationDetail({
     }
 
     return (
-      <div className="space-y-3">
-        <div className="dsh-glass-card rounded-[20px] p-3 space-y-2.5 text-xs">
-          <div className="flex items-center justify-between gap-2">
+      <div className="space-y-2">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1 min-w-0 overflow-x-auto quiet-scroll font-mono text-[11.5px]">
               <button
                 type="button"
@@ -816,7 +816,7 @@ export function ConversationDetail({
               <ArrowClockwise size={13} className={filesLoading ? 'animate-spin' : ''} />
             </button>
           </div>
-          <div className="flex items-center gap-2 px-3 h-8 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <div className="flex items-center gap-1.5 px-2.5 h-8 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
             <MagnifyingGlass size={13} className="dsh-text-ter shrink-0" />
             <input
               type="text"
@@ -830,7 +830,7 @@ export function ConversationDetail({
 
         {filesError && (
           <div
-            className="rounded-2xl px-3.5 py-2.5 text-xs"
+            className="rounded-xl px-2.5 py-1.5 text-xs"
             style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
           >
             读取目录失败：{filesError}
@@ -838,16 +838,16 @@ export function ConversationDetail({
         )}
 
         {!isConnected || !workspace ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center text-xs dsh-text-ter">
             连接宿主机并绑定工作区后可浏览文件并预览代码
           </div>
         ) : filesLoading || previewLoading ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 flex items-center justify-center gap-2 text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
             <span className="quiet-arc" />
             <span>{previewLoading ? '正在加载文件内容…' : '正在加载目录…'}</span>
           </div>
         ) : (
-          <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+          <div className="dsh-glass-card rounded-[14px] overflow-hidden">
             {fileDir && (
               <>
                 <button
@@ -856,7 +856,7 @@ export function ConversationDetail({
                     const parent = segments.slice(0, -1).join('/');
                     void loadFiles(parent);
                   }}
-                  className="w-full px-3.5 h-10 flex items-center gap-2 text-xs dsh-text-sec hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                  className="w-full px-2.5 h-8 flex items-center gap-1.5 text-xs dsh-text-sec hover:bg-[var(--dsh-pill-bg)] transition-colors"
                 >
                   <ArrowLeft size={13} />
                   <span className="font-mono">..</span>
@@ -865,7 +865,7 @@ export function ConversationDetail({
               </>
             )}
             {visibleEntries.length === 0 ? (
-              <div className="p-5 text-center text-xs dsh-text-ter">
+              <div className="p-3.5 text-center text-xs dsh-text-ter">
                 {q ? `未找到匹配「${fileSearch}」的文件` : '当前目录为空'}
               </div>
             ) : (
@@ -882,9 +882,9 @@ export function ConversationDetail({
                         void openFilePreview(ent.relativePath);
                       }
                     }}
-                    className="w-full px-3.5 h-10 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                    className="w-full px-2.5 h-8 flex items-center justify-between gap-1.5 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       {ent.isDir ? (
                         <FolderSimple size={15} className="dsh-text-sec shrink-0" weight="fill" />
                       ) : (
@@ -919,10 +919,10 @@ export function ConversationDetail({
     const recentCommits = branchData?.recentCommits ?? [];
 
     return (
-      <div className="space-y-3">
+      <div className="space-y-2">
         {/* Current branch header + create new branch */}
-        <div className="dsh-glass-card rounded-[20px] p-3.5 space-y-2.5 text-xs">
-          <div className="flex items-center justify-between gap-2">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-1.5">
             <div className="min-w-0">
               <div className="font-semibold flex items-center gap-1.5">
                 <GitBranch size={14} className="dsh-text-sec shrink-0" />
@@ -991,7 +991,7 @@ export function ConversationDetail({
                   type="button"
                   disabled={!newBranchName.trim() || switchingBranch !== null}
                   onClick={() => void handleCheckoutBranch(newBranchName, true)}
-                  className="dsh-accent-btn px-3 py-1.5 rounded-full text-[11px] font-medium shrink-0 disabled:opacity-50"
+                  className="dsh-accent-btn px-2.5 py-1.5 rounded-full text-[11px] font-medium shrink-0 disabled:opacity-50"
                 >
                   {switchingBranch ? '创建中…' : '创建并切换'}
                 </button>
@@ -1000,7 +1000,7 @@ export function ConversationDetail({
           </div>
 
           {branchData?.isGitRepo && (branchData.local.length > 4 || branchData.remote.length > 0) && (
-            <div className="flex items-center gap-2 px-3 h-8 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div className="flex items-center gap-1.5 px-2.5 h-8 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
               <MagnifyingGlass size={13} className="dsh-text-ter shrink-0" />
               <input
                 type="text"
@@ -1015,7 +1015,7 @@ export function ConversationDetail({
 
         {branchError && (
           <div
-            className="rounded-2xl px-3.5 py-2.5 text-xs break-words"
+            className="rounded-xl px-2.5 py-1.5 text-xs break-words"
             style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
           >
             {branchError}
@@ -1023,35 +1023,35 @@ export function ConversationDetail({
         )}
 
         {!isConnected || !workspace ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center text-xs dsh-text-ter">
             连接宿主机并绑定工作区后可管理 Git 分支与查看提交记录
           </div>
         ) : branchLoading && !branchData ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 flex items-center justify-center gap-2 text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
             <span className="quiet-arc" />
             <span>正在读取 Git 分支…</span>
           </div>
         ) : branchData?.isGitRepo === false ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 text-center space-y-1">
+          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center space-y-1">
             <div className="text-xs font-medium">未检测到 Git 仓库</div>
             <div className="text-[11.5px] dsh-text-ter font-mono break-all">{workspace.path}</div>
           </div>
         ) : (
           <>
             {/* Local branches */}
-            <div className="dsh-glass-card rounded-[20px] overflow-hidden">
-              <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between text-xs">
+            <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+              <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
                 <span className="font-semibold">本地分支</span>
                 <span className="text-[11px] dsh-text-ter tabular">{localBranches.length}</span>
               </div>
               {localBranches.length === 0 ? (
-                <div className="p-4 text-center text-xs dsh-text-ter">
+                <div className="p-2.5 text-center text-xs dsh-text-ter">
                   {q ? `未找到匹配「${branchQuery}」的本地分支` : '暂无本地分支'}
                 </div>
               ) : (
                 <div className="divide-y divide-[var(--dsh-hairline)]">
                   {localBranches.map((b) => (
-                    <div key={b.name} className="px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs">
+                    <div key={b.name} className="px-2.5 py-1.5 flex items-start justify-between gap-1.5 text-xs">
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className={`font-mono truncate ${b.current ? 'font-semibold' : 'font-medium'}`}>
@@ -1102,8 +1102,8 @@ export function ConversationDetail({
 
             {/* Recent commits on current branch */}
             {recentCommits.length > 0 && (
-              <div className="dsh-glass-card rounded-[20px] overflow-hidden">
-                <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between text-xs">
+              <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+                <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
                   <span className="font-semibold flex items-center gap-1.5">
                     <GitCommit size={14} className="dsh-text-sec" />
                     <span>最近提交</span>
@@ -1112,7 +1112,7 @@ export function ConversationDetail({
                 </div>
                 <div className="divide-y divide-[var(--dsh-hairline)]">
                   {recentCommits.map((c) => (
-                    <div key={c.hash} className="px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs">
+                    <div key={c.hash} className="px-2.5 py-1.5 flex items-start justify-between gap-1.5 text-xs">
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="text-[12px] font-medium line-clamp-2 leading-snug">{c.subject}</div>
                         <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5 truncate">
@@ -1138,11 +1138,11 @@ export function ConversationDetail({
 
             {/* Remote branches (collapsible) */}
             {remoteBranches.length > 0 && (
-              <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+              <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setShowRemoteBranches((v) => !v)}
-                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                  className="w-full px-2.5 py-1.5 flex items-center justify-between text-xs hover:bg-[var(--dsh-pill-bg)] transition-colors"
                 >
                   <span className="font-semibold">远程分支（{remoteBranches.length}）</span>
                   <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${showRemoteBranches ? 'rotate-180' : ''}`} />
@@ -1151,7 +1151,7 @@ export function ConversationDetail({
                   <div className="dsh-collapse-inner">
                     <div className="dsh-hair-t divide-y divide-[var(--dsh-hairline)]">
                       {remoteBranches.map((rb) => (
-                        <div key={rb.name} className="px-3.5 py-2 space-y-0.5 text-xs">
+                        <div key={rb.name} className="px-2.5 py-1.5 space-y-0.5 text-xs">
                           <div className="font-mono text-[11.5px] truncate">{rb.name}</div>
                           <div className="text-[10.5px] dsh-text-ter truncate">
                             <span className="font-mono mr-1.5">{rb.lastCommitHash}</span>
@@ -1207,10 +1207,10 @@ export function ConversationDetail({
       .reverse();
 
     return (
-      <div className="space-y-3">
+      <div className="space-y-2">
         {/* Context Window Gauge */}
-        <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-1.5">
             <div className="min-w-0">
               <div className="font-semibold flex items-center gap-1.5">
                 <Gauge size={14} className="dsh-text-sec shrink-0" />
@@ -1268,28 +1268,28 @@ export function ConversationDetail({
         </div>
 
         {/* Compaction & Cache Summary */}
-        <div className="dsh-glass-card rounded-[20px] p-3.5 space-y-2 text-xs">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-semibold">压缩与缓存</span>
             <span className="text-[11px] dsh-text-ter tabular">
               {compactionNodes.length > 0 ? `已压缩 ${compactionNodes.length} 次` : '尚未压缩'}
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <div className="grid grid-cols-2 gap-1.5">
+            <div className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
               <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
               <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">
                 {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
               </div>
             </div>
-            <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
               <div className="text-[10.5px] dsh-text-ter">缓存读取</div>
               <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">{fmtNum(cacheRead)}</div>
             </div>
           </div>
           {latestCompaction?.preview && (
             <div
-              className="rounded-xl px-3 py-2 text-[11px] dsh-text-sec leading-relaxed line-clamp-3"
+              className="rounded-xl px-2.5 py-1.5 text-[11px] dsh-text-sec leading-relaxed line-clamp-3"
               style={{ background: 'var(--dsh-pill-bg)' }}
             >
               最近压缩：{latestCompaction.preview}
@@ -1298,20 +1298,20 @@ export function ConversationDetail({
         </div>
 
         {/* Per-turn Context Growth */}
-        <div className="dsh-glass-card rounded-[20px] overflow-hidden">
-          <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between text-xs">
+        <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+          <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
             <span className="font-semibold">轮次上下文增长</span>
             <span className="text-[11px] dsh-text-ter tabular">{liveTurns.length} 轮</span>
           </div>
           {turnContextRows.length === 0 ? (
-            <div className="p-4 text-center text-xs dsh-text-ter">发起对话后将逐轮展示上下文占用变化</div>
+            <div className="p-2.5 text-center text-xs dsh-text-ter">发起对话后将逐轮展示上下文占用变化</div>
           ) : (
             <div className="divide-y divide-[var(--dsh-hairline)]">
               {turnContextRows.map(({ turn, turnNumber, inp, pct, delta }) => {
                 const rowBarColor = pct >= 85 ? 'var(--dsh-err)' : pct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
                 return (
-                  <div key={turn.id} className="px-3.5 py-2.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
+                  <div key={turn.id} className="px-2.5 py-1.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-1.5">
                       <span className="truncate text-[12px]">
                         <span className="dsh-text-ter mr-1 tabular">#{turnNumber}</span>
                         {turn.userText || '消息'}
@@ -1350,9 +1350,9 @@ export function ConversationDetail({
   );
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2">
       {/* 4-Metric KPI Grid */}
-      <div className="dsh-glass-card rounded-[20px] p-3.5 space-y-2.5">
+      <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-1.5">
         <div className="flex items-center justify-between text-xs">
           <span className="font-semibold flex items-center gap-1.5">
             <Sparkle size={14} className="dsh-text-sec shrink-0" />
@@ -1364,27 +1364,27 @@ export function ConversationDetail({
             </span>
           )}
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-1.5">
           {[
             ['输入 Token', fmtNum(totalInput)],
             ['输出 Token', fmtNum(totalOutput)],
             ['缓存读取', fmtNum(cacheRead)],
             ['累计总计', fmtNum(totalTokens)]
           ].map(([label, val]) => (
-            <div key={label} className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div key={label} className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
               <div className="text-[10.5px] dsh-text-ter">{label}</div>
               <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{val}</div>
             </div>
           ))}
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+        <div className="grid grid-cols-2 gap-1.5">
+          <div className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
             <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
             <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
               {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
             </div>
           </div>
-          <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <div className="rounded-xl px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
             <div className="text-[10.5px] dsh-text-ter">生成速度</div>
             <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
               {latestTps !== undefined ? (
@@ -1401,13 +1401,13 @@ export function ConversationDetail({
       </div>
 
       {/* Per-turn breakdown */}
-      <div className="dsh-glass-card rounded-[20px] overflow-hidden">
-        <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between text-xs">
+      <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+        <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
           <span className="font-semibold">分轮次明细</span>
           <span className="text-[11px] dsh-text-ter tabular">{liveTurns.length} 轮</span>
         </div>
         {liveTurns.length === 0 ? (
-          <div className="p-4 text-center text-xs dsh-text-ter">发起对话后将逐轮统计 Token 消耗</div>
+          <div className="p-2.5 text-center text-xs dsh-text-ter">发起对话后将逐轮统计 Token 消耗</div>
         ) : (
           <div className="divide-y divide-[var(--dsh-hairline)]">
             {liveTurns
@@ -1419,8 +1419,8 @@ export function ConversationDetail({
                 const sum = inp + out;
                 const pct = sum > 0 ? Math.max(4, (sum / maxTurnTok) * 100) : 0;
                 return (
-                  <div key={t.id} className="px-3.5 py-2.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
+                  <div key={t.id} className="px-2.5 py-1.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-1.5">
                       <span className="truncate text-[12px]">
                         <span className="dsh-text-ter mr-1 tabular">#{turnNumber}</span>
                         {t.userText || '消息'}

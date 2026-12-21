@@ -161,7 +161,7 @@ function MermaidBlockView({ content, unclosed }: { content: string; unclosed?: b
       </div>
       {mode === 'preview' && svg ? (
         <div
-          className="p-4 overflow-x-auto quiet-scroll flex justify-center"
+          className="p-2.5 overflow-x-auto quiet-scroll flex justify-center"
           dangerouslySetInnerHTML={{ __html: svg }}
         />
       ) : (
@@ -202,7 +202,7 @@ export function AssistantMarkdown({
           );
         }
         if (block.type === 'hr') {
-          return <hr key={idx} className="my-3 border-0 h-px" style={{ background: 'var(--dsh-hairline)' }} />;
+          return <hr key={idx} className="my-2 border-0 h-px" style={{ background: 'var(--dsh-hairline)' }} />;
         }
         if (block.type === 'quote') {
           return (
@@ -243,12 +243,12 @@ export function AssistantMarkdown({
         }
         if (block.type === 'table') {
           return (
-            <div key={idx} className="my-3 rounded-[14px] overflow-x-auto" style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}>
-              <table className="w-full text-left border-collapse text-[13px]">
+            <div key={idx} className="my-2 rounded-[11px] overflow-x-auto" style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}>
+              <table className="w-full text-left border-collapse text-[12.5px]">
                 <thead>
                   <tr style={{ background: 'var(--dsh-code-head)', borderBottom: '1px solid var(--dsh-hairline)' }}>
                     {block.headers.map((h, hi) => (
-                      <th key={hi} className="px-3 py-2 font-semibold">{renderInline(h)}</th>
+                      <th key={hi} className="px-2.5 py-1.5 font-semibold">{renderInline(h)}</th>
                     ))}
                   </tr>
                 </thead>
@@ -256,7 +256,7 @@ export function AssistantMarkdown({
                   {block.rows.map((r, ri) => (
                     <tr key={ri} style={{ borderTop: ri > 0 ? '1px solid var(--dsh-hairline)' : undefined }}>
                       {r.map((c, ci) => (
-                        <td key={ci} className="px-3 py-2 dsh-text-sec">{renderInline(c)}</td>
+                        <td key={ci} className="px-2.5 py-1.5 dsh-text-sec">{renderInline(c)}</td>
                       ))}
                     </tr>
                   ))}

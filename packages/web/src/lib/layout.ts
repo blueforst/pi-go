@@ -13,7 +13,7 @@ export const LAYOUT_LIMITS = {
   rightCollapse: 200,
   chatMin: 400,
   chatComfort: 600,
-  railWidth: 68
+  railWidth: 54
 } as const;
 
 export type LayoutTier = 'phone' | 'compact' | 'tablet' | 'expanded';

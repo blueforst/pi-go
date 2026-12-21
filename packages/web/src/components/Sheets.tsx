@@ -76,23 +76,23 @@ export function Sheets() {
     return (
       <div
         onClick={(e) => e.target === e.currentTarget && close()}
-        className={`${backdropCls} absolute inset-0 z-50 flex items-center justify-center p-3 sm:p-6`}
+        className={`${backdropCls} absolute inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4`}
         style={{ background: 'rgba(16, 22, 36, 0.42)', backdropFilter: 'blur(6px)' }}
       >
-        <div className="dsh-modal-sheet dsh-composer rounded-[24px] w-full max-w-4xl max-h-[90%] flex flex-col overflow-hidden">
-          <div className="px-4 h-12 dsh-hair-b flex items-center justify-between gap-2 shrink-0">
+        <div className="dsh-modal-sheet dsh-composer rounded-[18px] w-full max-w-4xl max-h-[90%] flex flex-col overflow-hidden">
+          <div className="px-3 h-10 dsh-hair-b flex items-center justify-between gap-2 shrink-0">
             <span className="text-xs font-mono font-semibold" style={{ color: 'var(--dsh-accent)' }}>mermaid · 图表预览</span>
-            <div className="flex items-center gap-1.5">
-              <button type="button" onClick={() => setMmdZoom((z) => Math.max(0.5, z - 0.2))} className="w-7 h-7 rounded-full text-sm pressable" style={{ background: 'var(--dsh-pill-bg)' }}>−</button>
-              <span className="text-xs font-mono tabular w-11 text-center dsh-text-sec">{Math.round(mmdZoom * 100)}%</span>
-              <button type="button" onClick={() => setMmdZoom((z) => Math.min(2.5, z + 0.2))} className="w-7 h-7 rounded-full text-sm pressable" style={{ background: 'var(--dsh-pill-bg)' }}>＋</button>
-              <button type="button" onClick={() => setMmdZoom(1)} className="px-2.5 h-7 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>复位</button>
-              <button type="button" onClick={close} className="w-7 h-7 rounded-full flex items-center justify-center ml-1 pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
-                <X size={14} />
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => setMmdZoom((z) => Math.max(0.5, z - 0.2))} className="w-6 h-6 rounded-full text-sm pressable" style={{ background: 'var(--dsh-pill-bg)' }}>−</button>
+              <span className="text-xs font-mono tabular w-10 text-center dsh-text-sec">{Math.round(mmdZoom * 100)}%</span>
+              <button type="button" onClick={() => setMmdZoom((z) => Math.min(2.5, z + 0.2))} className="w-6 h-6 rounded-full text-sm pressable" style={{ background: 'var(--dsh-pill-bg)' }}>＋</button>
+              <button type="button" onClick={() => setMmdZoom(1)} className="px-2 h-6 rounded-full text-[11px] dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>复位</button>
+              <button type="button" onClick={close} className="w-6 h-6 rounded-full flex items-center justify-center ml-0.5 pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <X size={13} />
               </button>
             </div>
           </div>
-          <div className="flex-1 overflow-auto quiet-scroll p-6 flex items-center justify-center" style={{ background: 'var(--dsh-code-bg)' }}>
+          <div className="flex-1 overflow-auto quiet-scroll p-3.5 flex items-center justify-center" style={{ background: 'var(--dsh-code-bg)' }}>
             <div style={{ transform: `scale(${mmdZoom})` }} className="transition-transform duration-200 origin-center" dangerouslySetInnerHTML={{ __html: mermaidModalSvg }} />
           </div>
         </div>
@@ -104,26 +104,26 @@ export function Sheets() {
     return (
       <div
         onClick={(e) => e.target === e.currentTarget && close()}
-        className={`${backdropCls} absolute inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4`}
+        className={`${backdropCls} absolute inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-3`}
         style={{ background: 'rgba(16, 22, 36, 0.34)', backdropFilter: 'blur(4px)' }}
       >
-        <div className="dsh-modal-sheet dsh-composer rounded-t-[28px] sm:rounded-[28px] w-full max-w-md p-5 space-y-4">
+        <div className="dsh-modal-sheet dsh-composer rounded-t-[20px] sm:rounded-[20px] w-full max-w-md p-3.5 space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[15px] font-semibold">全部功能</span>
-            <button type="button" onClick={close} className="w-8 h-8 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <X size={15} />
+            <span className="text-[14px] font-semibold">全部功能</span>
+            <button type="button" onClick={close} className="w-7 h-7 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <X size={14} />
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-2.5 text-left text-xs">
+          <div className="grid grid-cols-2 gap-2 text-left text-xs">
             {[
               { label: '工作区文件树', desc: '浏览远端文件与预览', action: () => { setRightOpen(true); setRightView('detail'); setDetailTab('files'); close(); } },
-              { label: '对话分支树', desc: '查看 Pi 原生 get_tree', action: () => { setRightOpen(true); setRightView('detail'); setDetailTab('tree'); close(); } },
+              { label: 'Git 分支', desc: '查看与切换工作区分支', action: () => { setRightOpen(true); setRightView('detail'); setDetailTab('tree'); close(); } },
               { label: '添加主机目录', desc: '远端目录选择器', action: () => setActiveSheet('picker') },
               { label: '连接新主机', desc: '8 位滚动码 / 扫码', action: () => setActiveSheet('pair') }
             ].map((item) => (
-              <button key={item.label} type="button" onClick={item.action} className="dsh-glass-card rounded-2xl p-3.5 space-y-1 pressable text-left hover:bg-[var(--dsh-pill-bg)]">
+              <button key={item.label} type="button" onClick={item.action} className="dsh-glass-card rounded-xl p-2.5 space-y-0.5 pressable text-left hover:bg-[var(--dsh-pill-bg)]">
                 <div className="font-semibold">{item.label}</div>
-                <div className="dsh-text-ter">{item.desc}</div>
+                <div className="dsh-text-ter text-[11px]">{item.desc}</div>
               </button>
             ))}
           </div>
@@ -164,26 +164,26 @@ export function Sheets() {
     return (
       <div
         onClick={(e) => e.target === e.currentTarget && close()}
-        className={`${backdropCls} absolute inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4`}
+        className={`${backdropCls} absolute inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-3`}
         style={{ background: 'rgba(16, 22, 36, 0.34)', backdropFilter: 'blur(4px)' }}
       >
-        <div className="dsh-modal-sheet dsh-composer rounded-t-[28px] sm:rounded-[28px] w-full max-w-md p-5 space-y-4">
+        <div className="dsh-modal-sheet dsh-composer rounded-t-[20px] sm:rounded-[20px] w-full max-w-md p-3.5 space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[15px] font-semibold">连接新主机</span>
-            <button type="button" onClick={close} className="w-8 h-8 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <X size={15} />
+            <span className="text-[14px] font-semibold">连接新主机</span>
+            <button type="button" onClick={close} className="w-7 h-7 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <X size={14} />
             </button>
           </div>
           {pairSas ? (
-            <div key="sas" className="text-center space-y-3 py-4 dsh-tab-enter">
+            <div key="sas" className="text-center space-y-2 py-2.5 dsh-tab-enter">
               <div className="text-xs dsh-text-sec">请在宿主机终端核对 4 位安全码并输入 y 批准：</div>
-              <div className="text-4xl font-mono font-bold tracking-[0.28em]" style={{ color: 'var(--dsh-accent)' }}>
+              <div className="text-3xl font-mono font-bold tracking-[0.26em]" style={{ color: 'var(--dsh-accent)' }}>
                 {pairSas}
               </div>
               <div className="text-xs dsh-text-ter">等待宿主机批准…</div>
             </div>
           ) : (
-            <div key="code" className="space-y-3 dsh-tab-enter">
+            <div key="code" className="space-y-2 dsh-tab-enter">
               <div className="text-xs dsh-text-sec">
                 在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>，输入一次性 8 位配对码即可绑定：
               </div>
@@ -191,11 +191,11 @@ export function Sheets() {
                 value={pairCode}
                 onChange={(e) => setPairCode(e.target.value.toUpperCase())}
                 placeholder="例如 A7K9-M2QX"
-                className="w-full rounded-2xl px-4 py-3 text-center text-lg font-mono tracking-widest focus:outline-none"
+                className="w-full rounded-xl px-3 py-2 text-center text-base font-mono tracking-widest focus:outline-none"
                 style={{ background: 'var(--dsh-pill-bg)' }}
               />
               <div className="text-[11px] dsh-text-ter font-mono break-all">中继：{relayUrl}</div>
-              <button type="button" onClick={() => void startPair()} className="w-full h-11 rounded-full dsh-accent-btn text-sm font-semibold">
+              <button type="button" onClick={() => void startPair()} className="w-full h-9 rounded-full dsh-accent-btn text-xs font-semibold">
                 连接并绑定宿主机
               </button>
             </div>
@@ -208,45 +208,45 @@ export function Sheets() {
   return (
     <div
       onClick={(e) => e.target === e.currentTarget && close()}
-      className={`${backdropCls} absolute inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4`}
+      className={`${backdropCls} absolute inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-3`}
       style={{ background: 'rgba(16, 22, 36, 0.34)', backdropFilter: 'blur(4px)' }}
     >
-      <div className="dsh-modal-sheet dsh-composer rounded-t-[28px] sm:rounded-[28px] w-full max-w-md p-5 space-y-4">
+      <div className="dsh-modal-sheet dsh-composer rounded-t-[20px] sm:rounded-[20px] w-full max-w-md p-3.5 space-y-2.5">
         <div className="flex items-center justify-between">
-          <span className="text-[15px] font-semibold">选择宿主机工作区目录</span>
-          <button type="button" onClick={close} className="w-8 h-8 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
-            <X size={15} />
+          <span className="text-[14px] font-semibold">选择宿主机工作区目录</span>
+          <button type="button" onClick={close} className="w-7 h-7 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <X size={14} />
           </button>
         </div>
         <input
           value={pickerPath}
           onChange={(e) => setPickerPath(e.target.value)}
-          className="w-full rounded-xl px-3.5 py-2.5 text-sm font-mono focus:outline-none"
+          className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none"
           style={{ background: 'var(--dsh-pill-bg)' }}
         />
         {remoteDirs.length > 0 && (
-          <div className="max-h-44 overflow-y-auto quiet-scroll space-y-1">
+          <div className="max-h-44 overflow-y-auto quiet-scroll space-y-0.5">
             {remoteDirs.map((d) => (
               <button
                 key={d.path}
                 type="button"
                 onClick={() => setPickerPath(d.path)}
-                className="w-full text-left px-3 py-2 rounded-xl text-xs font-mono hover:bg-[var(--dsh-pill-bg)] truncate pressable"
+                className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-mono hover:bg-[var(--dsh-pill-bg)] truncate pressable"
               >
                 📁 {d.name}
               </button>
             ))}
           </div>
         )}
-        <div className="flex justify-end gap-2">
-          <button type="button" onClick={close} className="px-4 py-2 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+        <div className="flex justify-end gap-1.5">
+          <button type="button" onClick={close} className="px-3 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
           <button
             type="button"
             onClick={() => {
               const name = pickerPath.split('/').filter(Boolean).pop() || pickerPath;
               addWorkspaceToActiveHost(name, pickerPath);
             }}
-            className="px-4 py-2 rounded-full dsh-accent-btn text-xs font-semibold"
+            className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
           >
             设为工作区
           </button>

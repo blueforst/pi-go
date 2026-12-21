@@ -357,9 +357,9 @@ export function SettingsPane() {
         <button
           type="button"
           onClick={() => openProvider(prov.id)}
-          className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
         >
-          <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <span
               className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-[11px] font-bold font-mono tracking-tight"
               style={{
@@ -433,17 +433,17 @@ export function SettingsPane() {
 
   return (
     <div className="flex-1 flex flex-col min-w-0 relative h-full">
-      <div className="absolute inset-x-0 top-0 h-20 dsh-top-fade z-10" />
-      <header className="absolute inset-x-0 top-0 z-20 px-4 pt-3 flex items-center justify-between gap-2 pointer-events-none">
+      <div className="absolute inset-x-0 top-0 h-14 dsh-top-fade z-10" />
+      <header className="absolute inset-x-0 top-0 z-20 px-3 pt-2 flex items-center justify-between gap-2 pointer-events-none">
         <div className="flex items-center gap-2 pointer-events-auto min-w-0">
           <button
             type="button"
             onClick={handleBack}
-            className="w-10 h-10 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
+            className="w-8 h-8 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
           >
             <ArrowLeft size={18} />
           </button>
-          <span className="h-10 px-4 rounded-full dsh-glass-pill flex items-center text-[15px] font-semibold overflow-hidden max-w-[260px] sm:max-w-[380px]">
+          <span className="h-8 px-3 rounded-full dsh-glass-pill flex items-center text-[13.5px] font-semibold overflow-hidden max-w-[260px] sm:max-w-[380px]">
             <span key={`${settingsPage}:${activeProv?.id ?? ''}:${activeModel?.id ?? ''}`} className="dsh-title-enter truncate">
               {PAGE_TITLES[settingsPage] || '设置'}
             </span>
@@ -453,19 +453,19 @@ export function SettingsPane() {
           <button
             type="button"
             onClick={closeSettings}
-            className="dsh-glass-pill rounded-full px-3.5 py-1.5 text-xs font-medium pointer-events-auto pressable"
+            className="dsh-glass-pill rounded-full px-2.5 py-1.5 text-xs font-medium pointer-events-auto pressable"
           >
             完成
           </button>
         )}
       </header>
 
-      <div className="flex-1 overflow-y-auto quiet-scroll px-4 pt-20 pb-12 overflow-x-hidden">
-        <div key={`${settingsPage}:${selectedProviderId ?? ''}:${selectedModelId ?? ''}`} className={`max-w-[640px] mx-auto space-y-6 ${pageAnimClass}`}>
+      <div className="flex-1 overflow-y-auto quiet-scroll px-3 pt-14 pb-8 overflow-x-hidden">
+        <div key={`${settingsPage}:${selectedProviderId ?? ''}:${selectedModelId ?? ''}`} className={`max-w-[640px] mx-auto space-y-3.5 ${pageAnimClass}`}>
           {/* 1. SETTINGS HUB */}
           {settingsPage === 'hub' && (
             <>
-              <div className="flex items-center gap-2.5 px-4 h-11 rounded-full dsh-glass-card">
+              <div className="flex items-center gap-1.5 px-3 h-9 rounded-full dsh-glass-card">
                 <MagnifyingGlass size={16} className="dsh-text-ter shrink-0" />
                 <input
                   type="text"
@@ -486,11 +486,11 @@ export function SettingsPane() {
                 <button
                   type="button"
                   onClick={() => setSettingsPage('hosts')}
-                  className="w-full text-left dsh-glass-card rounded-[22px] overflow-hidden pressable"
+                  className="w-full text-left dsh-glass-card rounded-[16px] overflow-hidden pressable"
                 >
-                  <div className="p-4 flex items-center gap-[14px]">
+                  <div className="p-3 flex items-center gap-2.5">
                     <div
-                      className="w-[52px] h-[52px] rounded-full flex items-center justify-center font-bold text-xl shrink-0"
+                      className="w-10 h-10 rounded-full flex items-center justify-center font-bold text-xl shrink-0"
                       style={{ background: 'color-mix(in srgb, var(--dsh-accent) 14%, transparent)', color: 'var(--dsh-accent)' }}
                     >
                       π
@@ -503,8 +503,8 @@ export function SettingsPane() {
                     </div>
                     <CaretRight size={16} className="dsh-text-ter shrink-0" />
                   </div>
-                  <div className="h-[44px] px-4 dsh-hair-t flex items-center gap-[14px]">
-                    <div className="w-[52px] flex justify-center shrink-0">
+                  <div className="h-9 px-3 dsh-hair-t flex items-center gap-2.5">
+                    <div className="w-10 flex justify-center shrink-0">
                       <span
                         className="w-2.5 h-2.5 rounded-full"
                         style={{ background: host?.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
@@ -569,24 +569,24 @@ export function SettingsPane() {
                 .filter((g) => g.rows.length > 0)
                 .map((g) => (
                   <div key={g.label}>
-                    <div className="px-4 pb-2 text-[13px] font-medium dsh-text-sec">{g.label}</div>
-                    <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                    <div className="px-3 pb-1 text-[13px] font-medium dsh-text-sec">{g.label}</div>
+                    <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                       {g.rows.map((r, ri) => (
                         <React.Fragment key={r.title}>
                           {ri > 0 && <div className="dsh-settings-divider" />}
                           <button
                             type="button"
                             onClick={r.onClick}
-                            className="w-full px-4 h-[52px] flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                            className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
                           >
-                            <div className="flex items-center gap-3 min-w-0">
+                            <div className="flex items-center gap-2 min-w-0">
                               <span
-                                className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+                                className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"
                                 style={{ background: g.hue.bg, color: g.hue.fg }}
                               >
                                 {r.icon}
                               </span>
-                              <span className="text-[15px] truncate">{r.title}</span>
+                              <span className="text-[13.5px] truncate">{r.title}</span>
                             </div>
                             {'toggle' in r && typeof r.toggle === 'boolean' ? (
                               <ToggleSwitch on={r.toggle} />
@@ -610,7 +610,7 @@ export function SettingsPane() {
             <>
               <div>
                 <div className="flex items-center gap-2">
-                  <div className="flex-1 min-w-0 flex items-center gap-2.5 px-4 h-11 rounded-full dsh-glass-card">
+                  <div className="flex-1 min-w-0 flex items-center gap-1.5 px-3 h-9 rounded-full dsh-glass-card">
                     <MagnifyingGlass size={16} className="dsh-text-ter shrink-0" />
                     <input
                       type="text"
@@ -628,7 +628,7 @@ export function SettingsPane() {
                   <button
                     type="button"
                     onClick={() => setAddingProvider((v) => !v)}
-                    className="h-11 px-4 rounded-full dsh-glass-card text-xs font-semibold shrink-0 pressable"
+                    className="h-9 px-3 rounded-full dsh-glass-card text-xs font-semibold shrink-0 pressable"
                     style={{ color: 'var(--dsh-accent)' }}
                   >
                     {addingProvider ? '收起' : '＋ 自定义'}
@@ -637,17 +637,17 @@ export function SettingsPane() {
 
                 <div className="dsh-collapse" data-open={addingProvider ? 'true' : 'false'}>
                   <div className="dsh-collapse-inner">
-                    <div className="pt-3">
-                      <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
+                    <div className="pt-2">
+                      <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-semibold">添加自定义供应商</span>
                           <span className="text-[11px] font-mono dsh-text-ter">~/.pi/agent/models.json</span>
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                           <input value={newProvName} onChange={(e) => setNewProvName(e.target.value)} placeholder="显示名称（如 My Proxy）" className="rounded-xl px-3 py-2 text-xs focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
                           <input value={newProvId} onChange={(e) => setNewProvId(e.target.value)} placeholder="Provider ID（如 my-proxy）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                           <select value={newProvApi} onChange={(e) => setNewProvApi(e.target.value)} className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }}>
                             <option value="openai-completions">openai-completions</option>
                             <option value="openai-responses">openai-responses</option>
@@ -658,7 +658,7 @@ export function SettingsPane() {
                         <input type="password" value={newProvKey} onChange={(e) => setNewProvKey(e.target.value)} placeholder="API Key（可选）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
                         <HeadersEditor rows={newProvHeaders} onChange={setNewProvHeaders} />
                         <div className="flex justify-end gap-2 pt-1">
-                          <button type="button" onClick={() => setAddingProvider(false)} className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                          <button type="button" onClick={() => setAddingProvider(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
                           <button
                             type="button"
                             onClick={() => {
@@ -683,7 +683,7 @@ export function SettingsPane() {
                               openProvider(id);
                               setAddingModel(true);
                             }}
-                            className="px-4 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                            className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
                           >
                             创建并进入
                           </button>
@@ -695,7 +695,7 @@ export function SettingsPane() {
               </div>
 
               {!pq && pinnedModels.length > 0 && (
-                <div className="dsh-glass-card rounded-[20px] p-4 space-y-2.5">
+                <div className="dsh-glass-card rounded-[14px] p-3 space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold">主页快捷切换（{pinnedModels.length} 个）</span>
                     <span className="text-[11px] dsh-text-ter">点击设为默认</span>
@@ -725,11 +725,11 @@ export function SettingsPane() {
 
               {configuredProvs.length > 0 && (
                 <div>
-                  <div className="px-4 pb-2 flex items-center justify-between">
+                  <div className="px-3 pb-1 flex items-center justify-between">
                     <span className="text-[13px] font-medium dsh-text-sec">已配置供应商</span>
                     <span className="text-xs dsh-text-ter">{configuredProvs.length} 个</span>
                   </div>
-                  <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                  <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                     {configuredProvs.map(renderProviderRow)}
                   </div>
                 </div>
@@ -737,18 +737,18 @@ export function SettingsPane() {
 
               {unconfiguredProvs.length > 0 && (
                 <div>
-                  <div className="px-4 pb-2 flex items-center justify-between">
+                  <div className="px-3 pb-1 flex items-center justify-between">
                     <span className="text-[13px] font-medium dsh-text-sec">Pi 内置供应商</span>
                     <span className="text-xs dsh-text-ter">{unconfiguredProvs.length} 个</span>
                   </div>
-                  <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                  <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                     {unconfiguredProvs.map(renderProviderRow)}
                   </div>
                 </div>
               )}
 
               {matchedProvs.length === 0 && (
-                <div className="dsh-glass-card rounded-[20px] p-6 text-center text-xs dsh-text-ter">
+                <div className="dsh-glass-card rounded-[14px] p-4 text-center text-xs dsh-text-ter">
                   {providers.length === 0 ? '连接宿主机后将加载全部 Pi 内置供应商' : `未找到匹配「${providerQuery.trim()}」的供应商`}
                 </div>
               )}
@@ -759,12 +759,12 @@ export function SettingsPane() {
           {settingsPage === 'provider-detail' && activeProv && (
             <>
               <div>
-                <div className="px-4 pb-2 flex items-center justify-between">
+                <div className="px-3 pb-1 flex items-center justify-between">
                   <span className="text-[13px] font-medium dsh-text-sec">认证与连接</span>
                   <span className="text-[11px] font-mono dsh-text-ter">{activeProv.custom ? '自定义 · models.json' : `Pi 内置 · ${activeProv.id}`}</span>
                 </div>
-                <div className="dsh-glass-card rounded-[20px] overflow-hidden">
-                  <div className="px-4 py-3.5 flex items-start justify-between gap-3">
+                <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+                  <div className="px-3 py-2 flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-[14.5px] font-medium">{activeProv.name}</span>
@@ -819,7 +819,7 @@ export function SettingsPane() {
                           }
                           setEditingAuth((v) => !v);
                         }}
-                        className="px-3.5 py-1.5 rounded-full text-xs font-medium pressable shrink-0"
+                        className="px-2.5 py-1.5 rounded-full text-xs font-medium pressable shrink-0"
                         style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-accent)' }}
                       >
                         {editingAuth ? '收起' : activeProv.authType !== 'none' ? '修改' : '配置密钥'}
@@ -829,7 +829,7 @@ export function SettingsPane() {
 
                   {providerTests[activeProv.id]?.result && (
                     <div
-                      className="px-4 py-2 dsh-hair-t flex items-center justify-between gap-2 text-xs dsh-tab-enter"
+                      className="px-3 py-2 dsh-hair-t flex items-center justify-between gap-2 text-xs dsh-tab-enter"
                       style={{
                         background: providerTests[activeProv.id]!.result!.ok
                           ? 'color-mix(in srgb, var(--dsh-ok) 10%, transparent)'
@@ -848,12 +848,12 @@ export function SettingsPane() {
                   )}
 
                   {!editingAuth && (activeProv.builtinHeaders?.length ?? 0) > 0 && (
-                    <div className="px-4 py-2.5 dsh-hair-t space-y-1">
+                    <div className="px-3 py-1.5 dsh-hair-t space-y-1">
                       <div className="text-[11px] font-medium dsh-text-ter">Pi 内置默认请求头（自动附带）</div>
                       {activeProv.builtinHeaders!.map((h, i) => {
                         const overridden = activeProv.headers.some((u) => u.key.trim().toLowerCase() === h.key.toLowerCase());
                         return (
-                          <div key={i} className={`flex items-center justify-between gap-3 text-xs font-mono ${overridden ? 'opacity-50 line-through' : ''}`}>
+                          <div key={i} className={`flex items-center justify-between gap-2 text-xs font-mono ${overridden ? 'opacity-50 line-through' : ''}`}>
                             <span className="dsh-text-sec truncate">{h.key}</span>
                             <span className="dsh-text-ter truncate">{maskHeaderVal(h.key, h.value)}</span>
                           </div>
@@ -863,10 +863,10 @@ export function SettingsPane() {
                   )}
 
                   {!editingAuth && activeProv.headers.length > 0 && (
-                    <div className="px-4 py-2.5 dsh-hair-t space-y-1">
+                    <div className="px-3 py-1.5 dsh-hair-t space-y-1">
                       <div className="text-[11px] font-medium dsh-text-ter">自定义 / 覆盖请求头（models.json headers）</div>
                       {activeProv.headers.map((h, i) => (
-                        <div key={i} className="flex items-center justify-between gap-3 text-xs font-mono">
+                        <div key={i} className="flex items-center justify-between gap-2 text-xs font-mono">
                           <span className="dsh-text-sec truncate">{h.key}</span>
                           <span className="dsh-text-ter truncate">{maskHeaderVal(h.key, h.value)}</span>
                         </div>
@@ -876,7 +876,7 @@ export function SettingsPane() {
 
                   <div className="dsh-collapse" data-open={editingAuth ? 'true' : 'false'}>
                     <div className="dsh-collapse-inner">
-                      <div className="px-4 py-3.5 dsh-hair-t space-y-3" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 4%, transparent)' }}>
+                      <div className="px-3 py-2 dsh-hair-t space-y-2" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 4%, transparent)' }}>
                         <input value={editUrl} onChange={(e) => setEditUrl(e.target.value)} placeholder="Base URL（内置供应商可保持默认）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
                         <input type="password" value={editKey} onChange={(e) => setEditKey(e.target.value)} placeholder="输入 API Key（留空保持原密钥）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
                         {(activeProv.builtinHeaders?.length ?? 0) > 0 && (
@@ -914,14 +914,14 @@ export function SettingsPane() {
                                 headers: editHeaders.filter((h) => h.key.trim())
                               })
                             }
-                            className="px-3.5 py-1.5 rounded-full text-xs font-medium pressable inline-flex items-center gap-1.5 disabled:opacity-60"
+                            className="px-2.5 py-1.5 rounded-full text-xs font-medium pressable inline-flex items-center gap-1.5 disabled:opacity-60"
                             style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-accent)' }}
                           >
                             {providerTests[activeProv.id]?.loading ? <span className="quiet-arc" /> : null}
                             <span>{providerTests[activeProv.id]?.loading ? '测试中…' : '测试密钥'}</span>
                           </button>
                           <div className="flex items-center gap-2">
-                            <button type="button" onClick={() => setEditingAuth(false)} className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                            <button type="button" onClick={() => setEditingAuth(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
                             <button
                               type="button"
                               onClick={() => {
@@ -932,7 +932,7 @@ export function SettingsPane() {
                                 });
                                 setEditingAuth(false);
                               }}
-                              className="px-4 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                              className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
                             >
                               保存配置
                             </button>
@@ -944,8 +944,8 @@ export function SettingsPane() {
                 </div>
               </div>
 
-              <div className="space-y-3">
-                <div className="px-4 flex items-center justify-between">
+              <div className="space-y-2">
+                <div className="px-3 flex items-center justify-between">
                   <span className="text-[13px] font-medium dsh-text-sec">模型列表（勾选加入主页快捷切换）</span>
                   <span className="text-xs dsh-text-ter">
                     {mq ? `匹配 ${filteredProvModels.length} / ${activeProv.models.length}` : `共 ${activeProv.models.length} 个`}
@@ -954,7 +954,7 @@ export function SettingsPane() {
 
                 <div>
                   <div className="flex items-center gap-2">
-                    <div className="flex-1 min-w-0 flex items-center gap-2.5 px-4 h-11 rounded-full dsh-glass-card">
+                    <div className="flex-1 min-w-0 flex items-center gap-1.5 px-3 h-9 rounded-full dsh-glass-card">
                       <MagnifyingGlass size={16} className="dsh-text-ter shrink-0" />
                       <input
                         type="text"
@@ -972,7 +972,7 @@ export function SettingsPane() {
                     <button
                       type="button"
                       onClick={() => setAddingModel((v) => !v)}
-                      className="h-11 px-4 rounded-full dsh-glass-card text-xs font-semibold shrink-0 pressable"
+                      className="h-9 px-3 rounded-full dsh-glass-card text-xs font-semibold shrink-0 pressable"
                       style={{ color: 'var(--dsh-accent)' }}
                     >
                       {addingModel ? '收起' : '＋ 添加模型'}
@@ -981,14 +981,14 @@ export function SettingsPane() {
 
                   <div className="dsh-collapse" data-open={addingModel ? 'true' : 'false'}>
                     <div className="dsh-collapse-inner">
-                      <div className="pt-3">
-                        <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
+                      <div className="pt-2">
+                        <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
                           <div className="text-xs font-semibold">向「{activeProv.name}」添加自定义模型</div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                             <input value={newModelId} onChange={(e) => setNewModelId(e.target.value)} placeholder="Model ID（如 claude-sonnet-4-5）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
                             <input value={newModelName} onChange={(e) => setNewModelName(e.target.value)} placeholder="显示名称（选填）" className="rounded-xl px-3 py-2 text-xs focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
                           </div>
-                          <div className="flex flex-wrap items-center gap-3 text-xs">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
                             <label className="flex items-center gap-1.5">
                               <span className="dsh-text-sec">上下文</span>
                               <input value={newModelCtx} onChange={(e) => setNewModelCtx(e.target.value)} className="w-20 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
@@ -1003,7 +1003,7 @@ export function SettingsPane() {
                             </label>
                           </div>
                           <div className="flex justify-end gap-2">
-                            <button type="button" onClick={() => setAddingModel(false)} className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                            <button type="button" onClick={() => setAddingModel(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
                             <button
                               type="button"
                               onClick={() => {
@@ -1026,7 +1026,7 @@ export function SettingsPane() {
                                 setAddingModel(false);
                                 setModelQuery('');
                               }}
-                              className="px-4 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                              className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
                             >
                               添加并勾选
                             </button>
@@ -1037,7 +1037,7 @@ export function SettingsPane() {
                   </div>
                 </div>
 
-                <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                   {visibleProvModels.map((m, idx) => {
                     const key = `${activeProv.id}/${m.id}`;
                     const isDef = key === defaultModelKey;
@@ -1047,7 +1047,7 @@ export function SettingsPane() {
                     return (
                       <React.Fragment key={m.id}>
                         {idx > 0 && <div className="dsh-settings-divider" />}
-                        <div className={`px-4 py-3 flex items-center gap-3 transition-colors hover:bg-[var(--dsh-pill-bg)] ${!configured ? 'opacity-65' : ''}`}>
+                        <div className={`px-3 py-2 flex items-center gap-2 transition-colors hover:bg-[var(--dsh-pill-bg)] ${!configured ? 'opacity-65' : ''}`}>
                           <button
                             type="button"
                             onClick={() => togglePinModel(activeProv.id, m.id)}
@@ -1070,7 +1070,7 @@ export function SettingsPane() {
                           <button
                             type="button"
                             onClick={() => openModelDetail(activeProv.id, m)}
-                            className="flex-1 min-w-0 flex items-center justify-between gap-2.5 text-left pressable"
+                            className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left pressable"
                           >
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 min-w-0">
@@ -1126,7 +1126,7 @@ export function SettingsPane() {
                       <button
                         type="button"
                         onClick={() => setShowAllModels(true)}
-                        className="w-full h-11 text-xs font-medium hover:bg-[var(--dsh-pill-bg)] pressable"
+                        className="w-full h-9 text-xs font-medium hover:bg-[var(--dsh-pill-bg)] pressable"
                         style={{ color: 'var(--dsh-accent)' }}
                       >
                         展开全部 {filteredProvModels.length} 个模型
@@ -1135,7 +1135,7 @@ export function SettingsPane() {
                   )}
 
                   {filteredProvModels.length === 0 && (
-                    <div className="px-4 py-6 text-center space-y-2 text-xs dsh-text-ter">
+                    <div className="px-3 py-4 text-center space-y-2 text-xs dsh-text-ter">
                       <div>{mq ? `未找到匹配「${modelQuery.trim()}」的模型` : '该供应商下还没有模型'}</div>
                       {mq && (
                         <button
@@ -1160,7 +1160,7 @@ export function SettingsPane() {
                 <button
                   type="button"
                   onClick={() => deleteCustomProvider(activeProv.id)}
-                  className="w-full h-11 rounded-full text-xs font-medium pressable"
+                  className="w-full h-9 rounded-full text-xs font-medium pressable"
                   style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
                 >
                   删除自定义供应商「{activeProv.name}」
@@ -1180,17 +1180,17 @@ export function SettingsPane() {
               <>
                 {/* Overview + Availability Test Card */}
                 <div>
-                  <div className="px-4 pb-2 flex items-center justify-between">
+                  <div className="px-3 pb-1 flex items-center justify-between">
                     <span className="text-[13px] font-medium dsh-text-sec">模型概览与可用性测试</span>
                     <span className="text-[11px] font-mono dsh-text-ter">
                       {activeModel.custom ? '自定义模型' : 'Pi 内置模型'}
                     </span>
                   </div>
-                  <div className="dsh-glass-card rounded-[20px] overflow-hidden">
-                    <div className="px-4 py-3.5 flex items-start justify-between gap-3">
+                  <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+                    <div className="px-3 py-2 flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[15px] font-semibold">{activeModel.name}</span>
+                          <span className="text-[13.5px] font-semibold">{activeModel.name}</span>
                           {isDef && (
                             <span
                               className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold"
@@ -1223,7 +1223,7 @@ export function SettingsPane() {
                         type="button"
                         disabled={mTest?.loading}
                         onClick={() => void runModelTest(activeProv.id, activeModel.id)}
-                        className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold shrink-0 inline-flex items-center gap-1.5 disabled:opacity-65"
+                        className="px-2.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold shrink-0 inline-flex items-center gap-1.5 disabled:opacity-65"
                       >
                         {mTest?.loading && <span className="quiet-arc" style={{ width: 12, height: 12, borderColor: 'color-mix(in srgb, currentColor 28%, transparent)', borderTopColor: 'currentColor' }} />}
                         <span>{mTest?.loading ? '测试中…' : '测试可用性'}</span>
@@ -1232,7 +1232,7 @@ export function SettingsPane() {
 
                     {mTest?.result && (
                       <div
-                        className="px-4 py-2.5 dsh-hair-t space-y-1 dsh-tab-enter"
+                        className="px-3 py-1.5 dsh-hair-t space-y-1 dsh-tab-enter"
                         style={{
                           background: mTest.result.ok
                             ? 'color-mix(in srgb, var(--dsh-ok) 10%, transparent)'
@@ -1259,12 +1259,12 @@ export function SettingsPane() {
 
                 {/* Quick Pin & Default Actions */}
                 <div>
-                  <div className="px-4 pb-2 text-[13px] font-medium dsh-text-sec">快捷切换</div>
-                  <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                  <div className="px-3 pb-1 text-[13px] font-medium dsh-text-sec">快捷切换</div>
+                  <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                     <button
                       type="button"
                       onClick={() => togglePinModel(activeProv.id, activeModel.id)}
-                      className="w-full px-4 h-[52px] flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                      className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
                     >
                       <div className="min-w-0">
                         <div className="text-[14.5px]">加入主页快捷切换</div>
@@ -1280,7 +1280,7 @@ export function SettingsPane() {
                         if (!activeModel.pinned) togglePinModel(activeProv.id, activeModel.id);
                         setDefaultModel(mKey);
                       }}
-                      className="w-full px-4 h-[52px] flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-60"
+                      className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-60"
                     >
                       <span className="text-[14.5px]">设为默认模型</span>
                       <span className="text-xs font-medium" style={{ color: isDef ? 'var(--dsh-ok)' : 'var(--dsh-accent)' }}>
@@ -1292,15 +1292,15 @@ export function SettingsPane() {
 
                 {/* Model Parameters, Multimodal & Reasoning Levels Editor */}
                 <div>
-                  <div className="px-4 pb-2 flex items-center justify-between">
+                  <div className="px-3 pb-1 flex items-center justify-between">
                     <span className="text-[13px] font-medium dsh-text-sec">模型参数与能力</span>
                     <span className="text-[11px] font-mono dsh-text-ter">
                       {activeModel.custom ? 'models.json · models' : 'models.json · modelOverrides'}
                     </span>
                   </div>
-                  <div className="dsh-glass-card rounded-[20px] p-4 space-y-4">
+                  <div className="dsh-glass-card rounded-[14px] p-3 space-y-2.5">
                     {/* 1 & 2. Context Window (default placeholder) & Max Output Tokens */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-xs">
                           <label className="dsh-text-sec font-medium">上下文窗口</label>
@@ -1383,7 +1383,7 @@ export function SettingsPane() {
                         <button
                           type="button"
                           onClick={() => setEditModelVision((v) => !v)}
-                          className="px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-left pressable"
+                          className="px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left pressable"
                           style={{ background: 'var(--dsh-pill-bg)' }}
                         >
                           <div className="min-w-0">
@@ -1395,7 +1395,7 @@ export function SettingsPane() {
                         <button
                           type="button"
                           onClick={() => setEditModelVideo((v) => !v)}
-                          className="px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-left pressable"
+                          className="px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left pressable"
                           style={{ background: 'var(--dsh-pill-bg)' }}
                         >
                           <div className="min-w-0">
@@ -1506,7 +1506,7 @@ export function SettingsPane() {
                       deleteCustomModel(activeProv.id, activeModel.id);
                       setSettingsPage('provider-detail');
                     }}
-                    className="w-full h-11 rounded-full text-xs font-medium pressable"
+                    className="w-full h-9 rounded-full text-xs font-medium pressable"
                     style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
                   >
                     删除自定义模型「{activeModel.name}」
@@ -1520,8 +1520,8 @@ export function SettingsPane() {
           {settingsPage === 'appearance' && (
             <>
               <div>
-                <div className="px-4 pb-2 text-[13px] font-medium dsh-text-sec">明暗</div>
-                <div className="dsh-glass-card rounded-[20px] p-4 grid grid-cols-3 gap-3">
+                <div className="px-3 pb-1 text-[13px] font-medium dsh-text-sec">明暗</div>
+                <div className="dsh-glass-card rounded-[14px] p-3 grid grid-cols-3 gap-2">
                   {([
                     { id: 'light', label: '浅色', bg: '#F2F4FA', card: '#FFFFFF', bar: '#4B67B4' },
                     { id: 'dark', label: '深色', bg: '#141720', card: '#1F2433', bar: '#97B1F0' },
@@ -1530,7 +1530,7 @@ export function SettingsPane() {
                     const active = themePref === m.id;
                     return (
                       <button key={m.id} type="button" onClick={() => setThemePref(m.id)} className="flex flex-col items-center gap-2 pressable">
-                        <div className="w-full aspect-[4/3] rounded-2xl p-2 flex flex-col justify-between transition-colors duration-200" style={{ background: m.bg, border: `2px solid ${active ? 'var(--dsh-accent)' : 'var(--dsh-hairline)'}` }}>
+                        <div className="w-full aspect-[4/3] rounded-xl p-2 flex flex-col justify-between transition-colors duration-200" style={{ background: m.bg, border: `2px solid ${active ? 'var(--dsh-accent)' : 'var(--dsh-hairline)'}` }}>
                           <div className="w-8 h-1.5 rounded-full" style={{ background: m.bar, opacity: 0.75 }} />
                           <div className="space-y-1">
                             <div className="w-3/4 h-2 rounded-full ml-auto" style={{ background: m.bar, opacity: 0.28 }} />
@@ -1545,16 +1545,16 @@ export function SettingsPane() {
               </div>
 
               <div>
-                <div className="px-4 pb-2 text-[13px] font-medium dsh-text-sec">配色</div>
-                <div className="dsh-glass-card rounded-[20px] p-4 space-y-5">
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
+                <div className="px-3 pb-1 text-[13px] font-medium dsh-text-sec">配色</div>
+                <div className="dsh-glass-card rounded-[14px] p-3 space-y-3">
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                     {DSH_PRESETS.map((p) => {
                       const active = accentSource === 'preset' && preset === p.id;
                       const dot = mode === 'light' ? p.light : p.dark;
                       return (
                         <button key={p.id} type="button" onClick={() => setPreset(p.id)} className="flex flex-col items-center gap-2 pressable py-1">
                           <span
-                            className="dsh-swatch w-10 h-10 rounded-full flex items-center justify-center"
+                            className="dsh-swatch w-8 h-8 rounded-full flex items-center justify-center"
                             style={{
                               background: dot,
                               boxShadow: active ? `0 0 0 3px var(--dsh-bg-top), 0 0 0 5px ${dot}` : 'inset 0 0 0 1px rgba(0,0,0,0.08)'
@@ -1567,7 +1567,7 @@ export function SettingsPane() {
                       );
                     })}
                   </div>
-                  <div className="pt-4 dsh-hair-t space-y-2.5">
+                  <div className="pt-4 dsh-hair-t space-y-1.5">
                     <div className="flex justify-between text-xs">
                       <span className="font-medium">自定义色相（OKLCH 对比度守卫）</span>
                       <span className="font-mono dsh-text-sec">{accentSource === 'custom' ? `${customHue}°` : '拖动启用'}</span>
@@ -1583,22 +1583,22 @@ export function SettingsPane() {
                   </div>
                 </div>
               </div>
-              <div className="px-4 text-xs dsh-text-ter">当前主色：<span className="font-mono">{activeAccent}</span></div>
+              <div className="px-3 text-xs dsh-text-ter">当前主色：<span className="font-mono">{activeAccent}</span></div>
             </>
           )}
 
           {/* 5. HOSTS / RELAY / DEVICES / PLUGINS / ABOUT */}
           {settingsPage === 'hosts' && (
             <>
-              <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+              <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                 {hosts.map((h, i) => (
                   <React.Fragment key={h.id}>
                     {i > 0 && <div className="dsh-settings-divider" />}
-                    <button type="button" onClick={() => selectHost(h.id)} className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]">
-                      <div className="flex items-center gap-3 min-w-0">
+                    <button type="button" onClick={() => selectHost(h.id)} className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]">
+                      <div className="flex items-center gap-2 min-w-0">
                         <Desktop size={20} className="dsh-text-sec shrink-0" />
                         <div className="min-w-0">
-                          <div className="text-[15px] font-medium truncate">{h.name}</div>
+                          <div className="text-[13.5px] font-medium truncate">{h.name}</div>
                           <div className="text-xs dsh-text-ter truncate">{h.detail}</div>
                         </div>
                       </div>
@@ -1616,24 +1616,24 @@ export function SettingsPane() {
           )}
 
           {settingsPage === 'relay' && (
-            <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
+            <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
               <div className="text-xs font-semibold">自托管 Relay 地址</div>
-              <input value={relayDraft} onChange={(e) => setRelayDraft(e.target.value)} className="w-full rounded-xl px-3.5 py-2.5 text-sm font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+              <input value={relayDraft} onChange={(e) => setRelayDraft(e.target.value)} className="w-full rounded-xl px-2.5 py-1.5 text-sm font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
               <div className="flex items-center justify-between text-xs dsh-text-ter">
                 <span>Web 端自动同源发现 · 零数据库盲转发</span>
-                <button type="button" onClick={() => setRelayUrl(relayDraft.trim())} className="px-4 py-1.5 rounded-full dsh-accent-btn font-semibold">保存</button>
+                <button type="button" onClick={() => setRelayUrl(relayDraft.trim())} className="px-3 py-1.5 rounded-full dsh-accent-btn font-semibold">保存</button>
               </div>
             </div>
           )}
 
           {settingsPage === 'devices' && (
-            <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+            <div className="dsh-glass-card rounded-[14px] overflow-hidden">
               {trustedDevices.map((d, i) => (
                 <React.Fragment key={d.id}>
                   {i > 0 && <div className="dsh-settings-divider" />}
-                  <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="px-3 py-2 flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[15px] font-medium truncate">{d.name}</div>
+                      <div className="text-[13.5px] font-medium truncate">{d.name}</div>
                       <div className="text-xs dsh-text-ter font-mono truncate">{d.platform} · {d.publicKey}</div>
                     </div>
                     {!d.name.includes('当前') && (
@@ -1648,7 +1648,7 @@ export function SettingsPane() {
           )}
 
           {settingsPage === 'plugins' && (
-            <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+            <div className="dsh-glass-card rounded-[14px] overflow-hidden">
               {[
                 { key: 'trajectory', name: '执行轨迹', desc: '步骤耗时与调用明细（内置）' },
                 { key: 'context', name: '上下文', desc: '上下文窗口占用、压缩与轮次增长（内置）' },
@@ -1660,9 +1660,9 @@ export function SettingsPane() {
               ].map((p, i) => (
                 <React.Fragment key={p.key}>
                   {i > 0 && <div className="dsh-settings-divider" />}
-                  <button type="button" onClick={() => togglePlugin(p.key)} className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]">
+                  <button type="button" onClick={() => togglePlugin(p.key)} className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]">
                     <div className="min-w-0">
-                      <div className="text-[15px] font-medium truncate">{p.name}</div>
+                      <div className="text-[13.5px] font-medium truncate">{p.name}</div>
                       <div className="text-xs dsh-text-ter truncate mt-0.5">{p.desc}</div>
                     </div>
                     <ToggleSwitch on={Boolean(enabledPlugins[p.key])} />
@@ -1673,7 +1673,7 @@ export function SettingsPane() {
           )}
 
           {settingsPage === 'about' && (
-            <div className="dsh-glass-card rounded-[22px] p-6 text-center space-y-2">
+            <div className="dsh-glass-card rounded-[16px] p-4 text-center space-y-2">
               <div className="w-14 h-14 mx-auto rounded-full flex items-center justify-center font-bold text-2xl" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 14%, transparent)', color: 'var(--dsh-accent)' }}>
                 π
               </div>

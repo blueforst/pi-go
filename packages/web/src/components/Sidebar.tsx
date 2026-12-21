@@ -64,65 +64,65 @@ export function Sidebar({
   return (
     <>
       {showLeftRail && (
-        <nav className="w-[68px] py-3 flex flex-col items-center justify-between shrink-0 z-10 dsh-sidebar">
-          <div className="flex flex-col items-center gap-2.5">
+        <nav className="w-[54px] py-2 flex flex-col items-center justify-between shrink-0 z-10 dsh-sidebar">
+          <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
               onClick={onToggleLeft}
-              className="w-11 h-11 rounded-full dsh-glass-pill flex items-center justify-center pressable"
+              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable"
               title="展开对话列表"
             >
-              <List size={19} />
+              <List size={17} />
             </button>
             <button
               type="button"
               onClick={() => selectChat(null)}
-              className="w-11 h-11 rounded-full dsh-soft-btn flex items-center justify-center"
+              className="w-9 h-9 rounded-full dsh-soft-btn flex items-center justify-center"
               title="新对话"
             >
-              <Plus size={19} weight="regular" />
+              <Plus size={17} weight="regular" />
             </button>
             <button
               type="button"
               onClick={() => setActiveSheet(host ? 'picker' : 'pair')}
-              className="w-11 h-11 rounded-full dsh-glass-pill flex items-center justify-center pressable"
+              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable"
               title={host ? '工作区目录' : '连接宿主机'}
             >
-              <FolderSimple size={19} />
+              <FolderSimple size={17} />
             </button>
           </div>
-          <div className="flex flex-col items-center gap-2.5">
+          <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
                 setLeftOpenOverlay(true);
                 setHostPopoverOpen(true);
               }}
-              className="w-11 h-11 rounded-full dsh-glass-pill flex items-center justify-center pressable relative"
+              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable relative"
               title={host ? `当前主机：${host.name}` : '未连接宿主机'}
             >
-              <Desktop size={18} />
+              <Desktop size={16} />
               <span
-                className="w-2 h-2 rounded-full absolute top-2.5 right-2.5"
+                className="w-2 h-2 rounded-full absolute top-1.5 right-1.5"
                 style={{ background: host?.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
               />
             </button>
             <button
               type="button"
               onClick={() => setActiveSheet('features')}
-              className="w-11 h-11 rounded-full dsh-glass-pill flex items-center justify-center pressable"
+              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable"
               title="全部功能"
             >
-              <SquaresFour size={19} />
+              <SquaresFour size={17} />
             </button>
             <button
               type="button"
               onClick={() => (settingsOpen ? closeSettings() : openSettings('hub'))}
-              className="w-11 h-11 rounded-full dsh-glass-pill flex items-center justify-center pressable"
+              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable"
               style={{ color: settingsOpen ? 'var(--dsh-accent)' : undefined }}
               title="设置"
             >
-              <GearSix size={19} />
+              <GearSix size={17} />
             </button>
           </div>
         </nav>
@@ -135,7 +135,7 @@ export function Sidebar({
         style={
           leftIsOverlay
             ? {
-                width: plan.tier === 'phone' ? 'min(290px, 84%)' : '300px',
+                width: plan.tier === 'phone' ? 'min(276px, 82%)' : '280px',
                 transform: leftOpenOverlay ? 'translateX(0)' : 'translateX(-104%)',
                 opacity: leftOpenOverlay ? 1 : 0,
                 pointerEvents: leftOpenOverlay ? 'auto' : 'none'
@@ -147,9 +147,9 @@ export function Sidebar({
               }
         }
       >
-        <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="text-[17px] font-bold tracking-tight">Pi-Go</span>
+        <div className="px-2.5 pt-2.5 pb-1.5 flex items-center justify-between gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[15.5px] font-bold tracking-tight pl-0.5">Pi-Go</span>
             <button
               type="button"
               onClick={toggleGroupByWorkspace}
@@ -162,16 +162,16 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => selectChat(null)}
-            className="dsh-soft-btn rounded-full px-3 py-1.5 text-xs font-medium flex items-center gap-1"
+            className="dsh-soft-btn rounded-full px-2.5 py-1 text-xs font-medium flex items-center gap-1"
           >
-            <Plus size={14} weight="regular" />
+            <Plus size={13} weight="regular" />
             <span>新对话</span>
           </button>
         </div>
 
-        <div className="px-3.5 pb-2.5 space-y-2 shrink-0">
-          <div className="flex items-center gap-2 px-3 h-9 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
-            <MagnifyingGlass size={15} className="dsh-text-ter shrink-0" />
+        <div className="px-2.5 pb-2 space-y-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 px-2.5 h-8 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <MagnifyingGlass size={14} className="dsh-text-ter shrink-0" />
             <input
               type="text"
               value={sidebarSearch}
@@ -180,7 +180,7 @@ export function Sidebar({
               className="w-full bg-transparent text-xs focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
             />
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             {([
               ['all', '全部'],
               ['running', '运行中'],
@@ -192,7 +192,7 @@ export function Sidebar({
                   key={id}
                   type="button"
                   onClick={() => setSidebarFilter(id)}
-                  className="px-2.5 py-1 rounded-full text-xs font-medium pressable"
+                  className="px-2 py-0.5 rounded-full text-[11.5px] font-medium pressable"
                   style={{
                     background: active ? 'var(--dsh-pill-active-bg)' : 'var(--dsh-pill-bg)',
                     color: active ? 'var(--dsh-pill-active-fg)' : 'var(--dsh-text-secondary)'
@@ -205,10 +205,10 @@ export function Sidebar({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto quiet-scroll px-2.5 pb-3 space-y-3">
+        <div className="flex-1 overflow-y-auto quiet-scroll px-2 pb-2 space-y-2">
           {[...groups.entries()].map(([gLabel, list]) => (
             <div key={gLabel} className="space-y-0.5">
-              <div className="px-2 py-1 text-[11px] font-medium dsh-text-ter">{gLabel}</div>
+              <div className="px-1.5 py-0.5 text-[10.5px] font-medium dsh-text-ter">{gLabel}</div>
               {list.map((c) => {
                 const active = c.id === activeChatId && !settingsOpen;
                 const ws = host?.workspaces.find((w) => w.id === c.wsId);
@@ -217,19 +217,19 @@ export function Sidebar({
                     key={c.id}
                     type="button"
                     onClick={() => selectChat(c.id)}
-                    className="w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 pressable hover:bg-[var(--dsh-pill-bg)]"
+                    className="w-full text-left px-2 py-1.5 rounded-lg flex items-center justify-between gap-1.5 pressable hover:bg-[var(--dsh-pill-bg)]"
                     style={{ background: active ? 'var(--dsh-active-row)' : undefined }}
                   >
                     <div className="min-w-0">
-                      <div className={`text-[13px] truncate ${active ? 'font-semibold' : ''}`}>{c.title}</div>
-                      <div className="text-[11px] dsh-text-ter truncate mt-0.5">
+                      <div className={`text-[12.5px] leading-snug truncate ${active ? 'font-semibold' : ''}`}>{c.title}</div>
+                      <div className="text-[10.5px] dsh-text-ter truncate mt-[1px]">
                         {ws?.name || '默认'} · {c.model}
                       </div>
                     </div>
                     {c.status === 'running' ? (
                       <span className="quiet-arc shrink-0" />
                     ) : c.unread ? (
-                      <span className="w-2 h-2 rounded-full shrink-0" style={{ background: 'var(--dsh-accent)' }} />
+                      <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--dsh-accent)' }} />
                     ) : null}
                   </button>
                 );
@@ -237,13 +237,13 @@ export function Sidebar({
             </div>
           ))}
           {visibleChats.length === 0 && (
-            <div className="py-10 px-3 text-center text-xs dsh-text-ter space-y-2">
+            <div className="py-6 px-2.5 text-center text-xs dsh-text-ter space-y-1.5">
               <div>{host ? '该宿主机暂无历史对话' : '尚未连接任何宿主机'}</div>
               {!host && (
                 <button
                   type="button"
                   onClick={() => setActiveSheet('pair')}
-                  className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-medium"
+                  className="px-3 py-1 rounded-full dsh-accent-btn text-xs font-medium"
                 >
                   连接宿主机
                 </button>
@@ -252,15 +252,15 @@ export function Sidebar({
           )}
         </div>
 
-        <div className="p-2.5 dsh-hair-t relative shrink-0">
+        <div className="p-2 dsh-hair-t relative shrink-0">
           <div
             aria-hidden={!hostPopoverOpen}
             data-open={hostPopoverOpen ? 'true' : 'false'}
-            className="dsh-popover dsh-popover-bottom-left absolute left-2.5 right-2.5 bottom-16 dsh-composer rounded-2xl p-2 space-y-1 z-40"
+            className="dsh-popover dsh-popover-bottom-left absolute left-2 right-2 bottom-14 dsh-composer rounded-xl p-1.5 space-y-0.5 z-40"
           >
-            <div className="px-2 py-1 text-[11px] dsh-text-ter">已绑定宿主机</div>
+            <div className="px-2 py-0.5 text-[10.5px] dsh-text-ter">已绑定宿主机</div>
             {hosts.length === 0 && (
-              <div className="px-2 py-2 text-xs dsh-text-ter">暂无已绑定主机</div>
+              <div className="px-2 py-1.5 text-xs dsh-text-ter">暂无已绑定主机</div>
             )}
             {hosts.map((h) => (
               <button
@@ -270,17 +270,17 @@ export function Sidebar({
                   selectHost(h.id);
                   setHostPopoverOpen(false);
                 }}
-                className="w-full text-left px-2.5 py-2 rounded-xl text-xs flex items-center justify-between gap-2 pressable"
+                className="w-full text-left px-2 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 pressable"
                 style={{ background: h.id === host?.id ? 'var(--dsh-active-row)' : 'transparent' }}
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
                     style={{ background: h.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
                   />
                   <div className="min-w-0">
                     <div className="truncate font-medium">{h.name}</div>
-                    <div className="text-[11px] dsh-text-ter truncate">{h.detail}</div>
+                    <div className="text-[10.5px] dsh-text-ter truncate">{h.detail}</div>
                   </div>
                 </div>
               </button>
@@ -291,26 +291,26 @@ export function Sidebar({
                 setHostPopoverOpen(false);
                 setActiveSheet('pair');
               }}
-              className="w-full py-2 rounded-xl text-xs font-semibold pressable hover:bg-[var(--dsh-pill-bg)]"
+              className="w-full py-1.5 rounded-lg text-xs font-semibold pressable hover:bg-[var(--dsh-pill-bg)]"
               style={{ color: 'var(--dsh-accent)' }}
             >
               ＋ 连接新主机（8 位码 / 扫码）
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => (host ? setHostPopoverOpen((v) => !v) : setActiveSheet('pair'))}
-              className="flex-1 min-w-0 h-10 px-3 rounded-full dsh-glass-pill flex items-center gap-2 text-left pressable"
+              className="flex-1 min-w-0 h-9 px-2.5 rounded-full dsh-glass-pill flex items-center gap-1.5 text-left pressable"
             >
               <span
                 className="w-2 h-2 rounded-full shrink-0"
                 style={{ background: host?.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold truncate">{host ? host.name : '未连接宿主机'}</div>
-                <div className="text-[10.5px] dsh-text-ter truncate">{host ? host.shortStatus : '点击输入 8 位配对码'}</div>
+                <div className="text-[11.5px] font-semibold truncate leading-tight">{host ? host.name : '未连接宿主机'}</div>
+                <div className="text-[10px] dsh-text-ter truncate leading-tight">{host ? host.shortStatus : '点击输入 8 位配对码'}</div>
               </div>
             </button>
             <button
@@ -319,19 +319,19 @@ export function Sidebar({
                 setLeftOpenOverlay(false);
                 setActiveSheet('features');
               }}
-              className="w-10 h-10 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
+              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
               title="全部功能"
             >
-              <SquaresFour size={18} />
+              <SquaresFour size={16} />
             </button>
             <button
               type="button"
               onClick={() => (settingsOpen ? closeSettings() : openSettings('hub'))}
-              className="w-10 h-10 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
+              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
               style={{ color: settingsOpen ? 'var(--dsh-accent)' : undefined }}
               title="设置"
             >
-              <GearSix size={18} />
+              <GearSix size={16} />
             </button>
           </div>
         </div>

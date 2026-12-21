@@ -253,7 +253,7 @@ html, body, #root {
 .dsh-text-ter { color: var(--dsh-text-tertiary); }
 .dsh-hair-t { border-top: 1px solid var(--dsh-hairline); }
 .dsh-hair-b { border-bottom: 1px solid var(--dsh-hairline); }
-.dsh-settings-divider { height: 1px; margin-left: 60px; margin-right: 16px; background: var(--dsh-hairline); }
+.dsh-settings-divider { height: 1px; margin-left: 48px; margin-right: 12px; background: var(--dsh-hairline); }
 
 .dsh-top-fade {
   background: linear-gradient(180deg, var(--dsh-bg-top) 0%, transparent 100%);
@@ -510,45 +510,45 @@ html, body, #root {
 
 /* DSH Go StreamRow + MarkdownBody + CodeBlock */
 .dsh-stream-row {
-  margin: 0 -8px;
-  padding: 4px 8px;
-  min-height: 32px;
-  border-radius: 10px;
+  margin: 0 -6px;
+  padding: 2.5px 6px;
+  min-height: 26px;
+  border-radius: 8px;
   transition: background-color 0.14s ease;
 }
 .dsh-stream-row:hover { background: var(--dsh-pill-bg); }
-.dsh-stream-guide { position: relative; padding-left: 32px; }
+.dsh-stream-guide { position: relative; padding-left: 26px; }
 .dsh-stream-guide::before {
   content: '';
   position: absolute;
-  left: 11.5px;
+  left: 9.5px;
   top: 2px;
-  bottom: 6px;
+  bottom: 4px;
   width: 1px;
   background: var(--dsh-hairline);
 }
 
 .dsh-prose {
   color: var(--dsh-text);
-  line-height: 1.72;
+  line-height: 1.6;
   letter-spacing: -0.004em;
   word-break: break-word;
   user-select: text;
 }
-.dsh-prose p { margin: 0 0 0.72em; }
+.dsh-prose p { margin: 0 0 0.5em; }
 .dsh-prose p:last-child { margin-bottom: 0; }
-.dsh-prose h3, .dsh-prose h4 { font-weight: 650; letter-spacing: -0.012em; margin: 1.05em 0 0.45em; line-height: 1.4; }
+.dsh-prose h3, .dsh-prose h4 { font-weight: 650; letter-spacing: -0.012em; margin: 0.78em 0 0.32em; line-height: 1.35; }
 .dsh-prose h3:first-child, .dsh-prose h4:first-child { margin-top: 0; }
-.dsh-prose h3 { font-size: 1.06em; }
-.dsh-prose h4 { font-size: 0.98em; }
+.dsh-prose h3 { font-size: 1.05em; }
+.dsh-prose h4 { font-size: 0.97em; }
 .dsh-prose strong { font-weight: 640; }
-.dsh-prose ul, .dsh-prose ol { margin: 0.4em 0 0.8em; padding-left: 1.35em; display: flex; flex-direction: column; gap: 0.34em; }
+.dsh-prose ul, .dsh-prose ol { margin: 0.28em 0 0.52em; padding-left: 1.25em; display: flex; flex-direction: column; gap: 0.22em; }
 .dsh-prose ul { list-style: disc; }
 .dsh-prose ol { list-style: decimal; }
 .dsh-prose li::marker { color: var(--dsh-text-tertiary); }
 .dsh-prose blockquote {
-  margin: 0.65em 0;
-  padding: 0.35em 0 0.35em 0.9em;
+  margin: 0.45em 0;
+  padding: 0.22em 0 0.22em 0.72em;
   border-left: 2.5px solid color-mix(in srgb, var(--dsh-accent) 42%, transparent);
   color: var(--dsh-text-secondary);
   font-size: 0.94em;
@@ -556,43 +556,43 @@ html, body, #root {
 .dsh-inline-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.855em;
-  padding: 1.5px 5.5px;
-  border-radius: 6px;
+  padding: 1px 4.5px;
+  border-radius: 5px;
   background: var(--dsh-inline-bg);
   border: 1px solid var(--dsh-hairline);
 }
 .dsh-code-block {
-  margin: 0.8em 0;
-  border-radius: 14px;
+  margin: 0.55em 0;
+  border-radius: 11px;
   background: var(--dsh-code-bg);
   border: 1px solid var(--dsh-hairline);
   overflow: hidden;
 }
 .dsh-code-head {
-  height: 36px;
-  padding: 0 8px 0 14px;
+  height: 30px;
+  padding: 0 6px 0 10px;
   background: var(--dsh-code-head);
   border-bottom: 1px solid var(--dsh-hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 .dsh-code-pre {
   margin: 0;
-  padding: 12px 14px;
+  padding: 8px 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: 12px;
+  line-height: 1.5;
   overflow-x: auto;
   white-space: pre;
   user-select: text;
 }
 .dsh-code-block.is-wrap .dsh-code-pre { white-space: pre-wrap; word-break: break-word; }
 .dsh-code-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -610,9 +610,9 @@ html, body, #root {
 .tok-cm { color: var(--dsh-tok-cm); font-style: italic; }
 
 .dsh-act-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
