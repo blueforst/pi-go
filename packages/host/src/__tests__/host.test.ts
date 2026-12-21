@@ -438,5 +438,57 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
       ok: true,
       data: { titleSummaryModel: 'opencode-go/iceman-contributor-free' }
     });
+
+    // Test host.diskUsage RPC roundtrip
+    const diskBinP = nextBinary(clientWs);
+    for (const f of clientCh.encryptJson({ id: 'rpc-disk', method: 'host.diskUsage' })) {
+      clientWs.send(wrapRelayBinary(connId, f), { binary: true });
+    }
+    const diskResp = clientCh.decryptJson<HostRpcMessage>(unwrapRelayBinary(await diskBinP).e2eeFrame);
+    expect(diskResp).toMatchObject({
+      type: 'rpc_response',
+      id: 'rpc-disk',
+      ok: true
+    });
+    if (diskResp.type === 'rpc_response' && diskResp.ok) {
+      const d = diskResp.data as { totalBytes: number; categories: Array<{ key: string }> };
+      expect(typeof d.totalBytes).toBe('number');
+      expect(d.categories.map((c) => c.key)).toContain('sessions');
+    }
+  });
+
+  it('persists session pin/archive metadata, renames directly, and safely deletes session files', () => {
+    const cfgDir = makeTempDir('pigo-meta-');
+    const sessDir = makeTempDir('pigo-sess-del-');
+    const wsDir = makeTempDir('pigo-ws-del-');
+    cleanups.push(() => {
+      fs.rmSync(cfgDir, { recursive: true, force: true });
+      fs.rmSync(sessDir, { recursive: true, force: true });
+      fs.rmSync(wsDir, { recursive: true, force: true });
+    });
+
+    const store = new HostStore(cfgDir);
+    const ws = store.addWorkspace(wsDir, 'repo');
+    const indexer = new ReadOnlySessionIndexer(sessDir);
+
+    const file = indexer.ensureSessionFile('sess-abc', ws.path);
+    expect(fs.existsSync(file)).toBe(true);
+    expect(indexer.appendSessionName('sess-abc', '重构侧边栏', ws.path)).toBe(true);
+
+    const list1 = indexer.listSessions([ws], new Set());
+    expect(list1).toHaveLength(1);
+    expect(list1[0]?.title).toBe('重构侧边栏');
+    expect((list1[0]?.sizeBytes ?? 0) > 0).toBe(true);
+
+    // Pin -> archive clears pin -> restore -> delete meta & file
+    expect(store.setSessionMeta('sess-abc', { pinned: true })).toMatchObject({ pinned: true, archived: false });
+    expect(store.setSessionMeta('sess-abc', { archived: true })).toMatchObject({ pinned: false, archived: true });
+    expect(store.getSessionMetaMap()['sess-abc']?.archived).toBe(true);
+    expect(store.setSessionMeta('sess-abc', { archived: false })).toMatchObject({ pinned: false, archived: false });
+    expect(store.getSessionMetaMap()['sess-abc']).toBeUndefined();
+
+    expect(indexer.deleteSessionFile('sess-abc')).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(indexer.listSessions([ws], new Set())).toHaveLength(0);
   });
 });

@@ -132,6 +132,25 @@ export interface SessionSummary {
   running: boolean;
   model?: string;
   preview?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  sizeBytes?: number;
+}
+
+export interface DiskUsageCategory {
+  key: string;
+  label: string;
+  path: string;
+  bytes: number;
+  fileCount: number;
+}
+
+export interface HostDiskUsageResult {
+  totalBytes: number;
+  sessionCount: number;
+  archivedCount: number;
+  categories: DiskUsageCategory[];
+  measuredAt: string;
 }
 
 export interface SlashCommandInfo {
@@ -405,8 +424,11 @@ export type ClientRpcRequest =
   | { id: string; method: 'sessions.abort'; params: { sessionId: string } }
   | { id: string; method: 'sessions.compact'; params: { sessionId: string } }
   | { id: string; method: 'sessions.rename'; params: { sessionId: string; title: string } }
+  | { id: string; method: 'sessions.setMeta'; params: { sessionId: string; pinned?: boolean; archived?: boolean } }
+  | { id: string; method: 'sessions.delete'; params: { sessionId: string } }
   | { id: string; method: 'sessions.fork'; params: { sessionId: string; entryId?: string } }
   | { id: string; method: 'sessions.setModel'; params: { sessionId: string; providerId: string; modelId: string; thinkingLevel?: string } }
+  | { id: string; method: 'host.diskUsage'; params?: Record<string, never> }
   | { id: string; method: 'commands.list'; params: { workspaceId?: string; sessionId?: string } }
   | { id: string; method: 'providers.list' }
   | { id: string; method: 'providers.upsert'; params: { provider: { id: string; name: string; custom: boolean; api: string; baseUrl: string; apiKey?: string; headers: ProviderHeaderEntry[] } } }

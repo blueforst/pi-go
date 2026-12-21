@@ -758,3 +758,27 @@ html, body, #root {
     background: color-mix(in srgb, var(--dsh-text) 3.5%, transparent);
   }
 }
+
+/* Session tile trailing actions: reveal cleanly on hover / keyboard focus / open menu / touch */
+.dsh-session-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dsh-dur-fast) var(--dsh-ease);
+}
+.dsh-session-tile:hover .dsh-session-actions,
+.dsh-session-tile:focus-within .dsh-session-actions,
+.dsh-session-tile[data-menu-open="true"] .dsh-session-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.dsh-session-tile:hover .dsh-session-dot,
+.dsh-session-tile:focus-within .dsh-session-dot,
+.dsh-session-tile[data-menu-open="true"] .dsh-session-dot {
+  display: none;
+}
+@media (hover: none) {
+  .dsh-session-actions {
+    opacity: 0.78;
+    pointer-events: auto;
+  }
+}

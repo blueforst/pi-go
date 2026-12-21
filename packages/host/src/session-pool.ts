@@ -65,6 +65,10 @@ export class SessionPool {
     return out;
   }
 
+  hasWorker(sessionId: string): boolean {
+    return this.workers.has(sessionId);
+  }
+
   replay(sessionId: string, lastSeq: number): ReplayResult {
     const w = this.workers.get(sessionId);
     if (!w) return { mode: 'snapshot', minSeq: 1, maxSeq: 0 };

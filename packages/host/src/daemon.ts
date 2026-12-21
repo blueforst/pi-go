@@ -15,7 +15,9 @@ import {
   utf8ToBytes,
   wrapRelayBinary,
   type ClientRpcRequest,
+  type DiskUsageCategory,
   type HandshakeInitMessage,
+  type HostDiskUsageResult,
   type HostRpcMessage,
   type PairingLinkPayload,
   type RelayServerToHostMessage
@@ -702,7 +704,13 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.list': {
-        const all = this.indexer.listSessions(this.store.listWorkspaces(), this.pool.getRunningSessionIds());
+        const metaMap = this.store.getSessionMetaMap();
+        const all = this.indexer
+          .listSessions(this.store.listWorkspaces(), this.pool.getRunningSessionIds())
+          .map((s) => {
+            const meta = metaMap[s.id];
+            return meta ? { ...s, pinned: Boolean(meta.pinned), archived: Boolean(meta.archived) } : s;
+          });
         const sessions = req.params?.workspaceId
           ? all.filter((s) => s.workspaceId === req.params?.workspaceId)
           : all;
@@ -778,12 +786,65 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.rename': {
+        const title = String(req.params.title || '').trim();
+        if (!title) throw new Error('Session title cannot be empty');
         const cwd = this.resolveSessionCwd(req.params.sessionId);
-        return this.pool.sendRpc(req.params.sessionId, cwd, {
-          type: 'set_session_name',
-          name: req.params.title
+        let res: unknown = { ok: true };
+        if (this.pool.hasWorker(req.params.sessionId)) {
+          res = await this.pool
+            .sendRpc(req.params.sessionId, cwd, {
+              type: 'set_session_name',
+              name: title
+            })
+            .catch(() => {
+              this.indexer.appendSessionName(req.params.sessionId, title, cwd);
+              return { ok: true };
+            });
+        } else {
+          this.indexer.appendSessionName(req.params.sessionId, title, cwd);
+        }
+        this.broadcastToPeers({
+          type: 'session_event',
+          sessionId: req.params.sessionId,
+          seq: 0,
+          event: { type: 'session_renamed', title }
         });
+        return res;
       }
+
+      case 'sessions.setMeta': {
+        const meta = this.store.setSessionMeta(req.params.sessionId, {
+          ...(req.params.pinned !== undefined ? { pinned: req.params.pinned } : {}),
+          ...(req.params.archived !== undefined ? { archived: req.params.archived } : {})
+        });
+        this.broadcastToPeers({
+          type: 'session_event',
+          sessionId: req.params.sessionId,
+          seq: 0,
+          event: {
+            type: 'session_meta_updated',
+            pinned: Boolean(meta.pinned),
+            archived: Boolean(meta.archived)
+          }
+        });
+        return { ok: true, sessionId: req.params.sessionId, meta };
+      }
+
+      case 'sessions.delete': {
+        this.pool.stopWorkerGracefully(req.params.sessionId);
+        const deletedFile = this.indexer.deleteSessionFile(req.params.sessionId);
+        this.store.deleteSessionMeta(req.params.sessionId);
+        this.broadcastToPeers({
+          type: 'session_event',
+          sessionId: req.params.sessionId,
+          seq: 0,
+          event: { type: 'session_deleted' }
+        });
+        return { ok: true, deleted: deletedFile };
+      }
+
+      case 'host.diskUsage':
+        return this.measureHostDiskUsage();
 
       case 'sessions.fork': {
         const cwd = this.resolveSessionCwd(req.params.sessionId);
@@ -922,5 +983,100 @@ export class PiGoHostDaemon {
     const header = entries.find((e) => e.type === 'session');
     if (header?.cwd) return header.cwd;
     return this.store.listWorkspaces()[0]?.path || os.homedir();
+  }
+
+  private measureHostDiskUsage(): HostDiskUsageResult {
+    const measureDir = (
+      dirPath: string,
+      excludeResolved?: Set<string>,
+      depth = 0
+    ): { bytes: number; fileCount: number } => {
+      if (depth > 8 || !dirPath || !fs.existsSync(dirPath)) return { bytes: 0, fileCount: 0 };
+      let bytes = 0;
+      let fileCount = 0;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      } catch {
+        return { bytes: 0, fileCount: 0 };
+      }
+      for (const ent of entries) {
+        const full = path.join(dirPath, ent.name);
+        const resolved = path.resolve(full);
+        if (excludeResolved?.has(resolved)) continue;
+        try {
+          if (ent.isSymbolicLink()) continue;
+          if (ent.isDirectory()) {
+            const sub = measureDir(full, excludeResolved, depth + 1);
+            bytes += sub.bytes;
+            fileCount += sub.fileCount;
+          } else if (ent.isFile()) {
+            const st = fs.lstatSync(full);
+            bytes += st.size;
+            fileCount += 1;
+          }
+        } catch {
+          // ignore unreadable entries
+        }
+      }
+      return { bytes, fileCount };
+    };
+
+    const sessionsDir = path.resolve(this.indexer.sessionsRoot);
+    const piAgentDir = path.resolve(this.piConfig.agentDir);
+    const pigoConfigDir = path.resolve(this.store.configDir);
+    const xdgData = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+    const magicDataDir = path.resolve(
+      process.env.MAGIC_CONTEXT_STORAGE_DIR || path.join(xdgData, 'cortexkit', 'magic-context')
+    );
+
+    const sessionsUsage = measureDir(sessionsDir);
+    const piAgentUsage = measureDir(piAgentDir, new Set([sessionsDir]));
+    const magicUsage = measureDir(magicDataDir, new Set([sessionsDir, piAgentDir]));
+    const pigoUsage = measureDir(pigoConfigDir, new Set([sessionsDir, piAgentDir, magicDataDir]));
+
+    const categories: DiskUsageCategory[] = [
+      {
+        key: 'sessions',
+        label: '会话记录',
+        path: sessionsDir,
+        bytes: sessionsUsage.bytes,
+        fileCount: sessionsUsage.fileCount
+      },
+      {
+        key: 'pi-agent',
+        label: 'Pi 配置与扩展',
+        path: piAgentDir,
+        bytes: piAgentUsage.bytes,
+        fileCount: piAgentUsage.fileCount
+      },
+      {
+        key: 'magic-context',
+        label: 'Magic Context 记忆与索引',
+        path: magicDataDir,
+        bytes: magicUsage.bytes,
+        fileCount: magicUsage.fileCount
+      },
+      {
+        key: 'pigo-config',
+        label: 'Pi-Go 宿主机配置',
+        path: pigoConfigDir,
+        bytes: pigoUsage.bytes,
+        fileCount: pigoUsage.fileCount
+      }
+    ];
+
+    const metaMap = this.store.getSessionMetaMap();
+    const allSessions = this.indexer.listSessions(this.store.listWorkspaces(), this.pool.getRunningSessionIds());
+    const archivedCount = allSessions.filter((s) => Boolean(metaMap[s.id]?.archived)).length;
+    const totalBytes = categories.reduce((acc, c) => acc + c.bytes, 0);
+
+    return {
+      totalBytes,
+      sessionCount: allSessions.length,
+      archivedCount,
+      categories,
+      measuredAt: new Date().toISOString()
+    };
   }
 }

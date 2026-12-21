@@ -153,7 +153,8 @@ export class ReadOnlySessionIndexer {
           messageCount,
           running: runningSessionIds.has(id),
           model,
-          preview
+          preview,
+          sizeBytes: stat.size
         });
       } catch {
         // Ignore unreadable or half-written session files
@@ -164,10 +165,56 @@ export class ReadOnlySessionIndexer {
     return summaries;
   }
 
-  readSessionEntries(sessionId: string): ParsedSessionEntry[] {
+  findSessionFile(sessionId: string): string | null {
     const files: string[] = [];
     this.collectJsonlFiles(this.sessionsRoot, files);
-    const match = files.find((f) => path.basename(f, '.jsonl') === sessionId);
+    const byName = files.find((f) => path.basename(f, '.jsonl') === sessionId);
+    if (byName) return byName;
+    for (const f of files) {
+      try {
+        const lines = splitJsonlBuffer0x0A(fs.readFileSync(f));
+        for (const line of lines.slice(0, 5)) {
+          const entry = JSON.parse(line) as ParsedSessionEntry;
+          if (entry.type === 'session' && entry.id === sessionId) return f;
+        }
+      } catch {
+        // ignore unreadable files
+      }
+    }
+    return null;
+  }
+
+  deleteSessionFile(sessionId: string): boolean {
+    const match = this.findSessionFile(sessionId);
+    if (!match) return false;
+    const rootResolved = path.resolve(this.sessionsRoot);
+    const targetResolved = path.resolve(match);
+    if (!targetResolved.startsWith(rootResolved + path.sep)) return false;
+    try {
+      fs.unlinkSync(targetResolved);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  appendSessionName(sessionId: string, title: string, cwd: string): boolean {
+    const match = this.findSessionFile(sessionId) || this.ensureSessionFile(sessionId, cwd);
+    try {
+      const line = JSON.stringify({
+        type: 'session_info',
+        timestamp: new Date().toISOString(),
+        name: title
+      });
+      fs.appendFileSync(match, line + '\n', 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  readSessionEntries(sessionId: string): ParsedSessionEntry[] {
+    const match = this.findSessionFile(sessionId);
     if (!match) return [];
     const lines = splitJsonlBuffer0x0A(fs.readFileSync(match));
     const entries: ParsedSessionEntry[] = [];

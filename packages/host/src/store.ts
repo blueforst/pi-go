@@ -43,11 +43,18 @@ function writeJsonAtomic(filePath: string, data: unknown, mode = 0o600): void {
   fs.renameSync(tmp, filePath);
 }
 
+export interface SessionMetaRecord {
+  pinned?: boolean;
+  archived?: boolean;
+  updatedAt?: string;
+}
+
 export class HostStore {
   readonly configDir: string;
   readonly configPath: string;
   readonly devicesPath: string;
   readonly workspacesPath: string;
+  readonly sessionMetaPath: string;
 
   constructor(configDir?: string) {
     this.configDir =
@@ -57,6 +64,7 @@ export class HostStore {
     this.configPath = path.join(this.configDir, 'config.json');
     this.devicesPath = path.join(this.configDir, 'devices.json');
     this.workspacesPath = path.join(this.configDir, 'workspaces.json');
+    this.sessionMetaPath = path.join(this.configDir, 'session-meta.json');
   }
 
   loadOrCreateConfig(overrides?: Partial<Pick<HostConfig, 'hostName' | 'relayUrl' | 'relaySecret' | 'listenPort' | 'listenHost' | 'piCommand'>>): HostConfig {
@@ -166,5 +174,42 @@ export class HostStore {
     if (next.length === list.length) return false;
     writeJsonAtomic(this.workspacesPath, next, 0o644);
     return true;
+  }
+
+  getSessionMetaMap(): Record<string, SessionMetaRecord> {
+    const raw = readJson<Record<string, SessionMetaRecord>>(this.sessionMetaPath, {});
+    return raw && typeof raw === 'object' ? raw : {};
+  }
+
+  setSessionMeta(sessionId: string, patch: { pinned?: boolean; archived?: boolean }): SessionMetaRecord {
+    const map = this.getSessionMetaMap();
+    const prev = map[sessionId] ?? {};
+    const nextArchived = patch.archived !== undefined ? Boolean(patch.archived) : Boolean(prev.archived);
+    // Archiving a session clears pinned so restored sessions don't unexpectedly jump to pinned
+    const nextPinned = nextArchived
+      ? false
+      : patch.pinned !== undefined
+        ? Boolean(patch.pinned)
+        : Boolean(prev.pinned);
+    if (!nextPinned && !nextArchived) {
+      delete map[sessionId];
+      writeJsonAtomic(this.sessionMetaPath, map, 0o644);
+      return { pinned: false, archived: false };
+    }
+    const next: SessionMetaRecord = {
+      pinned: nextPinned,
+      archived: nextArchived,
+      updatedAt: new Date().toISOString()
+    };
+    map[sessionId] = next;
+    writeJsonAtomic(this.sessionMetaPath, map, 0o644);
+    return next;
+  }
+
+  deleteSessionMeta(sessionId: string): void {
+    const map = this.getSessionMetaMap();
+    if (!(sessionId in map)) return;
+    delete map[sessionId];
+    writeJsonAtomic(this.sessionMetaPath, map, 0o644);
   }
 }

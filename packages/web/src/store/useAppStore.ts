@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   base64UrlToBytes,
   bytesToUtf8,
+  type HostDiskUsageResult,
   type HostRpcMessage,
   type MagicContextConfigResult,
   type PairingLinkPayload,
@@ -72,6 +73,10 @@ export interface ChatItem {
   unread: boolean;
   model: string;
   loaded?: boolean;
+  pinned?: boolean;
+  archived?: boolean;
+  updatedAt?: string;
+  sizeBytes?: number;
   compactionCount?: number;
   turns: ChatTurn[];
   queuedMsg: string | null;
@@ -111,6 +116,7 @@ export type SettingsPage =
   | 'provider-detail'
   | 'model-detail'
   | 'appearance'
+  | 'data'
   | 'hosts'
   | 'relay'
   | 'devices'
@@ -485,6 +491,8 @@ export interface AppState {
   trustedDevices: TrustedDeviceSummary[];
   enabledPlugins: Record<string, boolean>;
   magicContextConfig: MagicContextConfigResult | null;
+  diskUsage: HostDiskUsageResult | null;
+  diskUsageLoading: boolean;
 
   // Modals & toast
   activeSheet: null | 'features' | 'pair' | 'picker' | 'mermaid';
@@ -532,6 +540,13 @@ export interface AppState {
   sendMessageOrCommand: (text: string) => void;
   abortActiveChat: () => void;
   renameActiveChat: (title: string) => void;
+  renameChat: (chatId: string, title: string) => void;
+  togglePinChat: (chatId: string) => void;
+  setArchiveChat: (chatId: string, archived: boolean) => void;
+  deleteChat: (chatId: string) => void;
+  restoreAllArchivedChats: () => void;
+  deleteAllArchivedChats: () => void;
+  fetchDiskUsage: () => Promise<HostDiskUsageResult | null>;
   // Provider/Model actions
   selectModel: (modelKey: string, thinking?: string) => void;
   togglePinModel: (providerId: string, modelId: string) => void;
@@ -637,6 +652,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   trustedDevices: [],
   enabledPlugins: loadEnabledPlugins(),
   magicContextConfig: null,
+  diskUsage: null,
+  diskUsageLoading: false,
 
   activeSheet: null,
   mermaidModalSvg: '',
@@ -1201,10 +1218,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   renameActiveChat: (title) => {
+    const id = get().activeChatId;
+    if (id) get().renameChat(id, title);
+  },
+
+  renameChat: (chatId, title) => {
+    const clean = title.trim();
+    if (!clean) return;
     const s = get();
-    if (liveTransport.isConnected && s.activeChatId) {
+    if (liveTransport.isConnected && !chatId.startsWith('pending-')) {
       void liveTransport
-        .rpc({ method: 'sessions.rename', params: { sessionId: s.activeChatId, title } })
+        .rpc({ method: 'sessions.rename', params: { sessionId: chatId, title: clean } })
         .catch(() => {});
     }
     set({
@@ -1213,11 +1237,147 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? h
           : {
               ...h,
-              chats: h.chats.map((c) => (c.id === s.activeChatId ? { ...c, title } : c))
+              chats: h.chats.map((c) => (c.id === chatId ? { ...c, title: clean } : c))
             }
       )
     });
-    s.showToast(`已重命名对话：${title}`);
+    s.showToast(`已重命名对话：${clean}`);
+  },
+
+  togglePinChat: (chatId) => {
+    const s = get();
+    const host = s.hosts.find((h) => h.id === s.activeHostId);
+    const target = host?.chats.find((c) => c.id === chatId);
+    if (!target) return;
+    const nextPinned = !target.pinned;
+    if (liveTransport.isConnected && !chatId.startsWith('pending-')) {
+      void liveTransport
+        .rpc({ method: 'sessions.setMeta', params: { sessionId: chatId, pinned: nextPinned } })
+        .catch(() => {});
+    }
+    set({
+      hosts: s.hosts.map((h) =>
+        h.id !== s.activeHostId
+          ? h
+          : {
+              ...h,
+              chats: h.chats.map((c) => (c.id === chatId ? { ...c, pinned: nextPinned } : c))
+            }
+      )
+    });
+    s.showToast(nextPinned ? '已置顶对话' : '已取消置顶');
+  },
+
+  setArchiveChat: (chatId, archived) => {
+    const s = get();
+    if (liveTransport.isConnected && !chatId.startsWith('pending-')) {
+      void liveTransport
+        .rpc({ method: 'sessions.setMeta', params: { sessionId: chatId, archived } })
+        .catch(() => {});
+    }
+    set({
+      activeChatId: archived && s.activeChatId === chatId ? null : s.activeChatId,
+      hosts: s.hosts.map((h) =>
+        h.id !== s.activeHostId
+          ? h
+          : {
+              ...h,
+              chats: h.chats.map((c) =>
+                c.id === chatId ? { ...c, archived, pinned: archived ? false : c.pinned } : c
+              )
+            }
+      )
+    });
+    s.showToast(archived ? '已归档对话，可在「设置 → 数据管理」复原' : '已复原对话');
+  },
+
+  deleteChat: (chatId) => {
+    const s = get();
+    if (liveTransport.isConnected && !chatId.startsWith('pending-')) {
+      void liveTransport
+        .rpc({ method: 'sessions.delete', params: { sessionId: chatId } })
+        .then(() => {
+          if (get().settingsOpen && get().settingsPage === 'data') {
+            void get().fetchDiskUsage();
+          }
+        })
+        .catch(() => {});
+    }
+    set({
+      activeChatId: s.activeChatId === chatId ? null : s.activeChatId,
+      hosts: s.hosts.map((h) =>
+        h.id !== s.activeHostId
+          ? h
+          : {
+              ...h,
+              chats: h.chats.filter((c) => c.id !== chatId)
+            }
+      )
+    });
+    s.showToast('已永久删除对话');
+  },
+
+  restoreAllArchivedChats: () => {
+    const s = get();
+    const host = s.hosts.find((h) => h.id === s.activeHostId);
+    const archivedIds = (host?.chats ?? []).filter((c) => c.archived).map((c) => c.id);
+    if (archivedIds.length === 0) return;
+    if (liveTransport.isConnected) {
+      for (const id of archivedIds) {
+        if (!id.startsWith('pending-')) {
+          void liveTransport.rpc({ method: 'sessions.setMeta', params: { sessionId: id, archived: false } }).catch(() => {});
+        }
+      }
+    }
+    set({
+      hosts: s.hosts.map((h) =>
+        h.id !== s.activeHostId
+          ? h
+          : { ...h, chats: h.chats.map((c) => (c.archived ? { ...c, archived: false } : c)) }
+      )
+    });
+    s.showToast(`已复原 ${archivedIds.length} 个归档对话`);
+  },
+
+  deleteAllArchivedChats: () => {
+    const s = get();
+    const host = s.hosts.find((h) => h.id === s.activeHostId);
+    const archivedIds = (host?.chats ?? []).filter((c) => c.archived).map((c) => c.id);
+    if (archivedIds.length === 0) return;
+    if (liveTransport.isConnected) {
+      void Promise.all(
+        archivedIds
+          .filter((id) => !id.startsWith('pending-'))
+          .map((id) => liveTransport.rpc({ method: 'sessions.delete', params: { sessionId: id } }).catch(() => {}))
+      ).then(() => {
+        if (get().settingsOpen && get().settingsPage === 'data') {
+          void get().fetchDiskUsage();
+        }
+      });
+    }
+    const idSet = new Set(archivedIds);
+    set({
+      activeChatId: s.activeChatId && idSet.has(s.activeChatId) ? null : s.activeChatId,
+      hosts: s.hosts.map((h) =>
+        h.id !== s.activeHostId
+          ? h
+          : { ...h, chats: h.chats.filter((c) => !c.archived) }
+      )
+    });
+    s.showToast(`已清空 ${archivedIds.length} 个归档对话`);
+  },
+
+  fetchDiskUsage: async () => {
+    if (!liveTransport.isConnected) return null;
+    set({ diskUsageLoading: true });
+    try {
+      const res = await liveTransport.rpc<HostDiskUsageResult>({ method: 'host.diskUsage', params: {} });
+      set({ diskUsage: res, diskUsageLoading: false });
+      return res;
+    } catch {
+      set({ diskUsageLoading: false });
+      return null;
+    }
   },
 
   selectModel: (modelKey, thinking) => {
@@ -1645,7 +1805,18 @@ export const useAppStore = create<AppState>((set, get) => ({
           method: 'providers.list'
         }),
         liveTransport.rpc<{ devices: TrustedDeviceSummary[] }>({ method: 'devices.list' }),
-        liveTransport.rpc<{ sessions: Array<{ id: string; workspaceId: string; title: string; running?: boolean }> }>({
+        liveTransport.rpc<{
+          sessions: Array<{
+            id: string;
+            workspaceId: string;
+            title: string;
+            updatedAt?: string;
+            running?: boolean;
+            pinned?: boolean;
+            archived?: boolean;
+            sizeBytes?: number;
+          }>;
+        }>({
           method: 'sessions.list',
           params: {}
         }),
@@ -1665,15 +1836,31 @@ export const useAppStore = create<AppState>((set, get) => ({
         files: []
       }));
 
+      const formatGroup = (iso?: string): string => {
+        if (!iso) return '今天';
+        const ts = Date.parse(iso);
+        if (!Number.isFinite(ts)) return '今天';
+        const now = new Date();
+        const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        if (ts >= startToday) return '今天';
+        if (ts >= startToday - 86_400_000) return '昨天';
+        if (ts >= startToday - 7 * 86_400_000) return '近 7 天';
+        return '更早';
+      };
+
       const chats: ChatItem[] = (sessRes.sessions || []).map((sess) => ({
         id: sess.id,
         wsId: sess.workspaceId || workspaces[0]?.id || '',
-        group: '今天',
+        group: formatGroup(sess.updatedAt),
         title: sess.title || sess.id,
         status: sess.running ? 'running' : 'idle',
         unread: false,
         model: 'Pi RPC',
         loaded: false,
+        pinned: Boolean(sess.pinned),
+        archived: Boolean(sess.archived),
+        updatedAt: sess.updatedAt,
+        sizeBytes: sess.sizeBytes,
         turns: [],
         queuedMsg: null
       }));
@@ -1760,6 +1947,38 @@ export const useAppStore = create<AppState>((set, get) => ({
                 chats: h.chats.map((c) =>
                   c.id === sessionId || c.id.startsWith('pending-') ? { ...c, id: sessionId, title: nextTitle } : c
                 )
+              }
+        )
+      }));
+      return;
+    }
+
+    if (evType === 'session_meta_updated') {
+      const pinned = Boolean(ev.pinned);
+      const archived = Boolean(ev.archived);
+      set((s) => ({
+        activeChatId: archived && s.activeChatId === sessionId ? null : s.activeChatId,
+        hosts: s.hosts.map((h) =>
+          h.id !== connectedId
+            ? h
+            : {
+                ...h,
+                chats: h.chats.map((c) => (c.id === sessionId ? { ...c, pinned, archived } : c))
+              }
+        )
+      }));
+      return;
+    }
+
+    if (evType === 'session_deleted') {
+      set((s) => ({
+        activeChatId: s.activeChatId === sessionId ? null : s.activeChatId,
+        hosts: s.hosts.map((h) =>
+          h.id !== connectedId
+            ? h
+            : {
+                ...h,
+                chats: h.chats.filter((c) => c.id !== sessionId)
               }
         )
       }));
