@@ -573,19 +573,17 @@ export function ChatPane({
                               onClick={() =>
                                 setThinkingOpenMap((m) => ({ ...m, [turn.id]: !m[turn.id] }))
                               }
-                              className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
+                              className="dsh-stream-row inline-flex items-center gap-1.5 text-left"
                             >
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="w-5 h-5 flex items-center justify-center shrink-0">
-                                  <Lightbulb
-                                    size={14}
-                                    style={{ color: turnRunning ? 'var(--dsh-brand-blue)' : 'var(--dsh-text-tertiary)' }}
-                                  />
-                                </span>
-                                <span className="text-[12.5px] dsh-text-sec font-medium">
-                                  {turnRunning ? '思考中…' : `已思考${turn.thinkingDuration ? ` · ${turn.thinkingDuration}` : ''}`}
-                                </span>
-                              </div>
+                              <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                                <Lightbulb
+                                  size={14}
+                                  style={{ color: turnRunning ? 'var(--dsh-brand-blue)' : 'var(--dsh-text-tertiary)' }}
+                                />
+                              </span>
+                              <span className="text-[12.5px] dsh-text-sec font-medium">
+                                {turnRunning ? '思考中…' : `已思考${turn.thinkingDuration ? ` · ${turn.thinkingDuration}` : ''}`}
+                              </span>
                               <CaretDown size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${thinkingOpen ? 'rotate-180' : ''}`} />
                             </button>
                             <div className="dsh-collapse" data-open={thinkingOpen ? 'true' : 'false'}>
@@ -601,21 +599,21 @@ export function ChatPane({
                         )}
 
                         {!turnRunning && turn.steps.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setTraceOpenMap((m) => ({ ...m, [turn.id]: !(m[turn.id] ?? !foldCompletedSteps) }))
-                            }
-                            className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTraceOpenMap((m) => ({ ...m, [turn.id]: !(m[turn.id] ?? !foldCompletedSteps) }))
+                              }
+                              className="dsh-stream-row inline-flex items-center gap-1.5 text-left"
+                            >
                               <span className="w-5 h-5 flex items-center justify-center shrink-0">
                                 <CheckCircle size={14} style={{ color: 'var(--dsh-ok)' }} />
                               </span>
                               <span className="text-[12.5px] dsh-text-sec">已完成 · {turn.steps.length} 步</span>
-                            </div>
-                            <CaretDown size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${traceOpen ? 'rotate-180' : ''}`} />
-                          </button>
+                              <CaretDown size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${traceOpen ? 'rotate-180' : ''}`} />
+                            </button>
+                          </div>
                         )}
 
                         {turn.steps.length > 0 && (
