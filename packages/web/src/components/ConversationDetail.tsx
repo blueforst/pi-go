@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowClockwise,
-  CaretDown,
   CaretRight,
   Check,
   Copy,
@@ -489,7 +488,7 @@ export function ConversationDetail({
                     {hasRunning && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
                     {!hasRunning && hasError && <WarningCircle size={12} style={{ color: 'var(--dsh-err)' }} />}
                     <span>{matched.length} 步</span>
-                    <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${isTurnOpen ? 'rotate-180' : ''}`} />
+                    <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${isTurnOpen ? 'rotate-90' : ''}`} />
                   </span>
                 </button>
                 <div className="dsh-collapse" data-open={isTurnOpen ? 'true' : 'false'}>
@@ -531,7 +530,7 @@ export function ConversationDetail({
                                 {st.running ? (
                                   <span className="quiet-arc" style={{ width: 12, height: 12 }} />
                                 ) : st.detail ? (
-                                  <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-180' : ''}`} />
+                                  <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-90' : ''}`} />
                                 ) : null}
                               </div>
                             </button>
@@ -690,7 +689,7 @@ export function ConversationDetail({
                           </span>
                         )}
                       </span>
-                      <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-180' : ''}`} />
+                      <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-90' : ''}`} />
                     </div>
                   </button>
                   <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
@@ -1145,7 +1144,7 @@ export function ConversationDetail({
                   className="w-full px-2.5 py-1.5 flex items-center justify-between text-xs hover:bg-[var(--dsh-pill-bg)] transition-colors"
                 >
                   <span className="font-semibold">远程分支（{remoteBranches.length}）</span>
-                  <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${showRemoteBranches ? 'rotate-180' : ''}`} />
+                  <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${showRemoteBranches ? 'rotate-90' : ''}`} />
                 </button>
                 <div className="dsh-collapse" data-open={showRemoteBranches ? 'true' : 'false'}>
                   <div className="dsh-collapse-inner">

@@ -584,7 +584,7 @@ export function ChatPane({
                               <span className="text-[12.5px] dsh-text-sec font-medium">
                                 {turnRunning ? '思考中…' : `已思考${turn.thinkingDuration ? ` · ${turn.thinkingDuration}` : ''}`}
                               </span>
-                              <CaretDown size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${thinkingOpen ? 'rotate-180' : ''}`} />
+                              <CaretRight size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${thinkingOpen ? 'rotate-90' : ''}`} />
                             </button>
                             <div className="dsh-collapse" data-open={thinkingOpen ? 'true' : 'false'}>
                               <div className="dsh-collapse-inner">
@@ -611,7 +611,7 @@ export function ChatPane({
                                 <CheckCircle size={14} style={{ color: 'var(--dsh-ok)' }} />
                               </span>
                               <span className="text-[12.5px] dsh-text-sec">已完成 · {turn.steps.length} 步</span>
-                              <CaretDown size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${traceOpen ? 'rotate-180' : ''}`} />
+                              <CaretRight size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${traceOpen ? 'rotate-90' : ''}`} />
                             </button>
                           </div>
                         )}
