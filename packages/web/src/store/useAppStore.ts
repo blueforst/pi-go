@@ -530,7 +530,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarFilter: 'all',
   sidebarSearch: '',
   groupByWorkspace: false,
-  steerMode: 'steer',
+  steerMode: 'queue',
   hostCommands: [],
 
   providers: [],
@@ -1628,7 +1628,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 reply: last.reply ? `${last.reply}\n\n> **错误**：\`${errText}\`` : `> **宿主机 Pi 错误**\n>\n> \`${errText}\``,
                 stats: '执行出错'
               };
-              return { ...c, id: sessionId, status: 'idle', turns };
+              return { ...c, id: sessionId, status: 'idle', queuedMsg: null, turns };
             }
 
             if (evType === 'agent_end' || evType === 'agent_settled') {
@@ -1655,7 +1655,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 stats,
                 ...(parsedUsage ? { usage: parsedUsage } : {})
               };
-              return { ...c, id: sessionId, status: 'idle', turns };
+              return { ...c, id: sessionId, status: 'idle', queuedMsg: null, turns };
             }
 
             return c;

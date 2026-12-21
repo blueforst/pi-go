@@ -803,7 +803,13 @@ export function ChatPane({
                 setSlashIdx(0);
               }}
               onKeyDown={handleKeyDown}
-              placeholder={isRunning ? '生成中 · 可直接插话' : '给 Pi 发消息，或输入 / 呼出指令…'}
+              placeholder={
+                isRunning
+                  ? steerMode === 'queue'
+                    ? '生成中 · 发送将加入队列'
+                    : '生成中 · 可直接插话'
+                  : '给 Pi 发消息，或输入 / 呼出指令…'
+              }
               className="flex-1 min-w-0 bg-transparent text-sm py-1.5 px-1 focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
             />
 
