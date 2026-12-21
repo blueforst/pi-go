@@ -1650,11 +1650,12 @@ export function SettingsPane() {
           {settingsPage === 'plugins' && (
             <div className="dsh-glass-card rounded-[20px] overflow-hidden">
               {[
-                { key: 'trajectory', name: '执行轨迹', desc: '步骤耗时与调用明细（内置 · rightPanelTabs）' },
-                { key: 'changes', name: '代码改动 Diff', desc: '工作区文件增删与宽幅 Diff（内置 · rightPanelTabs）' },
-                { key: 'files', name: '工作区文件树', desc: '远端目录浏览与代码预览（内置 · rightPanelTabs）' },
-                { key: 'tree', name: '对话分支树', desc: '映射 Pi 原生 get_tree / fork（内置 · rightPanelTabs）' },
-                { key: 'usage', name: '用量统计', desc: 'Token 与缓存命中率（内置 · rightPanelTabs）' },
+                { key: 'trajectory', name: '执行轨迹', desc: '步骤耗时与调用明细（内置）' },
+                { key: 'context', name: '上下文', desc: '上下文窗口占用、压缩与轮次增长（内置）' },
+                { key: 'changes', name: '代码改动 Diff', desc: '工作区文件增删与宽幅 Diff（内置）' },
+                { key: 'files', name: '工作区文件树', desc: '远端目录浏览与代码预览（内置）' },
+                { key: 'tree', name: 'Git 分支', desc: '查看与切换工作区 Git 分支及最近提交（内置）' },
+                { key: 'usage', name: '用量统计', desc: 'Token 累计消耗、缓存命中率与生成速率（内置）' },
                 { key: 'magicContext', name: 'Magic Context · Ctx', desc: 'Phase 4 插件 · visibleWhen(/ctx-status)' }
               ].map((p, i) => (
                 <React.Fragment key={p.key}>

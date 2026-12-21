@@ -18,6 +18,7 @@ import { ConversationDetail } from './ConversationDetail';
 
 const BUILTIN_TABS = [
   { id: 'trajectory', label: '轨迹' },
+  { id: 'context', label: '上下文' },
   { id: 'changes', label: '改动' },
   { id: 'files', label: '文件' },
   { id: 'tree', label: '分支' },

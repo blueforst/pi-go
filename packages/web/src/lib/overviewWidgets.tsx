@@ -128,10 +128,10 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
               )}
               <button
                 type="button"
-                onClick={() => ctx.actions.openDetailTab('usage')}
+                onClick={() => ctx.actions.openDetailTab('context')}
                 className="text-[11px] dsh-text-sec hover:underline pressable"
               >
-                用量
+                详情
               </button>
             </div>
           </div>

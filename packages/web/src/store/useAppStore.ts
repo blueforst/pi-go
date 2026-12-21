@@ -547,6 +547,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   trustedDevices: [],
   enabledPlugins: {
     trajectory: true,
+    context: true,
     changes: true,
     files: true,
     tree: true,

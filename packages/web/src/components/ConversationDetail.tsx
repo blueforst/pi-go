@@ -9,6 +9,7 @@ import {
   FileCode,
   FileText,
   FolderSimple,
+  Gauge,
   GitBranch,
   GitCommit,
   GitDiff,
@@ -358,7 +359,7 @@ export function ConversationDetail({
   }, [tab, loadGitBranches, workspace?.id, chatStatus]);
 
   useEffect(() => {
-    if (tab === 'usage') void loadSessionTree();
+    if (tab === 'context' || tab === 'usage') void loadSessionTree();
   }, [tab, loadSessionTree, chatStatus, chatTurnCount]);
 
   const activeModelMeta = useMemo(() => {
@@ -1169,7 +1170,7 @@ export function ConversationDetail({
     );
   }
 
-  // ──────────────────────── 5. TOKEN USAGE & CONTEXT WINDOW ────────────────────────
+  // ──────────────────────── 5. CONTEXT WINDOW & 6. TOKEN USAGE ────────────────────────
   const liveTurns = chat?.turns ?? [];
   const liveInput = liveTurns.reduce((a, t) => a + (t.usage?.input ?? 0), 0);
   const liveOutput = liveTurns.reduce((a, t) => a + (t.usage?.output ?? 0), 0);
@@ -1184,10 +1185,165 @@ export function ConversationDetail({
   const totalTokens = Math.max(liveTotal, treeData?.usage.totalTokens ?? 0);
   const totalCost = Math.max(liveCost, treeData?.usage.totalCost ?? 0);
   const latestInput = liveLatestInput || treeData?.usage.latestInput || 0;
-  const ctxLimit = activeModelMeta?.contextWindow ?? 128_000;
-  const ctxPct = Math.min(100, (latestInput / Math.max(1, ctxLimit)) * 100);
-  const barColor = ctxPct >= 85 ? 'var(--dsh-err)' : ctxPct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
+  const cacheDenom = totalInput + cacheRead;
+  const cacheHitRate = cacheDenom > 0 ? Number(((cacheRead / cacheDenom) * 100).toFixed(1)) : undefined;
+  const latestTps = [...liveTurns].reverse().find((t) => t.tps !== undefined)?.tps;
 
+  if (tab === 'context') {
+    const ctxLimit = activeModelMeta?.contextWindow ?? 128_000;
+    const ctxPct = Math.min(100, (latestInput / Math.max(1, ctxLimit)) * 100);
+    const remainingCtx = Math.max(0, ctxLimit - latestInput);
+    const barColor = ctxPct >= 85 ? 'var(--dsh-err)' : ctxPct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
+    const compactionNodes = (treeData?.nodes ?? []).filter((n) => n.type === 'compaction');
+    const latestCompaction = compactionNodes[compactionNodes.length - 1];
+
+    const turnContextRows = liveTurns
+      .map((t, i) => {
+        const inp = t.usage?.input ?? 0;
+        const prevInp = i > 0 ? (liveTurns[i - 1]?.usage?.input ?? 0) : 0;
+        const delta = i > 0 && inp > 0 && prevInp > 0 ? inp - prevInp : null;
+        return { turn: t, turnNumber: i + 1, inp, pct: Math.min(100, (inp / Math.max(1, ctxLimit)) * 100), delta };
+      })
+      .reverse();
+
+    return (
+      <div className="space-y-3">
+        {/* Context Window Gauge */}
+        <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-semibold flex items-center gap-1.5">
+                <Gauge size={14} className="dsh-text-sec shrink-0" />
+                <span className="truncate">上下文窗口</span>
+                <span className="font-mono text-[11px] font-normal dsh-text-ter tabular">{ctxPct.toFixed(1)}%</span>
+              </div>
+              <div className="text-[11px] dsh-text-ter mt-0.5 tabular">
+                当前 {fmtNum(latestInput)} / {fmtCtx(ctxLimit)} · 剩余 {fmtNum(remainingCtx)}
+              </div>
+            </div>
+            {chat && (
+              <button
+                type="button"
+                onClick={() => sendMessageOrCommand('/compact')}
+                className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0"
+                title="触发会话上下文压缩"
+              >
+                压缩
+              </button>
+            )}
+          </div>
+
+          <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div
+              className="h-full rounded-full transition-all duration-300"
+              style={{ width: `${Math.max(latestInput > 0 ? 2 : 0, ctxPct)}%`, background: barColor }}
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 text-center">
+            {[
+              ['当前占用', fmtNum(latestInput)],
+              ['窗口上限', fmtCtx(ctxLimit)],
+              ['最大输出', activeModelMeta?.maxTokens ? fmtCtx(activeModelMeta.maxTokens) : '跟随模型']
+            ].map(([label, val]) => (
+              <div key={label} className="rounded-xl py-1.5 px-1" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <div className="text-[10.5px] dsh-text-ter">{label}</div>
+                <div className="text-[11.5px] font-mono font-semibold tabular mt-0.5">{val}</div>
+              </div>
+            ))}
+          </div>
+
+          {activeModelMeta && (
+            <div className="flex items-center justify-between text-[11px] dsh-text-ter pt-0.5">
+              <span className="truncate">{activeModelMeta.name}</span>
+              <button
+                type="button"
+                onClick={() => openSettings('model-detail', activeModelMeta.providerId, activeModelMeta.modelId)}
+                className="hover:underline shrink-0"
+              >
+                调整窗口上限
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Compaction & Cache Summary */}
+        <div className="dsh-glass-card rounded-[20px] p-3.5 space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">压缩与缓存</span>
+            <span className="text-[11px] dsh-text-ter tabular">
+              {compactionNodes.length > 0 ? `已压缩 ${compactionNodes.length} 次` : '尚未压缩'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
+              <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">
+                {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
+              </div>
+            </div>
+            <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10.5px] dsh-text-ter">缓存读取</div>
+              <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">{fmtNum(cacheRead)}</div>
+            </div>
+          </div>
+          {latestCompaction?.preview && (
+            <div
+              className="rounded-xl px-3 py-2 text-[11px] dsh-text-sec leading-relaxed line-clamp-3"
+              style={{ background: 'var(--dsh-pill-bg)' }}
+            >
+              最近压缩：{latestCompaction.preview}
+            </div>
+          )}
+        </div>
+
+        {/* Per-turn Context Growth */}
+        <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+          <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between text-xs">
+            <span className="font-semibold">轮次上下文增长</span>
+            <span className="text-[11px] dsh-text-ter tabular">{liveTurns.length} 轮</span>
+          </div>
+          {turnContextRows.length === 0 ? (
+            <div className="p-4 text-center text-xs dsh-text-ter">发起对话后将逐轮展示上下文占用变化</div>
+          ) : (
+            <div className="divide-y divide-[var(--dsh-hairline)]">
+              {turnContextRows.map(({ turn, turnNumber, inp, pct, delta }) => {
+                const rowBarColor = pct >= 85 ? 'var(--dsh-err)' : pct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
+                return (
+                  <div key={turn.id} className="px-3.5 py-2.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[12px]">
+                        <span className="dsh-text-ter mr-1 tabular">#{turnNumber}</span>
+                        {turn.userText || '消息'}
+                      </span>
+                      <span className="font-mono text-[11px] dsh-text-sec tabular shrink-0 inline-flex items-center gap-1.5">
+                        {delta !== null && delta !== 0 && (
+                          <span style={{ color: delta > 0 ? 'var(--dsh-text-tertiary)' : 'var(--dsh-ok)' }}>
+                            {delta > 0 ? `+${fmtNum(delta)}` : `−${fmtNum(Math.abs(delta))}`}
+                          </span>
+                        )}
+                        <span>{inp > 0 ? `${fmtNum(inp)} (${pct.toFixed(1)}%)` : '—'}</span>
+                      </span>
+                    </div>
+                    {inp > 0 && (
+                      <div className="h-1 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{ width: `${Math.max(2, pct)}%`, background: rowBarColor }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ──────────────────────── 6. TOKEN USAGE ────────────────────────
   const maxTurnTok = Math.max(
     1,
     ...liveTurns.map((t) => (t.usage ? t.usage.input + t.usage.output : 0))
@@ -1195,53 +1351,13 @@ export function ConversationDetail({
 
   return (
     <div className="space-y-3">
-      {/* Context Window Gauge */}
-      <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="font-semibold flex items-center gap-1.5">
-              <Sparkle size={14} className="dsh-text-sec shrink-0" />
-              <span className="truncate">{activeModelMeta?.name || chat?.model || '上下文窗口'}</span>
-            </div>
-            <div className="text-[11px] dsh-text-ter mt-0.5 tabular">
-              最近输入 {fmtNum(latestInput)} / {fmtCtx(ctxLimit)}（{ctxPct.toFixed(1)}%）
-            </div>
-          </div>
-          {chat && (
-            <button
-              type="button"
-              onClick={() => sendMessageOrCommand('/compact')}
-              className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0"
-              title="触发 Pi 会话上下文压缩"
-            >
-              压缩
-            </button>
-          )}
-        </div>
-        <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-          <div
-            className="h-full rounded-full transition-all duration-300"
-            style={{ width: `${Math.max(latestInput > 0 ? 2 : 0, ctxPct)}%`, background: barColor }}
-          />
-        </div>
-        {activeModelMeta && (
-          <div className="flex items-center justify-between text-[11px] dsh-text-ter">
-            <span>最大输出：{activeModelMeta.maxTokens ? fmtCtx(activeModelMeta.maxTokens) : '跟随模型'}</span>
-            <button
-              type="button"
-              onClick={() => openSettings('model-detail', activeModelMeta.providerId, activeModelMeta.modelId)}
-              className="hover:underline"
-            >
-              调整窗口上限
-            </button>
-          </div>
-        )}
-      </div>
-
       {/* 4-Metric KPI Grid */}
       <div className="dsh-glass-card rounded-[20px] p-3.5 space-y-2.5">
         <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold">会话累计用量</span>
+          <span className="font-semibold flex items-center gap-1.5">
+            <Sparkle size={14} className="dsh-text-sec shrink-0" />
+            <span>会话累计用量</span>
+          </span>
           {totalCost > 0 && (
             <span className="text-[11px] font-mono dsh-text-sec tabular">
               估算 ${totalCost.toFixed(4)}
@@ -1261,6 +1377,27 @@ export function ConversationDetail({
             </div>
           ))}
         </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
+            <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
+              {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
+            </div>
+          </div>
+          <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div className="text-[10.5px] dsh-text-ter">生成速度</div>
+            <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
+              {latestTps !== undefined ? (
+                <>
+                  {latestTps}
+                  <span className="text-[10.5px] font-normal dsh-text-ter ml-0.5">tok/s</span>
+                </>
+              ) : (
+                '—'
+              )}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Per-turn breakdown */}
@@ -1273,33 +1410,36 @@ export function ConversationDetail({
           <div className="p-4 text-center text-xs dsh-text-ter">发起对话后将逐轮统计 Token 消耗</div>
         ) : (
           <div className="divide-y divide-[var(--dsh-hairline)]">
-            {liveTurns.map((t, i) => {
-              const inp = t.usage?.input ?? 0;
-              const out = t.usage?.output ?? 0;
-              const sum = inp + out;
-              const pct = sum > 0 ? Math.max(4, (sum / maxTurnTok) * 100) : 0;
-              return (
-                <div key={t.id} className="px-3.5 py-2.5 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[12px]">
-                      <span className="dsh-text-ter mr-1">#{i + 1}</span>
-                      {t.userText || '消息'}
-                    </span>
-                    <span className="font-mono text-[11px] dsh-text-sec tabular shrink-0">
-                      {sum > 0 ? `${fmtNum(inp)} · ${fmtNum(out)}` : t.stats || '—'}
-                    </span>
-                  </div>
-                  {pct > 0 && (
-                    <div className="h-1 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-                      <div
-                        className="h-full rounded-full"
-                        style={{ width: `${pct}%`, background: 'var(--dsh-text-secondary)', opacity: 0.45 }}
-                      />
+            {liveTurns
+              .map((t, i) => ({ t, turnNumber: i + 1 }))
+              .reverse()
+              .map(({ t, turnNumber }) => {
+                const inp = t.usage?.input ?? 0;
+                const out = t.usage?.output ?? 0;
+                const sum = inp + out;
+                const pct = sum > 0 ? Math.max(4, (sum / maxTurnTok) * 100) : 0;
+                return (
+                  <div key={t.id} className="px-3.5 py-2.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[12px]">
+                        <span className="dsh-text-ter mr-1 tabular">#{turnNumber}</span>
+                        {t.userText || '消息'}
+                      </span>
+                      <span className="font-mono text-[11px] dsh-text-sec tabular shrink-0">
+                        {sum > 0 ? `${fmtNum(inp)} · ${fmtNum(out)}` : t.stats || '—'}
+                      </span>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                    {pct > 0 && (
+                      <div className="h-1 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${pct}%`, background: 'var(--dsh-text-secondary)', opacity: 0.45 }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
           </div>
         )}
       </div>
