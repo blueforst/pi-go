@@ -10,10 +10,11 @@ import {
   FileText,
   FolderSimple,
   GitBranch,
+  GitCommit,
   GitDiff,
-  GitFork,
   MagnifyingGlass,
   PencilSimpleLine,
+  Plus,
   Sparkle,
   TerminalWindow,
   WarningCircle
@@ -22,6 +23,7 @@ import type {
   SessionTreeResult,
   WorkspaceFileEntry,
   WorkspaceFileReadResult,
+  WorkspaceGitBranchesResult,
   WorkspaceGitChange,
   WorkspaceGitChangesResult
 } from '@pi-go/protocol';
@@ -46,13 +48,6 @@ function fmtCtx(n?: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
   if (n >= 1000) return `${Math.round(n / 1000)}K`;
   return String(n);
-}
-
-function fmtTime(iso?: string): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
 function inferLang(filePath: string): string {
@@ -190,10 +185,18 @@ export function ConversationDetail({
   const [previewFile, setPreviewFile] = useState<WorkspaceFileReadResult | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
 
-  // Session Tree & Usage state
+  // Git Branches state
+  const [branchData, setBranchData] = useState<WorkspaceGitBranchesResult | null>(null);
+  const [branchLoading, setBranchLoading] = useState(false);
+  const [branchError, setBranchError] = useState<string | null>(null);
+  const [branchQuery, setBranchQuery] = useState('');
+  const [creatingBranch, setCreatingBranch] = useState(false);
+  const [newBranchName, setNewBranchName] = useState('');
+  const [switchingBranch, setSwitchingBranch] = useState<string | null>(null);
+  const [showRemoteBranches, setShowRemoteBranches] = useState(false);
+
+  // Session Usage state (from sessions.tree)
   const [treeData, setTreeData] = useState<SessionTreeResult | null>(null);
-  const [treeLoading, setTreeLoading] = useState(false);
-  const [forkingId, setForkingId] = useState<string | null>(null);
 
   const isConnected = liveTransport.isConnected && Boolean(host);
   const chatTurnCount = chat?.turns.length ?? 0;
@@ -228,6 +231,54 @@ export function ConversationDetail({
       setGitLoading(false);
     }
   }, [isConnected, workspace]);
+
+  // Load Git Branches
+  const loadGitBranches = useCallback(async () => {
+    if (!isConnected || !workspace) {
+      setBranchData(null);
+      return;
+    }
+    setBranchLoading(true);
+    setBranchError(null);
+    try {
+      const res = await liveTransport.rpc<WorkspaceGitBranchesResult>({
+        method: 'workspaces.gitBranches',
+        params: { workspaceId: workspace.id }
+      });
+      setBranchData(res);
+    } catch (err) {
+      setBranchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBranchLoading(false);
+    }
+  }, [isConnected, workspace]);
+
+  const handleCheckoutBranch = useCallback(
+    async (branch: string, create = false) => {
+      if (!isConnected || !workspace) return;
+      const clean = branch.trim();
+      if (!clean) return;
+      setSwitchingBranch(clean);
+      setBranchError(null);
+      try {
+        const res = await liveTransport.rpc<WorkspaceGitBranchesResult>({
+          method: 'workspaces.gitCheckout',
+          params: { workspaceId: workspace.id, branch: clean, create }
+        });
+        setBranchData(res);
+        setCreatingBranch(false);
+        setNewBranchName('');
+        showToast(create ? `已创建并切换到分支 ${clean}` : `已切换到分支 ${clean}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setBranchError(msg);
+        showToast(`分支操作失败：${msg}`);
+      } finally {
+        setSwitchingBranch(null);
+      }
+    },
+    [isConnected, workspace, showToast]
+  );
 
   // Load Workspace Files
   const loadFiles = useCallback(
@@ -273,13 +324,12 @@ export function ConversationDetail({
     [isConnected, workspace, showToast]
   );
 
-  // Load Session Tree & Usage
+  // Load Session Usage
   const loadSessionTree = useCallback(async () => {
     if (!isConnected || !chat || chat.id.startsWith('pending-')) {
       setTreeData(null);
       return;
     }
-    setTreeLoading(true);
     try {
       const res = await liveTransport.rpc<SessionTreeResult>({
         method: 'sessions.tree',
@@ -288,8 +338,6 @@ export function ConversationDetail({
       setTreeData(res);
     } catch {
       setTreeData(null);
-    } finally {
-      setTreeLoading(false);
     }
   }, [isConnected, chat]);
 
@@ -305,7 +353,11 @@ export function ConversationDetail({
   }, [tab, workspace?.id, loadFiles]);
 
   useEffect(() => {
-    if (tab === 'tree' || tab === 'usage') void loadSessionTree();
+    if (tab === 'tree') void loadGitBranches();
+  }, [tab, loadGitBranches, workspace?.id, chatStatus]);
+
+  useEffect(() => {
+    if (tab === 'usage') void loadSessionTree();
   }, [tab, loadSessionTree, chatStatus, chatTurnCount]);
 
   const activeModelMeta = useMemo(() => {
@@ -810,139 +862,264 @@ export function ConversationDetail({
     );
   }
 
-  // ──────────────────────── 4. SESSION BRANCH TREE ────────────────────────
+  // ──────────────────────── 4. GIT BRANCHES & RECENT COMMITS ────────────────────────
   if (tab === 'tree') {
-    const nodes = treeData?.nodes ?? [];
-
-    const handleForkNode = async (entryId: string) => {
-      if (!chat || !isConnected) return;
-      setForkingId(entryId);
-      try {
-        await liveTransport.rpc({
-          method: 'sessions.fork',
-          params: { sessionId: chat.id, entryId }
-        });
-        showToast('已从该节点分叉新分支');
-        void loadSessionTree();
-      } catch (err) {
-        showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        setForkingId(null);
-      }
-    };
+    const q = branchQuery.trim().toLowerCase();
+    const localBranches = (branchData?.local ?? []).filter(
+      (b) => !q || b.name.toLowerCase().includes(q) || b.lastCommitSubject.toLowerCase().includes(q)
+    );
+    const remoteBranches = (branchData?.remote ?? []).filter(
+      (b) => !q || b.name.toLowerCase().includes(q) || b.lastCommitSubject.toLowerCase().includes(q)
+    );
+    const recentCommits = branchData?.recentCommits ?? [];
 
     return (
       <div className="space-y-3">
-        <div className="dsh-glass-card rounded-[20px] p-3.5 flex items-center justify-between gap-2 text-xs">
-          <div className="min-w-0">
-            <div className="font-semibold flex items-center gap-1.5">
-              <GitFork size={14} className="dsh-text-sec" />
-              <span>会话分支树</span>
+        {/* Current branch header + create new branch */}
+        <div className="dsh-glass-card rounded-[20px] p-3.5 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-semibold flex items-center gap-1.5">
+                <GitBranch size={14} className="dsh-text-sec shrink-0" />
+                <span className="truncate font-mono">
+                  {branchData?.isGitRepo
+                    ? branchData.currentBranch || 'HEAD'
+                    : workspace?.name || 'Git 分支'}
+                </span>
+                {branchData?.detached && (
+                  <span
+                    className="px-1.5 py-0.5 rounded-md text-[10px] font-sans shrink-0"
+                    style={{ background: 'color-mix(in srgb, var(--dsh-warn) 14%, transparent)', color: 'var(--dsh-warn)' }}
+                  >
+                    游离 HEAD
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] dsh-text-ter mt-0.5 tabular">
+                {branchData?.isGitRepo
+                  ? `${branchData.local.length} 个本地分支${branchData.remote.length > 0 ? ` · ${branchData.remote.length} 个远程分支` : ''}`
+                  : branchData?.isGitRepo === false
+                    ? '当前工作区不是 Git 仓库'
+                    : '工作区 Git 分支管理'}
+              </div>
             </div>
-            <div className="text-[11px] dsh-text-ter mt-0.5 truncate font-mono">
-              {chat ? `${nodes.length} 个节点 · ${chat.id}` : '尚未选择会话'}
+            <div className="flex items-center gap-1 shrink-0">
+              {branchData?.isGitRepo && (
+                <button
+                  type="button"
+                  onClick={() => setCreatingBranch((v) => !v)}
+                  className="dsh-soft-btn h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1"
+                >
+                  <Plus size={11} />
+                  <span>{creatingBranch ? '收起' : '新建'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={branchLoading}
+                onClick={() => void loadGitBranches()}
+                className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-50"
+                title="刷新分支"
+              >
+                <ArrowClockwise size={13} className={branchLoading ? 'animate-spin' : ''} />
+              </button>
             </div>
           </div>
-          <button
-            type="button"
-            disabled={treeLoading}
-            onClick={() => void loadSessionTree()}
-            className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] shrink-0 disabled:opacity-50"
-            title="刷新分支树"
-          >
-            <ArrowClockwise size={14} className={treeLoading ? 'animate-spin' : ''} />
-          </button>
+
+          <div className="dsh-collapse" data-open={creatingBranch ? 'true' : 'false'}>
+            <div className="dsh-collapse-inner">
+              <div className="pt-1 flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newBranchName}
+                  onChange={(e) => setNewBranchName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newBranchName.trim()) {
+                      void handleCheckoutBranch(newBranchName, true);
+                    }
+                  }}
+                  placeholder="新分支名（如 feat/my-feature）"
+                  className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+                  style={{ background: 'var(--dsh-pill-bg)' }}
+                />
+                <button
+                  type="button"
+                  disabled={!newBranchName.trim() || switchingBranch !== null}
+                  onClick={() => void handleCheckoutBranch(newBranchName, true)}
+                  className="dsh-accent-btn px-3 py-1.5 rounded-full text-[11px] font-medium shrink-0 disabled:opacity-50"
+                >
+                  {switchingBranch ? '创建中…' : '创建并切换'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {branchData?.isGitRepo && (branchData.local.length > 4 || branchData.remote.length > 0) && (
+            <div className="flex items-center gap-2 px-3 h-8 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <MagnifyingGlass size={13} className="dsh-text-ter shrink-0" />
+              <input
+                type="text"
+                value={branchQuery}
+                onChange={(e) => setBranchQuery(e.target.value)}
+                placeholder="搜索本地或远程分支…"
+                className="w-full bg-transparent text-xs focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+              />
+            </div>
+          )}
         </div>
 
-        {!chat ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
-            开始对话后，这里会实时展示 Pi 会话树结构，并支持从任意节点分叉。
+        {branchError && (
+          <div
+            className="rounded-2xl px-3.5 py-2.5 text-xs break-words"
+            style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
+          >
+            {branchError}
           </div>
-        ) : treeLoading && nodes.length === 0 ? (
+        )}
+
+        {!isConnected || !workspace ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
+            连接宿主机并绑定工作区后可管理 Git 分支与查看提交记录
+          </div>
+        ) : branchLoading && !branchData ? (
           <div className="dsh-glass-card rounded-[20px] p-5 flex items-center justify-center gap-2 text-xs dsh-text-ter">
             <span className="quiet-arc" />
-            <span>正在读取会话树…</span>
+            <span>正在读取 Git 分支…</span>
           </div>
-        ) : nodes.length === 0 ? (
-          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
-            当前会话尚未落盘节点，发送消息后刷新即可查看。
+        ) : branchData?.isGitRepo === false ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 text-center space-y-1">
+            <div className="text-xs font-medium">未检测到 Git 仓库</div>
+            <div className="text-[11.5px] dsh-text-ter font-mono break-all">{workspace.path}</div>
           </div>
         ) : (
-          <div className="dsh-glass-card rounded-[20px] overflow-hidden divide-y divide-[var(--dsh-hairline)]">
-            {nodes.map((node) => {
-              const isUser = node.role === 'user';
-              const isAsst = node.role === 'assistant';
-              const roleLabel =
-                node.type !== 'message'
-                  ? node.type === 'compaction'
-                    ? '压缩'
-                    : node.type === 'model_change'
-                      ? '模型'
-                      : '分支'
-                  : isUser
-                    ? '你'
-                    : isAsst
-                      ? 'Pi'
-                      : '工具';
-              return (
-                <div
-                  key={node.id}
-                  className="px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs"
-                  style={{ paddingLeft: `${14 + node.depth * 14}px` }}
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span
-                        className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0"
-                        style={{
-                          background: isUser
-                            ? 'var(--dsh-pill-active-bg)'
-                            : isAsst
-                              ? 'var(--dsh-active-row)'
-                              : 'var(--dsh-pill-bg)',
-                          color: isUser
-                            ? 'var(--dsh-pill-active-fg)'
-                            : isAsst
-                              ? 'var(--dsh-accent)'
-                              : 'var(--dsh-text-secondary)'
-                        }}
-                      >
-                        {roleLabel}
-                      </span>
-                      {node.isLeaf && (
-                        <span
-                          className="px-1.5 py-0.5 rounded-md text-[10px] font-medium"
-                          style={{ background: 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)', color: 'var(--dsh-ok)' }}
+          <>
+            {/* Local branches */}
+            <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+              <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between text-xs">
+                <span className="font-semibold">本地分支</span>
+                <span className="text-[11px] dsh-text-ter tabular">{localBranches.length}</span>
+              </div>
+              {localBranches.length === 0 ? (
+                <div className="p-4 text-center text-xs dsh-text-ter">
+                  {q ? `未找到匹配「${branchQuery}」的本地分支` : '暂无本地分支'}
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--dsh-hairline)]">
+                  {localBranches.map((b) => (
+                    <div key={b.name} className="px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`font-mono truncate ${b.current ? 'font-semibold' : 'font-medium'}`}>
+                            {b.name}
+                          </span>
+                          {b.current && (
+                            <span
+                              className="px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0"
+                              style={{ background: 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)', color: 'var(--dsh-ok)' }}
+                            >
+                              当前
+                            </span>
+                          )}
+                          {(b.ahead || b.behind) && (
+                            <span
+                              className="px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular shrink-0"
+                              style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
+                            >
+                              {b.ahead ? `↑${b.ahead}` : ''}
+                              {b.ahead && b.behind ? ' ' : ''}
+                              {b.behind ? `↓${b.behind}` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] dsh-text-ter truncate">
+                          <span className="font-mono mr-1.5">{b.lastCommitHash}</span>
+                          <span>{b.lastCommitSubject}</span>
+                        </div>
+                        {b.lastCommitDate && (
+                          <div className="text-[10.5px] dsh-text-ter opacity-75">{b.lastCommitDate}</div>
+                        )}
+                      </div>
+                      {!b.current && (
+                        <button
+                          type="button"
+                          disabled={switchingBranch !== null}
+                          onClick={() => void handleCheckoutBranch(b.name, false)}
+                          className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0 disabled:opacity-50"
                         >
-                          当前
-                        </span>
-                      )}
-                      {node.timestamp && (
-                        <span className="text-[10.5px] dsh-text-ter tabular">{fmtTime(node.timestamp)}</span>
-                      )}
-                      {node.usage && (
-                        <span className="text-[10.5px] font-mono dsh-text-ter tabular">
-                          {fmtNum(node.usage.input)}→{fmtNum(node.usage.output)}
-                        </span>
+                          {switchingBranch === b.name ? '切换中' : '切换'}
+                        </button>
                       )}
                     </div>
-                    <div className="text-[12px] dsh-text-sec line-clamp-2 leading-relaxed">{node.preview}</div>
-                  </div>
-                  {node.type === 'message' && (isUser || isAsst) && (
-                    <button
-                      type="button"
-                      disabled={forkingId === node.id}
-                      onClick={() => void handleForkNode(node.id)}
-                      className="dsh-soft-btn px-2 py-1 rounded-full text-[10.5px] font-medium shrink-0 disabled:opacity-50"
-                      title="从此节点分叉"
-                    >
-                      {forkingId === node.id ? '分叉中' : '分叉'}
-                    </button>
-                  )}
+                  ))}
                 </div>
-              );
-            })}
-          </div>
+              )}
+            </div>
+
+            {/* Recent commits on current branch */}
+            {recentCommits.length > 0 && (
+              <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between text-xs">
+                  <span className="font-semibold flex items-center gap-1.5">
+                    <GitCommit size={14} className="dsh-text-sec" />
+                    <span>最近提交</span>
+                  </span>
+                  <span className="text-[11px] dsh-text-ter tabular">{recentCommits.length}</span>
+                </div>
+                <div className="divide-y divide-[var(--dsh-hairline)]">
+                  {recentCommits.map((c) => (
+                    <div key={c.hash} className="px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="text-[12px] font-medium line-clamp-2 leading-snug">{c.subject}</div>
+                        <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5 truncate">
+                          <span>{c.author}</span>
+                          <span>·</span>
+                          <span>{c.relativeDate}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => copyText(`commit:${c.hash}`, c.shortHash)}
+                        className="px-2 py-0.5 rounded-md font-mono text-[10.5px] shrink-0 pressable hover:opacity-80"
+                        style={{ background: 'var(--dsh-pill-bg)', color: copiedKey === `commit:${c.hash}` ? 'var(--dsh-ok)' : 'var(--dsh-text-secondary)' }}
+                        title="点击复制 Commit Hash"
+                      >
+                        {copiedKey === `commit:${c.hash}` ? '已复制' : c.shortHash}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Remote branches (collapsible) */}
+            {remoteBranches.length > 0 && (
+              <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowRemoteBranches((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                >
+                  <span className="font-semibold">远程分支（{remoteBranches.length}）</span>
+                  <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${showRemoteBranches ? 'rotate-180' : ''}`} />
+                </button>
+                <div className="dsh-collapse" data-open={showRemoteBranches ? 'true' : 'false'}>
+                  <div className="dsh-collapse-inner">
+                    <div className="dsh-hair-t divide-y divide-[var(--dsh-hairline)]">
+                      {remoteBranches.map((rb) => (
+                        <div key={rb.name} className="px-3.5 py-2 space-y-0.5 text-xs">
+                          <div className="font-mono text-[11.5px] truncate">{rb.name}</div>
+                          <div className="text-[10.5px] dsh-text-ter truncate">
+                            <span className="font-mono mr-1.5">{rb.lastCommitHash}</span>
+                            <span>{rb.lastCommitSubject}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     );

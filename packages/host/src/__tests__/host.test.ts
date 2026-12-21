@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +16,9 @@ import {
 } from '@pi-go/protocol';
 import { PiGoRelayServer } from '@pi-go/relay';
 import {
+  checkoutWorkspaceGitBranch,
   EventRingBuffer,
+  getWorkspaceGitBranches,
   HostStore,
   LineSplitter0x0A,
   listWorkspaceFiles,
@@ -258,6 +261,23 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
       latestInput: 500,
       turnCount: 1
     });
+
+    // Git branches & checkout inside workspace
+    execFileSync('git', ['init', '-b', 'main'], { cwd: wsDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@pi-go.dev'], { cwd: wsDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Pi-Go Test'], { cwd: wsDir, stdio: 'ignore' });
+    execFileSync('git', ['add', '.'], { cwd: wsDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init commit'], { cwd: wsDir, stdio: 'ignore' });
+
+    const initialBranches = getWorkspaceGitBranches(wsDir);
+    expect(initialBranches.isGitRepo).toBe(true);
+    expect(initialBranches.currentBranch).toBe('main');
+    expect(initialBranches.recentCommits[0]?.subject).toBe('init commit');
+
+    const switched = checkoutWorkspaceGitBranch(wsDir, 'feat/demo', true);
+    expect(switched.currentBranch).toBe('feat/demo');
+    expect(switched.local.map((b) => b.name)).toContain('main');
+    expect(() => checkoutWorkspaceGitBranch(wsDir, '--bad-flag', false)).toThrow(/无效的分支名/);
   });
 
   it('completes full Client <-> Relay <-> Headless Host 8-char code pair + SAS approval + E2EE RPC roundtrip', async () => {

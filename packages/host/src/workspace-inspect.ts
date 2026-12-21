@@ -4,8 +4,11 @@ import path from 'node:path';
 import type {
   WorkspaceFileEntry,
   WorkspaceFileReadResult,
+  WorkspaceGitBranchesResult,
+  WorkspaceGitBranchItem,
   WorkspaceGitChange,
-  WorkspaceGitChangesResult
+  WorkspaceGitChangesResult,
+  WorkspaceGitCommitItem
 } from '@pi-go/protocol';
 
 const MAX_READ_BYTES = 128 * 1024;
@@ -187,4 +190,136 @@ export function getWorkspaceGitChanges(workspaceRoot: string): WorkspaceGitChang
   }
 
   return { isGitRepo: true, branch, files };
+}
+
+function parseTrackCounts(track: string): { ahead?: number; behind?: number } {
+  const aheadMatch = track.match(/ahead\s+(\d+)/);
+  const behindMatch = track.match(/behind\s+(\d+)/);
+  return {
+    ...(aheadMatch ? { ahead: Number(aheadMatch[1]) } : {}),
+    ...(behindMatch ? { behind: Number(behindMatch[1]) } : {})
+  };
+}
+
+export function getWorkspaceGitBranches(workspaceRoot: string): WorkspaceGitBranchesResult {
+  const cwd = path.resolve(workspaceRoot);
+  const inside = runGit(cwd, ['rev-parse', '--is-inside-work-tree']);
+  if (!inside || inside.trim() !== 'true') {
+    return { isGitRepo: false, currentBranch: '', local: [], remote: [], recentCommits: [] };
+  }
+
+  const headRef = (runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) || '').trim();
+  const detached = headRef === 'HEAD' || headRef === '';
+  const currentBranch = detached
+    ? (runGit(cwd, ['rev-parse', '--short', 'HEAD']) || '').trim() || 'HEAD'
+    : headRef;
+
+  const SEP = '\u001f';
+  const localRaw =
+    runGit(cwd, [
+      'branch',
+      '--sort=-committerdate',
+      `--format=%(HEAD)${SEP}%(refname:short)${SEP}%(upstream:short)${SEP}%(upstream:track)${SEP}%(objectname:short)${SEP}%(subject)${SEP}%(committerdate:relative)`
+    ]) || '';
+
+  const local: WorkspaceGitBranchItem[] = [];
+  for (const line of localRaw.split('\n')) {
+    if (!line.trim()) continue;
+    const [headMark, name, upstream, track, hash, subject, relDate] = line.split(SEP);
+    if (!name) continue;
+    const counts = parseTrackCounts(track || '');
+    local.push({
+      name: name.trim(),
+      current: headMark === '*',
+      ...(upstream?.trim() ? { upstream: upstream.trim() } : {}),
+      ...counts,
+      lastCommitHash: (hash || '').trim(),
+      lastCommitSubject: (subject || '').trim(),
+      lastCommitDate: (relDate || '').trim()
+    });
+  }
+  local.sort((a, b) => Number(b.current) - Number(a.current));
+
+  const remoteRaw =
+    runGit(cwd, [
+      'branch',
+      '-r',
+      '--sort=-committerdate',
+      `--format=%(refname:short)${SEP}%(objectname:short)${SEP}%(subject)${SEP}%(committerdate:relative)`
+    ]) || '';
+
+  const remote: WorkspaceGitBranchItem[] = [];
+  for (const line of remoteRaw.split('\n')) {
+    if (!line.trim()) continue;
+    const [name, hash, subject, relDate] = line.split(SEP);
+    if (!name || name.endsWith('/HEAD') || name.includes(' -> ')) continue;
+    remote.push({
+      name: name.trim(),
+      current: false,
+      lastCommitHash: (hash || '').trim(),
+      lastCommitSubject: (subject || '').trim(),
+      lastCommitDate: (relDate || '').trim(),
+      isRemote: true
+    });
+  }
+
+  const logRaw =
+    runGit(cwd, [
+      'log',
+      '-n',
+      '12',
+      `--format=%H${SEP}%h${SEP}%s${SEP}%an${SEP}%cr`
+    ]) || '';
+
+  const recentCommits: WorkspaceGitCommitItem[] = [];
+  for (const line of logRaw.split('\n')) {
+    if (!line.trim()) continue;
+    const [hash, shortHash, subject, author, relativeDate] = line.split(SEP);
+    if (!hash) continue;
+    recentCommits.push({
+      hash: hash.trim(),
+      shortHash: (shortHash || hash.slice(0, 7)).trim(),
+      subject: (subject || '').trim(),
+      author: (author || '').trim(),
+      relativeDate: (relativeDate || '').trim()
+    });
+  }
+
+  return {
+    isGitRepo: true,
+    currentBranch,
+    ...(detached ? { detached: true } : {}),
+    local,
+    remote: remote.slice(0, 40),
+    recentCommits
+  };
+}
+
+export function checkoutWorkspaceGitBranch(
+  workspaceRoot: string,
+  branch: string,
+  create = false
+): WorkspaceGitBranchesResult {
+  const cwd = path.resolve(workspaceRoot);
+  const clean = branch.trim();
+  if (!clean || clean.startsWith('-') || /\s|\.\.|[\x00-\x1f~^:?*[\]\\]/.test(clean)) {
+    throw new Error(`无效的分支名：${branch}`);
+  }
+  const args = create ? ['checkout', '-b', clean] : ['checkout', clean];
+  try {
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+  } catch (err) {
+    const stderr =
+      err && typeof err === 'object' && 'stderr' in err && err.stderr
+        ? String(err.stderr).trim()
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    throw new Error(stderr || `切换分支失败：${clean}`);
+  }
+  return getWorkspaceGitBranches(cwd);
 }

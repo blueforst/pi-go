@@ -222,6 +222,35 @@ export interface WorkspaceGitChangesResult {
   files: WorkspaceGitChange[];
 }
 
+export interface WorkspaceGitBranchItem {
+  name: string;
+  current: boolean;
+  upstream?: string;
+  ahead?: number;
+  behind?: number;
+  lastCommitHash: string;
+  lastCommitSubject: string;
+  lastCommitDate: string;
+  isRemote?: boolean;
+}
+
+export interface WorkspaceGitCommitItem {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  relativeDate: string;
+}
+
+export interface WorkspaceGitBranchesResult {
+  isGitRepo: boolean;
+  currentBranch: string;
+  detached?: boolean;
+  local: WorkspaceGitBranchItem[];
+  remote: WorkspaceGitBranchItem[];
+  recentCommits: WorkspaceGitCommitItem[];
+}
+
 export interface SessionTreeNode {
   id: string;
   parentId?: string;
@@ -268,6 +297,8 @@ export type ClientRpcRequest =
   | { id: string; method: 'workspaces.files'; params: { workspaceId: string; subPath?: string } }
   | { id: string; method: 'workspaces.readFile'; params: { workspaceId: string; relativePath: string } }
   | { id: string; method: 'workspaces.gitChanges'; params: { workspaceId: string } }
+  | { id: string; method: 'workspaces.gitBranches'; params: { workspaceId: string } }
+  | { id: string; method: 'workspaces.gitCheckout'; params: { workspaceId: string; branch: string; create?: boolean } }
   | { id: string; method: 'directoryPicker.list'; params: { path?: string } }
   | { id: string; method: 'directoryPicker.createDirectory'; params: { parentPath: string; name: string } }
   | { id: string; method: 'sessions.list'; params?: { workspaceId?: string } }

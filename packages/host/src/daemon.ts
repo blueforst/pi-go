@@ -24,7 +24,13 @@ import { ReadOnlySessionIndexer } from './jsonl-indexer.js';
 import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
 import { SessionPool } from './session-pool.js';
 import { HostStore, type HostConfig } from './store.js';
-import { getWorkspaceGitChanges, listWorkspaceFiles, readWorkspaceFile } from './workspace-inspect.js';
+import {
+  checkoutWorkspaceGitBranch,
+  getWorkspaceGitBranches,
+  getWorkspaceGitChanges,
+  listWorkspaceFiles,
+  readWorkspaceFile
+} from './workspace-inspect.js';
 
 export interface PendingPairRequest {
   pendingId: string;
@@ -647,6 +653,18 @@ export class PiGoHostDaemon {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
         if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
         return getWorkspaceGitChanges(ws.path);
+      }
+
+      case 'workspaces.gitBranches': {
+        const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
+        if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
+        return getWorkspaceGitBranches(ws.path);
+      }
+
+      case 'workspaces.gitCheckout': {
+        const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
+        if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
+        return checkoutWorkspaceGitBranch(ws.path, req.params.branch, Boolean(req.params.create));
       }
 
       case 'directoryPicker.list': {
