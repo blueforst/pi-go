@@ -1,9 +1,8 @@
-import React, { useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowDown,
   ArrowsOutSimple,
-  ArrowUp,
   Check,
+  DotsSixVertical,
   Minus,
   PencilSimple,
   Plus,
@@ -48,6 +47,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     setDetailTab,
     toggleOverviewWidget,
     moveOverviewWidget,
+    reorderOverviewWidget,
     resetOverviewWidgets,
     toggleSteerMode,
     openSettings,
@@ -56,6 +56,10 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   } = useAppStore();
 
   const [editingOverview, setEditingOverview] = useState(false);
+  const [dragState, setDragState] = useState<{ id: string; offsetY: number } | null>(null);
+  const widgetItemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const activeIdsRef = useRef<string[]>([]);
+  const dragSessionRef = useRef<{ id: string; pointerId: number; lastY: number; offsetY: number } | null>(null);
 
   // Re-render automatically whenever a plugin registers/unregisters custom overview widgets or tabs
   const pluginVersion = useSyncExternalStore(pluginRegistry.subscribe, pluginRegistry.getVersion);
@@ -226,6 +230,106 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
 
   const availableBuiltins = availableWidgets.filter((w) => w.category !== 'plugin');
   const availablePluginWidgets = availableWidgets.filter((w) => w.category === 'plugin');
+  activeIdsRef.current = activeWidgetIds;
+
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
+  const startWidgetDrag = (widgetId: string) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-no-drag="true"]')) return;
+    // On touch devices, initiate drag only from the grip handle so scrolling remains natural
+    if (e.pointerType === 'touch' && !target?.closest('[data-drag-handle="true"]')) return;
+
+    e.preventDefault();
+    dragCleanupRef.current?.();
+    const session = { id: widgetId, pointerId: e.pointerId, lastY: e.clientY, offsetY: 0 };
+    dragSessionRef.current = session;
+    setDragState({ id: widgetId, offsetY: 0 });
+
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'grabbing';
+
+    const onMove = (ev: PointerEvent) => {
+      const s = dragSessionRef.current;
+      if (!s || s.pointerId !== ev.pointerId) return;
+      const dy = ev.clientY - s.lastY;
+      s.lastY = ev.clientY;
+      s.offsetY += dy;
+
+      const ids = activeIdsRef.current;
+      const curIdx = ids.indexOf(s.id);
+      const curEl = widgetItemRefs.current.get(s.id);
+      if (curIdx >= 0 && curEl) {
+        const curRect = curEl.getBoundingClientRect();
+        const curCenterY = curRect.top + curRect.height / 2;
+        const curSlotTop = curRect.top - s.offsetY;
+        const curSlotBottom = curRect.bottom - s.offsetY;
+
+        if (curIdx > 0) {
+          const prevId = ids[curIdx - 1]!;
+          const prevEl = widgetItemRefs.current.get(prevId);
+          if (prevEl) {
+            const prevRect = prevEl.getBoundingClientRect();
+            if (curCenterY < prevRect.top + prevRect.height / 2) {
+              const shiftUp = Math.max(1, curSlotTop - prevRect.top);
+              s.offsetY += shiftUp;
+              const nextIds = [...ids];
+              const [item] = nextIds.splice(curIdx, 1);
+              nextIds.splice(curIdx - 1, 0, item!);
+              activeIdsRef.current = nextIds;
+              reorderOverviewWidget(s.id, curIdx - 1, ids);
+            }
+          }
+        }
+
+        const updatedIds = activeIdsRef.current;
+        const updatedIdx = updatedIds.indexOf(s.id);
+        if (updatedIdx === curIdx && curIdx < updatedIds.length - 1) {
+          const nextId = updatedIds[curIdx + 1]!;
+          const nextEl = widgetItemRefs.current.get(nextId);
+          if (nextEl) {
+            const nextRect = nextEl.getBoundingClientRect();
+            if (curCenterY > nextRect.top + nextRect.height / 2) {
+              const shiftDown = Math.max(1, nextRect.bottom - curSlotBottom);
+              s.offsetY -= shiftDown;
+              const nextIds = [...updatedIds];
+              const [item] = nextIds.splice(curIdx, 1);
+              nextIds.splice(curIdx + 1, 0, item!);
+              activeIdsRef.current = nextIds;
+              reorderOverviewWidget(s.id, curIdx + 1, updatedIds);
+            }
+          }
+        }
+      }
+
+      setDragState({ id: s.id, offsetY: s.offsetY });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      dragSessionRef.current = null;
+      dragCleanupRef.current = null;
+      setDragState(null);
+    };
+
+    const onEnd = (ev: PointerEvent) => {
+      if (dragSessionRef.current && ev.pointerId !== dragSessionRef.current.pointerId) return;
+      cleanup();
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  };
 
   const containerStyle: React.CSSProperties =
     plan.tier === 'phone'
@@ -378,66 +482,87 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
             {rightView === 'overview' ? (
               editingOverview ? (
                 <>
-                  {/* Active widgets with reorder + hide */}
+                  {/* Active widgets with drag-to-reorder + hide */}
                   <div className="space-y-1.5">
                     <div className="px-1 flex items-center justify-between text-xs">
                       <span className="font-semibold">已启用组件（{activeWidgets.length}）</span>
-                      <span className="text-[11px] dsh-text-ter">可调整顺序或移除</span>
+                      <span className="text-[11px] dsh-text-ter">拖动调整顺序或移除</span>
                     </div>
-                    <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-                      {activeWidgets.length === 0 ? (
-                        <div className="px-3 py-4 text-center text-xs dsh-text-ter">
-                          暂无已启用组件，请从下方预设或插件库添加
-                        </div>
-                      ) : (
-                        activeWidgets.map((w, idx) => (
-                          <React.Fragment key={w.id}>
-                            {idx > 0 && <div className="dsh-hair-t mx-2.5" />}
-                            <div className="px-2.5 py-2 space-y-1.5">
+                    {activeWidgets.length === 0 ? (
+                      <div className="dsh-glass-card rounded-[14px] px-3 py-4 text-center text-xs dsh-text-ter">
+                        暂无已启用组件，请从下方预设或插件库添加
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {activeWidgets.map((w, idx) => {
+                          const isDragging = dragState?.id === w.id;
+                          return (
+                            <div
+                              key={w.id}
+                              ref={(el) => {
+                                if (el) widgetItemRefs.current.set(w.id, el);
+                                else widgetItemRefs.current.delete(w.id);
+                              }}
+                              onPointerDown={startWidgetDrag(w.id)}
+                              className={`dsh-glass-card rounded-[12px] px-2.5 py-2 space-y-1.5 select-none ${
+                                isDragging ? 'relative z-20 cursor-grabbing' : 'relative z-0 cursor-grab'
+                              }`}
+                              style={
+                                isDragging
+                                  ? {
+                                      transform: `translateY(${dragState.offsetY}px) scale(1.015)`,
+                                      boxShadow: '0 10px 26px rgba(16, 24, 48, 0.16)',
+                                      borderColor: 'color-mix(in srgb, var(--dsh-accent) 42%, var(--dsh-hairline))',
+                                      transition: 'box-shadow 140ms ease, border-color 140ms ease'
+                                    }
+                                  : undefined
+                              }
+                            >
                               <div className="flex items-center justify-between gap-1.5">
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5 min-w-0">
-                                    <span className="text-[12.5px] font-medium truncate">{w.title}</span>
-                                    <span
-                                      className="px-1.5 py-0.5 rounded text-[10px] shrink-0"
-                                      style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
-                                    >
-                                      {w.category === 'plugin' ? `插件 · ${w.pluginName || w.pluginId}` : '预设'}
-                                    </span>
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                  <button
+                                    type="button"
+                                    data-drag-handle="true"
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'ArrowUp' && idx > 0) {
+                                        e.preventDefault();
+                                        moveOverviewWidget(w.id, -1, activeWidgetIds);
+                                      } else if (e.key === 'ArrowDown' && idx < activeWidgets.length - 1) {
+                                        e.preventDefault();
+                                        moveOverviewWidget(w.id, 1, activeWidgetIds);
+                                      }
+                                    }}
+                                    className="w-6 h-6 -ml-0.5 rounded-md flex items-center justify-center dsh-text-ter hover:text-[var(--dsh-text)] touch-none shrink-0 cursor-grab active:cursor-grabbing"
+                                    title="拖动调整顺序（支持方向键 ↑↓）"
+                                    aria-label={`拖动调整 ${w.title} 顺序`}
+                                  >
+                                    <DotsSixVertical size={15} weight="bold" />
+                                  </button>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="text-[12.5px] font-medium truncate">{w.title}</span>
+                                      <span
+                                        className="px-1.5 py-0.5 rounded text-[10px] shrink-0"
+                                        style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
+                                      >
+                                        {w.category === 'plugin' ? `插件 · ${w.pluginName || w.pluginId}` : '预设'}
+                                      </span>
+                                    </div>
+                                    {w.description && (
+                                      <div className="text-[10.5px] dsh-text-ter truncate mt-0.5">{w.description}</div>
+                                    )}
                                   </div>
-                                  {w.description && (
-                                    <div className="text-[10.5px] dsh-text-ter truncate mt-0.5">{w.description}</div>
-                                  )}
                                 </div>
-                                <div className="flex items-center gap-0.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    disabled={idx === 0}
-                                    onClick={() => moveOverviewWidget(w.id, -1, activeWidgetIds)}
-                                    className="w-6 h-6 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-30"
-                                    title="上移"
-                                  >
-                                    <ArrowUp size={12} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={idx === activeWidgets.length - 1}
-                                    onClick={() => moveOverviewWidget(w.id, 1, activeWidgetIds)}
-                                    className="w-6 h-6 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-30"
-                                    title="下移"
-                                  >
-                                    <ArrowDown size={12} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleOverviewWidget(w.id, activeWidgetIds)}
-                                    className="w-6 h-6 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
-                                    style={{ color: 'var(--dsh-err)' }}
-                                    title="移除组件"
-                                  >
-                                    <Minus size={12} weight="bold" />
-                                  </button>
-                                </div>
+                                <button
+                                  type="button"
+                                  data-no-drag="true"
+                                  onClick={() => toggleOverviewWidget(w.id, activeWidgetIds)}
+                                  className="w-6 h-6 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] shrink-0"
+                                  style={{ color: 'var(--dsh-err)' }}
+                                  title="移除组件"
+                                >
+                                  <Minus size={12} weight="bold" />
+                                </button>
                               </div>
                               {w.renderPreview && (
                                 <div className="rounded-lg p-1.5 text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
@@ -445,10 +570,10 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                                 </div>
                               )}
                             </div>
-                          </React.Fragment>
-                        ))
-                      )}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   {/* Built-in Presets Library */}

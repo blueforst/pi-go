@@ -430,6 +430,7 @@ export interface AppState {
   setDetailTab: (tab: string) => void;
   toggleOverviewWidget: (widgetId: string, currentActiveIds: string[]) => void;
   moveOverviewWidget: (widgetId: string, dir: -1 | 1, currentActiveIds: string[]) => void;
+  reorderOverviewWidget: (widgetId: string, toIndex: number, currentActiveIds: string[]) => void;
   resetOverviewWidgets: () => void;
   setLeftWidth: (w: number, persist?: boolean) => void;
   setRightWidth: (w: number, persist?: boolean) => void;
@@ -706,6 +707,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     const nextIds = [...currentActiveIds];
     const [item] = nextIds.splice(idx, 1);
     nextIds.splice(target, 0, item!);
+    saveStrArray(OVERVIEW_WIDGETS_KEY, nextIds);
+    set({ overviewWidgetIds: nextIds });
+  },
+  reorderOverviewWidget: (widgetId, toIndex, currentActiveIds) => {
+    const fromIndex = currentActiveIds.indexOf(widgetId);
+    const clampedTo = Math.max(0, Math.min(currentActiveIds.length - 1, toIndex));
+    if (fromIndex < 0 || fromIndex === clampedTo) return;
+    const nextIds = [...currentActiveIds];
+    const [item] = nextIds.splice(fromIndex, 1);
+    nextIds.splice(clampedTo, 0, item!);
     saveStrArray(OVERVIEW_WIDGETS_KEY, nextIds);
     set({ overviewWidgetIds: nextIds });
   },
