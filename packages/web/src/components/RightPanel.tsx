@@ -395,13 +395,21 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
       style={containerStyle}
     >
       <div className="flex flex-col flex-1 min-h-0" style={{ minWidth: dockedMinWidth }}>
-        <div className="px-2.5 py-2 flex items-center justify-between gap-1.5 dsh-hair-b shrink-0">
-          <div className="relative p-0.5 rounded-full grid grid-cols-2 items-center text-xs" style={{ background: 'var(--dsh-pill-bg)' }}>
+        {/* DSH Go ConversationPanel header: full-width SegmentedPill + quiet borderless PanelKeys */}
+        <div className="px-3 pt-2.5 pb-1.5 flex items-center gap-1.5 shrink-0">
+          <div
+            className="flex-1 min-w-0 relative h-[32px] p-[2.5px] rounded-full grid grid-cols-2 items-center text-[12px]"
+            style={{
+              background: 'var(--dsh-pill-bg)',
+              border: '0.5px solid var(--dsh-hairline)'
+            }}
+          >
             <span
               aria-hidden="true"
-              className="dsh-seg-thumb absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-full shadow-xs pointer-events-none"
+              className="dsh-seg-thumb absolute top-[2.5px] bottom-[2.5px] left-[2.5px] w-[calc(50%-2.5px)] rounded-full pointer-events-none"
               style={{
                 background: 'var(--dsh-glass-strong)',
+                boxShadow: '0 1px 4px rgba(16, 24, 48, 0.08)',
                 transform: rightView === 'detail' ? 'translateX(100%)' : 'translateX(0%)'
               }}
             />
@@ -413,7 +421,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                   if (v === 'detail') setEditingOverview(false);
                   setRightView(v);
                 }}
-                className="relative z-10 px-2.5 py-0.5 rounded-full font-medium transition-colors text-center whitespace-nowrap"
+                className="relative z-10 h-full rounded-full font-medium transition-colors text-center whitespace-nowrap"
                 style={{
                   color: rightView === v ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)'
                 }}
@@ -422,13 +430,14 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-0.5 shrink-0">
             {rightView === 'overview' && (
               editingOverview ? (
                 <button
                   type="button"
                   onClick={() => setEditingOverview(false)}
-                  className="h-7 px-2 rounded-full dsh-soft-btn text-[11.5px] font-medium inline-flex items-center gap-1"
+                  className="dsh-key-btn h-8 px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1"
+                  data-active="true"
                   title="完成自定义"
                 >
                   <Check size={12} weight="bold" />
@@ -438,11 +447,11 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                 <button
                   type="button"
                   onClick={() => setEditingOverview(true)}
-                  className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
+                  className="dsh-key-btn w-8 h-8 flex items-center justify-center"
                   title="自定义概览组件"
                   aria-label="自定义概览组件"
                 >
-                  <PencilSimple size={14} />
+                  <PencilSimple size={15} />
                 </button>
               )
             )}
@@ -450,11 +459,12 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               <button
                 type="button"
                 onClick={() => setRightExpanded(!rightExpanded)}
-                className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
-                style={{ color: rightExpanded ? 'var(--dsh-accent)' : undefined }}
+                data-active={rightExpanded ? 'true' : 'false'}
+                className="dsh-key-btn w-8 h-8 flex items-center justify-center"
                 title="宽幅展开"
+                aria-label="宽幅展开"
               >
-                <ArrowsOutSimple size={14} />
+                <ArrowsOutSimple size={15} />
               </button>
             )}
             <button
@@ -464,17 +474,19 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                 setRightOpen(false);
                 setRightExpanded(false);
               }}
-              className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
+              className="dsh-key-btn w-8 h-8 flex items-center justify-center"
               title="收起右侧栏"
+              aria-label="收起右侧栏"
             >
-              <X size={14} />
+              <X size={15} />
             </button>
           </div>
         </div>
 
+        {/* DSH Go calm accent detail tab capsules */}
         <div className="dsh-collapse shrink-0" data-open={rightView === 'detail' ? 'true' : 'false'}>
           <div className="dsh-collapse-inner">
-            <div className="px-2.5 py-1.5 flex items-center gap-1 overflow-x-auto quiet-scroll dsh-hair-b">
+            <div className="px-3 pb-2 flex items-center gap-1 overflow-x-auto quiet-scroll">
               {detailTabs.map((t) => {
                 const active = detailTab === t.id;
                 return (
@@ -482,10 +494,13 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                     key={t.id}
                     type="button"
                     onClick={() => setDetailTab(t.id)}
-                    className="px-2 py-0.5 rounded-full text-[11.5px] font-medium shrink-0 pressable"
+                    className="h-[26px] px-2.5 rounded-full text-[11.5px] font-medium shrink-0 pressable transition-colors"
                     style={{
-                      background: active ? 'var(--dsh-pill-active-bg)' : 'var(--dsh-pill-bg)',
-                      color: active ? 'var(--dsh-pill-active-fg)' : 'var(--dsh-text-secondary)'
+                      background: active ? 'var(--dsh-active-row)' : 'transparent',
+                      color: active ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)',
+                      border: active
+                        ? '1px solid color-mix(in srgb, var(--dsh-accent) 22%, transparent)'
+                        : '1px solid transparent'
                     }}
                   >
                     {t.label}
@@ -493,13 +508,14 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                 );
               })}
             </div>
+            <div className="mx-3 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto quiet-scroll p-2.5">
+        <div className="flex-1 overflow-y-auto quiet-scroll dsh-scroll-fade px-3 pt-1.5 pb-4">
           <div
             key={`${rightView}:${rightView === 'detail' ? detailTab : editingOverview ? 'ov-edit' : 'ov'}`}
-            className="space-y-2.5 dsh-tab-enter"
+            className="space-y-3 dsh-tab-enter"
           >
             {rightView === 'overview' ? (
               editingOverview ? (

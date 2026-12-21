@@ -201,138 +201,135 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
   };
 
   return (
-    <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-      <div className="px-3 pt-2.5 pb-2 space-y-1.5">
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Brain size={13} className="dsh-text-sec shrink-0" />
-            <span className="font-semibold truncate">Magic Context</span>
-            <span
-              className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
-              style={{
-                background: !installed
-                  ? 'var(--dsh-pill-bg)'
-                  : historianRunning
-                    ? 'color-mix(in srgb, var(--dsh-warn) 14%, transparent)'
-                    : 'color-mix(in srgb, var(--dsh-ok) 14%, transparent)',
-                color: !installed
-                  ? 'var(--dsh-text-tertiary)'
-                  : historianRunning
-                    ? 'var(--dsh-warn)'
-                    : 'var(--dsh-ok)'
-              }}
-            >
-              {!installed ? '未安装' : historianRunning ? '压缩中' : '已启用'}
-            </span>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={refresh}
-              className="w-6 h-6 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] dsh-text-sec"
-              title="刷新 ctx-status"
-            >
-              <ArrowsClockwise size={12} className={loading ? 'animate-spin' : ''} />
-            </button>
-            <button
-              type="button"
-              onClick={() => ctx.actions.openDetailTab('context')}
-              className="text-[11px] font-medium pressable"
-              style={{ color: 'var(--dsh-accent)' }}
-            >
-              详情
-            </button>
-          </div>
+    <div>
+      <div className="px-1.5 pb-1 flex items-center justify-between gap-1.5 text-xs">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Brain size={13} className="dsh-text-sec opacity-75 shrink-0" />
+          <span className="font-medium dsh-text-sec truncate">Magic Context</span>
+          <span
+            className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+            style={{
+              background: !installed
+                ? 'var(--dsh-pill-bg)'
+                : historianRunning
+                  ? 'color-mix(in srgb, var(--dsh-warn) 14%, transparent)'
+                  : 'color-mix(in srgb, var(--dsh-ok) 14%, transparent)',
+              color: !installed
+                ? 'var(--dsh-text-tertiary)'
+                : historianRunning
+                  ? 'var(--dsh-warn)'
+                  : 'var(--dsh-ok)'
+            }}
+          >
+            {!installed ? '未安装' : historianRunning ? '压缩中' : '已启用'}
+          </span>
         </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={refresh}
+            className="dsh-key-btn w-6 h-6 flex items-center justify-center"
+            title="刷新 ctx-status"
+          >
+            <ArrowsClockwise size={12} className={loading ? 'animate-spin' : ''} />
+          </button>
+          <button
+            type="button"
+            onClick={() => ctx.actions.openDetailTab('context')}
+            className="text-[11px] dsh-text-ter hover:text-[var(--dsh-text)] pressable transition-colors"
+          >
+            详情 ›
+          </button>
+        </div>
+      </div>
 
+      <div className="dsh-glass-card rounded-[15px] overflow-hidden text-xs">
         {!installed ? (
-          <div className="text-[11px] dsh-text-ter leading-relaxed">
+          <div className="px-3 py-2.5 text-[11px] dsh-text-ter leading-relaxed">
             宿主机暂未检测到 <span className="font-mono">@cortexkit/pi-magic-context</span>。
           </div>
         ) : (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-mono font-semibold tabular" style={{ color: barColor }}>
-                {pct.toFixed(1)}%
-              </span>
-              <span className="font-mono dsh-text-ter truncate tabular">
-                {fmtTokens(inTok)} / {maxTok > 0 ? fmtTokens(maxTok) : '—'}
-              </span>
+          <>
+            <div className="px-3 py-2 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-mono font-semibold tabular" style={{ color: barColor }}>
+                  {pct.toFixed(1)}%
+                </span>
+                <span className="font-mono dsh-text-ter truncate tabular">
+                  {fmtTokens(inTok)} / {maxTok > 0 ? fmtTokens(maxTok) : '—'}
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{ width: `${pct > 0 ? Math.max(2, pct) : 0}%`, background: barColor }}
+                />
+              </div>
             </div>
-            <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <div
-                className="h-full rounded-full transition-all duration-300"
-                style={{ width: `${pct > 0 ? Math.max(2, pct) : 0}%`, background: barColor }}
-              />
+
+            <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)] text-[11px]">
+              <div className="px-3 py-2">
+                <div className="text-[10.5px] dsh-text-ter">历史分区</div>
+                <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
+                  {details?.compartmentCount ?? 0} 块
+                  {details?.lastCompartmentRange ? ` · #${details.lastCompartmentRange}` : ''}
+                </div>
+              </div>
+              <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
+                <div className="text-[10.5px] dsh-text-ter">记忆 / 笔记</div>
+                <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
+                  {details?.memoryCount ?? 0} / {details?.noteCount ?? 0}
+                </div>
+              </div>
+              <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
+                <div className="text-[10.5px] dsh-text-ter">活跃标签</div>
+                <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
+                  {details?.activeTags ?? 0}
+                  {(details?.droppedTags ?? 0) > 0 ? ` (-${details?.droppedTags})` : ''}
+                </div>
+              </div>
+              <div className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)]">
+                <div className="text-[10.5px] dsh-text-ter">待处理 / TTL</div>
+                <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
+                  {details?.pendingOps ?? 0} · {(data?.fields.cacheLifetime || '5m').split(' ')[0]}
+                </div>
+              </div>
             </div>
-          </div>
+
+            <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => ctx.actions.openSettings('plugin-magic-context')}
+                className="text-[10.5px] font-mono dsh-text-ter hover:text-[var(--dsh-text)] truncate inline-flex items-center gap-1 min-w-0"
+                title="配置 Magic Context 模型"
+              >
+                <GearSix size={11} className="shrink-0" />
+                <span className="truncate">
+                  {details?.historianModel || data?.fields.historianRunner || '配置摘要模型'}
+                </span>
+              </button>
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => runQuick('/ctx-flush')}
+                  className="dsh-key-btn px-2 py-0.5 text-[10.5px] font-mono"
+                  title="立即执行队列中的待处理操作"
+                >
+                  flush
+                </button>
+                <button
+                  type="button"
+                  onClick={() => runQuick('/ctx-wrapup')}
+                  className="dsh-key-btn px-2 py-0.5 text-[10.5px] font-mono"
+                  title="归档旧对话历史"
+                >
+                  wrapup
+                </button>
+              </div>
+            </div>
+          </>
         )}
       </div>
-
-      {installed && (
-        <>
-          <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)] text-[11px]">
-            <div className="px-3 py-2">
-              <div className="text-[10.5px] dsh-text-ter">历史分区</div>
-              <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
-                {details?.compartmentCount ?? 0} 块
-                {details?.lastCompartmentRange ? ` · #${details.lastCompartmentRange}` : ''}
-              </div>
-            </div>
-            <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
-              <div className="text-[10.5px] dsh-text-ter">记忆 / 笔记</div>
-              <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
-                {details?.memoryCount ?? 0} / {details?.noteCount ?? 0}
-              </div>
-            </div>
-            <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
-              <div className="text-[10.5px] dsh-text-ter">活跃标签</div>
-              <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
-                {details?.activeTags ?? 0}
-                {(details?.droppedTags ?? 0) > 0 ? ` (-${details?.droppedTags})` : ''}
-              </div>
-            </div>
-            <div className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)]">
-              <div className="text-[10.5px] dsh-text-ter">待处理 / TTL</div>
-              <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
-                {details?.pendingOps ?? 0} · {(data?.fields.cacheLifetime || '5m').split(' ')[0]}
-              </div>
-            </div>
-          </div>
-
-          <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] flex items-center justify-between gap-1.5">
-            <button
-              type="button"
-              onClick={() => ctx.actions.openSettings('plugin-magic-context')}
-              className="text-[10.5px] font-mono dsh-text-ter hover:text-[var(--dsh-text)] truncate inline-flex items-center gap-1 min-w-0"
-              title="配置 Magic Context 模型"
-            >
-              <GearSix size={11} className="shrink-0" />
-              <span className="truncate">
-                {details?.historianModel || data?.fields.historianRunner || '配置摘要模型'}
-              </span>
-            </button>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => runQuick('/ctx-flush')}
-                className="dsh-soft-btn px-2 py-0.5 rounded-full text-[10.5px] font-mono"
-                title="立即执行队列中的待处理操作"
-              >
-                flush
-              </button>
-              <button
-                type="button"
-                onClick={() => runQuick('/ctx-wrapup')}
-                className="dsh-soft-btn px-2 py-0.5 rounded-full text-[10.5px] font-mono"
-                title="归档旧对话历史"
-              >
-                wrapup
-              </button>
-            </div>
-          </div>
-        </>
-      )}
     </div>
   );
 }

@@ -53,45 +53,47 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
       const changedCount = ctx.chat?.changedFileCount ?? 0;
       const statusLabel = !ctx.chat ? '未开始' : ctx.chat.status === 'running' ? '运行中' : '空闲';
       return (
-        <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-          <div className="px-3 py-2 flex items-center justify-between gap-2">
-            <span className="font-semibold">会话概览</span>
+        <div>
+          <div className="px-1.5 pb-1 flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium dsh-text-sec">会话概览</span>
             <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
               {ctx.chat?.status === 'running' && <span className="quiet-arc" style={{ width: 10, height: 10 }} />}
               <span>{statusLabel}</span>
             </span>
           </div>
-          <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)]">
-            <div className="px-3 py-2">
-              <div className="text-[10.5px] dsh-text-ter">轮次</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{turns}</div>
+          <div className="dsh-glass-card rounded-[15px] overflow-hidden text-xs">
+            <div className="grid grid-cols-2">
+              <div className="px-3 py-2">
+                <div className="text-[10.5px] dsh-text-ter">轮次</div>
+                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{turns}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => ctx.actions.openDetailTab('trajectory')}
+                className="px-3 py-2 border-l border-[var(--dsh-hairline)] text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
+              >
+                <div className="text-[10.5px] dsh-text-ter">步数</div>
+                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{steps}</div>
+              </button>
+              <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
+                <div className="text-[10.5px] dsh-text-ter">运行时间</div>
+                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtDuration(runDurationMs)}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => ctx.actions.openDetailTab('changes')}
+                className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)] text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
+              >
+                <div className="text-[10.5px] dsh-text-ter">改动文件</div>
+                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{changedCount}</div>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => ctx.actions.openDetailTab('trajectory')}
-              className="px-3 py-2 border-l border-[var(--dsh-hairline)] text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
-            >
-              <div className="text-[10.5px] dsh-text-ter">步数</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{steps}</div>
-            </button>
-            <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
-              <div className="text-[10.5px] dsh-text-ter">运行时间</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtDuration(runDurationMs)}</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => ctx.actions.openDetailTab('changes')}
-              className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)] text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
-            >
-              <div className="text-[10.5px] dsh-text-ter">改动文件</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{changedCount}</div>
-            </button>
+            {!ctx.host && (
+              <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] text-[11px] dsh-text-ter">
+                点击左下角输入 8 位配对码连接宿主机。
+              </div>
+            )}
           </div>
-          {!ctx.host && (
-            <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] text-[11px] dsh-text-ter">
-              点击左下角输入 8 位配对码连接宿主机。
-            </div>
-          )}
         </div>
       );
     }
@@ -114,38 +116,36 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
       const compactionCount = ctx.chat?.compactionCount ?? 0;
 
       return (
-        <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-          <div className="px-3 pt-2.5 pb-2 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold flex items-center gap-1 min-w-0">
-                <Gauge size={13} className="dsh-text-sec shrink-0" />
-                <span>上下文</span>
-                <span className="font-mono text-[11px] font-normal dsh-text-ter tabular">
-                  {pct.toFixed(1)}%
-                </span>
-              </span>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {ctx.chat && (
-                  <button
-                    type="button"
-                    onClick={() => ctx.actions.sendCommand('/compact')}
-                    className="dsh-soft-btn px-2 py-0.5 rounded-full text-[10.5px] font-medium"
-                    title="压缩当前上下文"
-                  >
-                    压缩
-                  </button>
-                )}
+        <div>
+          <div className="px-1.5 pb-1 flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium dsh-text-sec flex items-center gap-1 min-w-0">
+              <Gauge size={13} className="shrink-0 opacity-75" />
+              <span>上下文</span>
+              <span className="font-mono text-[11px] dsh-text-ter tabular">{pct.toFixed(1)}%</span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {ctx.chat && (
                 <button
                   type="button"
-                  onClick={() => ctx.actions.openDetailTab('context')}
-                  className="text-[11px] dsh-text-sec hover:underline pressable"
+                  onClick={() => ctx.actions.sendCommand('/compact')}
+                  className="dsh-key-btn px-2 py-0.5 text-[11px] font-medium"
+                  title="压缩当前上下文"
                 >
-                  详情
+                  压缩
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                onClick={() => ctx.actions.openDetailTab('context')}
+                className="inline-flex items-center gap-0.5 text-[11px] dsh-text-ter hover:text-[var(--dsh-text)] pressable transition-colors"
+              >
+                <span>详情</span>
+                <CaretRight size={12} />
+              </button>
             </div>
-
-            <div className="space-y-1">
+          </div>
+          <div className="dsh-glass-card rounded-[15px] overflow-hidden text-xs">
+            <div className="px-3 py-2 space-y-1.5">
               <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
                 <div
                   className="h-full rounded-full transition-all duration-300"
@@ -154,41 +154,41 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
               </div>
               <div className="flex items-center justify-between text-[10.5px] dsh-text-ter font-mono tabular">
                 <span>{fmtNum(latestIn)} / {fmtTok(limit)}</span>
-                <span className="truncate max-w-[120px] font-sans">{ctx.activeModel?.name || '默认模型'}</span>
+                <span className="truncate max-w-[130px] font-sans">{ctx.activeModel?.name || '默认模型'}</span>
               </div>
             </div>
-          </div>
 
-          <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)]">
-            <button
-              type="button"
-              onClick={() => ctx.actions.openDetailTab('usage')}
-              className="px-3 py-2 text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
-            >
-              <div className="text-[10.5px] dsh-text-ter">Token 消耗</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtNum(totalTokens)}</div>
-            </button>
-            <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
-              <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
-                {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
+            <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)]">
+              <button
+                type="button"
+                onClick={() => ctx.actions.openDetailTab('usage')}
+                className="px-3 py-2 text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
+              >
+                <div className="text-[10.5px] dsh-text-ter">Token 消耗</div>
+                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtNum(totalTokens)}</div>
+              </button>
+              <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
+                <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
+                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
+                  {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
+                </div>
               </div>
-            </div>
-            <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
-              <div className="text-[10.5px] dsh-text-ter">TPS</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
-                {tps !== undefined ? `${tps}` : '—'}
-                {tps !== undefined && <span className="text-[10px] font-normal dsh-text-ter ml-0.5">tok/s</span>}
+              <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
+                <div className="text-[10.5px] dsh-text-ter">TPS</div>
+                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
+                  {tps !== undefined ? `${tps}` : '—'}
+                  {tps !== undefined && <span className="text-[10px] font-normal dsh-text-ter ml-0.5">tok/s</span>}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => ctx.actions.openDetailTab('context')}
+                className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)] text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
+              >
+                <div className="text-[10.5px] dsh-text-ter">压缩次数</div>
+                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{compactionCount}</div>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => ctx.actions.openDetailTab('context')}
-              className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)] text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
-            >
-              <div className="text-[10.5px] dsh-text-ter">压缩次数</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{compactionCount}</div>
-            </button>
           </div>
         </div>
       );
@@ -202,48 +202,51 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     defaultEnabled: true,
     order: 20,
     render: (ctx: OverviewWidgetContext) => (
-      <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-        <button
-          type="button"
-          onClick={() => ctx.actions.openSheet(ctx.host ? 'picker' : 'pair')}
-          className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
-        >
-          <span className="dsh-text-sec">工作区</span>
-          <span className="font-mono flex items-center gap-1 truncate max-w-[170px]">
-            <span className="truncate">{ctx.workspace?.name || '未绑定'}</span>
-            <CaretRight size={12} className="dsh-text-ter shrink-0" />
-          </span>
-        </button>
-        <div className="dsh-hair-t mx-3" />
-        <button
-          type="button"
-          onClick={() => ctx.actions.openSettings('models')}
-          className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
-        >
-          <span className="dsh-text-sec">模型与思考深度</span>
-          <span className="flex items-center gap-1 truncate max-w-[170px]">
-            <span className="truncate">
-              {ctx.activeModel
-                ? `${ctx.activeModel.name} · ${THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}`
-                : ctx.chat?.model || '未选择'}
+      <div>
+        <div className="px-1.5 pb-1 text-xs font-medium dsh-text-sec">运行环境</div>
+        <div className="dsh-glass-card rounded-[15px] overflow-hidden text-xs">
+          <button
+            type="button"
+            onClick={() => ctx.actions.openSheet(ctx.host ? 'picker' : 'pair')}
+            className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
+          >
+            <span className="dsh-text-sec">工作区</span>
+            <span className="font-mono flex items-center gap-1 truncate max-w-[170px]">
+              <span className="truncate">{ctx.workspace?.name || '未绑定'}</span>
+              <CaretRight size={12} className="dsh-text-ter shrink-0" />
             </span>
-            <CaretRight size={12} className="dsh-text-ter shrink-0" />
-          </span>
-        </button>
-        <div className="dsh-hair-t mx-3" />
-        <div className="px-3 h-9 flex items-center justify-between">
-          <span className="dsh-text-sec">执行主机</span>
-          <span className="font-mono truncate max-w-[170px]">{ctx.host?.name || '未连接'}</span>
+          </button>
+          <div className="dsh-hair-t mx-3" />
+          <button
+            type="button"
+            onClick={() => ctx.actions.openSettings('models')}
+            className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
+          >
+            <span className="dsh-text-sec">模型与思考深度</span>
+            <span className="flex items-center gap-1 truncate max-w-[170px]">
+              <span className="truncate">
+                {ctx.activeModel
+                  ? `${ctx.activeModel.name} · ${THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}`
+                  : ctx.chat?.model || '未选择'}
+              </span>
+              <CaretRight size={12} className="dsh-text-ter shrink-0" />
+            </span>
+          </button>
+          <div className="dsh-hair-t mx-3" />
+          <div className="px-3 h-9 flex items-center justify-between">
+            <span className="dsh-text-sec">执行主机</span>
+            <span className="font-mono truncate max-w-[170px]">{ctx.host?.name || '未连接'}</span>
+          </div>
+          <div className="dsh-hair-t mx-3" />
+          <button
+            type="button"
+            onClick={ctx.actions.toggleSteerMode}
+            className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
+          >
+            <span className="dsh-text-sec">运行中发消息</span>
+            <span>{ctx.steerMode === 'steer' ? '直接插话' : '加入排队'}</span>
+          </button>
         </div>
-        <div className="dsh-hair-t mx-3" />
-        <button
-          type="button"
-          onClick={ctx.actions.toggleSteerMode}
-          className="w-full px-3 h-9 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)] transition-colors"
-        >
-          <span className="dsh-text-sec">运行中发消息</span>
-          <span>{ctx.steerMode === 'steer' ? '直接插话' : '加入排队'}</span>
-        </button>
       </div>
     )
   },
@@ -257,42 +260,45 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     render: (ctx: OverviewWidgetContext) => {
       const files = ctx.chat?.changedFiles ?? [];
       return (
-        <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-          <div className="px-3 py-2 flex items-center justify-between gap-2">
-            <span className="font-semibold flex items-center gap-1.5">
-              <GitDiff size={13} className="dsh-text-sec" />
+        <div>
+          <button
+            type="button"
+            onClick={() => ctx.actions.openDetailTab('changes')}
+            className="w-full px-1.5 pb-1 flex items-center justify-between gap-2 text-xs text-left pressable"
+          >
+            <span className="font-medium dsh-text-sec flex items-center gap-1.5">
+              <GitDiff size={13} className="opacity-75" />
               <span>改动文件</span>
             </span>
-            <button
-              type="button"
-              onClick={() => ctx.actions.openDetailTab('changes')}
-              className="text-[11px] dsh-text-sec hover:underline pressable"
-            >
-              {files.length > 0 ? `全部 ${files.length} 个` : '详情'}
-            </button>
+            <span className="inline-flex items-center gap-0.5 text-[11px] dsh-text-ter">
+              <span>{files.length > 0 ? `${files.length} 个` : '详情'}</span>
+              <CaretRight size={12} />
+            </span>
+          </button>
+          <div className="dsh-glass-card rounded-[15px] overflow-hidden text-xs">
+            {files.length === 0 ? (
+              <div className="px-3 py-2.5 text-[11.5px] dsh-text-ter">
+                当前对话暂无文件改动
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--dsh-hairline)]">
+                {files.slice(0, 4).map((f) => (
+                  <button
+                    key={f.path}
+                    type="button"
+                    onClick={() => ctx.actions.openDetailTab('changes')}
+                    className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                  >
+                    <span className="font-mono truncate text-[11.5px]">{f.path}</span>
+                    <span className="font-mono text-[10.5px] shrink-0 tabular">
+                      <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>{' '}
+                      <span style={{ color: 'var(--dsh-err)' }}>{f.del}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-          {files.length === 0 ? (
-            <div className="px-3 py-2 border-t border-[var(--dsh-hairline)] text-[11px] dsh-text-ter">
-              当前对话暂无文件改动
-            </div>
-          ) : (
-            <div className="border-t border-[var(--dsh-hairline)] divide-y divide-[var(--dsh-hairline)]">
-              {files.slice(0, 4).map((f) => (
-                <button
-                  key={f.path}
-                  type="button"
-                  onClick={() => ctx.actions.openDetailTab('changes')}
-                  className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                >
-                  <span className="font-mono truncate text-[11px]">{f.path}</span>
-                  <span className="font-mono text-[10.5px] shrink-0 tabular">
-                    <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>{' '}
-                    <span style={{ color: 'var(--dsh-err)' }}>{f.del}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       );
     }
@@ -305,47 +311,50 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     defaultEnabled: false,
     order: 40,
     render: (ctx: OverviewWidgetContext) => (
-      <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-        <div className="px-3 py-2 flex items-center justify-between gap-2">
-          <span className="font-semibold flex items-center gap-1.5 truncate">
-            <Sparkle size={13} className="dsh-text-sec shrink-0" />
-            <span className="truncate">{ctx.activeModel?.name || '未选择模型'}</span>
+      <div>
+        <button
+          type="button"
+          onClick={() =>
+            ctx.activeModel
+              ? ctx.actions.openSettings('model-detail', ctx.activeModel.providerId, ctx.activeModel.modelId)
+              : ctx.actions.openSettings('models')
+          }
+          className="w-full px-1.5 pb-1 flex items-center justify-between gap-2 text-xs text-left pressable"
+        >
+          <span className="font-medium dsh-text-sec flex items-center gap-1.5 truncate">
+            <Sparkle size={13} className="shrink-0 opacity-75" />
+            <span className="truncate">{ctx.activeModel?.name || '模型参数与能力'}</span>
           </span>
-          <button
-            type="button"
-            onClick={() =>
-              ctx.activeModel
-                ? ctx.actions.openSettings('model-detail', ctx.activeModel.providerId, ctx.activeModel.modelId)
-                : ctx.actions.openSettings('models')
-            }
-            className="text-[11px] dsh-text-sec hover:underline shrink-0 pressable"
-          >
-            编辑参数
-          </button>
+          <span className="inline-flex items-center gap-0.5 text-[11px] dsh-text-ter shrink-0">
+            <span>编辑</span>
+            <CaretRight size={12} />
+          </span>
+        </button>
+        <div className="dsh-glass-card rounded-[15px] overflow-hidden text-xs">
+          {ctx.activeModel ? (
+            <>
+              <div className="grid grid-cols-2">
+                <div className="px-3 py-2">
+                  <div className="text-[10.5px] dsh-text-ter">上下文窗口</div>
+                  <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">{fmtTok(ctx.activeModel.contextWindow)}</div>
+                </div>
+                <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
+                  <div className="text-[10.5px] dsh-text-ter">最大输出</div>
+                  <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">{fmtTok(ctx.activeModel.maxTokens)}</div>
+                </div>
+              </div>
+              <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] dsh-text-sec">
+                <span>推理：{THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}</span>
+                {ctx.activeModel.vision && <span>· 图片</span>}
+                {ctx.activeModel.video && <span>· 视频</span>}
+              </div>
+            </>
+          ) : (
+            <div className="px-3 py-2.5 text-[11.5px] dsh-text-ter">
+              连接宿主机并勾选模型后可在此快速预览能力
+            </div>
+          )}
         </div>
-        {ctx.activeModel ? (
-          <>
-            <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)]">
-              <div className="px-3 py-2">
-                <div className="text-[10.5px] dsh-text-ter">上下文窗口</div>
-                <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">{fmtTok(ctx.activeModel.contextWindow)}</div>
-              </div>
-              <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
-                <div className="text-[10.5px] dsh-text-ter">最大输出</div>
-                <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">{fmtTok(ctx.activeModel.maxTokens)}</div>
-              </div>
-            </div>
-            <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] dsh-text-sec">
-              <span>推理：{THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}</span>
-              {ctx.activeModel.vision && <span>· 图片</span>}
-              {ctx.activeModel.video && <span>· 视频</span>}
-            </div>
-          </>
-        ) : (
-          <div className="px-3 py-2 border-t border-[var(--dsh-hairline)] text-[11px] dsh-text-ter">
-            连接宿主机并勾选模型后可在此快速预览能力
-          </div>
-        )}
       </div>
     )
   },
@@ -359,50 +368,53 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     render: (ctx: OverviewWidgetContext) => {
       const steps = ctx.chat?.recentSteps ?? [];
       return (
-        <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-          <div className="px-3 py-2 flex items-center justify-between gap-2">
-            <span className="font-semibold flex items-center gap-1.5">
-              <TerminalWindow size={13} className="dsh-text-sec" />
+        <div>
+          <button
+            type="button"
+            onClick={() => ctx.actions.openDetailTab('trajectory')}
+            className="w-full px-1.5 pb-1 flex items-center justify-between gap-2 text-xs text-left pressable"
+          >
+            <span className="font-medium dsh-text-sec flex items-center gap-1.5">
+              <TerminalWindow size={13} className="opacity-75" />
               <span>最近工具轨迹</span>
             </span>
-            <button
-              type="button"
-              onClick={() => ctx.actions.openDetailTab('trajectory')}
-              className="text-[11px] dsh-text-sec hover:underline pressable"
-            >
-              全部轨迹
-            </button>
-          </div>
-          {steps.length === 0 ? (
-            <div className="px-3 py-2 border-t border-[var(--dsh-hairline)] text-[11px] dsh-text-ter">
-              暂无工具执行记录
-            </div>
-          ) : (
-            <div className="border-t border-[var(--dsh-hairline)] divide-y divide-[var(--dsh-hairline)]">
-              {steps.slice(-4).reverse().map((st, idx) => (
-                <div
-                  key={idx}
-                  className="px-3 py-1.5 flex items-center justify-between gap-2"
-                >
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    {st.kind === 'read' ? (
-                      <FileText size={12} className="dsh-text-sec shrink-0" />
-                    ) : st.kind === 'edit' ? (
-                      <PencilSimpleLine size={12} className="dsh-text-sec shrink-0" />
+            <span className="inline-flex items-center gap-0.5 text-[11px] dsh-text-ter">
+              <span>全部</span>
+              <CaretRight size={12} />
+            </span>
+          </button>
+          <div className="dsh-glass-card rounded-[15px] overflow-hidden text-xs">
+            {steps.length === 0 ? (
+              <div className="px-3 py-2.5 text-[11.5px] dsh-text-ter">
+                暂无工具执行记录
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--dsh-hairline)]">
+                {steps.slice(-4).reverse().map((st, idx) => (
+                  <div
+                    key={idx}
+                    className="px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      {st.kind === 'read' ? (
+                        <FileText size={12} className="dsh-text-sec shrink-0" />
+                      ) : st.kind === 'edit' ? (
+                        <PencilSimpleLine size={12} className="dsh-text-sec shrink-0" />
+                      ) : (
+                        <TerminalWindow size={12} className="dsh-text-sec shrink-0" />
+                      )}
+                      <span className="font-mono text-[11px] truncate">{st.text}</span>
+                    </span>
+                    {st.running ? (
+                      <span className="quiet-arc shrink-0" style={{ width: 10, height: 10 }} />
                     ) : (
-                      <TerminalWindow size={12} className="dsh-text-sec shrink-0" />
+                      <span className="text-[10px] dsh-text-ter shrink-0">完成</span>
                     )}
-                    <span className="font-mono text-[11px] truncate">{st.text}</span>
-                  </span>
-                  {st.running ? (
-                    <span className="quiet-arc shrink-0" style={{ width: 10, height: 10 }} />
-                  ) : (
-                    <span className="text-[10px] dsh-text-ter shrink-0">完成</span>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       );
     }
@@ -415,28 +427,32 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     defaultEnabled: false,
     order: 60,
     render: (ctx: OverviewWidgetContext) => (
-      <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
-        <div className="font-semibold flex items-center gap-1.5">
-          <Lightning size={13} className="dsh-text-sec" />
+      <div>
+        <div className="px-1.5 pb-1 text-xs font-medium dsh-text-sec flex items-center gap-1.5">
+          <Lightning size={13} className="opacity-75" />
           <span>快捷指令</span>
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          {[
-            { cmd: '/compact', label: '压缩上下文' },
-            { cmd: '/fork', label: '分叉对话' },
-            { cmd: '/tree', label: '查看分支树' },
-            { cmd: '/new', label: '新建对话' }
-          ].map((item) => (
-            <button
-              key={item.cmd}
-              type="button"
-              onClick={() => ctx.actions.sendCommand(item.cmd)}
-              className="dsh-soft-btn px-2 py-1.5 rounded-lg text-left space-y-0.5"
-            >
-              <div className="font-mono text-[10.5px] dsh-text-sec">{item.cmd}</div>
-              <div className="text-[11px] font-medium truncate">{item.label}</div>
-            </button>
-          ))}
+        <div className="dsh-glass-card rounded-[15px] overflow-hidden text-xs">
+          <div className="grid grid-cols-2">
+            {[
+              { cmd: '/compact', label: '压缩上下文' },
+              { cmd: '/fork', label: '分叉对话' },
+              { cmd: '/tree', label: '查看分支树' },
+              { cmd: '/new', label: '新建对话' }
+            ].map((item, idx) => (
+              <button
+                key={item.cmd}
+                type="button"
+                onClick={() => ctx.actions.sendCommand(item.cmd)}
+                className={`px-3 py-2 text-left space-y-0.5 pressable hover:bg-[var(--dsh-pill-bg)] transition-colors ${
+                  idx % 2 === 1 ? 'border-l border-[var(--dsh-hairline)]' : ''
+                } ${idx >= 2 ? 'border-t border-[var(--dsh-hairline)]' : ''}`}
+              >
+                <div className="font-mono text-[10.5px] dsh-text-ter">{item.cmd}</div>
+                <div className="text-[11.5px] font-medium truncate">{item.label}</div>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     )
