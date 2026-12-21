@@ -241,9 +241,13 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     ]
   );
 
+  const extraPluginTabs = pluginTabs.filter((t) => !t.replacesTab);
   const detailTabs = [
-    ...BUILTIN_TABS.filter((t) => enabledPlugins[t.id] !== false),
-    ...pluginTabs.map((t) => ({ id: t.id, label: t.label }))
+    ...BUILTIN_TABS.filter((t) => enabledPlugins[t.id] !== false).map((t) => {
+      const override = pluginRegistry.getTabOverride(t.id, caps);
+      return { id: t.id, label: override?.label ?? t.label };
+    }),
+    ...extraPluginTabs.map((t) => ({ id: t.id, label: t.label }))
   ];
 
   const availableBuiltins = availableWidgets.filter((w) => w.category !== 'plugin');
@@ -710,11 +714,22 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                   ))}
                 </>
               )
-            ) : BUILTIN_TABS.some((t) => t.id === detailTab) ? (
-              <ConversationDetail tab={detailTab} host={host} chat={chat} workspace={ws} />
-            ) : (
-              pluginTabs.find((p) => p.id === detailTab)?.render({ sessionId: activeChatId }) ?? null
-            )}
+            ) : (() => {
+              const tabCtx = {
+                sessionId: activeChatId,
+                workspaceId: ws?.id ?? null,
+                chatStatus: chat?.status ?? ('idle' as const),
+                turnCount: chat?.turns.length ?? 0,
+                onSendCommand: (text: string) => sendMessageOrCommand(text),
+                onOpenSettings: (page?: string) => openSettings((page as SettingsPage | undefined) ?? 'plugins')
+              };
+              const tabOverride = pluginRegistry.getTabOverride(detailTab, caps);
+              if (tabOverride) return tabOverride.render(tabCtx);
+              if (BUILTIN_TABS.some((t) => t.id === detailTab)) {
+                return <ConversationDetail tab={detailTab} host={host} chat={chat} workspace={ws} />;
+              }
+              return extraPluginTabs.find((p) => p.id === detailTab)?.render(tabCtx) ?? null;
+            })()}
           </div>
         </div>
       </div>

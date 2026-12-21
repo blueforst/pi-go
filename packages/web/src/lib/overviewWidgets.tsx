@@ -101,11 +101,15 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
   {
     id: 'context-window',
     title: '上下文',
-    description: '展示 Token 消耗、缓存命中率、生成速度（TPS）与压缩次数',
+    description: '展示上下文窗口占用率、Token 消耗、缓存命中率、TPS 与压缩次数',
     category: 'builtin',
     defaultEnabled: true,
     order: 15,
     render: (ctx: OverviewWidgetContext) => {
+      const limit = ctx.activeModel?.contextWindow ?? 128_000;
+      const latestIn = ctx.chat?.usage.latestInput ?? 0;
+      const pct = Math.min(100, (latestIn / Math.max(1, limit)) * 100);
+      const barColor = pct >= 85 ? 'var(--dsh-err)' : pct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
       const totalTokens = ctx.chat?.usage.totalTokens ?? 0;
       const cacheHitRate = ctx.chat?.usage.cacheHitRate;
       const tps = ctx.chat?.usage.tps;
@@ -117,6 +121,9 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             <span className="font-semibold flex items-center gap-1 min-w-0">
               <Gauge size={13} className="dsh-text-sec shrink-0" />
               <span>上下文</span>
+              <span className="font-mono text-[11px] font-normal dsh-text-ter tabular">
+                {pct.toFixed(1)}%
+              </span>
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               {ctx.chat && (
@@ -136,6 +143,19 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
               >
                 详情
               </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{ width: `${Math.max(latestIn > 0 ? 2 : 0, pct)}%`, background: barColor }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[10.5px] dsh-text-ter font-mono tabular">
+              <span>{fmtNum(latestIn)} / {fmtTok(limit)}</span>
+              <span className="truncate max-w-[120px] font-sans">{ctx.activeModel?.name || '默认模型'}</span>
             </div>
           </div>
 

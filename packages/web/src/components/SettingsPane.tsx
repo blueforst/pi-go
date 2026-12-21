@@ -1,10 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Brain,
   CaretRight,
   Check,
   CloudArrowUp,
-  Cube,
   Desktop,
   DeviceMobile,
   FolderSimple,
@@ -12,6 +12,7 @@ import {
   Layout,
   MagnifyingGlass,
   Palette,
+  PuzzlePiece,
   SlidersHorizontal,
   Sparkle,
   TextAa,
@@ -125,6 +126,7 @@ export function SettingsPane() {
     relayUrl,
     trustedDevices,
     enabledPlugins,
+    magicContextConfig,
     closeSettings,
     setSettingsPage,
     setThemePref,
@@ -148,6 +150,8 @@ export function SettingsPane() {
     deleteCustomModel,
     revokeDevice,
     togglePlugin,
+    fetchMagicContextConfig,
+    updateMagicContextConfig,
     setActiveSheet,
     showToast
   } = useAppStore();
@@ -189,7 +193,28 @@ export function SettingsPane() {
   const [providerTests, setProviderTests] = useState<Record<string, { loading: boolean; result?: ProviderTestResult }>>({});
   const [modelTests, setModelTests] = useState<Record<string, { loading: boolean; result?: ProviderTestResult }>>({});
 
+  // Magic Context plugin model config form state
+  const [mcHistorianModel, setMcHistorianModel] = useState('');
+  const [mcDreamerEnabled, setMcDreamerEnabled] = useState(false);
+  const [mcDreamerModel, setMcDreamerModel] = useState('');
+  const [mcThresholdPct, setMcThresholdPct] = useState('65');
+  const [mcSaving, setMcSaving] = useState(false);
+
   const [relayDraft, setRelayDraft] = useState(relayUrl);
+
+  useEffect(() => {
+    if (settingsPage === 'plugins' || settingsPage === 'plugin-magic-context') {
+      void fetchMagicContextConfig();
+    }
+  }, [settingsPage, fetchMagicContextConfig]);
+
+  useEffect(() => {
+    if (!magicContextConfig) return;
+    setMcHistorianModel(magicContextConfig.historianModel || '');
+    setMcDreamerEnabled(Boolean(magicContextConfig.dreamerEnabled));
+    setMcDreamerModel(magicContextConfig.dreamerModel || '');
+    setMcThresholdPct(String(magicContextConfig.executeThresholdPct ?? 65));
+  }, [magicContextConfig]);
 
   const runProviderTest = async (params: {
     providerId: string;
@@ -237,6 +262,23 @@ export function SettingsPane() {
     [providers]
   );
 
+  const selectableProviderModels = useMemo(() => {
+    const configured = providers.filter((p) => p.authType !== 'none');
+    const items: Array<{ key: string; label: string; providerName: string; pinned: boolean }> = [];
+    for (const p of configured) {
+      const sorted = [...p.models].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+      for (const m of sorted) {
+        items.push({
+          key: `${p.id}/${m.id}`,
+          label: `${p.name} · ${m.name} (${p.id}/${m.id})`,
+          providerName: p.name,
+          pinned: Boolean(m.pinned)
+        });
+      }
+    }
+    return items;
+  }, [providers]);
+
   const PAGE_TITLES: Record<string, string> = {
     hub: '设置',
     models: '模型与供应商',
@@ -246,7 +288,8 @@ export function SettingsPane() {
     hosts: '远程主机',
     relay: '自托管 Relay',
     devices: '已信任设备',
-    plugins: '插件与扩展',
+    plugins: '插件',
+    'plugin-magic-context': 'Magic Context',
     about: '关于 Pi-Go'
   };
 
@@ -257,6 +300,8 @@ export function SettingsPane() {
       setEditingAuth(false);
       setAddingModel(false);
       setSettingsPage('models');
+    } else if (settingsPage === 'plugin-magic-context') {
+      setSettingsPage('plugins');
     } else if (settingsPage !== 'hub') {
       setAddingProvider(false);
       setSettingsPage('hub');
@@ -419,6 +464,7 @@ export function SettingsPane() {
     plugins: 1,
     about: 1,
     'provider-detail': 2,
+    'plugin-magic-context': 2,
     'model-detail': 3
   };
   const prevPageRef = useRef({ page: settingsPage, depth: PAGE_DEPTH[settingsPage] ?? 0 });
@@ -528,10 +574,15 @@ export function SettingsPane() {
                   ]
                 },
                 {
-                  label: '能力与扩展',
+                  label: '插件与布局',
                   hue: HUE.plugins,
                   rows: [
-                    { title: '前端插件与右侧页签', val: `已启用 ${Object.values(enabledPlugins).filter(Boolean).length} 项`, icon: <Cube size={18} />, onClick: () => setSettingsPage('plugins') },
+                    {
+                      title: '插件',
+                      val: enabledPlugins.magicContext ? 'Magic Context 已启用' : '管理扩展与页签',
+                      icon: <PuzzlePiece size={18} />,
+                      onClick: () => setSettingsPage('plugins')
+                    },
                     { title: '侧栏宽度与自适应布局', val: '恢复默认', icon: <Layout size={18} />, onClick: resetLayoutWidths }
                   ]
                 },
@@ -1648,28 +1699,316 @@ export function SettingsPane() {
           )}
 
           {settingsPage === 'plugins' && (
-            <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-              {[
-                { key: 'trajectory', name: '执行轨迹', desc: '步骤耗时与调用明细（内置）' },
-                { key: 'context', name: '上下文', desc: '上下文窗口占用、压缩与轮次增长（内置）' },
-                { key: 'changes', name: '代码改动 Diff', desc: '工作区文件增删与宽幅 Diff（内置）' },
-                { key: 'files', name: '工作区文件树', desc: '远端目录浏览与代码预览（内置）' },
-                { key: 'tree', name: 'Git 分支', desc: '查看与切换工作区 Git 分支及最近提交（内置）' },
-                { key: 'usage', name: '用量统计', desc: 'Token 累计消耗、缓存命中率与生成速率（内置）' },
-                { key: 'magicContext', name: 'Magic Context · Ctx', desc: 'Phase 4 插件 · visibleWhen(/ctx-status)' }
-              ].map((p, i) => (
-                <React.Fragment key={p.key}>
-                  {i > 0 && <div className="dsh-settings-divider" />}
-                  <button type="button" onClick={() => togglePlugin(p.key)} className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]">
-                    <div className="min-w-0">
-                      <div className="text-[13.5px] font-medium truncate">{p.name}</div>
-                      <div className="text-xs dsh-text-ter truncate mt-0.5">{p.desc}</div>
+            <>
+              <div className="space-y-1.5">
+                <div className="px-3 text-[13px] font-medium dsh-text-sec">扩展插件</div>
+                <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+                  <div className="px-3 py-2.5 flex items-center justify-between gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setSettingsPage('plugin-magic-context')}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left pressable"
+                    >
+                      <span
+                        className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                        style={{ background: HUE.plugins.bg, color: HUE.plugins.fg }}
+                      >
+                        <Brain size={19} />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[14px] font-medium truncate">Magic Context</span>
+                          <span
+                            className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                            style={{
+                              background: magicContextConfig?.installed
+                                ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                                : 'var(--dsh-pill-bg)',
+                              color: magicContextConfig?.installed ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)'
+                            }}
+                          >
+                            {magicContextConfig?.installed ? '宿主机已安装' : '未检测到'}
+                          </span>
+                        </div>
+                        <div className="text-[11.5px] dsh-text-ter truncate mt-0.5 font-mono">
+                          {magicContextConfig?.historianModel
+                            ? `摘要模型：${magicContextConfig.historianModel}`
+                            : '点击配置 Historian / Dreamer 模型与压缩阈值'}
+                        </div>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => togglePlugin('magicContext')}
+                        aria-label="开关 Magic Context 插件"
+                        className="pressable"
+                      >
+                        <ToggleSwitch on={Boolean(enabledPlugins.magicContext)} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSettingsPage('plugin-magic-context')}
+                        className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] dsh-text-ter"
+                        title="配置 Magic Context"
+                      >
+                        <CaretRight size={15} />
+                      </button>
                     </div>
-                    <ToggleSwitch on={Boolean(enabledPlugins[p.key])} />
-                  </button>
-                </React.Fragment>
-              ))}
-            </div>
+                  </div>
+                </div>
+                <div className="px-3 text-[11px] dsh-text-ter leading-relaxed">
+                  启用 Magic Context 后，右侧概览将自动添加 Magic Context 组件，并替换对话详情中的原生「上下文」页签以展示实时{' '}
+                  <span className="font-mono">/ctx-status</span> 状态。点击插件行可配置摘要与记忆模型。
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="px-3 text-[13px] font-medium dsh-text-sec">对话详情页签</div>
+                <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+                  {[
+                    { key: 'trajectory', name: '执行轨迹', desc: '步骤耗时与调用明细（内置）' },
+                    {
+                      key: 'context',
+                      name: '上下文',
+                      desc: enabledPlugins.magicContext
+                        ? '已由 Magic Context 插件接管并展示 /ctx-status'
+                        : '上下文窗口占用、压缩与轮次增长（内置）'
+                    },
+                    { key: 'changes', name: '代码改动 Diff', desc: '工作区文件增删与宽幅 Diff（内置）' },
+                    { key: 'files', name: '工作区文件树', desc: '远端目录浏览与代码预览（内置）' },
+                    { key: 'tree', name: 'Git 分支', desc: '查看与切换工作区 Git 分支及最近提交（内置）' },
+                    { key: 'usage', name: '用量统计', desc: 'Token 累计消耗、缓存命中率与生成速率（内置）' }
+                  ].map((p, i) => (
+                    <React.Fragment key={p.key}>
+                      {i > 0 && <div className="dsh-settings-divider" />}
+                      <button
+                        type="button"
+                        onClick={() => togglePlugin(p.key)}
+                        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[13.5px] font-medium truncate">{p.name}</div>
+                          <div className="text-xs dsh-text-ter truncate mt-0.5">{p.desc}</div>
+                        </div>
+                        <ToggleSwitch on={Boolean(enabledPlugins[p.key])} />
+                      </button>
+                    </React.Fragment>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {settingsPage === 'plugin-magic-context' && (
+            <>
+              {/* 1. Status & Enable Card */}
+              <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => togglePlugin('magicContext')}
+                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                      style={{ background: HUE.plugins.bg, color: HUE.plugins.fg }}
+                    >
+                      <Brain size={19} />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-semibold truncate">启用 Magic Context 插件</div>
+                      <div className="text-[11.5px] dsh-text-ter truncate mt-0.5">
+                        添加概览组件并接管「上下文」详情页（ctx-status）
+                      </div>
+                    </div>
+                  </div>
+                  <ToggleSwitch on={Boolean(enabledPlugins.magicContext)} />
+                </button>
+                <div className="dsh-settings-divider" />
+                <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                  <span className="dsh-text-sec">宿主机扩展状态</span>
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                    style={{
+                      background: magicContextConfig?.installed
+                        ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                        : 'var(--dsh-pill-bg)',
+                      color: magicContextConfig?.installed ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)'
+                    }}
+                  >
+                    {magicContextConfig?.installed ? '已安装 @cortexkit/pi-magic-context' : '宿主机未安装'}
+                  </span>
+                </div>
+                {magicContextConfig?.configPath && (
+                  <>
+                    <div className="dsh-settings-divider" />
+                    <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <span className="dsh-text-sec shrink-0">配置文件</span>
+                      <span className="font-mono text-[11px] dsh-text-ter truncate">
+                        {magicContextConfig.configPath}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* 2. Model Configuration Card */}
+              <div className="space-y-1.5">
+                <div className="px-3 text-[13px] font-medium dsh-text-sec">模型配置</div>
+                <div className="dsh-glass-card rounded-[14px] p-3 space-y-3">
+                  {/* Historian Model */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold">Historian 摘要压缩模型</label>
+                      <span className="text-[10.5px] dsh-text-ter">用于历史分区摘要与压缩</span>
+                    </div>
+                    {selectableProviderModels.length > 0 && (
+                      <select
+                        value={selectableProviderModels.some((m) => m.key === mcHistorianModel) ? mcHistorianModel : ''}
+                        onChange={(e) => {
+                          if (e.target.value) setMcHistorianModel(e.target.value);
+                        }}
+                        className="w-full h-9 rounded-xl px-2.5 text-xs focus:outline-none"
+                        style={{ background: 'var(--dsh-pill-bg)' }}
+                      >
+                        <option value="">从已配置供应商模型中快速选择…</option>
+                        {selectableProviderModels.map((m) => (
+                          <option key={m.key} value={m.key}>
+                            {m.pinned ? '★ ' : ''}
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      type="text"
+                      value={mcHistorianModel}
+                      onChange={(e) => setMcHistorianModel(e.target.value)}
+                      placeholder="provider/model-id（如 opencode-go/iceman-contributor-free）"
+                      className="w-full h-9 rounded-xl px-2.5 text-xs font-mono focus:outline-none"
+                      style={{ background: 'var(--dsh-pill-bg)' }}
+                    />
+                  </div>
+
+                  {/* Dreamer Toggle & Model */}
+                  <div className="pt-2.5 dsh-hair-t space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setMcDreamerEnabled((v) => !v)}
+                      className="w-full flex items-center justify-between gap-2 text-left pressable"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold">Dreamer 记忆整理模型</div>
+                        <div className="text-[11px] dsh-text-ter mt-0.5">
+                          在后台定期合并与提炼跨会话长期记忆
+                        </div>
+                      </div>
+                      <ToggleSwitch on={mcDreamerEnabled} />
+                    </button>
+                    {mcDreamerEnabled && (
+                      <div className="space-y-1.5 pt-1">
+                        {selectableProviderModels.length > 0 && (
+                          <select
+                            value={selectableProviderModels.some((m) => m.key === mcDreamerModel) ? mcDreamerModel : ''}
+                            onChange={(e) => {
+                              if (e.target.value) setMcDreamerModel(e.target.value);
+                            }}
+                            className="w-full h-9 rounded-xl px-2.5 text-xs focus:outline-none"
+                            style={{ background: 'var(--dsh-pill-bg)' }}
+                          >
+                            <option value="">选择 Dreamer 使用的模型…</option>
+                            {selectableProviderModels.map((m) => (
+                              <option key={m.key} value={m.key}>
+                                {m.pinned ? '★ ' : ''}
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <input
+                          type="text"
+                          value={mcDreamerModel}
+                          onChange={(e) => setMcDreamerModel(e.target.value)}
+                          placeholder="provider/model-id（留空时可复用 Historian 模型）"
+                          className="w-full h-9 rounded-xl px-2.5 text-xs font-mono focus:outline-none"
+                          style={{ background: 'var(--dsh-pill-bg)' }}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Auto-compression threshold */}
+                  <div className="pt-2.5 dsh-hair-t space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold">自动压缩触发阈值 (%)</label>
+                      <span className="text-[11px] font-mono dsh-text-ter">25% – 95%</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={25}
+                        max={95}
+                        value={mcThresholdPct}
+                        onChange={(e) => setMcThresholdPct(e.target.value)}
+                        className="w-24 h-9 rounded-xl px-2.5 text-xs font-mono focus:outline-none"
+                        style={{ background: 'var(--dsh-pill-bg)' }}
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {[55, 65, 75, 85].map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            onClick={() => setMcThresholdPct(String(v))}
+                            className="px-2 py-1 rounded-full text-[11px] font-mono pressable"
+                            style={{
+                              background: Number(mcThresholdPct) === v ? 'var(--dsh-pill-active-bg)' : 'var(--dsh-pill-bg)',
+                              color: Number(mcThresholdPct) === v ? 'var(--dsh-pill-active-fg)' : 'var(--dsh-text-secondary)'
+                            }}
+                          >
+                            {v}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 dsh-hair-t">
+                    <span className="text-[11px] dsh-text-ter">
+                      将写入宿主机 <span className="font-mono">magic-context.jsonc</span>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={mcSaving}
+                      onClick={() => {
+                        const parsedThr = Number(mcThresholdPct);
+                        if (!Number.isFinite(parsedThr) || parsedThr < 25 || parsedThr > 95) {
+                          showToast('触发阈值需在 25% – 95% 之间');
+                          return;
+                        }
+                        if (mcDreamerEnabled && !mcDreamerModel.trim() && !mcHistorianModel.trim()) {
+                          showToast('启用 Dreamer 时请先指定 Dreamer 或 Historian 模型');
+                          return;
+                        }
+                        setMcSaving(true);
+                        void updateMagicContextConfig({
+                          enabled: true,
+                          historianModel: mcHistorianModel.trim(),
+                          dreamerEnabled: mcDreamerEnabled,
+                          dreamerModel: mcDreamerEnabled
+                            ? (mcDreamerModel.trim() || mcHistorianModel.trim())
+                            : '',
+                          executeThresholdPct: Math.round(parsedThr)
+                        }).finally(() => setMcSaving(false));
+                      }}
+                      className="px-4 h-9 rounded-full dsh-accent-btn text-xs font-semibold disabled:opacity-50"
+                    >
+                      {mcSaving ? '保存中…' : '保存模型配置'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
           )}
 
           {settingsPage === 'about' && (

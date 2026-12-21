@@ -21,6 +21,7 @@ import {
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
 import { ReadOnlySessionIndexer } from './jsonl-indexer.js';
+import { getMagicContextConfig, updateMagicContextConfig } from './magic-context.js';
 import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
 import { SessionPool } from './session-pool.js';
 import { HostStore, type HostConfig } from './store.js';
@@ -714,6 +715,15 @@ export class PiGoHostDaemon {
       case 'sessions.tree':
         return this.indexer.buildSessionTree(req.params.sessionId);
 
+      case 'sessions.ctxStatus': {
+        const sid = req.params?.sessionId;
+        const ws = req.params?.workspaceId
+          ? this.store.listWorkspaces().find((w) => w.id === req.params?.workspaceId)
+          : undefined;
+        const cwd = sid ? this.resolveSessionCwd(sid) : ws?.path || this.store.listWorkspaces()[0]?.path || os.homedir();
+        return this.pool.queryCtxStatus(sid, cwd, { refresh: req.params?.refresh });
+      }
+
       case 'sessions.create': {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
         const cwd = ws?.path || os.homedir();
@@ -837,6 +847,12 @@ export class PiGoHostDaemon {
 
       case 'pair.decide':
         return { handled: this.decidePair(req.params.pendingId, req.params.approve) };
+
+      case 'plugins.magicContext.getConfig':
+        return getMagicContextConfig(this.piConfig.agentDir);
+
+      case 'plugins.magicContext.updateConfig':
+        return updateMagicContextConfig(req.params, this.piConfig.agentDir);
 
       case 'extensionUi.respond': {
         const cwd = this.resolveSessionCwd(req.params.sessionId);

@@ -288,6 +288,88 @@ export interface SessionTreeResult {
   usage: SessionUsageSummary;
 }
 
+export interface CtxCompartmentSummary {
+  sequence: number;
+  startMessage: number;
+  endMessage: number;
+  title: string;
+  importance?: number;
+  episodeType?: string;
+}
+
+export interface CtxStatusDetails {
+  sessionId?: string;
+  projectIdentity?: string;
+  activeProfile?: string | null;
+  statusLine?: string;
+  historianModel?: string;
+  activeTags?: number;
+  droppedTags?: number;
+  totalBytes?: number;
+  pendingOps?: number;
+  compartmentCount?: number;
+  lastCompartmentRange?: string | null;
+  compartments?: CtxCompartmentSummary[];
+  memoryCount?: number;
+  noteCount?: number;
+  systemPromptTokens?: number;
+  conversationTokens?: number;
+  toolCallTokens?: number;
+  protectedTokens?: number;
+  dreamer?: {
+    enabled?: boolean;
+    scheduleSummary?: string | null;
+    lastRunAt?: number | null;
+  };
+  historian?: {
+    runs?: number;
+    inProgress?: boolean;
+    lastFailureAt?: number | null;
+    lastError?: string | null;
+    failureCount?: number;
+  };
+}
+
+export interface CtxStatusParsedFields {
+  contextText?: string;
+  usagePercentage?: number;
+  inputTokens?: number;
+  usableContextTokens?: number;
+  cacheLifetime?: string;
+  automaticCompression?: string;
+  historyCompression?: string;
+  reclaimable?: string;
+  memorySummary?: string;
+  searchIndexing?: string;
+  windowSource?: string;
+  configGeneration?: string;
+  historianRunner?: string;
+  dreamerRunner?: string;
+  warnings: string[];
+}
+
+export interface CtxStatusResult {
+  installed: boolean;
+  sessionId: string | null;
+  fetchedAt: number;
+  level?: 'info' | 'success' | 'warning' | 'error';
+  rawText: string;
+  fields: CtxStatusParsedFields;
+  details?: CtxStatusDetails;
+  availableCommands: string[];
+  error?: string;
+}
+
+export interface MagicContextConfigResult {
+  installed: boolean;
+  configPath: string;
+  enabled: boolean;
+  historianModel: string;
+  dreamerEnabled: boolean;
+  dreamerModel: string;
+  executeThresholdPct: number;
+}
+
 export type ClientRpcRequest =
   | { id: string; method: 'host.info' }
   | { id: string; method: 'workspaces.list' }
@@ -304,6 +386,19 @@ export type ClientRpcRequest =
   | { id: string; method: 'sessions.list'; params?: { workspaceId?: string } }
   | { id: string; method: 'sessions.get'; params: { sessionId: string; lastSeq?: number } }
   | { id: string; method: 'sessions.tree'; params: { sessionId: string } }
+  | { id: string; method: 'sessions.ctxStatus'; params?: { sessionId?: string; workspaceId?: string; refresh?: boolean } }
+  | { id: string; method: 'plugins.magicContext.getConfig' }
+  | {
+      id: string;
+      method: 'plugins.magicContext.updateConfig';
+      params: {
+        enabled?: boolean;
+        historianModel?: string;
+        dreamerEnabled?: boolean;
+        dreamerModel?: string;
+        executeThresholdPct?: number;
+      };
+    }
   | { id: string; method: 'sessions.create'; params: { workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }
   | { id: string; method: 'sessions.prompt'; params: { sessionId: string; text: string; streamingBehavior?: 'steer' | 'followUp' } }
   | { id: string; method: 'sessions.abort'; params: { sessionId: string } }

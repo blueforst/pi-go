@@ -16,7 +16,7 @@ RUN pnpm --filter @pi-go/protocol build \
 FROM node:22-alpine
 WORKDIR /app
 RUN apk add --no-cache git bash curl python3 \
- && npm install -g @mariozechner/pi-coding-agent
+ && npm install -g @earendil-works/pi-coding-agent
 ENV NODE_ENV=production
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages/protocol/package.json ./packages/protocol/package.json

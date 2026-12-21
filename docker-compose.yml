@@ -27,11 +27,16 @@ services:
       PI_GO_PUBLIC_RELAY_URL: ${PI_GO_PUBLIC_RELAY_URL:-}
       RELAY_SECRET: ${RELAY_SECRET:?Set RELAY_SECRET in .env}
       PI_GO_WORKSPACES: ${PI_GO_WORKSPACES:-/workspace}
+      MAGIC_CONTEXT_STORAGE_DIR: /root/.local/share/cortexkit/magic-context
     volumes:
       - pi_go_host_config:/root/.config/pi-go
       - pi_agent_data:/root/.pi/agent
+      - pi_cortexkit_config:/root/.config/cortexkit
+      - pi_cortexkit_data:/root/.local/share/cortexkit
       - ${PI_GO_WORKSPACE_MOUNT:-./workspace}:/workspace
 
 volumes:
   pi_go_host_config:
   pi_agent_data:
+  pi_cortexkit_config:
+  pi_cortexkit_data:

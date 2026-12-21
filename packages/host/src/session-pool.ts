@@ -2,8 +2,15 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { SlashCommandInfo } from '@pi-go/protocol';
+import type { CtxStatusResult, SlashCommandInfo } from '@pi-go/protocol';
 import { LineSplitter0x0A, ReadOnlySessionIndexer } from './jsonl-indexer.js';
+import {
+  buildCtxStatusResult,
+  extractLatestCtxStatusEntry,
+  isMagicContextInstalled,
+  MAGIC_CONTEXT_COMMANDS,
+  readMagicContextFromDb
+} from './magic-context.js';
 import { EventRingBuffer, type BufferedSessionEvent, type ReplayResult } from './ring-buffer.js';
 
 export type SessionEventListener = (sessionId: string, buffered: BufferedSessionEvent) => void;
@@ -18,6 +25,8 @@ interface WorkerEntry {
   ring: EventRingBuffer;
   splitter: LineSplitter0x0A;
   lastActiveAt: number;
+  lastMagicStatusLine?: string;
+  lastCtxStatusNotify?: { text: string; level?: 'info' | 'warning' | 'error'; receivedAt: number };
   pendingRpc: Map<string, { resolve: (data: unknown) => void; reject: (err: Error) => void }>;
   rpcSeq: number;
 }
@@ -83,11 +92,16 @@ export class SessionPool {
 
   private scanStaticCommands(workspacePath?: string): SlashCommandInfo[] {
     const out: SlashCommandInfo[] = [];
-    const promptDirs = [path.join(os.homedir(), '.pi', 'agent', 'prompts')];
-    const skillDirs = [path.join(os.homedir(), '.pi', 'agent', 'skills')];
+    const baseAgentDir = this.agentDir || path.join(os.homedir(), '.pi', 'agent');
+    const promptDirs = [path.join(baseAgentDir, 'prompts')];
+    const skillDirs = [path.join(baseAgentDir, 'skills')];
     if (workspacePath) {
       promptDirs.push(path.join(workspacePath, '.pi', 'prompts'));
       skillDirs.push(path.join(workspacePath, '.pi', 'skills'));
+    }
+
+    if (isMagicContextInstalled(this.agentDir)) {
+      out.push(...MAGIC_CONTEXT_COMMANDS);
     }
 
     for (const dir of promptDirs) {
@@ -261,7 +275,126 @@ export class SessionPool {
 
     if (parsed.type === 'agent_start') worker.running = true;
     if (parsed.type === 'agent_end' || parsed.type === 'agent_settled') worker.running = false;
+    if (parsed.type === 'extension_ui_request') {
+      const method = String(parsed.method || '');
+      if (method === 'setStatus' && String(parsed.statusKey || '') === 'magic-context') {
+        if (typeof parsed.statusText === 'string' && parsed.statusText.trim()) {
+          worker.lastMagicStatusLine = parsed.statusText.trim();
+        }
+      } else if (method === 'notify' && typeof parsed.message === 'string') {
+        const msgText = parsed.message;
+        const notifyType =
+          parsed.notifyType === 'warning' || parsed.notifyType === 'error' ? parsed.notifyType : 'info';
+        if (msgText.includes('Magic Context Status') || msgText.includes('Context:')) {
+          worker.lastCtxStatusNotify = {
+            text: msgText,
+            level: notifyType,
+            receivedAt: Date.now()
+          };
+        }
+      }
+    }
     this.emitEvent(worker, parsed);
+  }
+
+  async queryCtxStatus(
+    sessionId: string | undefined,
+    cwd: string,
+    opts: { refresh?: boolean } = {}
+  ): Promise<CtxStatusResult> {
+    const installed = isMagicContextInstalled(this.agentDir) || this.forceMock;
+    if (!installed) {
+      return buildCtxStatusResult({
+        installed: false,
+        sessionId: sessionId ?? null
+      });
+    }
+
+    const existingWorker = sessionId ? this.workers.get(sessionId) : undefined;
+    const dbSnapshot = await readMagicContextFromDb({
+      sessionId: sessionId ?? null,
+      statusLine: existingWorker?.lastMagicStatusLine
+    });
+
+    if (!sessionId) {
+      return buildCtxStatusResult({
+        installed: true,
+        sessionId: null,
+        dbSnapshot
+      });
+    }
+
+    const readLatest = () => {
+      const entries = this.indexer.readSessionEntries(sessionId);
+      return {
+        count: entries.length,
+        entry: extractLatestCtxStatusEntry(entries as unknown as Array<Record<string, unknown>>)
+      };
+    };
+
+    const before = readLatest();
+
+    // When Magic Context's SQLite DB is present (real Pi + @cortexkit/pi-magic-context),
+    // reading it directly is instant (< 5ms), works during active turns, and avoids Pi 1.10
+    // headless RPC /ctx-status dialog no-op stalls.
+    if (dbSnapshot) {
+      return buildCtxStatusResult({
+        installed: true,
+        sessionId,
+        entry: before.entry,
+        dbSnapshot,
+        fallbackText: existingWorker?.lastCtxStatusNotify?.text,
+        statusLine: existingWorker?.lastMagicStatusLine
+      });
+    }
+
+    const shouldRefresh = opts.refresh !== false && (!existingWorker || !existingWorker.running);
+
+    if (shouldRefresh) {
+      const prevNotifyAt = existingWorker?.lastCtxStatusNotify?.receivedAt ?? 0;
+      try {
+        await this.sendRpc(sessionId, cwd, { type: 'prompt', message: '/ctx-status' });
+      } catch (err) {
+        return buildCtxStatusResult({
+          installed: true,
+          sessionId,
+          entry: before.entry,
+          statusLine: existingWorker?.lastMagicStatusLine,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+
+      const deadline = Date.now() + 2600;
+      while (Date.now() < deadline) {
+        const current = readLatest();
+        const w = this.workers.get(sessionId);
+        const hasNewEntry =
+          current.entry &&
+          (current.count > before.count ||
+            (current.entry.timestamp ?? 0) > (before.entry?.timestamp ?? 0));
+        const hasNewNotify = Boolean(w?.lastCtxStatusNotify && w.lastCtxStatusNotify.receivedAt > prevNotifyAt);
+        if (hasNewEntry || hasNewNotify) {
+          return buildCtxStatusResult({
+            installed: true,
+            sessionId,
+            entry: current.entry,
+            fallbackText: hasNewNotify ? w?.lastCtxStatusNotify?.text : undefined,
+            statusLine: w?.lastMagicStatusLine
+          });
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+
+    const after = readLatest();
+    const w = this.workers.get(sessionId);
+    return buildCtxStatusResult({
+      installed: true,
+      sessionId,
+      entry: after.entry,
+      fallbackText: w?.lastCtxStatusNotify?.text,
+      statusLine: w?.lastMagicStatusLine
+    });
   }
 
   async sendRpc(sessionId: string, cwd: string, payload: Record<string, unknown>): Promise<unknown> {
@@ -293,6 +426,43 @@ export class SessionPool {
       const message = String(payload.message || '');
       // Honor Magic Context / extension handled disposition immediately without entering running state
       if (message.startsWith('/ctx-')) {
+        if (message.trim() === '/ctx-status') {
+          const mockText = [
+            'Magic Context Status',
+            'Context: 14.2% of usable context (18,176 / 128,000 tokens)',
+            'Cache lifetime: 5m (default)',
+            'Automatic compression: at 65.0% of usable context',
+            'History compression: Ready · 2 history blocks',
+            'Reclaimable: none',
+            'Memory: 3 memories · 1 notes',
+            'Search indexing: Off',
+            'Window source: model metadata; denominator: 128000 tokens'
+          ].join('\n');
+          const customLine = JSON.stringify({
+            type: 'custom',
+            customType: 'ctx-status',
+            timestamp: new Date().toISOString(),
+            data: {
+              title: '/ctx-status',
+              text: mockText,
+              level: 'info',
+              details: {
+                sessionId: worker.sessionId,
+                activeTags: 8,
+                droppedTags: 2,
+                totalBytes: 42800,
+                pendingOps: 0,
+                compartmentCount: 2,
+                lastCompartmentRange: '1-6',
+                memoryCount: 3,
+                noteCount: 1,
+                dreamer: { enabled: false, scheduleSummary: null, lastRunAt: null },
+                historian: { runs: 2, inProgress: false, lastFailureAt: null, lastError: null, failureCount: 0 }
+              }
+            }
+          });
+          fs.appendFileSync(worker.sessionFile, customLine + '\n', 'utf8');
+        }
         this.emitEvent(worker, {
           type: 'extension_notify',
           level: 'info',

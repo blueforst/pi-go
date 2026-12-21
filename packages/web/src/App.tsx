@@ -6,6 +6,7 @@ import { Sheets } from './components/Sheets';
 import { Sidebar } from './components/Sidebar';
 import { clampNum, computeTier, LAYOUT_LIMITS, resolveAdaptiveLayout } from './lib/layout';
 import { applyDshThemeToRoot, resolveThemeMode } from './lib/theme';
+import { syncMagicContextPlugin } from './plugins/magicContextPlugin';
 import { useAppStore } from './store/useAppStore';
 
 export function App() {
@@ -27,6 +28,7 @@ export function App() {
     resizingSide,
     willCollapse,
     settingsOpen,
+    enabledPlugins,
     toastText,
     setLeftPref,
     setLeftOpenOverlay,
@@ -42,6 +44,10 @@ export function App() {
   useEffect(() => {
     void bootstrapConnection();
   }, [bootstrapConnection]);
+
+  useEffect(() => {
+    syncMagicContextPlugin(Boolean(enabledPlugins.magicContext));
+  }, [enabledPlugins.magicContext]);
 
   useEffect(() => {
     const mode = resolveThemeMode(themePref);

@@ -132,4 +132,42 @@ flowchart LR
     unsub();
     expect(reg.getOverviewCards({ commands: [], statusKeys: [] }).map((c) => c.id)).toEqual(['git-stash-preview']);
   });
+
+  it('supports replacesTab overrides cleanly so plugins like Magic Context can replace built-in detail tabs', () => {
+    const reg = new PluginRegistry();
+    const caps = { commands: [], statusKeys: ['magic-context'] };
+    expect(reg.getTabOverride('context', caps)).toBeUndefined();
+
+    reg.register({
+      id: 'magic-context',
+      name: 'Magic Context',
+      version: '0.1.0',
+      rightPanelTabs: [
+        {
+          id: 'magic-context-ctx',
+          label: '上下文',
+          replacesTab: 'context',
+          render: () => 'mc-ctx-view'
+        }
+      ],
+      overviewCards: [
+        {
+          id: 'magic-context-overview',
+          title: 'Magic Context',
+          defaultEnabled: true,
+          render: () => 'mc-overview'
+        }
+      ]
+    });
+
+    const override = reg.getTabOverride('context', caps);
+    expect(override?.id).toBe('magic-context-ctx');
+    expect(override?.label).toBe('上下文');
+    expect(reg.getTabOverride('usage', caps)).toBeUndefined();
+    expect(reg.getOverviewCards(caps).some((c) => c.id === 'magic-context-overview')).toBe(true);
+
+    reg.unregister('magic-context');
+    expect(reg.getTabOverride('context', caps)).toBeUndefined();
+    expect(reg.getOverviewCards(caps)).toHaveLength(0);
+  });
 });

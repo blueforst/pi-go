@@ -365,5 +365,43 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
       ok: true,
       data: { workspaces: [{ id: wsRec.id, name: 'my-repo' }] }
     });
+
+    // Test plugins.magicContext.updateConfig & getConfig roundtrip over isolated XDG_CONFIG_HOME
+    const prevXdg = process.env.XDG_CONFIG_HOME;
+    const xdgDir = makeTempDir('pigo-xdg-');
+    process.env.XDG_CONFIG_HOME = xdgDir;
+    cleanups.push(() => {
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prevXdg;
+      fs.rmSync(xdgDir, { recursive: true, force: true });
+    });
+
+    const cfgRespBinP = nextBinary(clientWs);
+    for (const f of clientCh.encryptJson({
+      id: 'rpc-mc-update',
+      method: 'plugins.magicContext.updateConfig',
+      params: {
+        enabled: true,
+        historianModel: 'opencode-go/iceman-contributor-free',
+        dreamerEnabled: true,
+        dreamerModel: 'opencode-go/glm-5',
+        executeThresholdPct: 70
+      }
+    })) {
+      clientWs.send(wrapRelayBinary(connId, f), { binary: true });
+    }
+    const cfgResp = clientCh.decryptJson<HostRpcMessage>(unwrapRelayBinary(await cfgRespBinP).e2eeFrame);
+    expect(cfgResp).toMatchObject({
+      type: 'rpc_response',
+      id: 'rpc-mc-update',
+      ok: true,
+      data: {
+        enabled: true,
+        historianModel: 'opencode-go/iceman-contributor-free',
+        dreamerEnabled: true,
+        dreamerModel: 'opencode-go/glm-5',
+        executeThresholdPct: 70
+      }
+    });
   });
 });

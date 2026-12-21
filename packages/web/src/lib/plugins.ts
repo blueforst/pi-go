@@ -66,12 +66,23 @@ export interface OverviewWidgetContext {
   };
 }
 
+export interface RightPanelTabRenderContext {
+  sessionId: string | null;
+  workspaceId?: string | null;
+  chatStatus?: 'idle' | 'running';
+  turnCount?: number;
+  onSendCommand?: (text: string) => void;
+  onOpenSettings?: (page?: string) => void;
+}
+
 export interface RightPanelTabSlot {
   id: string;
   label: string;
   order?: number;
+  /** Optional built-in detail tab ID (e.g. 'context') that this plugin tab replaces while active */
+  replacesTab?: string;
   visibleWhen?: (caps: PluginHostCapabilities) => boolean;
-  render: (ctx: { sessionId: string | null }) => ReactNode;
+  render: (ctx: RightPanelTabRenderContext) => ReactNode;
 }
 
 export interface OverviewCardSlot {
@@ -198,6 +209,10 @@ export class PluginRegistry {
       .flatMap((p) => p.rightPanelTabs ?? [])
       .filter((t) => !t.visibleWhen || t.visibleWhen(caps))
       .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  }
+
+  getTabOverride(tabId: string, caps: PluginHostCapabilities): RightPanelTabSlot | undefined {
+    return this.getRightPanelTabs(caps).find((t) => t.replacesTab === tabId);
   }
 
   getOverviewCards(caps: PluginHostCapabilities): OverviewCardSlot[] {

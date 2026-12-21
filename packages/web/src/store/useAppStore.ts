@@ -3,6 +3,7 @@ import {
   base64UrlToBytes,
   bytesToUtf8,
   type HostRpcMessage,
+  type MagicContextConfigResult,
   type PairingLinkPayload,
   type PiModelEntry,
   type PiProviderEntry,
@@ -113,6 +114,7 @@ export type SettingsPage =
   | 'relay'
   | 'devices'
   | 'plugins'
+  | 'plugin-magic-context'
   | 'about';
 
 export const THINKING_LABELS: Record<string, string> = {
@@ -138,6 +140,48 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandInfo[] = [
 const PAIRED_HOSTS_KEY = 'pigo_paired_hosts_v1';
 const OVERVIEW_WIDGETS_KEY = 'pigo_overview_widgets_v1';
 const OVERVIEW_DISMISSED_KEY = 'pigo_overview_dismissed_v1';
+const ENABLED_PLUGINS_KEY = 'pigo_enabled_plugins_v1';
+
+const DEFAULT_ENABLED_PLUGINS: Record<string, boolean> = {
+  trajectory: true,
+  context: true,
+  changes: true,
+  files: true,
+  tree: true,
+  usage: true,
+  magicContext: false
+};
+
+function loadEnabledPlugins(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(ENABLED_PLUGINS_KEY);
+    if (!raw) return { ...DEFAULT_ENABLED_PLUGINS };
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_ENABLED_PLUGINS };
+    return { ...DEFAULT_ENABLED_PLUGINS, ...(parsed as Record<string, boolean>) };
+  } catch {
+    return { ...DEFAULT_ENABLED_PLUGINS };
+  }
+}
+
+function hasSavedPluginPref(key: string): boolean {
+  try {
+    const raw = localStorage.getItem(ENABLED_PLUGINS_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return Boolean(parsed && typeof parsed === 'object' && key in parsed);
+  } catch {
+    return false;
+  }
+}
+
+function saveEnabledPlugins(map: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(ENABLED_PLUGINS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function loadNum(key: string, fallback: number): number {
   try {
@@ -438,6 +482,7 @@ export interface AppState {
   prefillPairCode: string;
   trustedDevices: TrustedDeviceSummary[];
   enabledPlugins: Record<string, boolean>;
+  magicContextConfig: MagicContextConfigResult | null;
 
   // Modals & toast
   activeSheet: null | 'features' | 'pair' | 'picker' | 'mermaid';
@@ -527,6 +572,14 @@ export interface AppState {
   deleteCustomModel: (providerId: string, modelId: string) => void;
   revokeDevice: (deviceId: string) => void;
   togglePlugin: (key: string) => void;
+  fetchMagicContextConfig: () => Promise<MagicContextConfigResult | null>;
+  updateMagicContextConfig: (patch: {
+    enabled?: boolean;
+    historianModel?: string;
+    dreamerEnabled?: boolean;
+    dreamerModel?: string;
+    executeThresholdPct?: number;
+  }) => Promise<MagicContextConfigResult | null>;
   addWorkspaceToActiveHost: (name: string, dirPath: string) => void;
   hydrateFromLiveHost: (hostId: string) => Promise<void>;
   handleLiveHostEvent: (msg: HostRpcMessage) => void;
@@ -578,15 +631,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   relayUrl: platformBridge.defaultRelayUrl(),
   prefillPairCode: '',
   trustedDevices: [],
-  enabledPlugins: {
-    trajectory: true,
-    context: true,
-    changes: true,
-    files: true,
-    tree: true,
-    usage: true,
-    magicContext: false
-  },
+  enabledPlugins: loadEnabledPlugins(),
+  magicContextConfig: null,
 
   activeSheet: null,
   mermaidModalSvg: '',
@@ -936,6 +982,21 @@ export const useAppStore = create<AppState>((set, get) => ({
           .rpc({ method: 'sessions.fork', params: { sessionId: s.activeChatId } })
           .then(() => s.showToast('已分叉当前会话'))
           .catch((err) => s.showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`));
+        return;
+      }
+      if (cmd === '/ctx-status') {
+        set({ rightOpen: true, rightView: 'detail', detailTab: 'context' });
+        return;
+      }
+      if (cmd && cmd.startsWith('/ctx-')) {
+        if (!s.activeChatId) {
+          s.showToast('请先打开一个对话再执行 Magic Context 命令');
+          return;
+        }
+        void liveTransport
+          .rpc({ method: 'sessions.prompt', params: { sessionId: s.activeChatId, text } })
+          .then(() => s.showToast(`已执行 ${cmd}`))
+          .catch((err) => s.showToast(`${cmd} 执行失败：${err instanceof Error ? err.message : String(err)}`));
         return;
       }
     }
@@ -1459,9 +1520,43 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   togglePlugin: (key) =>
-    set((s) => ({
-      enabledPlugins: { ...s.enabledPlugins, [key]: !s.enabledPlugins[key] }
-    })),
+    set((s) => {
+      const next = { ...s.enabledPlugins, [key]: !s.enabledPlugins[key] };
+      saveEnabledPlugins(next);
+      return { enabledPlugins: next };
+    }),
+
+  fetchMagicContextConfig: async () => {
+    if (!liveTransport.isConnected) return get().magicContextConfig;
+    try {
+      const cfg = await liveTransport.rpc<MagicContextConfigResult>({
+        method: 'plugins.magicContext.getConfig'
+      });
+      set({ magicContextConfig: cfg });
+      return cfg;
+    } catch {
+      return get().magicContextConfig;
+    }
+  },
+
+  updateMagicContextConfig: async (patch) => {
+    if (!liveTransport.isConnected) {
+      get().showToast('请先连接宿主机后再保存插件配置');
+      return null;
+    }
+    try {
+      const cfg = await liveTransport.rpc<MagicContextConfigResult>({
+        method: 'plugins.magicContext.updateConfig',
+        params: patch
+      });
+      set({ magicContextConfig: cfg });
+      get().showToast('Magic Context 配置已保存');
+      return cfg;
+    } catch (err) {
+      get().showToast(`保存配置失败：${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  },
 
   addWorkspaceToActiveHost: (name, dirPath) => {
     const s = get();
@@ -1496,7 +1591,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   hydrateFromLiveHost: async (hostId) => {
     try {
-      const [info, wsRes, provRes, devRes, sessRes, cmdRes] = await Promise.all([
+      const [info, wsRes, provRes, devRes, sessRes, cmdRes, mcCfg] = await Promise.all([
         liveTransport.rpc<{ hostId: string; hostName: string; hostSignPub: string; platform: string; relayUrl?: string }>({
           method: 'host.info'
         }),
@@ -1513,7 +1608,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         }),
         liveTransport
           .rpc<{ commands: SlashCommandInfo[] }>({ method: 'commands.list', params: {} })
-          .catch(() => ({ commands: [] }))
+          .catch(() => ({ commands: [] })),
+        liveTransport
+          .rpc<MagicContextConfigResult>({ method: 'plugins.magicContext.getConfig' })
+          .catch(() => null)
       ]);
 
       const workspaces: WorkspaceItem[] = (wsRes.workspaces || []).map((w) => ({
@@ -1554,9 +1652,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         .filter((p) => p.authType !== 'none')
         .flatMap((p) => p.models.filter((m) => m.pinned).map((m) => `${p.id}/${m.id}`))[0];
       const nextDefault = provRes.defaultModel || firstPinned || '';
+      const hostHasMagicContext = Boolean(
+        mcCfg?.installed || (cmdRes.commands || []).some((c) => c.name === '/ctx-status')
+      );
 
       set((s) => {
         const others = s.hosts.filter((h) => h.id !== liveHost.id);
+        const nextEnabledPlugins =
+          hostHasMagicContext && !hasSavedPluginPref('magicContext')
+            ? { ...s.enabledPlugins, magicContext: true }
+            : s.enabledPlugins;
         return {
           connectedHostId: liveHost.id,
           activeHostId: liveHost.id,
@@ -1568,6 +1673,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           activeModelKey: nextDefault,
           trustedDevices: devRes.devices || [],
           hostCommands: cmdRes.commands || [],
+          enabledPlugins: nextEnabledPlugins,
+          magicContextConfig: mcCfg,
           settingsOpen: false
         };
       });
