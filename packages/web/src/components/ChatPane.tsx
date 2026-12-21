@@ -419,7 +419,7 @@ export function ChatPane({
             </div>
             <div className="space-y-1">
               <h1 className="text-xl font-bold tracking-tight">Pi · {host.name}</h1>
-              <p className="text-xs sm:text-sm dsh-text-sec">已建立 E2EE 加密连接，消息将直接送达宿主机 `pi --mode rpc`</p>
+              <p className="text-xs sm:text-sm dsh-text-sec">选择工作区并开始对话</p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5 text-xs dsh-text-sec">
               <button
@@ -591,6 +591,13 @@ export function ChatPane({
                         </div>
                       )}
                     </div>
+
+                    {turnRunning && !turn.reply && !turn.thinking && turn.steps.length === 0 && (
+                      <div className="flex items-center gap-2 py-1 text-[13px] dsh-text-ter">
+                        <span className="quiet-arc" />
+                        <span>思考中…</span>
+                      </div>
+                    )}
 
                     {turn.reply && (
                       <AssistantMarkdown text={turn.reply} streaming={turnRunning} fontSizeClass={replyFontClass} />

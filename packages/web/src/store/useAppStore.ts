@@ -790,9 +790,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const turn: ChatTurn = {
         id: `t-${Date.now().toString(36)}`,
         userText: text,
-        steps: [{ kind: 'run', text: '正在经 E2EE 通道调用宿主机 pi --mode rpc…', running: true }],
+        steps: [],
         reply: '',
-        stats: '生成中…',
+        stats: '',
         changedFiles: []
       };
       const optimistic: ChatItem = {
@@ -895,9 +895,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const nextTurn: ChatTurn = {
       id: `t-${Date.now().toString(36)}`,
       userText: text,
-      steps: [{ kind: 'run', text: '正在调用宿主机 pi --mode rpc…', running: true }],
+      steps: [],
       reply: '',
-      stats: '生成中…',
+      stats: '',
       changedFiles: []
     };
     set({
@@ -1508,7 +1508,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               const usage = lastAsst?.usage as { input?: number; output?: number; totalTokens?: number } | undefined;
 
               let reply = last.reply;
-              let stats = last.stats === '生成中…' ? 'E2EE 实时响应完成' : last.stats;
+              let stats = last.stats;
 
               if (stopReason === 'error' && errMsg) {
                 reply = reply ? `${reply}\n\n> **模型调用失败**：\`${errMsg}\`` : `> **模型调用失败**\n>\n> \`${errMsg}\``;
