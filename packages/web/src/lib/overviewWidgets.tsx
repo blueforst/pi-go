@@ -1,5 +1,5 @@
 import React from 'react';
-import { CaretRight, FileText, GitDiff, Lightning, PencilSimpleLine, Sparkle, TerminalWindow } from '@phosphor-icons/react';
+import { CaretRight, FileText, Gauge, GitDiff, Lightning, PencilSimpleLine, Sparkle, TerminalWindow } from '@phosphor-icons/react';
 import type { OverviewCardSlot, OverviewWidgetContext } from './plugins';
 
 function fmtTok(n?: number): string {
@@ -7,6 +7,12 @@ function fmtTok(n?: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
   if (n >= 1000) return `${Math.round(n / 1000)}K`;
   return String(n);
+}
+
+function fmtNum(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1000).toFixed(1)}K`;
+  return n.toLocaleString();
 }
 
 const THINKING_LABEL_MAP: Record<string, string> = {
@@ -66,6 +72,82 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
         )}
       </div>
     )
+  },
+  {
+    id: 'context-window',
+    title: '上下文',
+    description: '实时展示上下文窗口占用率、输入输出 Token 与一键压缩',
+    category: 'builtin',
+    defaultEnabled: true,
+    order: 15,
+    render: (ctx: OverviewWidgetContext) => {
+      const limit = ctx.activeModel?.contextWindow ?? 128_000;
+      const latestIn = ctx.chat?.usage.latestInput ?? 0;
+      const totalIn = ctx.chat?.usage.totalInput ?? 0;
+      const totalOut = ctx.chat?.usage.totalOutput ?? 0;
+      const cacheRead = ctx.chat?.usage.cacheRead ?? 0;
+      const pct = Math.min(100, (latestIn / Math.max(1, limit)) * 100);
+      const barColor = pct >= 85 ? 'var(--dsh-err)' : pct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
+
+      return (
+        <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold flex items-center gap-1.5 min-w-0">
+              <Gauge size={14} className="dsh-text-sec shrink-0" />
+              <span>上下文</span>
+              <span className="font-mono text-[11px] font-normal dsh-text-ter tabular">
+                {pct.toFixed(1)}%
+              </span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {ctx.chat && (
+                <button
+                  type="button"
+                  onClick={() => ctx.actions.sendCommand('/compact')}
+                  className="dsh-soft-btn px-2 py-0.5 rounded-full text-[11px] font-medium"
+                  title="压缩当前上下文"
+                >
+                  压缩
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => ctx.actions.openDetailTab('usage')}
+                className="text-[11px] dsh-text-sec hover:underline pressable"
+              >
+                用量
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{ width: `${Math.max(latestIn > 0 ? 2 : 0, pct)}%`, background: barColor }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] dsh-text-ter font-mono tabular">
+              <span>{fmtNum(latestIn)} / {fmtTok(limit)}</span>
+              <span className="truncate max-w-[120px] font-sans">{ctx.activeModel?.name || '默认模型'}</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 text-center">
+            {[
+              ['输入', fmtNum(totalIn)],
+              ['输出', fmtNum(totalOut)],
+              ['缓存', fmtNum(cacheRead)]
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-xl py-1.5 px-1" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <div className="text-[10.5px] dsh-text-ter">{k}</div>
+                <div className="text-[11.5px] font-mono font-semibold tabular mt-0.5">{v}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
   },
   {
     id: 'quick-settings',
@@ -349,9 +431,9 @@ export function resolveOrderedOverviewWidgets(
     }
   }
 
-  // Auto-surface plugin widgets marked defaultEnabled !== false unless explicitly dismissed
+  // Auto-surface newly added default-enabled widgets (builtin or plugin) unless explicitly dismissed
   for (const w of allWidgets) {
-    if (w.category === 'plugin' && w.defaultEnabled !== false && !seen.has(w.id) && !dismissedSet.has(w.id)) {
+    if (w.defaultEnabled !== false && !seen.has(w.id) && !dismissedSet.has(w.id)) {
       active.push(w);
       seen.add(w.id);
     }

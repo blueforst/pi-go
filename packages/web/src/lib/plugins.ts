@@ -31,6 +31,13 @@ export interface OverviewWidgetContext {
     changedFileCount: number;
     changedFiles: Array<{ name: string; path: string; add: string; del: string }>;
     recentSteps: Array<{ kind: 'read' | 'edit' | 'run' | 'think'; text: string; running?: boolean }>;
+    usage: {
+      latestInput: number;
+      totalInput: number;
+      totalOutput: number;
+      cacheRead: number;
+      totalTokens: number;
+    };
   } | null;
   activeModel: {
     key: string;

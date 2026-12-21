@@ -159,7 +159,17 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               kind: s.kind,
               text: s.text,
               running: s.running
-            }))
+            })),
+            usage: {
+              latestInput: [...chat.turns].reverse().find((t) => (t.usage?.input ?? 0) > 0)?.usage?.input ?? 0,
+              totalInput: chat.turns.reduce((a, t) => a + (t.usage?.input ?? 0), 0),
+              totalOutput: chat.turns.reduce((a, t) => a + (t.usage?.output ?? 0), 0),
+              cacheRead: chat.turns.reduce((a, t) => a + (t.usage?.cacheRead ?? 0), 0),
+              totalTokens: chat.turns.reduce(
+                (a, t) => a + (t.usage?.totalTokens ?? (t.usage ? t.usage.input + t.usage.output : 0)),
+                0
+              )
+            }
           }
         : null,
       activeModel: activeModelObj,
