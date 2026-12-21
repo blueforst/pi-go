@@ -521,102 +521,109 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto quiet-scroll dsh-scroll-fade px-3 pt-1.5 pb-4">
+        <div className="flex-1 overflow-y-auto quiet-scroll dsh-scroll-fade px-3 pt-2 pb-5">
           <div
             key={`${rightView}:${rightView === 'detail' ? detailTab : editingOverview ? 'ov-edit' : 'ov'}`}
-            className="space-y-3 dsh-tab-enter"
+            className={`${rightView === 'overview' ? 'space-y-4' : 'space-y-3'} dsh-tab-enter`}
           >
             {rightView === 'overview' ? (
               editingOverview ? (
                 <>
                   {/* Active widgets with drag-to-reorder + hide */}
-                  <div className="space-y-1.5">
-                    <div className="px-1 flex items-center justify-between text-xs">
-                      <span className="font-semibold">已启用组件（{activeWidgets.length}）</span>
-                      <span className="text-[11px] dsh-text-ter">拖动调整顺序或移除</span>
+                  <div>
+                    <div className="px-1.5 pb-1.5 flex items-center justify-between text-[11.5px]">
+                      <span className="font-medium dsh-text-sec">已启用组件 · {activeWidgets.length}</span>
+                      <span className="text-[11px] dsh-text-ter">拖动排序</span>
                     </div>
                     {activeWidgets.length === 0 ? (
-                      <div className="dsh-glass-card rounded-[14px] px-3 py-4 text-center text-xs dsh-text-ter">
+                      <div className="dsh-glass-card rounded-[14px] px-3.5 py-4 text-center text-xs dsh-text-ter">
                         暂无已启用组件，请从下方预设或插件库添加
                       </div>
                     ) : (
-                      <div className="space-y-1.5">
+                      <div className="dsh-glass-card rounded-[14px] overflow-visible">
                         {activeWidgets.map((w, idx) => {
                           const isDragging = dragState?.id === w.id;
                           return (
-                            <div
-                              key={w.id}
-                              ref={(el) => {
-                                if (el) widgetItemRefs.current.set(w.id, el);
-                                else widgetItemRefs.current.delete(w.id);
-                              }}
-                              onPointerDown={startWidgetDrag(w.id)}
-                              className={`dsh-glass-card rounded-[12px] px-2.5 py-2 space-y-1.5 select-none ${
-                                isDragging ? 'relative z-20 cursor-grabbing' : 'relative z-0 cursor-grab'
-                              }`}
-                              style={
-                                isDragging
-                                  ? {
-                                      transform: `translateY(${dragState.offsetY}px) scale(1.015)`,
-                                      boxShadow: '0 10px 26px rgba(16, 24, 48, 0.16)',
-                                      borderColor: 'color-mix(in srgb, var(--dsh-accent) 42%, var(--dsh-hairline))',
-                                      transition: 'box-shadow var(--dsh-dur-fast) var(--dsh-ease), border-color var(--dsh-dur-fast) var(--dsh-ease)'
-                                    }
-                                  : undefined
-                              }
-                            >
-                              <div className="flex items-center justify-between gap-1.5">
-                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <React.Fragment key={w.id}>
+                              {idx > 0 && (
+                                <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+                              )}
+                              <div
+                                ref={(el) => {
+                                  if (el) widgetItemRefs.current.set(w.id, el);
+                                  else widgetItemRefs.current.delete(w.id);
+                                }}
+                                onPointerDown={startWidgetDrag(w.id)}
+                                className={`px-2.5 py-2.5 space-y-1.5 select-none ${
+                                  isDragging ? 'relative z-20 cursor-grabbing rounded-[12px]' : 'relative z-0 cursor-grab'
+                                }`}
+                                style={
+                                  isDragging
+                                    ? {
+                                        background: 'var(--dsh-glass-strong)',
+                                        transform: `translateY(${dragState.offsetY}px) scale(1.015)`,
+                                        boxShadow: '0 10px 26px rgba(16, 24, 48, 0.16)',
+                                        outline: '1px solid color-mix(in srgb, var(--dsh-accent) 42%, var(--dsh-hairline))',
+                                        transition: 'box-shadow var(--dsh-dur-fast) var(--dsh-ease)'
+                                      }
+                                    : undefined
+                                }
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                    <button
+                                      type="button"
+                                      data-drag-handle="true"
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'ArrowUp' && idx > 0) {
+                                          e.preventDefault();
+                                          moveOverviewWidget(w.id, -1, activeWidgetIds);
+                                        } else if (e.key === 'ArrowDown' && idx < activeWidgets.length - 1) {
+                                          e.preventDefault();
+                                          moveOverviewWidget(w.id, 1, activeWidgetIds);
+                                        }
+                                      }}
+                                      className="w-6 h-6 rounded-md flex items-center justify-center dsh-text-ter hover:text-[var(--dsh-text)] touch-none shrink-0 cursor-grab active:cursor-grabbing"
+                                      title="拖动调整顺序（支持方向键 ↑↓）"
+                                      aria-label={`拖动调整 ${w.title} 顺序`}
+                                    >
+                                      <DotsSixVertical size={15} weight="bold" />
+                                    </button>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="text-[12.5px] font-medium truncate">{w.title}</span>
+                                        {w.category === 'plugin' && (
+                                          <span
+                                            className="px-1.5 py-0.5 rounded-full text-[10px] shrink-0"
+                                            style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+                                          >
+                                            {w.pluginName || w.pluginId}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {w.description && (
+                                        <div className="text-[10.5px] dsh-text-ter line-clamp-2 mt-0.5">{w.description}</div>
+                                      )}
+                                    </div>
+                                  </div>
                                   <button
                                     type="button"
-                                    data-drag-handle="true"
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'ArrowUp' && idx > 0) {
-                                        e.preventDefault();
-                                        moveOverviewWidget(w.id, -1, activeWidgetIds);
-                                      } else if (e.key === 'ArrowDown' && idx < activeWidgets.length - 1) {
-                                        e.preventDefault();
-                                        moveOverviewWidget(w.id, 1, activeWidgetIds);
-                                      }
-                                    }}
-                                    className="w-6 h-6 -ml-0.5 rounded-md flex items-center justify-center dsh-text-ter hover:text-[var(--dsh-text)] touch-none shrink-0 cursor-grab active:cursor-grabbing"
-                                    title="拖动调整顺序（支持方向键 ↑↓）"
-                                    aria-label={`拖动调整 ${w.title} 顺序`}
+                                    data-no-drag="true"
+                                    onClick={() => toggleOverviewWidget(w.id, activeWidgetIds)}
+                                    className="dsh-key-btn w-7 h-7 flex items-center justify-center shrink-0 hover:text-[var(--dsh-err)]"
+                                    title="移除组件"
+                                    aria-label={`移除 ${w.title}`}
                                   >
-                                    <DotsSixVertical size={15} weight="bold" />
+                                    <Minus size={13} weight="bold" />
                                   </button>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                      <span className="text-[12.5px] font-medium truncate">{w.title}</span>
-                                      <span
-                                        className="px-1.5 py-0.5 rounded text-[10px] shrink-0"
-                                        style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
-                                      >
-                                        {w.category === 'plugin' ? `插件 · ${w.pluginName || w.pluginId}` : '预设'}
-                                      </span>
-                                    </div>
-                                    {w.description && (
-                                      <div className="text-[10.5px] dsh-text-ter line-clamp-2 mt-0.5">{w.description}</div>
-                                    )}
+                                </div>
+                                {w.renderPreview && (
+                                  <div className="rounded-lg p-1.5 text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
+                                    {w.renderPreview(overviewCtx)}
                                   </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  data-no-drag="true"
-                                  onClick={() => toggleOverviewWidget(w.id, activeWidgetIds)}
-                                  className="w-6 h-6 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] shrink-0"
-                                  style={{ color: 'var(--dsh-err)' }}
-                                  title="移除组件"
-                                >
-                                  <Minus size={12} weight="bold" />
-                                </button>
+                                )}
                               </div>
-                              {w.renderPreview && (
-                                <div className="rounded-lg p-1.5 text-[11px]" style={{ background: 'var(--dsh-pill-bg)' }}>
-                                  {w.renderPreview(overviewCtx)}
-                                </div>
-                              )}
-                            </div>
+                            </React.Fragment>
                           );
                         })}
                       </div>
@@ -625,13 +632,15 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
 
                   {/* Built-in Presets Library */}
                   {availableBuiltins.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="px-1 text-xs font-semibold">可添加预设组件</div>
+                    <div>
+                      <div className="px-1.5 pb-1.5 text-[11.5px] font-medium dsh-text-sec">可添加预设组件</div>
                       <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                         {availableBuiltins.map((w, idx) => (
                           <React.Fragment key={w.id}>
-                            {idx > 0 && <div className="dsh-hair-t mx-2.5" />}
-                            <div className="px-2.5 py-2 flex items-center justify-between gap-2">
+                            {idx > 0 && (
+                              <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+                            )}
+                            <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                               <div className="min-w-0 flex-1">
                                 <div className="text-[12.5px] font-medium truncate">{w.title}</div>
                                 {w.description && (
@@ -641,9 +650,10 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                               <button
                                 type="button"
                                 onClick={() => toggleOverviewWidget(w.id, activeWidgetIds)}
-                                className="dsh-soft-btn px-2 py-0.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 shrink-0"
+                                className="dsh-key-btn px-2.5 h-7 text-[11px] font-medium inline-flex items-center gap-1 shrink-0"
+                                style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
                               >
-                                <Plus size={11} />
+                                <Plus size={11} weight="bold" />
                                 <span>添加</span>
                               </button>
                             </div>
@@ -654,10 +664,10 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                   )}
 
                   {/* Plugin Custom Preview Widgets */}
-                  <div className="space-y-1.5">
-                    <div className="px-1 flex items-center justify-between text-xs">
-                      <span className="font-semibold flex items-center gap-1.5">
-                        <PuzzlePiece size={13} className="dsh-text-sec" />
+                  <div>
+                    <div className="px-1.5 pb-1.5 flex items-center justify-between text-[11.5px]">
+                      <span className="font-medium dsh-text-sec inline-flex items-center gap-1.5">
+                        <PuzzlePiece size={13} className="opacity-75" />
                         <span>插件预览组件</span>
                       </span>
                       <span className="text-[11px] dsh-text-ter">
@@ -668,15 +678,17 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                       <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                         {availablePluginWidgets.map((w, idx) => (
                           <React.Fragment key={w.id}>
-                            {idx > 0 && <div className="dsh-hair-t mx-2.5" />}
-                            <div className="px-2.5 py-2 space-y-1.5">
+                            {idx > 0 && (
+                              <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+                            )}
+                            <div className="px-3.5 py-2.5 space-y-1.5">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 min-w-0">
                                     <span className="text-[12.5px] font-medium truncate">{w.title}</span>
                                     <span
-                                      className="px-1.5 py-0.5 rounded text-[10px] shrink-0"
-                                      style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
+                                      className="px-1.5 py-0.5 rounded-full text-[10px] shrink-0"
+                                      style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
                                     >
                                       {w.pluginName || w.pluginId}
                                     </span>
@@ -688,9 +700,10 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                                 <button
                                   type="button"
                                   onClick={() => toggleOverviewWidget(w.id, activeWidgetIds)}
-                                  className="dsh-soft-btn px-2 py-0.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 shrink-0"
+                                  className="dsh-key-btn px-2.5 h-7 text-[11px] font-medium inline-flex items-center gap-1 shrink-0"
+                                  style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
                                 >
-                                  <Plus size={11} />
+                                  <Plus size={11} weight="bold" />
                                   <span>添加</span>
                                 </button>
                               </div>
@@ -704,7 +717,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                         ))}
                       </div>
                     ) : (
-                      <div className="dsh-glass-card rounded-[14px] px-3 py-2 text-[11px] dsh-text-ter leading-relaxed">
+                      <div className="dsh-glass-card rounded-[14px] px-3.5 py-2.5 text-[11px] dsh-text-ter leading-relaxed">
                         {pluginOverviewWidgets.length > 0
                           ? '已注册的插件预览组件均已添加到概览。'
                           : '前端插件可通过 pluginRegistry.registerOverviewCard(...) 或 overviewCards 槽位注册自定义预览组件。'}
@@ -715,7 +728,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                   <button
                     type="button"
                     onClick={resetOverviewWidgets}
-                    className="w-full h-8 rounded-full text-xs font-medium dsh-text-sec pressable hover:bg-[var(--dsh-pill-bg)]"
+                    className="dsh-key-btn w-full h-8 text-xs font-medium dsh-text-ter hover:text-[var(--dsh-text)]"
                   >
                     恢复默认概览布局
                   </button>

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowsClockwise,
   Brain,
+  CaretRight,
   Check,
   Copy,
   GearSix,
@@ -202,7 +203,7 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
 
   return (
     <div>
-      <div className="px-1.5 pb-1 flex items-center justify-between gap-1.5 text-xs">
+      <div className="px-1.5 pb-1.5 flex items-center justify-between gap-1.5 text-[11.5px]">
         <div className="flex items-center gap-1.5 min-w-0">
           <Brain size={13} className="dsh-text-sec opacity-75 shrink-0" />
           <span className="font-medium dsh-text-sec truncate">Magic Context</span>
@@ -236,30 +237,34 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
           <button
             type="button"
             onClick={() => ctx.actions.openDetailTab('context')}
-            className="text-[11px] dsh-text-ter hover:text-[var(--dsh-text)] pressable transition-colors"
+            className="inline-flex items-center gap-0.5 text-[11px] dsh-text-ter hover:text-[var(--dsh-text)] pressable transition-colors"
           >
-            详情 ›
+            <span>详情</span>
+            <CaretRight size={11} />
           </button>
         </div>
       </div>
 
-      <div className="dsh-glass-card rounded-[15px] overflow-hidden text-xs">
+      <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
         {!installed ? (
-          <div className="px-3 py-2.5 text-[11px] dsh-text-ter leading-relaxed">
+          <div className="px-3.5 py-3 text-[11.5px] dsh-text-ter leading-relaxed">
             宿主机暂未检测到 <span className="font-mono">@cortexkit/pi-magic-context</span>。
           </div>
         ) : (
           <>
-            <div className="px-3 py-2 space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-mono font-semibold tabular" style={{ color: barColor }}>
+            <div className="px-3.5 pt-3 pb-2.5 space-y-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <span
+                  className="text-[18px] font-semibold tabular tracking-tight leading-none"
+                  style={{ color: inTok > 0 ? barColor : 'var(--dsh-text)' }}
+                >
                   {pct.toFixed(1)}%
                 </span>
-                <span className="font-mono dsh-text-ter truncate tabular">
+                <span className="text-[11px] dsh-text-ter truncate tabular">
                   {fmtTokens(inTok)} / {maxTok > 0 ? fmtTokens(maxTok) : '—'}
                 </span>
               </div>
-              <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="h-[5px] rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
                 <div
                   className="h-full rounded-full dsh-bar-fill"
                   style={{ width: `${pct > 0 ? Math.max(2, pct) : 0}%`, background: barColor }}
@@ -267,43 +272,48 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)] text-[11px]">
-              <div className="px-3 py-2">
-                <div className="text-[10.5px] dsh-text-ter">历史分区</div>
-                <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
-                  {details?.compartmentCount ?? 0} 块
-                  {details?.lastCompartmentRange ? ` · #${details.lastCompartmentRange}` : ''}
+            <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+
+            <div className="flex items-stretch">
+              <div className="flex-1 min-w-0 px-2 py-2 text-center" title={details?.lastCompartmentRange ? `消息 #${details.lastCompartmentRange}` : undefined}>
+                <div className="text-[13px] font-medium tabular tracking-tight leading-tight">
+                  {details?.compartmentCount ?? 0}
                 </div>
+                <div className="text-[10px] dsh-text-ter mt-0.5">分区</div>
               </div>
-              <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
-                <div className="text-[10.5px] dsh-text-ter">记忆 / 笔记</div>
-                <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
-                  {details?.memoryCount ?? 0} / {details?.noteCount ?? 0}
+              <span aria-hidden="true" className="w-[0.5px] h-6 self-center shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
+              <div className="flex-1 min-w-0 px-2 py-2 text-center">
+                <div className="text-[13px] font-medium tabular tracking-tight leading-tight">
+                  {details?.memoryCount ?? 0}/{details?.noteCount ?? 0}
                 </div>
+                <div className="text-[10px] dsh-text-ter mt-0.5">记忆</div>
               </div>
-              <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
-                <div className="text-[10.5px] dsh-text-ter">活跃标签</div>
-                <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
+              <span aria-hidden="true" className="w-[0.5px] h-6 self-center shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
+              <div className="flex-1 min-w-0 px-2 py-2 text-center">
+                <div className="text-[13px] font-medium tabular tracking-tight leading-tight">
                   {details?.activeTags ?? 0}
-                  {(details?.droppedTags ?? 0) > 0 ? ` (-${details?.droppedTags})` : ''}
                 </div>
+                <div className="text-[10px] dsh-text-ter mt-0.5">标签</div>
               </div>
-              <div className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)]">
-                <div className="text-[10.5px] dsh-text-ter">待处理 / TTL</div>
-                <div className="text-[13px] font-mono font-semibold tabular mt-0.5 truncate">
-                  {details?.pendingOps ?? 0} · {(data?.fields.cacheLifetime || '5m').split(' ')[0]}
+              <span aria-hidden="true" className="w-[0.5px] h-6 self-center shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
+              <div className="flex-1 min-w-0 px-2 py-2 text-center" title={`缓存 TTL：${data?.fields.cacheLifetime || '5m'}`}>
+                <div className="text-[13px] font-medium tabular tracking-tight leading-tight">
+                  {details?.pendingOps ?? 0}
                 </div>
+                <div className="text-[10px] dsh-text-ter mt-0.5">待处理</div>
               </div>
             </div>
 
-            <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] flex items-center justify-between gap-1.5">
+            <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+
+            <div className="px-3.5 py-2 flex items-center justify-between gap-1.5">
               <button
                 type="button"
                 onClick={() => ctx.actions.openSettings('plugin-magic-context')}
-                className="text-[10.5px] font-mono dsh-text-ter hover:text-[var(--dsh-text)] truncate inline-flex items-center gap-1 min-w-0"
+                className="text-[11px] font-mono dsh-text-ter hover:text-[var(--dsh-text)] truncate inline-flex items-center gap-1 min-w-0 transition-colors"
                 title="配置 Magic Context 模型"
               >
-                <GearSix size={11} className="shrink-0" />
+                <GearSix size={12} className="shrink-0" />
                 <span className="truncate">
                   {details?.historianModel || data?.fields.historianRunner || '配置摘要模型'}
                 </span>
@@ -411,98 +421,101 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
   const warnings = fields?.warnings ?? [];
 
   return (
-    <div className="space-y-2.5">
-      {/* Header & Controls */}
-      <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-        <div className="p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Brain size={14} className="dsh-text-sec shrink-0" />
-              <span className="text-xs font-semibold truncate">Magic Context · ctx-status</span>
-              {details?.historian?.inProgress && (
-                <span
-                  className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
-                  style={{ background: 'color-mix(in srgb, var(--dsh-warn) 14%, transparent)', color: 'var(--dsh-warn)' }}
-                >
-                  归档中
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              {ctx.onOpenSettings && (
-                <button
-                  type="button"
-                  onClick={() => ctx.onOpenSettings?.('plugin-magic-context')}
-                  className="dsh-soft-btn px-2 py-0.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1"
-                  title="配置 Magic Context 模型"
-                >
-                  <GearSix size={11} />
-                  <span>模型</span>
-                </button>
-              )}
+    <div className="space-y-3.5">
+      {/* Header & Pressure Gauge */}
+      <div>
+        <div className="px-1.5 pb-1.5 flex items-center justify-between gap-2 text-[11.5px]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Brain size={13} className="dsh-text-sec opacity-75 shrink-0" />
+            <span className="font-medium dsh-text-sec truncate">Magic Context</span>
+            {details?.historian?.inProgress && (
+              <span
+                className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                style={{ background: 'color-mix(in srgb, var(--dsh-warn) 14%, transparent)', color: 'var(--dsh-warn)' }}
+              >
+                归档中
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {ctx.onOpenSettings && (
               <button
                 type="button"
-                onClick={refresh}
-                className="dsh-soft-btn px-2 py-0.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1"
-                title="刷新 ctx-status"
+                onClick={() => ctx.onOpenSettings?.('plugin-magic-context')}
+                className="dsh-key-btn px-2 py-0.5 text-[11px] font-medium inline-flex items-center gap-1"
+                title="配置 Magic Context 模型"
               >
-                <ArrowsClockwise size={11} className={loading ? 'animate-spin' : ''} />
-                <span>刷新</span>
+                <GearSix size={12} />
+                <span>模型</span>
               </button>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={refresh}
+              className="dsh-key-btn w-6 h-6 flex items-center justify-center"
+              title="刷新 ctx-status"
+            >
+              <ArrowsClockwise size={12} className={loading ? 'animate-spin' : ''} />
+            </button>
           </div>
+        </div>
 
-          {/* Context Pressure Bar */}
-          <div className="space-y-1.5">
+        <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+          <div className="px-3.5 pt-3 pb-2.5 space-y-2">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="text-lg font-mono font-bold leading-none tabular" style={{ color: barColor }}>
+              <span
+                className="text-[20px] font-semibold leading-none tabular tracking-tight"
+                style={{ color: inTok > 0 ? barColor : 'var(--dsh-text)' }}
+              >
                 {pct.toFixed(1)}%
               </span>
-              <span className="text-[11px] font-mono dsh-text-sec truncate tabular">
+              <span className="text-[11px] dsh-text-ter truncate tabular">
                 {fmtTokens(inTok)} / {maxTok > 0 ? fmtTokens(maxTok) : '未知窗口'} tokens
               </span>
             </div>
-            <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div className="h-[5px] rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
               <div
                 className="h-full rounded-full dsh-bar-fill"
                 style={{ width: `${pct > 0 ? Math.max(2, pct) : 0}%`, background: barColor }}
               />
             </div>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-0.5 text-[10.5px] dsh-text-ter font-mono">
-              {fields?.automaticCompression && (
-                <span>自动压缩 {fields.automaticCompression.replace(/^at\s+/i, '')}</span>
-              )}
-              {fields?.cacheLifetime && <span>· 缓存 {fields.cacheLifetime}</span>}
-              {details?.statusLine && <span className="truncate max-w-full">· {details.statusLine}</span>}
-            </div>
-          </div>
-        </div>
-
-        {hasBreakdown && (
-          <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)] text-[11px]">
-            {breakdownItems.map((item, idx) => (
-              <div
-                key={item.label}
-                className={`px-3 py-1.5 flex items-center justify-between ${idx % 2 === 1 ? 'border-l border-[var(--dsh-hairline)]' : ''} ${idx >= 2 ? 'border-t border-[var(--dsh-hairline)]' : ''}`}
-              >
-                <span className="dsh-text-ter">{item.label}</span>
-                <span className="font-mono font-medium tabular">{fmtTokens(item.value)}</span>
+            {(fields?.automaticCompression || fields?.cacheLifetime || details?.statusLine) && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5 text-[10.5px] dsh-text-ter">
+                {fields?.automaticCompression && (
+                  <span>自动压缩 {fields.automaticCompression.replace(/^at\s+/i, '')}</span>
+                )}
+                {fields?.cacheLifetime && <span>· 缓存 {fields.cacheLifetime}</span>}
+                {details?.statusLine && <span className="truncate max-w-full">· {details.statusLine}</span>}
               </div>
-            ))}
+            )}
           </div>
-        )}
+
+          {hasBreakdown && (
+            <>
+              <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+              <div className="px-3.5 py-2 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px]">
+                {breakdownItems.map((item) => (
+                  <div key={item.label} className="flex items-center justify-between gap-2">
+                    <span className="dsh-text-ter">{item.label}</span>
+                    <span className="font-medium tabular">{fmtTokens(item.value)}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Warnings or Error */}
       {(error || warnings.length > 0) && (
         <div
-          className="rounded-[14px] px-3 py-2 space-y-1 text-[11.5px]"
+          className="rounded-[14px] px-3.5 py-2.5 space-y-1 text-[11.5px]"
           style={{
             background: 'color-mix(in srgb, var(--dsh-warn) 12%, transparent)',
             color: 'var(--dsh-warn)'
           }}
         >
-          <div className="flex items-center gap-1.5 font-semibold">
+          <div className="flex items-center gap-1.5 font-medium">
             <WarningCircle size={14} weight="fill" />
             <span>状态提醒</span>
           </div>
@@ -517,62 +530,67 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
 
       {/* Structured Metrics Card */}
       <div className="dsh-glass-card rounded-[14px] overflow-hidden text-[11.5px]">
-        <div className="grid grid-cols-2">
-          <div className="px-3 py-2.5">
-            <div className="text-[10.5px] dsh-text-ter">历史分区</div>
-            <div className="font-mono font-semibold text-sm tabular mt-0.5">{details?.compartmentCount ?? 0} 块</div>
-            <div className="text-[10.5px] dsh-text-ter mt-0.5 truncate">
-              {details?.lastCompartmentRange ? `消息 #${details.lastCompartmentRange}` : fields?.historyCompression || '等待累积历史'}
+        <div className="flex items-stretch">
+          <div className="flex-1 min-w-0 px-3 py-2.5 text-center">
+            <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">
+              {details?.compartmentCount ?? 0}
             </div>
+            <div className="text-[10.5px] dsh-text-ter mt-0.5">历史分区</div>
           </div>
-          <div className="px-3 py-2.5 border-l border-[var(--dsh-hairline)]">
-            <div className="text-[10.5px] dsh-text-ter">标签索引</div>
-            <div className="font-mono font-semibold text-sm tabular mt-0.5">
-              {details?.activeTags ?? 0} 活跃
+          <span aria-hidden="true" className="w-[0.5px] h-6 self-center shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
+          <div className="flex-1 min-w-0 px-3 py-2.5 text-center">
+            <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">
+              {details?.activeTags ?? 0}
             </div>
-            <div className="text-[10.5px] dsh-text-ter mt-0.5 truncate">
-              丢弃 {details?.droppedTags ?? 0} · {fmtBytes(details?.totalBytes)}
-            </div>
+            <div className="text-[10.5px] dsh-text-ter mt-0.5">活跃标签</div>
           </div>
-          <div className="px-3 py-2.5 border-t border-[var(--dsh-hairline)]">
-            <div className="text-[10.5px] dsh-text-ter">长期记忆与笔记</div>
-            <div className="font-mono font-semibold text-sm tabular mt-0.5">
-              {details?.memoryCount ?? 0} / {details?.noteCount ?? 0}
+          <span aria-hidden="true" className="w-[0.5px] h-6 self-center shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
+          <div className="flex-1 min-w-0 px-3 py-2.5 text-center">
+            <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">
+              {details?.memoryCount ?? 0}/{details?.noteCount ?? 0}
             </div>
-            <div className="text-[10.5px] dsh-text-ter mt-0.5 truncate">
-              {fields?.memorySummary || '项目级持久化记忆'}
-            </div>
+            <div className="text-[10.5px] dsh-text-ter mt-0.5">记忆/笔记</div>
           </div>
-          <div className="px-3 py-2.5 border-t border-l border-[var(--dsh-hairline)]">
-            <div className="text-[10.5px] dsh-text-ter">队列与回收</div>
-            <div className="font-mono font-semibold text-sm tabular mt-0.5">{details?.pendingOps ?? 0} 项</div>
-            <div className="text-[10.5px] dsh-text-ter mt-0.5 truncate">
-              {fields?.reclaimable || 'none'}
+          <span aria-hidden="true" className="w-[0.5px] h-6 self-center shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
+          <div className="flex-1 min-w-0 px-3 py-2.5 text-center">
+            <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">
+              {details?.pendingOps ?? 0}
             </div>
+            <div className="text-[10.5px] dsh-text-ter mt-0.5">队列</div>
           </div>
         </div>
+        {(details?.lastCompartmentRange || details?.totalBytes || fields?.reclaimable) && (
+          <>
+            <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+            <div className="px-3.5 py-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] dsh-text-ter">
+              {details?.lastCompartmentRange && <span>分区 #{details.lastCompartmentRange}</span>}
+              {details?.totalBytes ? <span>索引 {fmtBytes(details.totalBytes)}</span> : null}
+              {fields?.reclaimable && fields.reclaimable !== 'none' && <span>可回收 {fields.reclaimable}</span>}
+            </div>
+          </>
+        )}
       </div>
 
       {/* Historian & Dreamer Runners */}
-      <div className="dsh-glass-card rounded-[14px] overflow-hidden text-[11.5px]">
-        <div className="px-3 py-2 flex items-center justify-between">
-          <span className="text-xs font-semibold inline-flex items-center gap-1.5">
-            <Sparkle size={13} className="dsh-text-sec" />
+      <div>
+        <div className="px-1.5 pb-1.5 flex items-center justify-between text-[11.5px]">
+          <span className="font-medium dsh-text-sec inline-flex items-center gap-1.5">
+            <Sparkle size={13} className="opacity-75" />
             <span>后台压缩与记忆引擎</span>
           </span>
           {ctx.onOpenSettings && (
             <button
               type="button"
               onClick={() => ctx.onOpenSettings?.('plugin-magic-context')}
-              className="text-[11px] font-medium pressable"
-              style={{ color: 'var(--dsh-accent)' }}
+              className="inline-flex items-center gap-0.5 text-[11px] dsh-text-ter hover:text-[var(--dsh-text)] pressable transition-colors"
             >
-              配置模型
+              <span>配置模型</span>
+              <CaretRight size={11} />
             </button>
           )}
         </div>
-        <div className="border-t border-[var(--dsh-hairline)] divide-y divide-[var(--dsh-hairline)]">
-          <div className="px-3 py-2 flex items-center justify-between gap-2">
+        <div className="dsh-glass-card rounded-[14px] overflow-hidden text-[12px]">
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="font-medium">Historian 摘要器</div>
               <div className="text-[10.5px] font-mono dsh-text-ter truncate mt-0.5">
@@ -580,13 +598,14 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
               </div>
             </div>
             <div className="text-right shrink-0">
-              <div className="font-mono font-medium tabular">{details?.historian?.runs ?? 0} 次运行</div>
+              <div className="text-[12px] font-medium tabular">{details?.historian?.runs ?? 0} 次运行</div>
               <div className="text-[10.5px] dsh-text-ter">
                 {details?.historian?.inProgress ? '正在压缩' : details?.historian?.failureCount ? `失败 ${details.historian.failureCount}` : '空闲'}
               </div>
             </div>
           </div>
-          <div className="px-3 py-2 flex items-center justify-between gap-2">
+          <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="font-medium">Dreamer 记忆整理</div>
               <div className="text-[10.5px] dsh-text-ter truncate mt-0.5">
@@ -610,42 +629,43 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
 
       {/* Compartments list */}
       {compartments.length > 0 && (
-        <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-          <div className="px-3 py-2 flex items-center justify-between text-xs font-semibold">
-            <span className="inline-flex items-center gap-1.5">
-              <Stack size={13} className="dsh-text-sec" />
-              <span>最近历史分区（{compartments.length}）</span>
+        <div>
+          <div className="px-1.5 pb-1.5 flex items-center justify-between text-[11.5px]">
+            <span className="font-medium dsh-text-sec inline-flex items-center gap-1.5">
+              <Stack size={13} className="opacity-75" />
+              <span>最近历史分区</span>
             </span>
+            <span className="text-[11px] dsh-text-ter tabular">{compartments.length}</span>
           </div>
-          <div className="border-t border-[var(--dsh-hairline)] divide-y divide-[var(--dsh-hairline)]">
-            {compartments.map((c) => (
-              <div
-                key={c.sequence}
-                className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium truncate">
-                    <span className="font-mono dsh-text-ter mr-1">#{c.sequence}</span>
-                    {c.title}
-                  </div>
-                  <div className="text-[10px] font-mono dsh-text-ter mt-0.5">
-                    消息 #{c.startMessage}–{c.endMessage}
-                    {c.episodeType ? ` · ${c.episodeType}` : ''}
+          <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+            {compartments.map((c, idx) => (
+              <React.Fragment key={c.sequence}>
+                {idx > 0 && <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />}
+                <div className="px-3.5 py-2 flex items-center justify-between gap-2 text-[11.5px]">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium truncate">
+                      <span className="dsh-text-ter mr-1.5 tabular">#{c.sequence}</span>
+                      {c.title}
+                    </div>
+                    <div className="text-[10.5px] dsh-text-ter mt-0.5 tabular">
+                      消息 #{c.startMessage}–{c.endMessage}
+                      {c.episodeType ? ` · ${c.episodeType}` : ''}
+                    </div>
                   </div>
                 </div>
-              </div>
+              </React.Fragment>
             ))}
           </div>
         </div>
       )}
 
       {/* Quick /ctx-* commands */}
-      <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-1.5">
-        <div className="text-xs font-semibold inline-flex items-center gap-1.5">
-          <Lightning size={13} className="dsh-text-sec" />
+      <div>
+        <div className="px-1.5 pb-1.5 text-[11.5px] font-medium dsh-text-sec inline-flex items-center gap-1.5">
+          <Lightning size={13} className="opacity-75" />
           <span>快捷操作</span>
         </div>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="dsh-glass-card rounded-[14px] p-2.5 flex flex-wrap gap-1.5">
           {[
             { cmd: '/ctx-flush', label: '/ctx-flush', tip: '立即执行队列待处理操作' },
             { cmd: '/ctx-wrapup', label: '/ctx-wrapup', tip: '归档旧对话并保留近期原文' },
@@ -657,7 +677,8 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
               type="button"
               onClick={() => runCmd(item.cmd)}
               title={item.tip}
-              className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-mono font-medium"
+              className="dsh-key-btn px-2.5 py-1 text-[11px] font-mono font-medium"
+              style={{ background: 'var(--dsh-pill-bg)' }}
             >
               {item.label}
             </button>
@@ -667,7 +688,7 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
 
       {/* Collapsible raw /ctx-status output */}
       {data?.rawText && (
-        <details className="dsh-glass-card rounded-[14px] p-2.5 text-[11px]">
+        <details className="dsh-glass-card rounded-[14px] px-3.5 py-2.5 text-[11px]">
           <summary className="cursor-pointer select-none flex items-center justify-between font-medium dsh-text-sec">
             <span>原始 /ctx-status 输出</span>
             <button
@@ -676,13 +697,13 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
                 e.preventDefault();
                 copyRaw();
               }}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full dsh-soft-btn text-[10.5px]"
+              className="dsh-key-btn inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px]"
             >
               {copied ? <Check size={11} weight="bold" /> : <Copy size={11} />}
               <span>{copied ? '已复制' : '复制'}</span>
             </button>
           </summary>
-          <pre className="mt-2 p-2 rounded-xl font-mono text-[10.5px] leading-relaxed overflow-x-auto whitespace-pre-wrap break-words" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <pre className="mt-2 p-2.5 rounded-xl font-mono text-[10.5px] leading-relaxed overflow-x-auto whitespace-pre-wrap break-words" style={{ background: 'var(--dsh-pill-bg)' }}>
             {data.rawText}
           </pre>
         </details>

@@ -417,17 +417,17 @@ export function ConversationDetail({
     };
 
     return (
-      <div className="space-y-2">
-        {/* Filter bar */}
-        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold">工具执行轨迹</span>
+      <div className="space-y-3">
+        {/* Quiet header + calm accent filter pills */}
+        <div className="space-y-2">
+          <div className="px-1.5 flex items-center justify-between text-[11.5px]">
+            <span className="font-medium dsh-text-sec">工具执行轨迹</span>
             <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
               {runningCount > 0 && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
               <span>{runningCount > 0 ? `${runningCount} 项运行中` : `共 ${allSteps.length} 步`}</span>
             </span>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1 px-0.5">
             {([
               ['all', '全部', counts.all],
               ['read', '读取', counts.read],
@@ -440,13 +440,17 @@ export function ConversationDetail({
                   key={id}
                   type="button"
                   onClick={() => setStepFilter(id)}
-                  className="px-2.5 py-1 rounded-full text-[11px] font-medium pressable tabular"
+                  className="h-[26px] px-2.5 rounded-full text-[11.5px] font-medium pressable tabular transition-colors inline-flex items-center gap-1"
                   style={{
-                    background: active ? 'var(--dsh-pill-active-bg)' : 'var(--dsh-pill-bg)',
-                    color: active ? 'var(--dsh-pill-active-fg)' : 'var(--dsh-text-secondary)'
+                    background: active ? 'var(--dsh-active-row)' : 'transparent',
+                    color: active ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)',
+                    border: active
+                      ? '1px solid color-mix(in srgb, var(--dsh-accent) 22%, transparent)'
+                      : '1px solid transparent'
                   }}
                 >
-                  {label} {cnt > 0 ? cnt : ''}
+                  <span>{label}</span>
+                  {cnt > 0 && <span className="text-[10.5px] opacity-80">{cnt}</span>}
                 </button>
               );
             })}
@@ -454,14 +458,14 @@ export function ConversationDetail({
         </div>
 
         {allSteps.length === 0 ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center space-y-1.5">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center space-y-1">
             <div className="text-xs font-medium">暂无工具调用记录</div>
             <div className="text-[11.5px] dsh-text-ter leading-relaxed">
               当 Pi 调用读文件、编辑代码或终端命令时，每一步的参数与输出会实时记录在这里。
             </div>
           </div>
         ) : trajectoryTurns.length === 0 ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center space-y-1">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-4 text-center space-y-1">
             <div className="text-xs font-medium">当前筛选下暂无步骤</div>
             <div className="text-[11.5px] dsh-text-ter">可切换到「全部」查看本会话的完整轨迹。</div>
           </div>
@@ -587,49 +591,43 @@ export function ConversationDetail({
     };
 
     return (
-      <div className="space-y-2">
-        <div className="dsh-glass-card rounded-[14px] p-2.5 flex items-center justify-between gap-1.5 text-xs">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-1.5 font-semibold">
-              <GitDiff size={14} className="dsh-text-sec shrink-0" />
-              <span>工作区改动</span>
-              {gitData?.branch && (
-                <span
-                  className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium inline-flex items-center gap-1"
-                  style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
-                >
-                  <GitBranch size={10} />
-                  {gitData.branch}
-                </span>
-              )}
-            </div>
-            <div className="text-[11px] dsh-text-ter tabular">
-              {files.length > 0 ? (
-                <>
-                  {files.length} 个文件 · <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdded}</span>{' '}
-                  <span style={{ color: 'var(--dsh-err)' }}>−{totalDeleted}</span>
-                </>
-              ) : gitData?.isGitRepo === false ? (
-                '当前目录不是 Git 仓库'
-              ) : (
-                '工作区暂无未提交改动'
-              )}
-            </div>
+      <div className="space-y-2.5">
+        <div className="px-1.5 flex items-center justify-between gap-2 text-[11.5px]">
+          <div className="min-w-0 flex items-center gap-1.5">
+            <GitDiff size={13} className="dsh-text-sec opacity-75 shrink-0" />
+            <span className="font-medium dsh-text-sec">工作区改动</span>
+            {gitData?.branch && (
+              <span
+                className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium inline-flex items-center gap-1 shrink-0"
+                style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
+              >
+                <GitBranch size={10} />
+                {gitData.branch}
+              </span>
+            )}
           </div>
-          <button
-            type="button"
-            disabled={gitLoading}
-            onClick={() => void loadGitChanges()}
-            className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] shrink-0 disabled:opacity-50"
-            title="刷新 Git 改动"
-          >
-            <ArrowClockwise size={14} className={gitLoading ? 'animate-spin' : ''} />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {files.length > 0 && (
+              <span className="text-[11px] dsh-text-ter tabular">
+                {files.length} 文件 · <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdded}</span>{' '}
+                <span style={{ color: 'var(--dsh-err)' }}>−{totalDeleted}</span>
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={gitLoading}
+              onClick={() => void loadGitChanges()}
+              className="dsh-key-btn w-7 h-7 flex items-center justify-center shrink-0 disabled:opacity-50"
+              title="刷新 Git 改动"
+            >
+              <ArrowClockwise size={13} className={gitLoading ? 'animate-spin' : ''} />
+            </button>
+          </div>
         </div>
 
         {gitError && (
           <div
-            className="rounded-xl px-2.5 py-1.5 text-xs"
+            className="rounded-[14px] px-3 py-2 text-xs"
             style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
           >
             读取 Git 状态失败：{gitError}
@@ -637,29 +635,29 @@ export function ConversationDetail({
         )}
 
         {!isConnected ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center text-xs dsh-text-ter">
             连接宿主机后可实时查看工作区 Git 改动与 Diff
           </div>
         ) : gitLoading && !gitData ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
             <span className="quiet-arc" />
             <span>正在检查工作区改动…</span>
           </div>
         ) : files.length === 0 ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center space-y-1">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center space-y-1">
             <div className="text-xs font-medium">{gitData?.isGitRepo === false ? '未检测到 Git 仓库' : '工作区干净'}</div>
             <div className="text-[11.5px] dsh-text-ter">
               {workspace ? `目录：${workspace.path}` : '请先绑定工作区目录'}
             </div>
           </div>
         ) : (
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             {files.map((f) => {
               const open = expandedDiffPath === f.path;
               const badge = statusBadge(f.status);
               const { name, dir } = splitFilePath(f.path);
               return (
-                <div key={f.path} className="dsh-glass-card rounded-[18px] overflow-hidden">
+                <div key={f.path} className="dsh-glass-card rounded-[14px] overflow-hidden">
                   <button
                     type="button"
                     onClick={() => setExpandedDiffPath(open ? null : f.path)}
@@ -778,14 +776,14 @@ export function ConversationDetail({
     }
 
     return (
-      <div className="space-y-2">
-        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-1.5 text-xs">
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1 min-w-0 overflow-x-auto quiet-scroll font-mono text-[11.5px]">
+      <div className="space-y-2.5">
+        <div className="space-y-2">
+          <div className="px-1.5 flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1 min-w-0 overflow-x-auto quiet-scroll text-[11.5px]">
               <button
                 type="button"
                 onClick={() => void loadFiles('')}
-                className="font-semibold hover:underline shrink-0"
+                className="font-medium dsh-text-sec hover:text-[var(--dsh-text)] shrink-0 transition-colors"
               >
                 {workspace?.name || '工作区'}
               </button>
@@ -797,7 +795,7 @@ export function ConversationDetail({
                     <button
                       type="button"
                       onClick={() => void loadFiles(target)}
-                      className="hover:underline truncate max-w-[110px]"
+                      className="font-mono hover:underline truncate max-w-[110px]"
                     >
                       {seg}
                     </button>
@@ -809,27 +807,29 @@ export function ConversationDetail({
               type="button"
               disabled={filesLoading}
               onClick={() => void loadFiles(fileDir)}
-              className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] shrink-0 disabled:opacity-50"
+              className="dsh-key-btn w-7 h-7 flex items-center justify-center shrink-0 disabled:opacity-50"
               title="刷新目录"
             >
               <ArrowClockwise size={13} className={filesLoading ? 'animate-spin' : ''} />
             </button>
           </div>
-          <div className="flex items-center gap-1.5 px-2.5 h-8 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
-            <MagnifyingGlass size={13} className="dsh-text-ter shrink-0" />
-            <input
-              type="text"
-              value={fileSearch}
-              onChange={(e) => setFileSearch(e.target.value)}
-              placeholder="过滤当前目录文件…"
-              className="w-full bg-transparent text-xs focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
-            />
-          </div>
+          {isConnected && workspace && (
+            <div className="flex items-center gap-1.5 px-3 h-[34px] rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <MagnifyingGlass size={13} className="dsh-text-ter shrink-0" />
+              <input
+                type="text"
+                value={fileSearch}
+                onChange={(e) => setFileSearch(e.target.value)}
+                placeholder="过滤当前目录文件…"
+                className="w-full bg-transparent text-xs focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+              />
+            </div>
+          )}
         </div>
 
         {filesError && (
           <div
-            className="rounded-xl px-2.5 py-1.5 text-xs"
+            className="rounded-[14px] px-3 py-2 text-xs"
             style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
           >
             读取目录失败：{filesError}
@@ -837,11 +837,11 @@ export function ConversationDetail({
         )}
 
         {!isConnected || !workspace ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center text-xs dsh-text-ter">
             连接宿主机并绑定工作区后可浏览文件并预览代码
           </div>
         ) : filesLoading || previewLoading ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
             <span className="quiet-arc" />
             <span>{previewLoading ? '正在加载文件内容…' : '正在加载目录…'}</span>
           </div>
@@ -918,41 +918,33 @@ export function ConversationDetail({
     const recentCommits = branchData?.recentCommits ?? [];
 
     return (
-      <div className="space-y-2">
-        {/* Current branch header + create new branch */}
-        <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-1.5 text-xs">
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="min-w-0">
-              <div className="font-semibold flex items-center gap-1.5">
-                <GitBranch size={14} className="dsh-text-sec shrink-0" />
-                <span className="truncate font-mono">
-                  {branchData?.isGitRepo
-                    ? branchData.currentBranch || 'HEAD'
-                    : workspace?.name || 'Git 分支'}
-                </span>
-                {branchData?.detached && (
-                  <span
-                    className="px-1.5 py-0.5 rounded-md text-[10px] font-sans shrink-0"
-                    style={{ background: 'color-mix(in srgb, var(--dsh-warn) 14%, transparent)', color: 'var(--dsh-warn)' }}
-                  >
-                    游离 HEAD
-                  </span>
-                )}
-              </div>
-              <div className="text-[11px] dsh-text-ter mt-0.5 tabular">
+      <div className="space-y-2.5">
+        {/* Quiet branch header + create new branch */}
+        <div className="space-y-2">
+          <div className="px-1.5 flex items-center justify-between gap-2 text-[11.5px]">
+            <div className="min-w-0 flex items-center gap-1.5">
+              <GitBranch size={13} className="dsh-text-sec opacity-75 shrink-0" />
+              <span className={`truncate font-medium ${branchData?.isGitRepo ? 'font-mono text-[var(--dsh-text)]' : 'dsh-text-sec'}`}>
                 {branchData?.isGitRepo
-                  ? `${branchData.local.length} 个本地分支${branchData.remote.length > 0 ? ` · ${branchData.remote.length} 个远程分支` : ''}`
-                  : branchData?.isGitRepo === false
-                    ? '当前工作区不是 Git 仓库'
-                    : '工作区 Git 分支管理'}
-              </div>
+                  ? branchData.currentBranch || 'HEAD'
+                  : workspace?.name || 'Git 分支'}
+              </span>
+              {branchData?.detached && (
+                <span
+                  className="px-1.5 py-0.5 rounded-full text-[10px] shrink-0"
+                  style={{ background: 'color-mix(in srgb, var(--dsh-warn) 14%, transparent)', color: 'var(--dsh-warn)' }}
+                >
+                  游离 HEAD
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-1 shrink-0">
               {branchData?.isGitRepo && (
                 <button
                   type="button"
                   onClick={() => setCreatingBranch((v) => !v)}
-                  className="dsh-soft-btn h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1"
+                  className="dsh-key-btn h-7 px-2 text-[11px] font-medium inline-flex items-center gap-1"
+                  style={creatingBranch ? { background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' } : undefined}
                 >
                   <Plus size={11} />
                   <span>{creatingBranch ? '收起' : '新建'}</span>
@@ -962,7 +954,7 @@ export function ConversationDetail({
                 type="button"
                 disabled={branchLoading}
                 onClick={() => void loadGitBranches()}
-                className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-50"
+                className="dsh-key-btn w-7 h-7 flex items-center justify-center disabled:opacity-50"
                 title="刷新分支"
               >
                 <ArrowClockwise size={13} className={branchLoading ? 'animate-spin' : ''} />
@@ -972,7 +964,7 @@ export function ConversationDetail({
 
           <div className="dsh-collapse" data-open={creatingBranch ? 'true' : 'false'}>
             <div className="dsh-collapse-inner">
-              <div className="pt-1 flex items-center gap-1.5">
+              <div className="dsh-glass-card rounded-[14px] p-2 flex items-center gap-1.5">
                 <input
                   type="text"
                   value={newBranchName}
@@ -999,7 +991,7 @@ export function ConversationDetail({
           </div>
 
           {branchData?.isGitRepo && (branchData.local.length > 4 || branchData.remote.length > 0) && (
-            <div className="flex items-center gap-1.5 px-2.5 h-8 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <div className="flex items-center gap-1.5 px-3 h-[34px] rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
               <MagnifyingGlass size={13} className="dsh-text-ter shrink-0" />
               <input
                 type="text"
@@ -1014,7 +1006,7 @@ export function ConversationDetail({
 
         {branchError && (
           <div
-            className="rounded-xl px-2.5 py-1.5 text-xs break-words"
+            className="rounded-[14px] px-3 py-2 text-xs break-words"
             style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
           >
             {branchError}
@@ -1022,16 +1014,16 @@ export function ConversationDetail({
         )}
 
         {!isConnected || !workspace ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center text-xs dsh-text-ter">
             连接宿主机并绑定工作区后可管理 Git 分支与查看提交记录
           </div>
         ) : branchLoading && !branchData ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
             <span className="quiet-arc" />
             <span>正在读取 Git 分支…</span>
           </div>
         ) : branchData?.isGitRepo === false ? (
-          <div className="dsh-glass-card rounded-[14px] p-3.5 text-center space-y-1">
+          <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center space-y-1">
             <div className="text-xs font-medium">未检测到 Git 仓库</div>
             <div className="text-[11.5px] dsh-text-ter font-mono break-all">{workspace.path}</div>
           </div>
@@ -1206,136 +1198,169 @@ export function ConversationDetail({
       .reverse();
 
     return (
-      <div className="space-y-2">
+      <div className="space-y-3.5">
         {/* Context Window Gauge */}
-        <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-          <div className="px-3 pt-2.5 pb-2 space-y-2">
-            <div className="flex items-center justify-between gap-1.5">
-              <div className="min-w-0">
-                <div className="font-semibold flex items-center gap-1.5">
-                  <Gauge size={14} className="dsh-text-sec shrink-0" />
-                  <span className="truncate">上下文窗口</span>
-                  <span className="font-mono text-[11px] font-normal dsh-text-ter tabular">{ctxPct.toFixed(1)}%</span>
-                </div>
-                <div className="text-[11px] dsh-text-ter mt-0.5 tabular">
-                  当前 {fmtNum(latestInput)} / {fmtCtx(ctxLimit)} · 剩余 {fmtNum(remainingCtx)}
-                </div>
-              </div>
-              {chat && (
-                <button
-                  type="button"
-                  onClick={() => sendMessageOrCommand('/compact')}
-                  className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0"
-                  title="触发会话上下文压缩"
-                >
-                  压缩
-                </button>
-              )}
-            </div>
-
-            <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <div
-                className="h-full rounded-full dsh-bar-fill"
-                style={{ width: `${Math.max(latestInput > 0 ? 2 : 0, ctxPct)}%`, background: barColor }}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 border-t border-[var(--dsh-hairline)] text-center">
-            {[
-              ['当前占用', fmtNum(latestInput)],
-              ['窗口上限', fmtCtx(ctxLimit)],
-              ['最大输出', activeModelMeta?.maxTokens ? fmtCtx(activeModelMeta.maxTokens) : '跟随模型']
-            ].map(([label, val], idx) => (
-              <div key={label} className={`py-2 px-1.5 ${idx > 0 ? 'border-l border-[var(--dsh-hairline)]' : ''}`}>
-                <div className="text-[10.5px] dsh-text-ter">{label}</div>
-                <div className="text-[12px] font-mono font-semibold tabular mt-0.5">{val}</div>
-              </div>
-            ))}
-          </div>
-
-          {activeModelMeta && (
-            <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] flex items-center justify-between text-[11px] dsh-text-ter">
-              <span className="truncate">{activeModelMeta.name}</span>
+        <div>
+          <div className="px-1.5 pb-1.5 flex items-center justify-between gap-2 text-[11.5px]">
+            <span className="font-medium dsh-text-sec inline-flex items-center gap-1.5 min-w-0">
+              <Gauge size={13} className="shrink-0 opacity-75" />
+              <span className="truncate">上下文窗口</span>
+            </span>
+            {chat && (
               <button
                 type="button"
-                onClick={() => openSettings('model-detail', activeModelMeta.providerId, activeModelMeta.modelId)}
-                className="hover:underline shrink-0"
+                onClick={() => sendMessageOrCommand('/compact')}
+                className="dsh-key-btn px-2 py-0.5 text-[11px] font-medium shrink-0"
+                title="触发会话上下文压缩"
               >
-                调整窗口上限
+                压缩
               </button>
+            )}
+          </div>
+
+          <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
+            <div className="px-3.5 pt-3 pb-2.5 space-y-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <span
+                  className="text-[20px] font-semibold tabular tracking-tight leading-none"
+                  style={{ color: latestInput > 0 ? barColor : 'var(--dsh-text)' }}
+                >
+                  {ctxPct.toFixed(1)}%
+                </span>
+                <span className="text-[11px] dsh-text-ter tabular truncate">
+                  {fmtNum(latestInput)} / {fmtCtx(ctxLimit)} · 剩 {fmtNum(remainingCtx)}
+                </span>
+              </div>
+
+              <div className="h-[5px] rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+                <div
+                  className="h-full rounded-full dsh-bar-fill"
+                  style={{ width: `${Math.max(latestInput > 0 ? 2 : 0, ctxPct)}%`, background: barColor }}
+                />
+              </div>
             </div>
-          )}
+
+            <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+
+            <div className="flex items-stretch text-center">
+              {[
+                ['当前占用', fmtNum(latestInput)],
+                ['窗口上限', fmtCtx(ctxLimit)],
+                ['最大输出', activeModelMeta?.maxTokens ? fmtCtx(activeModelMeta.maxTokens) : '跟随模型']
+              ].map(([label, val], idx) => (
+                <React.Fragment key={label}>
+                  {idx > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="w-[0.5px] h-6 self-center shrink-0"
+                      style={{ background: 'var(--dsh-hairline)' }}
+                    />
+                  )}
+                  <div className="flex-1 min-w-0 py-2.5 px-2">
+                    <div className="text-[14px] font-semibold tabular tracking-tight leading-tight truncate">{val}</div>
+                    <div className="text-[10.5px] dsh-text-ter mt-0.5">{label}</div>
+                  </div>
+                </React.Fragment>
+              ))}
+            </div>
+
+            {activeModelMeta && (
+              <>
+                <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+                <div className="px-3.5 py-2 flex items-center justify-between text-[11px] dsh-text-ter">
+                  <span className="truncate">{activeModelMeta.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => openSettings('model-detail', activeModelMeta.providerId, activeModelMeta.modelId)}
+                    className="hover:text-[var(--dsh-text)] transition-colors shrink-0"
+                  >
+                    调整窗口上限
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Compaction & Cache Summary */}
-        <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-          <div className="px-3 py-2 flex items-center justify-between">
-            <span className="font-semibold">压缩与缓存</span>
+        <div>
+          <div className="px-1.5 pb-1.5 flex items-center justify-between text-[11.5px]">
+            <span className="font-medium dsh-text-sec">压缩与缓存</span>
             <span className="text-[11px] dsh-text-ter tabular">
               {compactionNodes.length > 0 ? `已压缩 ${compactionNodes.length} 次` : '尚未压缩'}
             </span>
           </div>
-          <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)]">
-            <div className="px-3 py-2">
-              <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
-                {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
+          <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
+            <div className="flex items-stretch text-center">
+              <div className="flex-1 min-w-0 px-3 py-2.5">
+                <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">
+                  {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
+                </div>
+                <div className="text-[10.5px] dsh-text-ter mt-0.5">缓存命中率</div>
+              </div>
+              <span aria-hidden="true" className="w-[0.5px] h-6 self-center shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
+              <div className="flex-1 min-w-0 px-3 py-2.5">
+                <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">{fmtNum(cacheRead)}</div>
+                <div className="text-[10.5px] dsh-text-ter mt-0.5">缓存读取</div>
               </div>
             </div>
-            <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
-              <div className="text-[10.5px] dsh-text-ter">缓存读取</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtNum(cacheRead)}</div>
-            </div>
+            {latestCompaction?.preview && (
+              <>
+                <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+                <div className="px-3.5 py-2 text-[11px] dsh-text-sec leading-relaxed line-clamp-3">
+                  最近压缩：{latestCompaction.preview}
+                </div>
+              </>
+            )}
           </div>
-          {latestCompaction?.preview && (
-            <div className="px-3 py-2 border-t border-[var(--dsh-hairline)] text-[11px] dsh-text-sec leading-relaxed line-clamp-3">
-              最近压缩：{latestCompaction.preview}
-            </div>
-          )}
         </div>
 
         {/* Per-turn Context Growth */}
-        <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-          <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
-            <span className="font-semibold">轮次上下文增长</span>
+        <div>
+          <div className="px-1.5 pb-1.5 flex items-center justify-between text-[11.5px]">
+            <span className="font-medium dsh-text-sec">轮次上下文增长</span>
             <span className="text-[11px] dsh-text-ter tabular">{liveTurns.length} 轮</span>
           </div>
-          {turnContextRows.length === 0 ? (
-            <div className="p-2.5 text-center text-xs dsh-text-ter">发起对话后将逐轮展示上下文占用变化</div>
-          ) : (
-            <div className="divide-y divide-[var(--dsh-hairline)]">
-              {turnContextRows.map(({ turn, turnNumber, inp, pct, delta }) => {
-                const rowBarColor = pct >= 85 ? 'var(--dsh-err)' : pct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
-                return (
-                  <div key={turn.id} className="px-2.5 py-1.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-[12px]">
-                        <span className="dsh-text-ter mr-1 tabular">#{turnNumber}</span>
-                        {turn.userText || '消息'}
-                      </span>
-                      <span className="font-mono text-[11px] dsh-text-sec tabular shrink-0 inline-flex items-center gap-1.5">
-                        {delta !== null && delta !== 0 && (
-                          <span style={{ color: delta > 0 ? 'var(--dsh-text-tertiary)' : 'var(--dsh-ok)' }}>
-                            {delta > 0 ? `+${fmtNum(delta)}` : `−${fmtNum(Math.abs(delta))}`}
+          <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+            {turnContextRows.length === 0 ? (
+              <div className="px-3.5 py-4 text-center text-xs dsh-text-ter">发起对话后将逐轮展示上下文占用变化</div>
+            ) : (
+              <div>
+                {turnContextRows.map(({ turn, turnNumber, inp, pct, delta }, idx) => {
+                  const rowBarColor = pct >= 85 ? 'var(--dsh-err)' : pct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
+                  return (
+                    <React.Fragment key={turn.id}>
+                      {idx > 0 && <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />}
+                      <div className="px-3.5 py-2 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[12px]">
+                            <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
+                            {turn.userText || '消息'}
                           </span>
+                          <span className="text-[11px] dsh-text-sec tabular shrink-0 inline-flex items-center gap-1.5">
+                            {delta !== null && delta !== 0 && (
+                              <span style={{ color: delta > 0 ? 'var(--dsh-text-tertiary)' : 'var(--dsh-ok)' }}>
+                                {delta > 0 ? `+${fmtNum(delta)}` : `−${fmtNum(Math.abs(delta))}`}
+                              </span>
+                            )}
+                            <span>{inp > 0 ? `${fmtNum(inp)} (${pct.toFixed(1)}%)` : '—'}</span>
+                          </span>
+                        </div>
+                        {inp > 0 && (
+                          <div className="h-[4px] rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+                            <div
+                              className="h-full rounded-full dsh-bar-fill"
+                              style={{ width: `${Math.max(2, pct)}%`, background: rowBarColor }}
+                            />
+                          </div>
                         )}
-                        <span>{inp > 0 ? `${fmtNum(inp)} (${pct.toFixed(1)}%)` : '—'}</span>
-                      </span>
-                    </div>
-                    {inp > 0 && (
-                      <div className="h-1 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-                        <div
-                          className="h-full rounded-full dsh-bar-fill"
-                          style={{ width: `${Math.max(2, pct)}%`, background: rowBarColor }}
-                        />
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -1348,99 +1373,115 @@ export function ConversationDetail({
   );
 
   return (
-    <div className="space-y-2">
-      {/* 6-Metric Hairline KPI Grid */}
-      <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-        <div className="px-3 py-2 flex items-center justify-between text-xs">
-          <span className="font-semibold flex items-center gap-1.5">
-            <Sparkle size={14} className="dsh-text-sec shrink-0" />
+    <div className="space-y-3.5">
+      {/* Compact KPI Card */}
+      <div>
+        <div className="px-1.5 pb-1.5 flex items-center justify-between text-[11.5px]">
+          <span className="font-medium dsh-text-sec inline-flex items-center gap-1.5">
+            <Sparkle size={13} className="opacity-75 shrink-0" />
             <span>会话累计用量</span>
           </span>
           {totalCost > 0 && (
-            <span className="text-[11px] font-mono dsh-text-sec tabular">
+            <span className="text-[11px] dsh-text-ter tabular">
               估算 ${totalCost.toFixed(4)}
             </span>
           )}
         </div>
-        <div className="grid grid-cols-2 border-t border-[var(--dsh-hairline)]">
-          {[
-            ['输入 Token', fmtNum(totalInput)],
-            ['输出 Token', fmtNum(totalOutput)],
-            ['缓存读取', fmtNum(cacheRead)],
-            ['累计总计', fmtNum(totalTokens)]
-          ].map(([label, val], idx) => (
-            <div
-              key={label}
-              className={`px-3 py-2 ${idx % 2 === 1 ? 'border-l border-[var(--dsh-hairline)]' : ''} ${idx >= 2 ? 'border-t border-[var(--dsh-hairline)]' : ''}`}
-            >
-              <div className="text-[10.5px] dsh-text-ter">{label}</div>
-              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{val}</div>
+        <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+          <div className="px-3.5 pt-3 pb-2.5 flex items-baseline justify-between gap-2">
+            <div>
+              <div className="text-[20px] font-semibold tabular tracking-tight leading-none">{fmtNum(totalTokens)}</div>
+              <div className="text-[10.5px] dsh-text-ter mt-1">累计总 Token</div>
             </div>
-          ))}
-          <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
-            <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
-            <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
-              {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
+            <div className="text-right">
+              <div className="text-[14px] font-medium tabular tracking-tight leading-none">
+                {latestTps !== undefined ? (
+                  <>
+                    {latestTps}
+                    <span className="text-[10.5px] font-normal dsh-text-ter ml-0.5">tok/s</span>
+                  </>
+                ) : (
+                  '—'
+                )}
+              </div>
+              <div className="text-[10.5px] dsh-text-ter mt-1">生成速度</div>
             </div>
           </div>
-          <div className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)]">
-            <div className="text-[10.5px] dsh-text-ter">生成速度</div>
-            <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
-              {latestTps !== undefined ? (
-                <>
-                  {latestTps}
-                  <span className="text-[10.5px] font-normal dsh-text-ter ml-0.5">tok/s</span>
-                </>
-              ) : (
-                '—'
-              )}
-            </div>
+
+          <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+
+          <div className="flex items-stretch text-center">
+            {[
+              ['输入', fmtNum(totalInput)],
+              ['输出', fmtNum(totalOutput)],
+              ['缓存读取', fmtNum(cacheRead)],
+              ['命中率', cacheHitRate !== undefined ? `${cacheHitRate}%` : '—']
+            ].map(([label, val], idx) => (
+              <React.Fragment key={label}>
+                {idx > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="w-[0.5px] h-6 self-center shrink-0"
+                    style={{ background: 'var(--dsh-hairline)' }}
+                  />
+                )}
+                <div className="flex-1 min-w-0 px-1.5 py-2.5">
+                  <div className="text-[13px] font-medium tabular tracking-tight leading-tight truncate">{val}</div>
+                  <div className="text-[10px] dsh-text-ter mt-0.5">{label}</div>
+                </div>
+              </React.Fragment>
+            ))}
           </div>
         </div>
       </div>
 
       {/* Per-turn breakdown */}
-      <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-        <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
-          <span className="font-semibold">分轮次明细</span>
+      <div>
+        <div className="px-1.5 pb-1.5 flex items-center justify-between text-[11.5px]">
+          <span className="font-medium dsh-text-sec">分轮次明细</span>
           <span className="text-[11px] dsh-text-ter tabular">{liveTurns.length} 轮</span>
         </div>
-        {liveTurns.length === 0 ? (
-          <div className="p-2.5 text-center text-xs dsh-text-ter">发起对话后将逐轮统计 Token 消耗</div>
-        ) : (
-          <div className="divide-y divide-[var(--dsh-hairline)]">
-            {liveTurns
-              .map((t, i) => ({ t, turnNumber: i + 1 }))
-              .reverse()
-              .map(({ t, turnNumber }) => {
-                const inp = t.usage?.input ?? 0;
-                const out = t.usage?.output ?? 0;
-                const sum = inp + out;
-                const pct = sum > 0 ? Math.max(4, (sum / maxTurnTok) * 100) : 0;
-                return (
-                  <div key={t.id} className="px-2.5 py-1.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-[12px]">
-                        <span className="dsh-text-ter mr-1 tabular">#{turnNumber}</span>
-                        {t.userText || '消息'}
-                      </span>
-                      <span className="font-mono text-[11px] dsh-text-sec tabular shrink-0">
-                        {sum > 0 ? `${fmtNum(inp)} · ${fmtNum(out)}` : t.stats || '—'}
-                      </span>
-                    </div>
-                    {pct > 0 && (
-                      <div className="h-1 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-                        <div
-                          className="h-full rounded-full"
-                          style={{ width: `${pct}%`, background: 'var(--dsh-text-secondary)', opacity: 0.45 }}
-                        />
+        <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+          {liveTurns.length === 0 ? (
+            <div className="px-3.5 py-4 text-center text-xs dsh-text-ter">发起对话后将逐轮统计 Token 消耗</div>
+          ) : (
+            <div>
+              {liveTurns
+                .map((t, i) => ({ t, turnNumber: i + 1 }))
+                .reverse()
+                .map(({ t, turnNumber }, idx) => {
+                  const inp = t.usage?.input ?? 0;
+                  const out = t.usage?.output ?? 0;
+                  const sum = inp + out;
+                  const pct = sum > 0 ? Math.max(4, (sum / maxTurnTok) * 100) : 0;
+                  return (
+                    <React.Fragment key={t.id}>
+                      {idx > 0 && <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />}
+                      <div className="px-3.5 py-2 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[12px]">
+                            <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
+                            {t.userText || '消息'}
+                          </span>
+                          <span className="text-[11px] dsh-text-sec tabular shrink-0">
+                            {sum > 0 ? `${fmtNum(inp)} · ${fmtNum(out)}` : t.stats || '—'}
+                          </span>
+                        </div>
+                        {pct > 0 && (
+                          <div className="h-[4px] rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+                            <div
+                              className="h-full rounded-full dsh-bar-fill"
+                              style={{ width: `${pct}%`, background: 'var(--dsh-accent)', opacity: 0.55 }}
+                            />
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-          </div>
-        )}
+                    </React.Fragment>
+                  );
+                })}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
