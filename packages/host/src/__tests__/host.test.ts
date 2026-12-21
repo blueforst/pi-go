@@ -421,5 +421,22 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
         executeThresholdPct: 70
       }
     });
+
+    // Test host.updateSettings (titleSummaryModel) persistence & host.info exposure
+    const titleCfgBinP = nextBinary(clientWs);
+    for (const f of clientCh.encryptJson({
+      id: 'rpc-host-settings',
+      method: 'host.updateSettings',
+      params: { titleSummaryModel: 'opencode-go/iceman-contributor-free' }
+    })) {
+      clientWs.send(wrapRelayBinary(connId, f), { binary: true });
+    }
+    const titleCfgResp = clientCh.decryptJson<HostRpcMessage>(unwrapRelayBinary(await titleCfgBinP).e2eeFrame);
+    expect(titleCfgResp).toMatchObject({
+      type: 'rpc_response',
+      id: 'rpc-host-settings',
+      ok: true,
+      data: { titleSummaryModel: 'opencode-go/iceman-contributor-free' }
+    });
   });
 });

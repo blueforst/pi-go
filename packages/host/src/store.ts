@@ -20,6 +20,7 @@ export interface HostConfig {
   ipcSecret: string;
   maxConcurrentWorkers: number;
   piCommand: string;
+  titleSummaryModel?: string;
 }
 
 function ensureDir(dir: string): void {

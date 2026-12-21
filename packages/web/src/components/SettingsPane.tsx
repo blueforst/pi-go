@@ -123,6 +123,7 @@ export function SettingsPane() {
     activeHostId,
     providers,
     defaultModelKey,
+    titleSummaryModel,
     relayUrl,
     trustedDevices,
     enabledPlugins,
@@ -141,6 +142,7 @@ export function SettingsPane() {
     setRelayUrl,
     togglePinModel,
     setDefaultModel,
+    setTitleSummaryModel,
     updateProviderConfig,
     testProvider,
     addCustomProvider,
@@ -200,7 +202,17 @@ export function SettingsPane() {
   const [mcThresholdPct, setMcThresholdPct] = useState('65');
   const [mcSaving, setMcSaving] = useState(false);
 
+  // Title summary model config form state
+  const [titleSummaryEnabled, setTitleSummaryEnabled] = useState(false);
+  const [titleSummaryDraft, setTitleSummaryDraft] = useState('');
+  const [titleSummarySaving, setTitleSummarySaving] = useState(false);
+
   const [relayDraft, setRelayDraft] = useState(relayUrl);
+
+  useEffect(() => {
+    setTitleSummaryEnabled(Boolean(titleSummaryModel));
+    setTitleSummaryDraft(titleSummaryModel || '');
+  }, [titleSummaryModel, settingsPage]);
 
   useEffect(() => {
     if (settingsPage === 'plugins' || settingsPage === 'plugin-magic-context') {
@@ -279,9 +291,18 @@ export function SettingsPane() {
     return items;
   }, [providers]);
 
+  const titleSummaryLabel = useMemo(() => {
+    if (!titleSummaryModel) return '未启用';
+    const found = providers
+      .flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, name: m.shortName || m.name })))
+      .find((m) => m.key === titleSummaryModel);
+    return found?.name || titleSummaryModel.split('/').slice(1).join('/') || titleSummaryModel;
+  }, [providers, titleSummaryModel]);
+
   const PAGE_TITLES: Record<string, string> = {
     hub: '设置',
     models: '模型与供应商',
+    'title-summary': '标题总结模型',
     'provider-detail': activeProv?.name || '供应商详情',
     'model-detail': activeModel?.name || '模型详情',
     appearance: '主题',
@@ -457,6 +478,7 @@ export function SettingsPane() {
   const PAGE_DEPTH: Record<string, number> = {
     hub: 0,
     models: 1,
+    'title-summary': 1,
     appearance: 1,
     hosts: 1,
     relay: 1,
@@ -569,6 +591,7 @@ export function SettingsPane() {
                   hue: HUE.ai,
                   rows: [
                     { title: '模型与供应商', val: `已勾 ${pinnedModels.length} 个`, icon: <Sparkle size={18} />, onClick: () => setSettingsPage('models') },
+                    { title: '标题总结模型', val: titleSummaryLabel, icon: <TextAa size={18} />, onClick: () => setSettingsPage('title-summary') },
                     { title: '运行中发消息策略', val: steerMode === 'steer' ? '插话' : '排队', icon: <SlidersHorizontal size={18} />, onClick: toggleSteerMode },
                     { title: '工作区目录', val: `${host?.workspaces.length ?? 0} 个`, icon: <FolderSimple size={18} />, onClick: () => setActiveSheet(host ? 'picker' : 'pair') }
                   ]
@@ -2004,6 +2027,95 @@ export function SettingsPane() {
                       className="px-4 h-9 rounded-full dsh-accent-btn text-xs font-semibold disabled:opacity-50"
                     >
                       {mcSaving ? '保存中…' : '保存模型配置'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {settingsPage === 'title-summary' && (
+            <>
+              <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !titleSummaryEnabled;
+                    setTitleSummaryEnabled(next);
+                    if (next && !titleSummaryDraft.trim()) {
+                      const fallback = pinnedModels[0]?.key || selectableProviderModels[0]?.key || '';
+                      if (fallback) setTitleSummaryDraft(fallback);
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-semibold">自动总结新会话标题</div>
+                    <div className="text-[11.5px] dsh-text-ter mt-0.5">
+                      新会话发送首句提示词时在后台自动提炼简短标题
+                    </div>
+                  </div>
+                  <ToggleSwitch on={titleSummaryEnabled} />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="px-3 text-[13px] font-medium dsh-text-sec">选择总结模型</div>
+                <div className="dsh-glass-card rounded-[14px] p-3 space-y-2.5">
+                  <div className="text-[11.5px] dsh-text-ter leading-relaxed">
+                    推荐使用响应快的轻量或免费模型（如 <span className="font-mono">opencode-go/iceman-contributor-free</span>）。标题生成异步在宿主机执行，不会阻塞首轮对话流式输出。
+                  </div>
+
+                  {selectableProviderModels.length > 0 && (
+                    <select
+                      disabled={!titleSummaryEnabled}
+                      value={selectableProviderModels.some((m) => m.key === titleSummaryDraft) ? titleSummaryDraft : ''}
+                      onChange={(e) => {
+                        if (e.target.value) setTitleSummaryDraft(e.target.value);
+                      }}
+                      className="w-full h-9 rounded-xl px-2.5 text-xs focus:outline-none disabled:opacity-50"
+                      style={{ background: 'var(--dsh-pill-bg)' }}
+                    >
+                      <option value="">从已配置供应商模型中选择…</option>
+                      {selectableProviderModels.map((m) => (
+                        <option key={m.key} value={m.key}>
+                          {m.pinned ? '★ ' : ''}
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <input
+                    type="text"
+                    disabled={!titleSummaryEnabled}
+                    value={titleSummaryDraft}
+                    onChange={(e) => setTitleSummaryDraft(e.target.value)}
+                    placeholder="provider/model-id（如 opencode-go/iceman-contributor-free）"
+                    className="w-full h-9 rounded-xl px-2.5 text-xs font-mono focus:outline-none disabled:opacity-50"
+                    style={{ background: 'var(--dsh-pill-bg)' }}
+                  />
+
+                  <div className="flex items-center justify-between gap-2 pt-2 dsh-hair-t">
+                    <span className="text-[11px] dsh-text-ter truncate">
+                      当前生效：{titleSummaryModel ? <span className="font-mono">{titleSummaryModel}</span> : '未启用'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={titleSummarySaving}
+                      onClick={() => {
+                        if (titleSummaryEnabled && !titleSummaryDraft.trim().includes('/')) {
+                          showToast('请选择模型或填写 provider/model-id 格式');
+                          return;
+                        }
+                        setTitleSummarySaving(true);
+                        void setTitleSummaryModel(titleSummaryEnabled ? titleSummaryDraft.trim() : '').finally(() =>
+                          setTitleSummarySaving(false)
+                        );
+                      }}
+                      className="px-4 h-9 rounded-full dsh-accent-btn text-xs font-semibold shrink-0 disabled:opacity-50"
+                    >
+                      {titleSummarySaving ? '保存中…' : '保存配置'}
                     </button>
                   </div>
                 </div>

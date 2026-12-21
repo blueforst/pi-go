@@ -107,6 +107,7 @@ interface SavedPairedHost {
 export type SettingsPage =
   | 'hub'
   | 'models'
+  | 'title-summary'
   | 'provider-detail'
   | 'model-detail'
   | 'appearance'
@@ -476,6 +477,7 @@ export interface AppState {
   activeModelKey: string;
   activeThinking: string;
   defaultModelKey: string;
+  titleSummaryModel: string;
 
   // Relay & Devices & Plugins
   relayUrl: string;
@@ -534,6 +536,7 @@ export interface AppState {
   selectModel: (modelKey: string, thinking?: string) => void;
   togglePinModel: (providerId: string, modelId: string) => void;
   setDefaultModel: (modelKey: string) => void;
+  setTitleSummaryModel: (modelKey: string) => Promise<void>;
   updateProviderConfig: (
     providerId: string,
     patch: { baseUrl?: string; apiKey?: string; headers?: ProviderHeaderEntry[] }
@@ -627,6 +630,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeModelKey: '',
   activeThinking: 'high',
   defaultModelKey: '',
+  titleSummaryModel: '',
 
   relayUrl: platformBridge.defaultRelayUrl(),
   prefillPairCode: '',
@@ -1292,6 +1296,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().showToast('已更新默认模型');
   },
 
+  setTitleSummaryModel: async (modelKey) => {
+    const clean = modelKey.trim();
+    set({ titleSummaryModel: clean });
+    if (liveTransport.isConnected) {
+      try {
+        const res = await liveTransport.rpc<{ titleSummaryModel?: string }>({
+          method: 'host.updateSettings',
+          params: { titleSummaryModel: clean }
+        });
+        set({ titleSummaryModel: res.titleSummaryModel ?? clean });
+      } catch (err) {
+        get().showToast(`保存标题总结模型失败：${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+    }
+    get().showToast(clean ? '已更新标题总结模型' : '已关闭自动标题总结');
+  },
+
   updateProviderConfig: (providerId, patch) => {
     const s = get();
     const providers = s.providers.map((p) => {
@@ -1606,7 +1628,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   hydrateFromLiveHost: async (hostId) => {
     try {
       const [info, wsRes, provRes, devRes, sessRes, cmdRes, mcCfg] = await Promise.all([
-        liveTransport.rpc<{ hostId: string; hostName: string; hostSignPub: string; platform: string; relayUrl?: string }>({
+        liveTransport.rpc<{
+          hostId: string;
+          hostName: string;
+          hostSignPub: string;
+          platform: string;
+          relayUrl?: string;
+          titleSummaryModel?: string;
+        }>({
           method: 'host.info'
         }),
         liveTransport.rpc<{ workspaces: Array<{ id: string; name: string; path: string }> }>({
@@ -1685,6 +1714,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           providers,
           defaultModelKey: nextDefault,
           activeModelKey: nextDefault,
+          titleSummaryModel: info.titleSummaryModel || '',
           trustedDevices: devRes.devices || [],
           hostCommands: cmdRes.commands || [],
           enabledPlugins: nextEnabledPlugins,
@@ -1716,6 +1746,23 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (evType === 'extension_notify' && typeof ev.message === 'string') {
       get().showToast(ev.message);
+      return;
+    }
+
+    if (evType === 'session_renamed' && typeof ev.title === 'string' && ev.title.trim()) {
+      const nextTitle = ev.title.trim();
+      set((s) => ({
+        hosts: s.hosts.map((h) =>
+          h.id !== connectedId
+            ? h
+            : {
+                ...h,
+                chats: h.chats.map((c) =>
+                  c.id === sessionId || c.id.startsWith('pending-') ? { ...c, id: sessionId, title: nextTitle } : c
+                )
+              }
+        )
+      }));
       return;
     }
 

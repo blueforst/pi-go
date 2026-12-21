@@ -1103,4 +1103,197 @@ export class PiConfigManager {
       };
     }
   }
+
+  /**
+   * Generates a concise session title from the user's first prompt using the configured
+   * `providerId/modelId`. Never throws; returns null on missing credentials or request error.
+   */
+  async generateSessionTitle(modelKey: string, firstPrompt: string): Promise<string | null> {
+    const cleanKey = modelKey.trim();
+    const promptText = firstPrompt.trim();
+    if (!cleanKey || !cleanKey.includes('/') || !promptText) return null;
+
+    const slash = cleanKey.indexOf('/');
+    const providerId = cleanKey.slice(0, slash).trim();
+    const modelId = cleanKey.slice(slash + 1).trim();
+    if (!providerId || !modelId) return null;
+
+    const auth = readJsonSafe<PiAuthFile>(this.authPath, {});
+    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+    const override = modelsFile.providers?.[providerId];
+    const builtinDef = getActiveBuiltinProviders().find((p) => p.id === providerId);
+    const modelMeta = cachedCatalog?.modelMeta.get(`${providerId}/${modelId}`);
+
+    const expandEnv = (val: string): string => {
+      const trimmed = val.trim();
+      if (trimmed.startsWith('$') && /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed.slice(1))) {
+        return process.env[trimmed.slice(1)] ?? trimmed;
+      }
+      return val;
+    };
+
+    const authEntry = auth[providerId];
+    const isOAuth = Boolean(authEntry?.type === 'oauth' || authEntry?.access);
+    const detectedEnvKey =
+      cachedCatalog?.getEnvApiKey?.(providerId) ||
+      (builtinDef?.envVar ? process.env[builtinDef.envVar] : undefined);
+    const rawKey = authEntry?.access || authEntry?.key || override?.apiKey || detectedEnvKey || '';
+    const resolvedKey = rawKey ? expandEnv(rawKey) : '';
+
+    const api = modelMeta?.api || override?.api || builtinDef?.api || 'openai-completions';
+    const rawBaseUrl = override?.baseUrl || modelMeta?.baseUrl || builtinDef?.baseUrl || '';
+    const baseUrl = rawBaseUrl.replace(/\/+$/, '');
+    if (!baseUrl) return null;
+
+    const isLocalEndpoint = /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::|\/|$)/i.test(baseUrl);
+    if (!resolvedKey && !isLocalEndpoint) return null;
+
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    for (const h of builtinDef?.builtinHeaders ?? []) {
+      headers[h.key] = expandEnv(h.value);
+    }
+    if (modelMeta?.headers) {
+      for (const [k, v] of Object.entries(modelMeta.headers)) {
+        headers[k] = expandEnv(v);
+      }
+    }
+    for (const h of recordToHeaders(override?.headers)) {
+      const k = h.key.trim();
+      if (k) headers[k] = expandEnv(h.value);
+    }
+
+    const systemInstruction =
+      '请将用户的首条消息总结为一个极简会话标题（中文不超过14个字，英文不超过6个词），保持与用户消息相同的语言。只输出标题本身，不要加引号、书名号、标点符号、前缀或任何解释。';
+    const clippedPrompt = promptText.slice(0, 600);
+
+    const sanitizeTitle = (raw: string): string | null => {
+      const cleaned = raw
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.length > 0);
+      if (!cleaned) return null;
+      const stripped = cleaned
+        .replace(/^(?:标题|title)\s*[:：]\s*/i, '')
+        .replace(/^["'“”‘’《》【】\[\]`]+|["'“”‘’《》【】\[\]`。！!？?.,;；:：]+$/g, '')
+        .trim();
+      if (!stripped) return null;
+      return stripped.length > 36 ? `${stripped.slice(0, 35)}…` : stripped;
+    };
+
+    try {
+      if (api === 'anthropic-messages') {
+        const url = baseUrl.endsWith('/v1') ? `${baseUrl}/messages` : `${baseUrl}/v1/messages`;
+        const reqHeaders: Record<string, string> = { 'anthropic-version': '2023-06-01', ...headers };
+        if (resolvedKey) {
+          if (isOAuth) reqHeaders.authorization = `Bearer ${resolvedKey}`;
+          else reqHeaders['x-api-key'] = resolvedKey;
+        }
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: reqHeaders,
+          signal: AbortSignal.timeout(12_000),
+          body: JSON.stringify({
+            model: modelId,
+            max_tokens: 64,
+            temperature: 0.2,
+            system: systemInstruction,
+            messages: [{ role: 'user', content: clippedPrompt }]
+          })
+        });
+        if (!res.ok) return null;
+        const json = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
+        const txt = (json.content ?? []).find((c) => c.type === 'text' && typeof c.text === 'string')?.text ?? '';
+        return sanitizeTitle(txt);
+      }
+
+      if (api === 'google-generative-ai') {
+        const url = `${baseUrl}/models/${encodeURIComponent(modelId)}:generateContent`;
+        const reqHeaders: Record<string, string> = { ...headers };
+        if (resolvedKey) reqHeaders['x-goog-api-key'] = resolvedKey;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: reqHeaders,
+          signal: AbortSignal.timeout(12_000),
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [{ role: 'user', parts: [{ text: clippedPrompt }] }],
+            generationConfig: { maxOutputTokens: 64, temperature: 0.2 }
+          })
+        });
+        if (!res.ok) return null;
+        const json = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const txt = json.candidates?.[0]?.content?.parts?.find((p) => typeof p.text === 'string')?.text ?? '';
+        return sanitizeTitle(txt);
+      }
+
+      if (api === 'openai-responses') {
+        const url = `${baseUrl}/responses`;
+        const reqHeaders: Record<string, string> = { ...headers };
+        if (resolvedKey && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'authorization')) {
+          reqHeaders.authorization = `Bearer ${resolvedKey}`;
+        }
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: reqHeaders,
+          signal: AbortSignal.timeout(12_000),
+          body: JSON.stringify({
+            model: modelId,
+            instructions: systemInstruction,
+            input: clippedPrompt,
+            max_output_tokens: 64
+          })
+        });
+        if (!res.ok) return null;
+        const json = (await res.json()) as {
+          output_text?: string;
+          output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
+        };
+        const txt =
+          json.output_text ||
+          json.output
+            ?.flatMap((o) => o.content ?? [])
+            .find((c) => typeof c.text === 'string')?.text ||
+          '';
+        return sanitizeTitle(txt);
+      }
+
+      // Default: openai-completions & compatible endpoints
+      const url = `${baseUrl}/chat/completions`;
+      const reqHeaders: Record<string, string> = { ...headers };
+      if (resolvedKey && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'authorization')) {
+        reqHeaders.authorization = `Bearer ${resolvedKey}`;
+      }
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: reqHeaders,
+        signal: AbortSignal.timeout(12_000),
+        body: JSON.stringify({
+          model: modelId,
+          max_tokens: 64,
+          temperature: 0.2,
+          messages: [
+            { role: 'system', content: systemInstruction },
+            { role: 'user', content: clippedPrompt }
+          ]
+        })
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }>;
+      };
+      const content = json.choices?.[0]?.message?.content;
+      const txt =
+        typeof content === 'string'
+          ? content
+          : Array.isArray(content)
+            ? content.find((c) => typeof c.text === 'string')?.text ?? ''
+            : '';
+      return sanitizeTitle(txt);
+    } catch {
+      return null;
+    }
+  }
 }

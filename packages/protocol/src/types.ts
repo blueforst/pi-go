@@ -372,6 +372,7 @@ export interface MagicContextConfigResult {
 
 export type ClientRpcRequest =
   | { id: string; method: 'host.info' }
+  | { id: string; method: 'host.updateSettings'; params: { titleSummaryModel?: string } }
   | { id: string; method: 'workspaces.list' }
   | { id: string; method: 'workspaces.add'; params: { path: string; name?: string } }
   | { id: string; method: 'workspaces.rename'; params: { id: string; name: string } }

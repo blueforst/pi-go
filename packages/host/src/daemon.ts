@@ -623,8 +623,20 @@ export class PiGoHostDaemon {
           hostSignPub: this.config.identity.publicKey,
           platform: process.platform,
           relayUrl: this.config.relayUrl,
-          relayConnected: this.relayWs?.readyState === WebSocket.OPEN
+          relayConnected: this.relayWs?.readyState === WebSocket.OPEN,
+          titleSummaryModel: this.config.titleSummaryModel || ''
         };
+
+      case 'host.updateSettings': {
+        const nextModel = (req.params.titleSummaryModel ?? '').trim();
+        this.config = {
+          ...this.config,
+          ...(nextModel ? { titleSummaryModel: nextModel } : { titleSummaryModel: undefined })
+        };
+        if (!nextModel) delete this.config.titleSummaryModel;
+        this.store.saveConfig(this.config);
+        return { titleSummaryModel: this.config.titleSummaryModel || '' };
+      }
 
       case 'workspaces.list':
         return { workspaces: this.store.listWorkspaces() };
@@ -742,6 +754,7 @@ export class PiGoHostDaemon {
           type: 'prompt',
           message: req.params.prompt
         });
+        void this.maybeAutoSummarizeTitle(sessionId, cwd, req.params.prompt);
         return { sessionId, result: res };
       }
 
@@ -869,6 +882,38 @@ export class PiGoHostDaemon {
         });
         return res;
       }
+    }
+  }
+
+  private async maybeAutoSummarizeTitle(sessionId: string, cwd: string, prompt: string): Promise<void> {
+    const modelKey = (this.config.titleSummaryModel || '').trim();
+    const cleanPrompt = prompt.trim();
+    if (!modelKey || !cleanPrompt || cleanPrompt.startsWith('/')) return;
+    try {
+      const title = await this.piConfig.generateSessionTitle(modelKey, cleanPrompt);
+      if (!title) return;
+      await this.pool.sendRpc(sessionId, cwd, { type: 'set_session_name', name: title }).catch(() => {
+        // Fallback: append Pi-standard session_info entry directly so reload preserves title
+        try {
+          const sessFile = this.indexer.ensureSessionFile(sessionId, cwd);
+          const line = JSON.stringify({
+            type: 'session_info',
+            timestamp: new Date().toISOString(),
+            name: title
+          });
+          fs.appendFileSync(sessFile, line + '\n', 'utf8');
+        } catch {
+          // ignore
+        }
+      });
+      this.broadcastToPeers({
+        type: 'session_event',
+        sessionId,
+        seq: 0,
+        event: { type: 'session_renamed', title }
+      });
+    } catch {
+      // background summarization is best-effort and must never fail session creation
     }
   }
 
