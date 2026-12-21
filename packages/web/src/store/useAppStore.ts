@@ -1,11 +1,14 @@
 import { create } from 'zustand';
-import type {
-  HostRpcMessage,
-  PiModelEntry,
-  PiProviderEntry,
-  ProviderHeaderEntry,
-  SlashCommandInfo,
-  TrustedDeviceSummary
+import {
+  base64UrlToBytes,
+  bytesToUtf8,
+  type HostRpcMessage,
+  type PairingLinkPayload,
+  type PiModelEntry,
+  type PiProviderEntry,
+  type ProviderHeaderEntry,
+  type SlashCommandInfo,
+  type TrustedDeviceSummary
 } from '@pi-go/protocol';
 import { LAYOUT_LIMITS, type LeftPref } from '../lib/layout';
 import { detectPlatformBridge } from '../lib/platform';
@@ -28,6 +31,17 @@ export interface ChangedFileItem {
   created?: boolean;
 }
 
+export interface ChatTurn {
+  id: string;
+  userText: string;
+  thinking?: string;
+  thinkingDuration?: string;
+  steps: ChatStep[];
+  reply: string;
+  stats: string;
+  changedFiles: ChangedFileItem[];
+}
+
 export interface ChatItem {
   id: string;
   wsId: string;
@@ -36,13 +50,8 @@ export interface ChatItem {
   status: 'idle' | 'running';
   unread: boolean;
   model: string;
-  userText: string;
-  thinking?: string;
-  thinkingDuration?: string;
-  steps: ChatStep[];
-  reply: string;
-  stats: string;
-  changedFiles: ChangedFileItem[];
+  loaded?: boolean;
+  turns: ChatTurn[];
   queuedMsg: string | null;
 }
 
@@ -57,11 +66,20 @@ export interface WorkspaceItem {
 export interface HostItem {
   id: string;
   name: string;
-  status: 'online' | 'offline';
+  hostSignPub?: string;
+  relayUrl?: string;
+  status: 'online' | 'offline' | 'connecting';
   shortStatus: string;
   detail: string;
   workspaces: WorkspaceItem[];
   chats: ChatItem[];
+}
+
+interface SavedPairedHost {
+  hostId: string;
+  hostName: string;
+  hostSignPub: string;
+  relayUrl: string;
 }
 
 export type SettingsPage =
@@ -92,236 +110,99 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandInfo[] = [
   { name: '/tree', description: '在右侧打开对话分支树', source: 'builtin' },
   { name: '/fork', description: '从当前节点分叉出新对话', source: 'builtin' },
   { name: '/name', description: '重命名当前对话', source: 'builtin', usage: '/name <新标题>' },
-  { name: '/abort', description: '中止当前正在运行的生成', source: 'builtin' },
-  { name: '/ctx-status', description: '查看 Magic Context 记忆与上下文占用', source: 'extension' },
-  { name: '/skill:review', description: '按团队规范执行代码审查', source: 'skill' },
-  { name: '/fix-tests', description: '运行并修复当前工作区失败测试', source: 'prompt' }
+  { name: '/abort', description: '中止当前正在运行的生成', source: 'builtin' }
 ];
 
-const INITIAL_PROVIDERS: PiProviderEntry[] = [
-  {
-    id: 'anthropic',
-    name: 'Anthropic',
-    custom: false,
-    api: 'anthropic-messages',
-    baseUrl: 'https://api.anthropic.com',
-    authType: 'oauth',
-    authLabel: 'OAuth 已登录',
-    headers: [],
-    models: [
-      { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', shortName: 'Sonnet 4', contextWindow: 200_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh'], vision: true, pinned: true },
-      { id: 'claude-opus-4', name: 'Claude Opus 4', shortName: 'Opus 4', contextWindow: 200_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high', 'max'], vision: true, pinned: true },
-      { id: 'claude-haiku-3.5', name: 'Claude Haiku 3.5', shortName: 'Haiku 3.5', contextWindow: 200_000, reasoning: false, thinkingLevels: ['off'], vision: true, pinned: false }
-    ]
-  },
-  {
-    id: 'openai',
-    name: 'OpenAI',
-    custom: false,
-    api: 'openai-responses',
-    baseUrl: 'https://api.openai.com/v1',
-    authType: 'apikey',
-    authLabel: 'API Key · sk-proj-…8a2f',
-    headers: [],
-    models: [
-      { id: 'gpt-5', name: 'GPT-5', shortName: 'GPT-5', contextWindow: 400_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh'], vision: true, pinned: true },
-      { id: 'o4-mini', name: 'o4-mini', shortName: 'o4-mini', contextWindow: 200_000, reasoning: true, thinkingLevels: ['low', 'medium', 'high'], vision: true, pinned: false },
-      { id: 'gpt-4.1', name: 'GPT-4.1', shortName: 'GPT-4.1', contextWindow: 1_000_000, reasoning: false, thinkingLevels: ['off'], vision: true, pinned: false }
-    ]
-  },
-  {
-    id: 'google',
-    name: 'Google Gemini',
-    custom: false,
-    api: 'google-generative-ai',
-    baseUrl: 'https://generativelanguage.googleapis.com',
-    authType: 'env',
-    authLabel: '环境变量 · GEMINI_API_KEY',
-    headers: [],
-    models: [
-      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', shortName: 'Gemini Pro', contextWindow: 1_000_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true, pinned: false },
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', shortName: 'Gemini Flash', contextWindow: 1_000_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true, pinned: false }
-    ]
-  },
-  {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    custom: false,
-    api: 'openai-completions',
-    baseUrl: 'https://api.deepseek.com/v1',
-    authType: 'apikey',
-    authLabel: 'API Key · sk-ds-…31c9',
-    headers: [],
-    models: [
-      { id: 'deepseek-reasoner', name: 'DeepSeek R1', shortName: 'DeepSeek R1', contextWindow: 128_000, reasoning: true, thinkingLevels: ['low', 'medium', 'high'], vision: false, pinned: true },
-      { id: 'deepseek-chat', name: 'DeepSeek V3', shortName: 'DeepSeek V3', contextWindow: 128_000, reasoning: false, thinkingLevels: ['off'], vision: false, pinned: false }
-    ]
-  },
-  {
-    id: 'openrouter',
-    name: 'OpenRouter',
-    custom: false,
-    api: 'openai-completions',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    authType: 'none',
-    authLabel: '未配置',
-    headers: [
-      { key: 'HTTP-Referer', value: 'https://pi-go.local' },
-      { key: 'X-Title', value: 'Pi-Go' }
-    ],
-    models: [
-      { id: 'qwen/qwen3-coder', name: 'Qwen3 Coder', shortName: 'Qwen3 Coder', contextWindow: 256_000, reasoning: true, thinkingLevels: ['off', 'medium', 'high'], vision: false, pinned: false },
-      { id: 'moonshotai/kimi-k2', name: 'Kimi K2', shortName: 'Kimi K2', contextWindow: 128_000, reasoning: false, thinkingLevels: ['off'], vision: false, pinned: false }
-    ]
-  },
-  {
-    id: 'xai',
-    name: 'xAI (Grok)',
-    custom: false,
-    api: 'openai-completions',
-    baseUrl: 'https://api.x.ai/v1',
-    authType: 'none',
-    authLabel: '未配置',
-    headers: [],
-    models: [
-      { id: 'grok-4', name: 'Grok 4', shortName: 'Grok 4', contextWindow: 256_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true, pinned: false }
-    ]
-  },
-  {
-    id: 'ollama-local',
-    name: '本机 Ollama',
-    custom: true,
-    api: 'openai-completions',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    authType: 'custom',
-    authLabel: '本地免密 · models.json',
-    headers: [],
-    models: [
-      { id: 'qwen2.5-coder:32b', name: 'Qwen 2.5 Coder 32B', shortName: 'Qwen 32B', contextWindow: 128_000, reasoning: false, thinkingLevels: ['off'], vision: false, pinned: false, custom: true }
-    ]
-  }
-];
-
-const INITIAL_HOSTS: HostItem[] = [
-  {
-    id: 'macbook',
-    name: 'MacBook-Pro',
-    status: 'online',
-    shortStatus: '局域网 · E2EE',
-    detail: '局域网直连 · 6ms · E2EE',
-    workspaces: [
-      {
-        id: 'ws-pigo',
-        name: 'pi-go',
-        path: '~/projects/pi-go',
-        branch: 'main*',
-        files: [
-          {
-            name: 'ring-buffer.ts',
-            path: 'packages/host/src/ring-buffer.ts',
-            diff: '+24 -6',
-            preview: `export class EventRingBuffer {\n  replaySince(lastSeq: number) {\n    if (lastSeq < this.minSeq - 1) return { mode: 'snapshot' };\n    return { mode: 'delta', events: this.items.filter(e => e.seq > lastSeq) };\n  }\n}`
-          },
-          {
-            name: 'channel.ts',
-            path: 'packages/protocol/src/channel.ts',
-            diff: '+18 -2',
-            preview: `// X25519 + Ed25519 + HKDF-SHA256 -> AES-256-GCM\nexport class E2EEChannel { ... }`
-          }
-        ]
-      }
-    ],
-    chats: [
-      {
-        id: 'c1',
-        wsId: 'ws-pigo',
-        group: '今天',
-        title: '重构断线补帧逻辑',
-        status: 'idle',
-        unread: false,
-        model: 'Sonnet 4 · 高',
-        userText: '把 FrameTransport 的断线续传改成按 seq 增量补帧，超出 2000 条环形缓冲时自动降级拉快照。',
-        thinking: '先核对 EventRingBuffer 的环形指针与最小序列号下界：当客户端重连携带 lastSeq >= minSeq - 1 时走增量切片，超窗则返回 snapshot 交由上层恢复。',
-        thinkingDuration: '2.4 秒',
-        steps: [
-          { kind: 'read', text: 'packages/host/src/ring-buffer.ts', detail: '读取 72 行 · 确认 capacity = 2000 与 seq 游标' },
-          { kind: 'edit', text: 'packages/host/src/ring-buffer.ts', diff: '+24 -6', detail: '新增 replaySince(lastSeq) 边界判定与快照降级' },
-          { kind: 'run', text: 'pnpm --filter @pi-go/host test', detail: '✓ host.test.ts (4 passed) in 272ms' }
-        ],
-        reply: `已改为按 \`seq\` 增量补帧，并在环形缓冲溢出时自动降级到快照恢复，测试全部通过。
-
-### 主要改动
-- **增量切片回放**：重连握手携带 \`lastSeq\`，窗口内仅补发缺失帧。
-- **超窗快照兜底**：一旦 \`lastSeq < minSeq - 1\`，直接返回 \`snapshot\` 信号。
-
-\`\`\`ts
-export function replaySince(buf: EventRingBuffer, lastSeq: number): ReplayResult {
-  if (lastSeq < buf.minSeq - 1) {
-    return { mode: 'snapshot', minSeq: buf.minSeq, maxSeq: buf.maxSeq };
-  }
-  return { mode: 'delta', events: buf.sliceAfter(lastSeq) };
-}
-\`\`\`
-
-\`\`\`mermaid
-flowchart LR
-  A[重连携带 lastSeq] --> B{未超 2000 窗口?}
-  B -->|是| C[delta 增量补帧]
-  B -->|否| D[snapshot 拉快照]
-  C --> E(对齐最新游标)
-  D --> E
-\`\`\`
-
-> 验证结果：\`@pi-go/host\` 全部单测与 E2EE Relay 集成测试通过。`,
-        stats: '8.4 秒 · 3 步 · 28.4K tokens · 74 tok/s',
-        changedFiles: [
-          { name: 'ring-buffer.ts', dir: 'packages/host/src', path: 'packages/host/src/ring-buffer.ts', add: '+24', del: '-6', created: false },
-          { name: 'host.test.ts', dir: 'packages/host/src/__tests__', path: 'packages/host/src/__tests__/host.test.ts', add: '+38', del: '-0', created: true }
-        ],
-        queuedMsg: null
-      },
-      {
-        id: 'c2',
-        wsId: 'ws-pigo',
-        group: '今天',
-        title: '8 位滚动短码熔断测试',
-        status: 'running',
-        unread: false,
-        model: 'Sonnet 4 · 高',
-        userText: '给自托管 Relay 补上 8 位短码 60 秒过期和连续错 3 次熔断的单测。',
-        thinking: '检查 Crockford Base32 字符表排除 0/O/1/I/L，并用假时钟推进 60s 校验自动失效。',
-        thinkingDuration: '思考中',
-        steps: [
-          { kind: 'read', text: 'packages/relay/src/short-code.ts', detail: '核对 ShortCodeGuard 熔断计数与滑窗限流' },
-          { kind: 'run', text: 'pnpm --filter @pi-go/relay test', running: true, detail: 'Running relay.test.ts...' }
-        ],
-        reply: '已确认 `short-code.ts` 排除了 `0 / O / 1 / I / L`，正在运行 60 秒过期与 3 次输错熔断测试',
-        stats: '',
-        changedFiles: [],
-        queuedMsg: '顺便测一下 Relay 重启后宿主机自动重灌白名单。'
-      }
-    ]
-  },
-  {
-    id: 'linux-srv',
-    name: 'prod-ubuntu',
-    status: 'online',
-    shortStatus: '无头 Linux · E2EE',
-    detail: '自托管 Relay E2EE · 24ms',
-    workspaces: [
-      { id: 'ws-srv', name: 'gpu-trainer', path: '/srv/code/gpu-trainer', branch: 'main', files: [] }
-    ],
-    chats: []
-  }
-];
+const PAIRED_HOSTS_KEY = 'pigo_paired_hosts_v1';
 
 function loadNum(key: string, fallback: number): number {
   try {
-    const v = Number(localStorage.getItem(key));
-    return Number.isFinite(v) && v > 0 ? v : fallback;
+    const raw = localStorage.getItem(key);
+    const n = raw ? Number(raw) : NaN;
+    return Number.isFinite(n) ? n : fallback;
   } catch {
     return fallback;
   }
+}
+
+function loadSavedHosts(): SavedPairedHost[] {
+  try {
+    const raw = localStorage.getItem(PAIRED_HOSTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (x): x is SavedPairedHost =>
+        Boolean(x && typeof x === 'object' && typeof (x as SavedPairedHost).hostId === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function savePairedHost(entry: SavedPairedHost): void {
+  const existing = loadSavedHosts().filter((h) => h.hostId !== entry.hostId);
+  try {
+    localStorage.setItem(PAIRED_HOSTS_KEY, JSON.stringify([entry, ...existing]));
+  } catch {
+    // ignore quota error
+  }
+}
+
+function extractTextContent(content: unknown): { text: string; thinking?: string } {
+  if (typeof content === 'string') return { text: content };
+  if (!Array.isArray(content)) return { text: '' };
+  const texts: string[] = [];
+  const thinks: string[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue;
+    const p = part as Record<string, unknown>;
+    if (p.type === 'text' && typeof p.text === 'string') texts.push(p.text);
+    if (p.type === 'thinking' && typeof p.thinking === 'string') thinks.push(p.thinking);
+  }
+  return {
+    text: texts.join('\n'),
+    ...(thinks.length ? { thinking: thinks.join('\n') } : {})
+  };
+}
+
+function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
+  const turns: ChatTurn[] = [];
+  let current: ChatTurn | null = null;
+  let seq = 1;
+  for (const e of entries) {
+    if (e.type !== 'message') continue;
+    const msg = e.message as Record<string, unknown> | undefined;
+    if (!msg) continue;
+    const role = String(msg.role || '');
+    const { text, thinking } = extractTextContent(msg.content);
+    if (role === 'user') {
+      current = {
+        id: `t-${seq++}`,
+        userText: text,
+        steps: [],
+        reply: '',
+        stats: '',
+        changedFiles: []
+      };
+      turns.push(current);
+    } else if (role === 'assistant') {
+      if (!current) {
+        current = {
+          id: `t-${seq++}`,
+          userText: '',
+          steps: [],
+          reply: '',
+          stats: '',
+          changedFiles: []
+        };
+        turns.push(current);
+      }
+      if (thinking) current.thinking = current.thinking ? `${current.thinking}\n${thinking}` : thinking;
+      if (text) current.reply = current.reply ? `${current.reply}\n\n${text}` : text;
+    }
+  }
+  return turns;
 }
 
 export const platformBridge = detectPlatformBridge();
@@ -336,7 +217,8 @@ export interface AppState {
   motionLevel: 'standard' | 'lively' | 'reduced';
   chatFontSize: 'compact' | 'normal' | 'large';
   foldCompletedSteps: boolean;
-  // Layout
+
+  // Adaptive 3-pane layout
   leftPref: LeftPref;
   leftOpenOverlay: boolean;
   rightOpen: boolean;
@@ -347,12 +229,15 @@ export interface AppState {
   rightWidth: number;
   resizingSide: null | 'left' | 'right';
   willCollapse: boolean;
-  // Settings navigation
+
+  // Settings
   settingsOpen: boolean;
   settingsPage: SettingsPage;
   selectedProviderId: string | null;
-  // Data
+
+  // Live Hosts & Conversations (zero demo data)
   hosts: HostItem[];
+  connectedHostId: string | null;
   activeHostId: string;
   activeChatId: string | null;
   blankWsId: string;
@@ -360,20 +245,28 @@ export interface AppState {
   sidebarSearch: string;
   groupByWorkspace: boolean;
   steerMode: 'steer' | 'queue';
-  // Models & Providers
+  hostCommands: SlashCommandInfo[];
+
+  // Providers & Models (synced from Pi native config on Host)
   providers: PiProviderEntry[];
   activeModelKey: string;
   activeThinking: string;
   defaultModelKey: string;
-  // Relay & Devices
+
+  // Relay & Devices & Plugins
   relayUrl: string;
+  prefillPairCode: string;
   trustedDevices: TrustedDeviceSummary[];
   enabledPlugins: Record<string, boolean>;
-  // Sheets & UI helpers
+
+  // Modals & toast
   activeSheet: null | 'features' | 'pair' | 'picker' | 'mermaid';
   mermaidModalSvg: string;
   toastText: string | null;
+
   // Actions
+  bootstrapConnection: () => Promise<void>;
+  connectSavedHost: (hostId: string) => Promise<void>;
   showToast: (msg: string) => void;
   setThemePref: (pref: 'light' | 'dark' | 'system') => void;
   setPreset: (preset: string) => void;
@@ -403,6 +296,7 @@ export interface AppState {
   toggleSteerMode: () => void;
   setActiveSheet: (s: null | 'features' | 'pair' | 'picker' | 'mermaid', svg?: string) => void;
   setRelayUrl: (url: string) => void;
+  clearPrefillPairCode: () => void;
   // Chat interactions
   sendMessageOrCommand: (text: string) => void;
   abortActiveChat: () => void;
@@ -411,15 +305,24 @@ export interface AppState {
   selectModel: (modelKey: string, thinking?: string) => void;
   togglePinModel: (providerId: string, modelId: string) => void;
   setDefaultModel: (modelKey: string) => void;
-  updateProviderConfig: (providerId: string, patch: { baseUrl?: string; apiKey?: string; headers?: ProviderHeaderEntry[] }) => void;
-  addCustomProvider: (prov: { name: string; id: string; api: string; baseUrl: string; apiKey?: string; headers: ProviderHeaderEntry[] }) => string;
+  updateProviderConfig: (
+    providerId: string,
+    patch: { baseUrl?: string; apiKey?: string; headers?: ProviderHeaderEntry[] }
+  ) => void;
+  addCustomProvider: (prov: {
+    name: string;
+    id: string;
+    api: string;
+    baseUrl: string;
+    apiKey?: string;
+    headers: ProviderHeaderEntry[];
+  }) => string;
   deleteCustomProvider: (providerId: string) => void;
   addCustomModel: (providerId: string, model: PiModelEntry) => void;
   deleteCustomModel: (providerId: string, modelId: string) => void;
   revokeDevice: (deviceId: string) => void;
   togglePlugin: (key: string) => void;
   addWorkspaceToActiveHost: (name: string, dirPath: string) => void;
-  connectedHostId: string | null;
   hydrateFromLiveHost: (hostId: string) => Promise<void>;
   handleLiveHostEvent: (msg: HostRpcMessage) => void;
 }
@@ -448,26 +351,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsPage: 'hub',
   selectedProviderId: null,
 
-  hosts: INITIAL_HOSTS,
+  hosts: [],
   connectedHostId: null,
-  activeHostId: 'macbook',
-  activeChatId: 'c1',
-  blankWsId: 'ws-pigo',
+  activeHostId: '',
+  activeChatId: null,
+  blankWsId: '',
   sidebarFilter: 'all',
   sidebarSearch: '',
   groupByWorkspace: false,
   steerMode: 'steer',
+  hostCommands: [],
 
-  providers: INITIAL_PROVIDERS,
-  activeModelKey: 'anthropic/claude-sonnet-4',
+  providers: [],
+  activeModelKey: '',
   activeThinking: 'high',
-  defaultModelKey: 'anthropic/claude-sonnet-4',
+  defaultModelKey: '',
 
   relayUrl: platformBridge.defaultRelayUrl(),
-  trustedDevices: [
-    { id: 'd1', name: 'iPhone 16 Pro', platform: 'Capacitor iOS', publicKey: 'ed25519:9F2A…4C18', addedAt: '2026-12-18', lastSeenAt: '刚刚' },
-    { id: 'd2', name: `${platformBridge.deviceName}（当前）`, platform: platformBridge.kind, publicKey: 'ed25519:3B8E…7D02', addedAt: '2026-12-19', lastSeenAt: '在线' }
-  ],
+  prefillPairCode: '',
+  trustedDevices: [],
   enabledPlugins: {
     trajectory: true,
     changes: true,
@@ -481,11 +383,110 @@ export const useAppStore = create<AppState>((set, get) => ({
   mermaidModalSvg: '',
   toastText: null,
 
+  bootstrapConnection: async () => {
+    // 1. Handle one-click pair link hash `#pair=<base64url>`
+    if (typeof window !== 'undefined' && window.location.hash.startsWith('#pair=')) {
+      const encoded = window.location.hash.slice('#pair='.length).trim();
+      if (encoded) {
+        try {
+          const payload = JSON.parse(bytesToUtf8(base64UrlToBytes(encoded))) as Partial<PairingLinkPayload>;
+          if (payload.relayUrl) {
+            get().setRelayUrl(payload.relayUrl);
+          }
+          if (payload.code) {
+            set({ prefillPairCode: payload.code.toUpperCase(), activeSheet: 'pair' });
+          }
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        } catch {
+          // ignore malformed hash
+        }
+      }
+    }
+
+    // 2. Restore saved paired hosts & auto-reconnect via Ed25519 Challenge-Response
+    const saved = loadSavedHosts();
+    if (saved.length === 0) return;
+
+    const restoredHosts: HostItem[] = saved.map((h) => ({
+      id: h.hostId,
+      name: h.hostName,
+      hostSignPub: h.hostSignPub,
+      relayUrl: h.relayUrl,
+      status: 'connecting',
+      shortStatus: '正在通过 Relay 重连…',
+      detail: `中继 ${h.relayUrl}`,
+      workspaces: [],
+      chats: []
+    }));
+
+    set({
+      hosts: restoredHosts,
+      activeHostId: restoredHosts[0]!.id
+    });
+
+    await get().connectSavedHost(saved[0]!.hostId);
+  },
+
+  connectSavedHost: async (hostId) => {
+    const savedList = loadSavedHosts();
+    const target = savedList.find((h) => h.hostId === hostId);
+    if (!target) return;
+
+    const identity = await platformBridge.getOrCreateIdentity();
+    const relay = target.relayUrl || get().relayUrl;
+    set((s) => ({
+      hosts: s.hosts.map((h) =>
+        h.id === hostId ? { ...h, status: 'connecting', shortStatus: '正在通过 Relay 重连…' } : h
+      )
+    }));
+
+    await liveTransport.connectTrustedViaRelay({
+      relayUrl: relay,
+      hostId: target.hostId,
+      expectedHostSignPub: target.hostSignPub,
+      identity,
+      watchedHostIds: savedList.map((h) => h.hostId),
+      callbacks: {
+        onPresence: (onlineHostIds) => {
+          set((s) => ({
+            hosts: s.hosts.map((h) =>
+              onlineHostIds.includes(h.id)
+                ? { ...h, status: 'online', shortStatus: '在线 · 握手中…' }
+                : { ...h, status: 'offline', shortStatus: '宿主机当前离线' }
+            )
+          }));
+        },
+        onHostPresence: (hid, online) => {
+          set((s) => ({
+            hosts: s.hosts.map((h) =>
+              h.id === hid
+                ? { ...h, status: online ? 'online' : 'offline', shortStatus: online ? '在线' : '已离线' }
+                : h
+            )
+          }));
+        },
+        onConnected: (hid) => {
+          void get().hydrateFromLiveHost(hid);
+        },
+        onEvent: (msg) => get().handleLiveHostEvent(msg),
+        onError: (msg) => {
+          set((s) => ({
+            connectedHostId: s.connectedHostId === hostId ? null : s.connectedHostId,
+            hosts: s.hosts.map((h) =>
+              h.id === hostId ? { ...h, status: 'offline', shortStatus: msg } : h
+            )
+          }));
+          get().showToast(msg);
+        }
+      }
+    });
+  },
+
   showToast(msg) {
     set({ toastText: msg });
     window.setTimeout(() => {
       if (get().toastText === msg) set({ toastText: null });
-    }, 2400);
+    }, 2600);
   },
 
   setThemePref: (themePref) => set({ themePref }),
@@ -512,7 +513,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   setLeftWidth: (w, persist) => {
     set({ leftWidth: Math.round(w) });
     if (persist) {
-      try { localStorage.setItem('pigo_left_w', String(Math.round(w))); } catch {}
+      try {
+        localStorage.setItem('pigo_left_w', String(Math.round(w)));
+      } catch {}
     }
   },
   setRightWidth: (w, persist) => {
@@ -543,21 +546,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
 
   selectHost: (activeHostId) => {
-    const h = get().hosts.find((x) => x.id === activeHostId);
+    const s = get();
+    const h = s.hosts.find((x) => x.id === activeHostId);
     if (!h) return;
-    if (h.status === 'offline') {
-      get().showToast(`${h.name} 当前离线`);
-      return;
-    }
     set({
       activeHostId,
       activeChatId: h.chats[0]?.id ?? null,
       blankWsId: h.workspaces[0]?.id ?? '',
       leftOpenOverlay: false
     });
+    if (s.connectedHostId !== activeHostId) {
+      void s.connectSavedHost(activeHostId);
+    }
   },
-  selectChat: (activeChatId) =>
-    set((s) => ({
+
+  selectChat: (activeChatId) => {
+    const s = get();
+    set({
       activeChatId,
       settingsOpen: false,
       leftOpenOverlay: false,
@@ -566,23 +571,62 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? h
           : { ...h, chats: h.chats.map((c) => (c.id === activeChatId ? { ...c, unread: false } : c)) }
       )
-    })),
+    });
+
+    if (!activeChatId || !liveTransport.isConnected || s.connectedHostId !== s.activeHostId) return;
+    const host = s.hosts.find((h) => h.id === s.activeHostId);
+    const chat = host?.chats.find((c) => c.id === activeChatId);
+    if (!chat || chat.loaded) return;
+
+    void liveTransport
+      .rpc<{ mode: string; entries?: Array<Record<string, unknown>> }>({
+        method: 'sessions.get',
+        params: { sessionId: activeChatId }
+      })
+      .then((res) => {
+        if (!res.entries) return;
+        const turns = entriesToTurns(res.entries);
+        set((cur) => ({
+          hosts: cur.hosts.map((h) =>
+            h.id !== cur.activeHostId
+              ? h
+              : {
+                  ...h,
+                  chats: h.chats.map((c) => (c.id === activeChatId ? { ...c, loaded: true, turns } : c))
+                }
+          )
+        }));
+      })
+      .catch(() => {});
+  },
+
   setBlankWsId: (blankWsId) => set({ blankWsId }),
   setSidebarFilter: (sidebarFilter) => set({ sidebarFilter }),
   setSidebarSearch: (sidebarSearch) => set({ sidebarSearch }),
   toggleGroupByWorkspace: () => set((s) => ({ groupByWorkspace: !s.groupByWorkspace })),
   toggleSteerMode: () => set((s) => ({ steerMode: s.steerMode === 'steer' ? 'queue' : 'steer' })),
-  setActiveSheet: (activeSheet, mermaidModalSvg = '') => set({ activeSheet, mermaidModalSvg }),
+  setActiveSheet: (activeSheet, svg) =>
+    set((s) => ({ activeSheet, mermaidModalSvg: svg !== undefined ? svg : s.mermaidModalSvg })),
   setRelayUrl: (relayUrl) => {
-    try { localStorage.setItem('pigo_relay_url', relayUrl); } catch {}
-    set({ relayUrl });
-    get().showToast('已保存默认自托管 Relay 地址');
+    const clean = relayUrl.trim().replace(/\/+$/, '');
+    try {
+      localStorage.setItem('pigo_relay_url', clean);
+    } catch {}
+    set({ relayUrl: clean });
   },
+  clearPrefillPairCode: () => set({ prefillPairCode: '' }),
 
-  sendMessageOrCommand: (raw) => {
-    const text = raw.trim();
+  sendMessageOrCommand: (rawText) => {
+    const text = rawText.trim();
     if (!text) return;
     const s = get();
+
+    if (!liveTransport.isConnected || !s.connectedHostId || s.activeHostId !== s.connectedHostId) {
+      s.showToast('请先配对并连接到宿主机');
+      set({ activeSheet: 'pair' });
+      return;
+    }
+
     // 3-way slash dispatch (§5.5)
     if (text.startsWith('/')) {
       const [cmd, ...rest] = text.split(/\s+/);
@@ -603,16 +647,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         s.renameActiveChat(arg);
         return;
       }
-      if (cmd === '/compact') {
-        s.showToast('已发送上下文压缩请求（RPC compact）');
+      if (cmd === '/compact' && s.activeChatId) {
+        void liveTransport
+          .rpc({ method: 'sessions.compact', params: { sessionId: s.activeChatId } })
+          .then(() => s.showToast('已触发上下文压缩（RPC compact）'))
+          .catch((err) => s.showToast(`压缩失败：${err instanceof Error ? err.message : String(err)}`));
         return;
       }
-      if (cmd === '/fork') {
-        s.showToast('已从当前节点分叉出新对话（RPC fork）');
-        return;
-      }
-      if (cmd === '/ctx-status') {
-        s.showToast('Magic Context · 占用 34% · 2 个活跃分舱（disposition: handled）');
+      if (cmd === '/fork' && s.activeChatId) {
+        void liveTransport
+          .rpc({ method: 'sessions.fork', params: { sessionId: s.activeChatId } })
+          .then(() => s.showToast('已分叉当前会话（RPC fork）'))
+          .catch((err) => s.showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`));
         return;
       }
     }
@@ -620,87 +666,96 @@ export const useAppStore = create<AppState>((set, get) => ({
     const host = s.hosts.find((h) => h.id === s.activeHostId);
     if (!host) return;
     const curChat = host.chats.find((c) => c.id === s.activeChatId);
+    const modelObj = s.providers
+      .flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, short: m.shortName || m.name })))
+      .find((m) => m.key === s.activeModelKey);
+    const modelLabel = modelObj
+      ? `${modelObj.short} · ${THINKING_LABELS[s.activeThinking] || s.activeThinking}`
+      : 'Pi 默认模型';
 
     if (!curChat) {
-      const wsId = s.blankWsId || host.workspaces[0]?.id || 'ws-pigo';
-      const modelObj = s.providers
-        .flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, short: m.shortName || m.name })))
-        .find((m) => m.key === s.activeModelKey);
-      const modelLabel = `${modelObj?.short || 'Sonnet 4'} · ${THINKING_LABELS[s.activeThinking] || s.activeThinking}`;
-
-      if (liveTransport.isConnected && s.connectedHostId === host.id) {
-        const tempId = `pending-${Date.now().toString(36)}`;
-        const optimistic: ChatItem = {
-          id: tempId,
-          wsId,
-          group: '今天',
-          title: text.slice(0, 24),
-          status: 'running',
-          unread: false,
-          model: modelLabel,
-          userText: text,
-          steps: [{ kind: 'run', text: '已经 E2EE 通道发送至宿主机 pi --mode rpc', running: true }],
-          reply: '',
-          stats: '生成中…',
-          changedFiles: [],
-          queuedMsg: null
-        };
-        set({
-          activeChatId: tempId,
-          hosts: s.hosts.map((h) => (h.id === host.id ? { ...h, chats: [optimistic, ...h.chats] } : h))
-        });
-        void liveTransport
-          .rpc<{ sessionId: string; result?: Record<string, unknown> }>({
-            method: 'sessions.create',
-            params: { workspaceId: wsId, prompt: text, model: s.activeModelKey, thinkingLevel: s.activeThinking }
-          })
-          .then((res) => {
-            set((cur) => ({
-              activeChatId: cur.activeChatId === tempId ? res.sessionId : cur.activeChatId,
-              hosts: cur.hosts.map((h) =>
-                h.id !== host.id
-                  ? h
-                  : {
-                      ...h,
-                      chats: h.chats.map((c) =>
-                        c.id === tempId
-                          ? {
-                              ...c,
-                              id: res.sessionId,
-                              steps: [{ kind: 'run', text: '宿主机 pi --mode rpc 已受理会话', detail: `sessionId: ${res.sessionId}` }]
-                            }
-                          : c
-                      )
-                    }
-              )
-            }));
-          })
-          .catch((err) => {
-            get().showToast(`宿主机 RPC 失败：${err instanceof Error ? err.message : String(err)}`);
-          });
-        return;
-      }
-
-      const newId = `c-${Date.now().toString(36)}`;
-      const created: ChatItem = {
-        id: newId,
+      const wsId = s.blankWsId || host.workspaces[0]?.id || '';
+      const tempId = `pending-${Date.now().toString(36)}`;
+      const turn: ChatTurn = {
+        id: `t-${Date.now().toString(36)}`,
+        userText: text,
+        steps: [{ kind: 'run', text: '正在经 E2EE 通道调用宿主机 pi --mode rpc…', running: true }],
+        reply: '',
+        stats: '生成中…',
+        changedFiles: []
+      };
+      const optimistic: ChatItem = {
+        id: tempId,
         wsId,
         group: '今天',
-        title: text.slice(0, 24),
-        status: 'idle',
+        title: text.slice(0, 28),
+        status: 'running',
         unread: false,
         model: modelLabel,
-        userText: text,
-        steps: [{ kind: 'read', text: '分析当前工作区上下文', detail: '已读取项目结构并完成分析' }],
-        reply: `已收到指令：**${text}**。\n\n在「设置 → 远程主机」配对你的无头 Linux / Mac \`pi-go-host\` 后，所有消息都将经 E2EE 实时送达宿主机的 \`pi --mode rpc\` 执行。`,
-        stats: '1.2 秒 · 1 步 · 2.1K tokens',
-        changedFiles: [],
+        loaded: true,
+        turns: [turn],
         queuedMsg: null
       };
       set({
-        activeChatId: newId,
-        hosts: s.hosts.map((h) => (h.id === host.id ? { ...h, chats: [created, ...h.chats] } : h))
+        activeChatId: tempId,
+        hosts: s.hosts.map((h) => (h.id === host.id ? { ...h, chats: [optimistic, ...h.chats] } : h))
       });
+
+      void liveTransport
+        .rpc<{ sessionId: string }>({
+          method: 'sessions.create',
+          params: {
+            workspaceId: wsId,
+            prompt: text,
+            ...(s.activeModelKey ? { model: s.activeModelKey } : {}),
+            ...(s.activeThinking ? { thinkingLevel: s.activeThinking } : {})
+          }
+        })
+        .then((res) => {
+          set((cur) => ({
+            activeChatId: cur.activeChatId === tempId ? res.sessionId : cur.activeChatId,
+            hosts: cur.hosts.map((h) =>
+              h.id !== host.id
+                ? h
+                : {
+                    ...h,
+                    chats: h.chats.map((c) => (c.id === tempId ? { ...c, id: res.sessionId } : c))
+                  }
+            )
+          }));
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          set((cur) => ({
+            hosts: cur.hosts.map((h) =>
+              h.id !== host.id
+                ? h
+                : {
+                    ...h,
+                    chats: h.chats.map((c) => {
+                      if (c.id !== tempId) return c;
+                      const last = c.turns[c.turns.length - 1];
+                      return {
+                        ...c,
+                        status: 'idle',
+                        turns: last
+                          ? [
+                              ...c.turns.slice(0, -1),
+                              {
+                                ...last,
+                                steps: last.steps.map((st) => ({ ...st, running: false })),
+                                reply: `> **宿主机 Pi 执行失败**\n>\n> \`${msg}\`\n\n请检查「设置 → 模型与供应商」中是否已为当前模型配置有效 API Key。`,
+                                stats: '执行失败'
+                              }
+                            ]
+                          : c.turns
+                      };
+                    })
+                  }
+            )
+          }));
+          get().showToast(`宿主机 RPC 失败：${msg}`);
+        });
       return;
     }
 
@@ -713,40 +768,27 @@ export const useAppStore = create<AppState>((set, get) => ({
               : { ...h, chats: h.chats.map((c) => (c.id === curChat.id ? { ...c, queuedMsg: text } : c)) }
           )
         });
-        s.showToast('已加入发送队列（本轮结束后发送）');
+        s.showToast('已加入发送队列（RPC followUp）');
       } else {
-        s.showToast('已插话（RPC steer），AI 下一步将看到');
+        s.showToast('已插话（RPC steer）');
       }
-      if (liveTransport.isConnected && s.connectedHostId === host.id) {
-        void liveTransport
-          .rpc({
-            method: 'sessions.prompt',
-            params: { sessionId: curChat.id, text, streamingBehavior: s.steerMode === 'queue' ? 'followUp' : 'steer' }
-          })
-          .catch(() => {});
-      }
-      return;
-    }
-
-    if (liveTransport.isConnected && s.connectedHostId === host.id) {
-      set({
-        hosts: s.hosts.map((h) =>
-          h.id !== host.id
-            ? h
-            : {
-                ...h,
-                chats: h.chats.map((c) =>
-                  c.id === curChat.id ? { ...c, status: 'running', userText: text, reply: '', stats: '生成中…' } : c
-                )
-              }
-        )
-      });
       void liveTransport
-        .rpc({ method: 'sessions.prompt', params: { sessionId: curChat.id, text } })
+        .rpc({
+          method: 'sessions.prompt',
+          params: { sessionId: curChat.id, text, streamingBehavior: s.steerMode === 'queue' ? 'followUp' : 'steer' }
+        })
         .catch((err) => get().showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`));
       return;
     }
 
+    const nextTurn: ChatTurn = {
+      id: `t-${Date.now().toString(36)}`,
+      userText: text,
+      steps: [{ kind: 'run', text: '正在调用宿主机 pi --mode rpc…', running: true }],
+      reply: '',
+      stats: '生成中…',
+      changedFiles: []
+    };
     set({
       hosts: s.hosts.map((h) =>
         h.id !== host.id
@@ -754,17 +796,53 @@ export const useAppStore = create<AppState>((set, get) => ({
           : {
               ...h,
               chats: h.chats.map((c) =>
-                c.id === curChat.id
-                  ? { ...c, userText: text, reply: `已处理：**${text}**。` }
-                  : c
+                c.id === curChat.id ? { ...c, status: 'running', turns: [...c.turns, nextTurn] } : c
               )
             }
       )
     });
+
+    void liveTransport
+      .rpc({ method: 'sessions.prompt', params: { sessionId: curChat.id, text } })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        set((cur) => ({
+          hosts: cur.hosts.map((h) =>
+            h.id !== host.id
+              ? h
+              : {
+                  ...h,
+                  chats: h.chats.map((c) => {
+                    if (c.id !== curChat.id) return c;
+                    const last = c.turns[c.turns.length - 1];
+                    return {
+                      ...c,
+                      status: 'idle',
+                      turns: last
+                        ? [
+                            ...c.turns.slice(0, -1),
+                            {
+                              ...last,
+                              steps: last.steps.map((st) => ({ ...st, running: false })),
+                              reply: `> **宿主机 Pi 执行失败**：\`${msg}\``,
+                              stats: '执行失败'
+                            }
+                          ]
+                        : c.turns
+                    };
+                  })
+                }
+          )
+        }));
+        get().showToast(`发送失败：${msg}`);
+      });
   },
 
   abortActiveChat: () => {
     const s = get();
+    if (liveTransport.isConnected && s.activeChatId) {
+      void liveTransport.rpc({ method: 'sessions.abort', params: { sessionId: s.activeChatId } }).catch(() => {});
+    }
     set({
       hosts: s.hosts.map((h) =>
         h.id !== s.activeHostId
@@ -775,11 +853,16 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
       )
     });
-    s.showToast('已中止当前生成');
+    s.showToast('已发送中止指令（RPC abort）');
   },
 
   renameActiveChat: (title) => {
     const s = get();
+    if (liveTransport.isConnected && s.activeChatId) {
+      void liveTransport
+        .rpc({ method: 'sessions.rename', params: { sessionId: s.activeChatId, title } })
+        .catch(() => {});
+    }
     set({
       hosts: s.hosts.map((h) =>
         h.id !== s.activeHostId
@@ -800,9 +883,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       .find((x) => x.key === modelKey);
     if (!found) return;
     const levels = found.m.thinkingLevels ?? ['off'];
-    const nextT = thinking && levels.includes(thinking) ? thinking : levels.includes(s.activeThinking) ? s.activeThinking : levels[levels.length - 1] ?? 'off';
+    const nextT =
+      thinking && levels.includes(thinking)
+        ? thinking
+        : levels.includes(s.activeThinking)
+          ? s.activeThinking
+          : levels[levels.length - 1] ?? 'off';
     const hasT = levels.length > 1 || levels[0] !== 'off';
-    const label = hasT ? `${found.m.shortName || found.m.name} · ${THINKING_LABELS[nextT] || nextT}` : (found.m.shortName || found.m.name);
+    const label = hasT
+      ? `${found.m.shortName || found.m.name} · ${THINKING_LABELS[nextT] || nextT}`
+      : found.m.shortName || found.m.name;
 
     set({
       activeModelKey: modelKey,
@@ -815,10 +905,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     if (liveTransport.isConnected && s.activeChatId) {
       const [providerId, ...rest] = modelKey.split('/');
-      void liveTransport.rpc({
-        method: 'sessions.setModel',
-        params: { sessionId: s.activeChatId, providerId: providerId!, modelId: rest.join('/'), thinkingLevel: nextT }
-      }).catch(() => {});
+      void liveTransport
+        .rpc({
+          method: 'sessions.setModel',
+          params: { sessionId: s.activeChatId, providerId: providerId!, modelId: rest.join('/'), thinkingLevel: nextT }
+        })
+        .catch(() => {});
     }
   },
 
@@ -839,13 +931,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       p.authType === 'none' ? [] : p.models.filter((m) => m.pinned).map((m) => `${p.id}/${m.id}`)
     );
     if (liveTransport.isConnected) {
-      void liveTransport.rpc({ method: 'models.setEnabled', params: { enabledModels, defaultModel: s.defaultModelKey } }).catch(() => {});
+      void liveTransport
+        .rpc({ method: 'models.setEnabled', params: { enabledModels, defaultModel: s.defaultModelKey || enabledModels[0] } })
+        .catch(() => {});
     }
   },
 
   setDefaultModel: (defaultModelKey) => {
     set({ defaultModelKey });
     get().selectModel(defaultModelKey);
+    const s = get();
+    const enabledModels = s.providers.flatMap((p) =>
+      p.authType === 'none' ? [] : p.models.filter((m) => m.pinned).map((m) => `${p.id}/${m.id}`)
+    );
+    if (liveTransport.isConnected) {
+      void liveTransport
+        .rpc({ method: 'models.setEnabled', params: { enabledModels, defaultModel: defaultModelKey } })
+        .catch(() => {});
+    }
     get().showToast('已更新默认模型');
   },
 
@@ -874,22 +977,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ providers });
     const updated = providers.find((p) => p.id === providerId);
     if (liveTransport.isConnected && updated) {
-      void liveTransport.rpc({
-        method: 'providers.upsert',
-        params: {
-          provider: {
-            id: updated.id,
-            name: updated.name,
-            custom: updated.custom,
-            api: updated.api,
-            baseUrl: updated.baseUrl,
-            apiKey: patch.apiKey?.trim() || undefined,
-            headers: updated.headers
+      void liveTransport
+        .rpc<{ providers: PiProviderEntry[] }>({
+          method: 'providers.upsert',
+          params: {
+            provider: {
+              id: updated.id,
+              name: updated.name,
+              custom: updated.custom,
+              api: updated.api,
+              baseUrl: updated.baseUrl,
+              apiKey: patch.apiKey?.trim() || undefined,
+              headers: updated.headers
+            }
           }
-        }
-      }).catch(() => {});
+        })
+        .then((res) => {
+          if (res.providers?.length) set({ providers: res.providers });
+        })
+        .catch(() => {});
     }
-    s.showToast('已保存供应商配置');
+    s.showToast('已保存到宿主机 ~/.pi/agent 配置');
   },
 
   addCustomProvider: (prov) => {
@@ -914,20 +1022,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
     set({ providers: [...s.providers, entry] });
     if (liveTransport.isConnected) {
-      void liveTransport.rpc({
-        method: 'providers.upsert',
-        params: {
-          provider: {
-            id: entry.id,
-            name: entry.name,
-            custom: true,
-            api: entry.api,
-            baseUrl: entry.baseUrl,
-            apiKey: prov.apiKey?.trim() || undefined,
-            headers: entry.headers
+      void liveTransport
+        .rpc<{ providers: PiProviderEntry[] }>({
+          method: 'providers.upsert',
+          params: {
+            provider: {
+              id: entry.id,
+              name: entry.name,
+              custom: true,
+              api: entry.api,
+              baseUrl: entry.baseUrl,
+              apiKey: prov.apiKey?.trim() || undefined,
+              headers: entry.headers
+            }
           }
-        }
-      }).catch(() => {});
+        })
+        .then((res) => {
+          if (res.providers?.length) set({ providers: res.providers });
+        })
+        .catch(() => {});
     }
     s.showToast(`已添加自定义供应商「${entry.name}」`);
     return id;
@@ -986,31 +1099,56 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
 
   addWorkspaceToActiveHost: (name, dirPath) => {
-    const id = `ws-${Date.now().toString(36)}`;
-    set((s) => ({
-      blankWsId: id,
-      activeChatId: null,
-      activeSheet: null,
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : { ...h, workspaces: [...h.workspaces, { id, name, path: dirPath, branch: 'main', files: [] }] }
-      )
-    }));
-    if (liveTransport.isConnected && get().connectedHostId === get().activeHostId) {
-      void liveTransport.rpc({ method: 'workspaces.add', params: { path: dirPath, name } }).catch(() => {});
+    const s = get();
+    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
+      s.showToast('请先连接宿主机');
+      return;
     }
-    get().showToast(`已添加工作区「${name}」`);
+    void liveTransport
+      .rpc<{ workspace: { id: string; name: string; path: string } }>({
+        method: 'workspaces.add',
+        params: { path: dirPath, name }
+      })
+      .then((res) => {
+        const w = res.workspace;
+        set((cur) => ({
+          blankWsId: w.id,
+          activeChatId: null,
+          activeSheet: null,
+          hosts: cur.hosts.map((h) =>
+            h.id !== cur.activeHostId
+              ? h
+              : {
+                  ...h,
+                  workspaces: [...h.workspaces, { id: w.id, name: w.name, path: w.path, branch: 'main', files: [] }]
+                }
+          )
+        }));
+        get().showToast(`已添加工作区「${w.name}」`);
+      })
+      .catch((err) => get().showToast(`添加工作区失败：${err instanceof Error ? err.message : String(err)}`));
   },
 
   hydrateFromLiveHost: async (hostId) => {
     try {
-      const [info, wsRes, provRes, devRes, sessRes] = await Promise.all([
-        liveTransport.rpc<{ hostId: string; hostName: string; hostSignPub: string; platform: string; relayUrl?: string }>({ method: 'host.info' }),
-        liveTransport.rpc<{ workspaces: Array<{ id: string; name: string; path: string }> }>({ method: 'workspaces.list' }),
-        liveTransport.rpc<{ providers: PiProviderEntry[] }>({ method: 'providers.list' }),
+      const [info, wsRes, provRes, devRes, sessRes, cmdRes] = await Promise.all([
+        liveTransport.rpc<{ hostId: string; hostName: string; hostSignPub: string; platform: string; relayUrl?: string }>({
+          method: 'host.info'
+        }),
+        liveTransport.rpc<{ workspaces: Array<{ id: string; name: string; path: string }> }>({
+          method: 'workspaces.list'
+        }),
+        liveTransport.rpc<{ providers: PiProviderEntry[]; defaultModel?: string; enabledModels?: string[] }>({
+          method: 'providers.list'
+        }),
         liveTransport.rpc<{ devices: TrustedDeviceSummary[] }>({ method: 'devices.list' }),
-        liveTransport.rpc<{ sessions: Array<{ id: string; workspaceId: string; title: string; running?: boolean }> }>({ method: 'sessions.list', params: {} })
+        liveTransport.rpc<{ sessions: Array<{ id: string; workspaceId: string; title: string; running?: boolean }> }>({
+          method: 'sessions.list',
+          params: {}
+        }),
+        liveTransport
+          .rpc<{ commands: SlashCommandInfo[] }>({ method: 'commands.list', params: {} })
+          .catch(() => ({ commands: [] }))
       ]);
 
       const workspaces: WorkspaceItem[] = (wsRes.workspaces || []).map((w) => ({
@@ -1023,55 +1161,60 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const chats: ChatItem[] = (sessRes.sessions || []).map((sess) => ({
         id: sess.id,
-        wsId: sess.workspaceId || workspaces[0]?.id || 'default',
+        wsId: sess.workspaceId || workspaces[0]?.id || '',
         group: '今天',
         title: sess.title || sess.id,
         status: sess.running ? 'running' : 'idle',
         unread: false,
         model: 'Pi RPC',
-        userText: sess.title || '',
-        steps: [],
-        reply: '',
-        stats: '已从宿主机同步',
-        changedFiles: [],
+        loaded: false,
+        turns: [],
         queuedMsg: null
       }));
 
       const liveHost: HostItem = {
         id: info.hostId || hostId,
         name: info.hostName || hostId,
+        hostSignPub: info.hostSignPub,
+        relayUrl: get().relayUrl,
         status: 'online',
         shortStatus: 'E2EE 已直连',
-        detail: `已通过自托管 Relay 端到端加密连接 · ${info.platform || 'linux'}`,
-        workspaces: workspaces.length
-          ? workspaces
-          : [{ id: 'ws-default', name: 'home', path: '~', branch: 'main', files: [] }],
+        detail: `端到端加密已建立 · ${info.platform || 'linux'}`,
+        workspaces,
         chats
       };
+
+      const providers = provRes.providers || [];
+      const firstPinned = providers
+        .filter((p) => p.authType !== 'none')
+        .flatMap((p) => p.models.filter((m) => m.pinned).map((m) => `${p.id}/${m.id}`))[0];
+      const nextDefault = provRes.defaultModel || firstPinned || '';
 
       set((s) => {
         const others = s.hosts.filter((h) => h.id !== liveHost.id);
         return {
           connectedHostId: liveHost.id,
           activeHostId: liveHost.id,
-          activeChatId: chats[0]?.id ?? null,
-          blankWsId: liveHost.workspaces[0]?.id ?? '',
+          activeChatId: null,
+          blankWsId: workspaces[0]?.id ?? '',
           hosts: [liveHost, ...others],
-          providers: provRes.providers?.length ? provRes.providers : s.providers,
-          trustedDevices: devRes.devices?.length ? devRes.devices : s.trustedDevices,
+          providers,
+          defaultModelKey: nextDefault,
+          activeModelKey: nextDefault,
+          trustedDevices: devRes.devices || [],
+          hostCommands: cmdRes.commands || [],
           settingsOpen: false
         };
       });
 
-      try {
-        localStorage.setItem(
-          'pigo_paired_hosts_v1',
-          JSON.stringify([{ hostId: liveHost.id, hostName: liveHost.name, hostSignPub: info.hostSignPub, relayUrl: get().relayUrl }])
-        );
-      } catch {
-        // ignore storage quota errors
-      }
-      get().showToast(`已同步宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`);
+      savePairedHost({
+        hostId: liveHost.id,
+        hostName: liveHost.name,
+        hostSignPub: info.hostSignPub,
+        relayUrl: get().relayUrl
+      });
+
+      get().showToast(`已连接宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`);
     } catch (err) {
       get().showToast(`拉取宿主机数据失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1085,6 +1228,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     const connectedId = get().connectedHostId;
     if (!connectedId) return;
 
+    if (evType === 'extension_notify' && typeof ev.message === 'string') {
+      get().showToast(ev.message);
+      return;
+    }
+
     set((s) => ({
       hosts: s.hosts.map((h) => {
         if (h.id !== connectedId) return h;
@@ -1092,24 +1240,78 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...h,
           chats: h.chats.map((c) => {
             if (c.id !== sessionId && !c.id.startsWith('pending-')) return c;
+            const turns = c.turns.length > 0 ? [...c.turns] : [];
+            const last = turns[turns.length - 1];
+            if (!last) return c;
+
             if (evType === 'message_update') {
               const ame = ev.assistantMessageEvent as { type?: string; delta?: string } | undefined;
               if (ame?.type === 'text_delta' && typeof ame.delta === 'string') {
-                return { ...c, id: sessionId, reply: `${c.reply}${ame.delta}` };
+                turns[turns.length - 1] = {
+                  ...last,
+                  steps: last.steps.map((st) => ({ ...st, running: false })),
+                  reply: `${last.reply}${ame.delta}`
+                };
+                return { ...c, id: sessionId, turns };
+              }
+              if (ame?.type === 'thinking_delta' && typeof ame.delta === 'string') {
+                turns[turns.length - 1] = {
+                  ...last,
+                  thinking: `${last.thinking || ''}${ame.delta}`
+                };
+                return { ...c, id: sessionId, turns };
               }
             }
+
             if (evType === 'message_delta' && typeof ev.delta === 'string') {
-              return { ...c, id: sessionId, reply: `${c.reply}${ev.delta}` };
-            }
-            if (evType === 'agent_end') {
-              return {
-                ...c,
-                id: sessionId,
-                status: 'idle',
-                steps: c.steps.map((st) => ({ ...st, running: false })),
-                stats: 'E2EE 实时响应完成'
+              turns[turns.length - 1] = {
+                ...last,
+                steps: last.steps.map((st) => ({ ...st, running: false })),
+                reply: `${last.reply}${ev.delta}`
               };
+              return { ...c, id: sessionId, turns };
             }
+
+            if (evType === 'tool_execution_start') {
+              const toolName = String(ev.toolName || ev.name || 'tool');
+              turns[turns.length - 1] = {
+                ...last,
+                steps: [
+                  ...last.steps.map((st) => ({ ...st, running: false })),
+                  { kind: toolName.includes('read') ? 'read' : toolName.includes('edit') || toolName.includes('write') ? 'edit' : 'run', text: `执行工具 ${toolName}`, running: true }
+                ]
+              };
+              return { ...c, id: sessionId, turns };
+            }
+
+            if (evType === 'tool_execution_end') {
+              turns[turns.length - 1] = {
+                ...last,
+                steps: last.steps.map((st) => ({ ...st, running: false }))
+              };
+              return { ...c, id: sessionId, turns };
+            }
+
+            if (evType === 'agent_error') {
+              const errText = String(ev.error || 'Pi 进程执行出错');
+              turns[turns.length - 1] = {
+                ...last,
+                steps: last.steps.map((st) => ({ ...st, running: false })),
+                reply: last.reply ? `${last.reply}\n\n> **错误**：\`${errText}\`` : `> **宿主机 Pi 错误**\n>\n> \`${errText}\``,
+                stats: '执行出错'
+              };
+              return { ...c, id: sessionId, status: 'idle', turns };
+            }
+
+            if (evType === 'agent_end' || evType === 'agent_settled') {
+              turns[turns.length - 1] = {
+                ...last,
+                steps: last.steps.map((st) => ({ ...st, running: false })),
+                stats: last.stats === '生成中…' ? 'E2EE 实时响应完成' : last.stats
+              };
+              return { ...c, id: sessionId, status: 'idle', turns };
+            }
+
             return c;
           })
         };

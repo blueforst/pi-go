@@ -175,7 +175,7 @@ export function SettingsPane() {
 
   const [relayDraft, setRelayDraft] = useState(relayUrl);
 
-  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0]!;
+  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
   const mode = resolveThemeMode(themePref);
   const isDark = mode === 'dark';
   const activeAccent = getActiveAccent(mode, accentSource, preset, customHue);
@@ -358,16 +358,23 @@ export function SettingsPane() {
                       π
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[16px] font-semibold truncate">{host.name}</div>
-                      <div className="text-xs dsh-text-sec truncate mt-0.5">{host.detail}</div>
+                      <div className="text-[16px] font-semibold truncate">{host ? host.name : '未连接宿主机'}</div>
+                      <div className="text-xs dsh-text-sec truncate mt-0.5">
+                        {host ? host.detail : '点击连接你的 pi-go-host（8 位配对码）'}
+                      </div>
                     </div>
                     <CaretRight size={16} className="dsh-text-ter shrink-0" />
                   </div>
                   <div className="h-[44px] px-4 dsh-hair-t flex items-center gap-[14px]">
                     <div className="w-[52px] flex justify-center shrink-0">
-                      <span className="w-2.5 h-2.5 rounded-full" style={{ background: 'var(--dsh-ok)' }} />
+                      <span
+                        className="w-2.5 h-2.5 rounded-full"
+                        style={{ background: host?.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
+                      />
                     </div>
-                    <div className="text-xs dsh-text-sec truncate">Pi RPC 引擎就绪 · E2EE 双向加密</div>
+                    <div className="text-xs dsh-text-sec truncate">
+                      {host?.status === 'online' ? 'Pi RPC 引擎就绪 · E2EE 双向加密' : '尚未建立 E2EE 宿主机连接'}
+                    </div>
                   </div>
                 </button>
               )}
@@ -379,7 +386,7 @@ export function SettingsPane() {
                   rows: [
                     { title: '模型与供应商', val: `已勾 ${pinnedModels.length} 个`, icon: <Sparkle size={18} />, onClick: () => setSettingsPage('models') },
                     { title: '运行中发消息策略', val: steerMode === 'steer' ? '插话' : '排队', icon: <SlidersHorizontal size={18} />, onClick: toggleSteerMode },
-                    { title: '工作区目录', val: `${host.workspaces.length} 个`, icon: <FolderSimple size={18} />, onClick: () => setActiveSheet('picker') }
+                    { title: '工作区目录', val: `${host?.workspaces.length ?? 0} 个`, icon: <FolderSimple size={18} />, onClick: () => setActiveSheet(host ? 'picker' : 'pair') }
                   ]
                 },
                 {
@@ -951,8 +958,8 @@ export function SettingsPane() {
                           <div className="text-xs dsh-text-ter truncate">{h.detail}</div>
                         </div>
                       </div>
-                      <span className="text-xs font-medium" style={{ color: h.id === host.id ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)' }}>
-                        {h.id === host.id ? '当前' : '切换'}
+                      <span className="text-xs font-medium" style={{ color: h.id === host?.id ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)' }}>
+                        {h.id === host?.id ? '当前' : '切换'}
                       </span>
                     </button>
                   </React.Fragment>

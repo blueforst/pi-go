@@ -187,6 +187,10 @@ export class SessionPool {
         });
         worker.proc = proc;
 
+        let stderrBuf = '';
+        proc.stderr.on('data', (chunk: Buffer) => {
+          stderrBuf = `${stderrBuf}${chunk.toString('utf8')}`.slice(-2000);
+        });
         proc.stdin.on('error', () => {
           worker.proc = null;
           worker.mockMode = true;
@@ -201,13 +205,18 @@ export class SessionPool {
           worker.proc = null;
           worker.mockMode = true;
         });
-        proc.on('exit', () => {
+        proc.on('exit', (code) => {
           worker.proc = null;
+          const wasRunning = worker.running;
           worker.running = false;
+          const errDetail = stderrBuf.trim() || `Pi RPC process exited (code ${code ?? 'unknown'})`;
           for (const [, p] of worker.pendingRpc) {
-            p.reject(new Error('Pi RPC process exited'));
+            p.reject(new Error(errDetail));
           }
           worker.pendingRpc.clear();
+          if (wasRunning || (code && code !== 0)) {
+            this.emitEvent(worker, { type: 'agent_error', error: errDetail });
+          }
         });
       } catch {
         worker.mockMode = true;

@@ -35,8 +35,13 @@ export function App() {
     setLeftWidth,
     setRightWidth,
     setResizing,
-    showToast
+    showToast,
+    bootstrapConnection
   } = useAppStore();
+
+  useEffect(() => {
+    void bootstrapConnection();
+  }, [bootstrapConnection]);
 
   useEffect(() => {
     const mode = resolveThemeMode(themePref);

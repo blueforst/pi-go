@@ -32,9 +32,11 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     setActiveSheet
   } = useAppStore();
 
-  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0]!;
-  const chat = host.chats.find((c) => c.id === activeChatId) ?? null;
-  const ws = host.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host.workspaces[0];
+  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
+  const chat = host?.chats.find((c) => c.id === activeChatId) ?? null;
+  const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;
+  const allSteps = chat ? chat.turns.flatMap((t) => t.steps) : [];
+  const allChanged = chat ? chat.turns.flatMap((t) => t.changedFiles) : [];
 
   const rightVisible = plan.effectiveRightOpen;
   const pluginTabs = pluginRegistry.getRightPanelTabs({
@@ -153,13 +155,14 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
         {rightView === 'overview' ? (
           <>
             <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
-              <div className="text-[15px] font-semibold truncate">{chat?.title || '新空白对话'}</div>
-              <div className="grid grid-cols-4 gap-2 text-center">
+              <div className="text-[15px] font-semibold truncate">
+                {chat?.title || (host ? '新空白对话' : '未连接宿主机')}
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
                 {[
-                  ['用时', chat ? '8.4s' : '—'],
-                  ['步数', chat ? String(chat.steps.length) : '0'],
-                  ['改动', chat ? String(chat.changedFiles.length) : '0'],
-                  ['速度', chat ? '74/s' : '—']
+                  ['轮次', chat ? String(chat.turns.length) : '0'],
+                  ['工具调用', String(allSteps.length)],
+                  ['改动文件', String(allChanged.length)]
                 ].map(([k, v]) => (
                   <div key={k} className="rounded-xl py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
                     <div className="text-[11px] dsh-text-ter">{k}</div>
@@ -167,21 +170,15 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                   </div>
                 ))}
               </div>
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px] dsh-text-ter">
-                  <span>上下文占用</span>
-                  <span className="font-mono tabular">28.4K / 200K (14%)</span>
-                </div>
-                <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-                  <div className="h-full rounded-full" style={{ width: '14%', background: 'var(--dsh-accent)' }} />
-                </div>
+              <div className="text-[11px] dsh-text-ter">
+                {host ? host.detail : '点击左下角或中间按钮通过 8 位滚动配对码连接你的 pi-go-host。'}
               </div>
             </div>
 
             <div className="dsh-glass-card rounded-[20px] overflow-hidden text-xs">
               <button
                 type="button"
-                onClick={() => setActiveSheet('picker')}
+                onClick={() => setActiveSheet(host ? 'picker' : 'pair')}
                 className="w-full px-4 h-12 flex items-center justify-between hover:bg-[var(--dsh-pill-bg)]"
               >
                 <span className="dsh-text-sec">工作区</span>
@@ -197,13 +194,13 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               >
                 <span className="dsh-text-sec">模型与思考深度</span>
                 <span className="flex items-center gap-1">
-                  {chat?.model || 'Sonnet 4 · 高'} <CaretRight size={13} className="dsh-text-ter" />
+                  {chat?.model || '未选择'} <CaretRight size={13} className="dsh-text-ter" />
                 </span>
               </button>
               <div className="dsh-hair-t mx-4" />
               <div className="px-4 h-12 flex items-center justify-between">
                 <span className="dsh-text-sec">执行主机</span>
-                <span className="font-mono">{host.name}</span>
+                <span className="font-mono">{host?.name || '未连接'}</span>
               </div>
               <div className="dsh-hair-t mx-4" />
               <button
@@ -218,11 +215,14 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
           </>
         ) : detailTab === 'trajectory' ? (
           <div className="space-y-2.5">
-            {(chat?.steps ?? []).map((st, idx) => (
+            {allSteps.length === 0 && (
+              <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">暂无工具执行记录</div>
+            )}
+            {allSteps.map((st, idx) => (
               <div key={idx} className="dsh-glass-card rounded-2xl p-3 space-y-1">
                 <div className="flex items-center justify-between text-xs font-medium">
                   <span className="truncate font-mono">{st.text}</span>
-                  <span className="dsh-text-ter tabular">{st.running ? '运行中' : '0.4s'}</span>
+                  <span className="dsh-text-ter tabular">{st.running ? '运行中' : '完成'}</span>
                 </div>
                 {st.detail && <div className="text-[11.5px] dsh-text-sec whitespace-pre-wrap">{st.detail}</div>}
               </div>
@@ -230,46 +230,40 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
           </div>
         ) : detailTab === 'changes' ? (
           <div className="space-y-2.5">
-            {(chat?.changedFiles ?? []).map((f) => (
+            {allChanged.length === 0 && (
+              <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">当前对话暂无文件改动</div>
+            )}
+            {allChanged.map((f) => (
               <div key={f.path} className="dsh-glass-card rounded-2xl overflow-hidden">
-                <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between text-xs font-mono">
+                <div className="px-3.5 py-2.5 flex items-center justify-between text-xs font-mono">
                   <span className="truncate">{f.path}</span>
                   <span>
                     <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>{' '}
                     <span style={{ color: 'var(--dsh-err)' }}>{f.del}</span>
                   </span>
                 </div>
-                <pre className="p-3 text-[11.5px] font-mono overflow-x-auto select-text">
-                  {`+ if (lastSeq < this.minSeq - 1) {\n+   return { mode: 'snapshot', minSeq: this.minSeq, maxSeq: this.maxSeq };\n+ }\n  return { mode: 'delta', events: this.items.filter(e => e.seq > lastSeq) };`}
-                </pre>
               </div>
             ))}
           </div>
         ) : detailTab === 'files' ? (
           <div className="space-y-2">
-            {(ws?.files ?? []).map((f) => (
-              <div key={f.path} className="dsh-glass-card rounded-2xl p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-mono">
-                  <span className="font-semibold">{f.name}</span>
-                  <span className="dsh-text-ter">{f.diff}</span>
-                </div>
-                <pre className="text-[11px] font-mono dsh-text-sec overflow-x-auto select-text">{f.preview}</pre>
+            {ws ? (
+              <div className="dsh-glass-card rounded-2xl p-4 text-xs space-y-1.5">
+                <div className="font-semibold">{ws.name}</div>
+                <div className="font-mono dsh-text-ter break-all">{ws.path}</div>
               </div>
-            ))}
+            ) : (
+              <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">暂无绑定工作区</div>
+            )}
           </div>
         ) : detailTab === 'tree' ? (
           <div className="dsh-glass-card rounded-2xl p-4 space-y-2 text-xs">
             <div className="font-semibold">Pi 原生会话分支树（get_tree）</div>
-            <div className="font-mono dsh-text-sec space-y-1.5">
-              <div>● main · 重构断线补帧逻辑（当前）</div>
-              <div className="pl-4 dsh-text-ter">└─ ○ fork #1 · 对比快照压缩方案</div>
-            </div>
+            <div className="dsh-text-ter">{chat ? `当前会话：${chat.id}` : '开始对话后可在此查看分支树'}</div>
           </div>
         ) : detailTab === 'usage' ? (
-          <div className="dsh-glass-card rounded-2xl p-4 space-y-2.5 text-xs">
-            <div className="flex justify-between"><span className="dsh-text-sec">输入 Tokens</span><span className="font-mono tabular">22,140</span></div>
-            <div className="flex justify-between"><span className="dsh-text-sec">输出 Tokens</span><span className="font-mono tabular">6,260</span></div>
-            <div className="flex justify-between"><span className="dsh-text-sec">Prompt 缓存命中</span><span className="font-mono tabular" style={{ color: 'var(--dsh-ok)' }}>84%</span></div>
+          <div className="dsh-glass-card rounded-2xl p-4 space-y-2 text-xs dsh-text-ter">
+            <div>连接宿主机并发起对话后，将实时展示 Pi 会话 Token 用量。</div>
           </div>
         ) : (
           pluginTabs.find((p) => p.id === detailTab)?.render({ sessionId: activeChatId }) ?? null

@@ -636,6 +636,16 @@ export class PiGoHostDaemon {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
         const cwd = ws?.path || os.homedir();
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
+        if (req.params.model && req.params.model.includes('/')) {
+          const [provider, ...rest] = req.params.model.split('/');
+          const modelId = rest.join('/');
+          await this.pool.sendRpc(sessionId, cwd, { type: 'set_model', provider, modelId }).catch(() => {});
+        }
+        if (req.params.thinkingLevel) {
+          await this.pool
+            .sendRpc(sessionId, cwd, { type: 'set_thinking_level', level: req.params.thinkingLevel })
+            .catch(() => {});
+        }
         const res = await this.pool.sendRpc(sessionId, cwd, {
           type: 'prompt',
           message: req.params.prompt

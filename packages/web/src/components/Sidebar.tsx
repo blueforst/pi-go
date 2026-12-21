@@ -39,21 +39,22 @@ export function Sidebar({
   } = useAppStore();
 
   const [hostPopoverOpen, setHostPopoverOpen] = useState(false);
-  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0]!;
+  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
   const showLeftRail = plan.leftMode === 'rail';
   const leftIsOverlay = plan.leftMode !== 'sidebar';
 
   const q = sidebarSearch.trim().toLowerCase();
-  const visibleChats = host.chats.filter((c) => {
+  const visibleChats = (host?.chats ?? []).filter((c) => {
     if (sidebarFilter === 'running' && c.status !== 'running') return false;
     if (sidebarFilter === 'unread' && !c.unread) return false;
-    if (q && !`${c.title} ${c.userText}`.toLowerCase().includes(q)) return false;
+    const textPool = `${c.title} ${c.turns.map((t) => t.userText).join(' ')}`.toLowerCase();
+    if (q && !textPool.includes(q)) return false;
     return true;
   });
 
   const groups = new Map<string, typeof visibleChats>();
   for (const chat of visibleChats) {
-    const ws = host.workspaces.find((w) => w.id === chat.wsId);
+    const ws = host?.workspaces.find((w) => w.id === chat.wsId);
     const key = groupByWorkspace ? ws?.name || '未分组' : chat.group;
     const arr = groups.get(key) ?? [];
     arr.push(chat);
@@ -83,9 +84,9 @@ export function Sidebar({
             </button>
             <button
               type="button"
-              onClick={() => setActiveSheet('picker')}
+              onClick={() => setActiveSheet(host ? 'picker' : 'pair')}
               className="w-11 h-11 rounded-full dsh-glass-pill flex items-center justify-center pressable"
-              title="工作区目录"
+              title={host ? '工作区目录' : '连接宿主机'}
             >
               <FolderSimple size={19} />
             </button>
@@ -98,10 +99,13 @@ export function Sidebar({
                 setHostPopoverOpen(true);
               }}
               className="w-11 h-11 rounded-full dsh-glass-pill flex items-center justify-center pressable relative"
-              title={`当前主机：${host.name}`}
+              title={host ? `当前主机：${host.name}` : '未连接宿主机'}
             >
               <Desktop size={18} />
-              <span className="w-2 h-2 rounded-full absolute top-2.5 right-2.5" style={{ background: 'var(--dsh-ok)' }} />
+              <span
+                className="w-2 h-2 rounded-full absolute top-2.5 right-2.5"
+                style={{ background: host?.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
+              />
             </button>
             <button
               type="button"
@@ -205,7 +209,7 @@ export function Sidebar({
               <div className="px-2 py-1 text-[11px] font-medium dsh-text-ter">{gLabel}</div>
               {list.map((c) => {
                 const active = c.id === activeChatId && !settingsOpen;
-                const ws = host.workspaces.find((w) => w.id === c.wsId);
+                const ws = host?.workspaces.find((w) => w.id === c.wsId);
                 return (
                   <button
                     key={c.id}
@@ -231,14 +235,28 @@ export function Sidebar({
             </div>
           ))}
           {visibleChats.length === 0 && (
-            <div className="py-10 text-center text-xs dsh-text-ter">暂无匹配对话</div>
+            <div className="py-10 px-3 text-center text-xs dsh-text-ter space-y-2">
+              <div>{host ? '该宿主机暂无历史对话' : '尚未连接任何宿主机'}</div>
+              {!host && (
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet('pair')}
+                  className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-medium"
+                >
+                  连接宿主机
+                </button>
+              )}
+            </div>
           )}
         </div>
 
         <div className="p-2.5 dsh-hair-t relative shrink-0">
           {hostPopoverOpen && (
             <div className="absolute left-2.5 right-2.5 bottom-16 dsh-composer rounded-2xl p-2 space-y-1 z-40">
-              <div className="px-2 py-1 text-[11px] dsh-text-ter">已发现宿主机</div>
+              <div className="px-2 py-1 text-[11px] dsh-text-ter">已绑定宿主机</div>
+              {hosts.length === 0 && (
+                <div className="px-2 py-2 text-xs dsh-text-ter">暂无已绑定主机</div>
+              )}
               {hosts.map((h) => (
                 <button
                   key={h.id}
@@ -248,7 +266,7 @@ export function Sidebar({
                     setHostPopoverOpen(false);
                   }}
                   className="w-full text-left px-2.5 py-2 rounded-xl text-xs flex items-center justify-between gap-2 pressable"
-                  style={{ background: h.id === host.id ? 'var(--dsh-active-row)' : 'transparent' }}
+                  style={{ background: h.id === host?.id ? 'var(--dsh-active-row)' : 'transparent' }}
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span
@@ -279,13 +297,16 @@ export function Sidebar({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setHostPopoverOpen((v) => !v)}
+              onClick={() => (host ? setHostPopoverOpen((v) => !v) : setActiveSheet('pair'))}
               className="flex-1 min-w-0 h-10 px-3 rounded-full dsh-glass-pill flex items-center gap-2 text-left pressable"
             >
-              <span className="w-2 h-2 rounded-full shrink-0" style={{ background: 'var(--dsh-ok)' }} />
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ background: host?.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
+              />
               <div className="min-w-0">
-                <div className="text-xs font-semibold truncate">{host.name}</div>
-                <div className="text-[10.5px] dsh-text-ter truncate">{host.shortStatus}</div>
+                <div className="text-xs font-semibold truncate">{host ? host.name : '未连接宿主机'}</div>
+                <div className="text-[10.5px] dsh-text-ter truncate">{host ? host.shortStatus : '点击输入 8 位配对码'}</div>
               </div>
             </button>
             <button

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from '@phosphor-icons/react';
 import { liveTransport, platformBridge, useAppStore } from '../store/useAppStore';
 
@@ -7,6 +7,7 @@ export function Sheets() {
     activeSheet,
     mermaidModalSvg,
     relayUrl,
+    prefillPairCode,
     setActiveSheet,
     setRightOpen,
     setRightView,
@@ -14,13 +15,36 @@ export function Sheets() {
     addWorkspaceToActiveHost,
     hydrateFromLiveHost,
     handleLiveHostEvent,
+    clearPrefillPairCode,
     showToast
   } = useAppStore();
 
   const [pairCode, setPairCode] = useState('');
   const [pairSas, setPairSas] = useState<string | null>(null);
-  const [pickerPath, setPickerPath] = useState('~/projects');
+  const [pickerPath, setPickerPath] = useState('/workspace');
+  const [remoteDirs, setRemoteDirs] = useState<Array<{ name: string; path: string }>>([]);
   const [mmdZoom, setMmdZoom] = useState(1.1);
+
+  useEffect(() => {
+    if (activeSheet === 'pair' && prefillPairCode) {
+      setPairCode(prefillPairCode);
+      clearPrefillPairCode();
+    }
+  }, [activeSheet, prefillPairCode, clearPrefillPairCode]);
+
+  useEffect(() => {
+    if (activeSheet !== 'picker' || !liveTransport.isConnected) return;
+    void liveTransport
+      .rpc<{ path: string; directories: Array<{ name: string; path: string }> }>({
+        method: 'directoryPicker.list',
+        params: { path: pickerPath }
+      })
+      .then((res) => {
+        if (res.path) setPickerPath(res.path);
+        setRemoteDirs(res.directories || []);
+      })
+      .catch(() => setRemoteDirs([]));
+  }, [activeSheet, pickerPath]);
 
   if (!activeSheet) return null;
 
@@ -133,7 +157,7 @@ export function Sheets() {
           </div>
           {pairSas ? (
             <div className="text-center space-y-3 py-4">
-              <div className="text-xs dsh-text-sec">请在宿主机终端或已绑设备上核对 4 位安全码并确认允许：</div>
+              <div className="text-xs dsh-text-sec">请在宿主机终端核对 4 位安全码并输入 y 批准：</div>
               <div className="text-4xl font-mono font-bold tracking-[0.28em]" style={{ color: 'var(--dsh-accent)' }}>
                 {pairSas}
               </div>
@@ -141,7 +165,7 @@ export function Sheets() {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="text-xs dsh-text-sec">在无头宿主机运行 <code className="dsh-inline-code">pi-go pair</code>，输入 60 秒滚动 8 位码：</div>
+              <div className="text-xs dsh-text-sec">在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>，输入 60 秒滚动 8 位码：</div>
               <input
                 value={pairCode}
                 onChange={(e) => setPairCode(e.target.value.toUpperCase())}
@@ -149,7 +173,7 @@ export function Sheets() {
                 className="w-full rounded-2xl px-4 py-3 text-center text-lg font-mono tracking-widest focus:outline-none"
                 style={{ background: 'var(--dsh-pill-bg)' }}
               />
-              <div className="text-[11px] dsh-text-ter font-mono">中继：{relayUrl}</div>
+              <div className="text-[11px] dsh-text-ter font-mono break-all">中继：{relayUrl}</div>
               <button type="button" onClick={() => void startPair()} className="w-full h-11 rounded-full dsh-accent-btn text-sm font-semibold">
                 发起 E2EE 握手并核对安全码
               </button>
@@ -179,6 +203,20 @@ export function Sheets() {
           className="w-full rounded-xl px-3.5 py-2.5 text-sm font-mono focus:outline-none"
           style={{ background: 'var(--dsh-pill-bg)' }}
         />
+        {remoteDirs.length > 0 && (
+          <div className="max-h-44 overflow-y-auto quiet-scroll space-y-1">
+            {remoteDirs.map((d) => (
+              <button
+                key={d.path}
+                type="button"
+                onClick={() => setPickerPath(d.path)}
+                className="w-full text-left px-3 py-2 rounded-xl text-xs font-mono hover:bg-[var(--dsh-pill-bg)] truncate"
+              >
+                📁 {d.name}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={close} className="px-4 py-2 rounded-full text-xs dsh-text-sec" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
           <button

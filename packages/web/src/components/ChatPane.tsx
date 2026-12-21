@@ -49,16 +49,17 @@ export function ChatPane({
 }) {
   const {
     hosts,
+    connectedHostId,
     activeHostId,
     activeChatId,
     blankWsId,
+    hostCommands,
     providers,
     activeModelKey,
     activeThinking,
     steerMode,
     chatFontSize,
     foldCompletedSteps,
-    selectChat,
     setBlankWsId,
     selectModel,
     toggleSteerMode,
@@ -73,9 +74,10 @@ export function ChatPane({
     showToast
   } = useAppStore();
 
-  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0]!;
-  const chat = host.chats.find((c) => c.id === activeChatId) ?? null;
-  const ws = host.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host.workspaces[0];
+  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
+  const isLiveConnected = Boolean(host && connectedHostId === host.id);
+  const chat = host?.chats.find((c) => c.id === activeChatId) ?? null;
+  const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;
 
   const [inputText, setInputText] = useState('');
   const [modelPopOpen, setModelPopOpen] = useState(false);
@@ -109,10 +111,15 @@ export function ChatPane({
     return all.find((x) => x.key === activeModelKey) ?? all[0];
   }, [providers, activeModelKey]);
 
-  const allCommands = useMemo(
-    () => [...BUILTIN_SLASH_COMMANDS, ...pluginRegistry.getComposerCommands()],
-    []
-  );
+  const allCommands = useMemo(() => {
+    const seen = new Set<string>();
+    const merged = [...BUILTIN_SLASH_COMMANDS, ...hostCommands, ...pluginRegistry.getComposerCommands()];
+    return merged.filter((c) => {
+      if (seen.has(c.name)) return false;
+      seen.add(c.name);
+      return true;
+    });
+  }, [hostCommands]);
 
   const slashQuery = inputText.startsWith('/') && !inputText.includes(' ') ? inputText.toLowerCase() : null;
   const slashMatches = useMemo(() => {
@@ -203,13 +210,6 @@ export function ChatPane({
     return <Lightbulb size={16} style={{ color: 'var(--dsh-brand-blue)' }} />;
   };
 
-  const totalAdd = chat
-    ? chat.changedFiles.reduce((s, f) => s + (parseInt(f.add.replace('+', ''), 10) || 0), 0)
-    : 0;
-  const totalDel = chat
-    ? chat.changedFiles.reduce((s, f) => s + (parseInt(f.del.replace('-', ''), 10) || 0), 0)
-    : 0;
-
   return (
     <div className="flex-1 flex flex-col min-w-0 relative h-full">
       {/* TopFade + Floating Glass Header */}
@@ -228,19 +228,29 @@ export function ChatPane({
           )}
           <button
             type="button"
-            onClick={onToggleRight}
+            onClick={() => (host ? onToggleRight() : setActiveSheet('pair'))}
             className="h-10 px-3.5 rounded-full dsh-glass-pill flex items-center gap-2 min-w-0 pressable"
           >
             <span
               className="w-2 h-2 rounded-full shrink-0"
-              style={{ background: isRunning ? 'var(--dsh-brand-blue)' : 'var(--dsh-ok)' }}
+              style={{
+                background: isRunning
+                  ? 'var(--dsh-brand-blue)'
+                  : isLiveConnected
+                    ? 'var(--dsh-ok)'
+                    : 'var(--dsh-text-tertiary)'
+              }}
             />
             <div className="min-w-0 text-left">
               <div className="text-[13px] font-semibold truncate max-w-[160px] sm:max-w-[260px]">
-                {chat ? chat.title : '新对话'}
+                {chat ? chat.title : host ? '新对话' : '未连接宿主机'}
               </div>
               <div className="text-[10.5px] dsh-text-ter truncate leading-none">
-                {isRunning ? '生成中' : `${host.name} · ${ws?.name || '默认'}`}
+                {isRunning
+                  ? '生成中'
+                  : host
+                    ? `${host.name} · ${ws?.name || host.shortStatus}`
+                    : '点击输入 8 位配对码'}
               </div>
             </div>
           </button>
@@ -254,7 +264,10 @@ export function ChatPane({
           >
             <Sparkle size={14} style={{ color: 'var(--dsh-accent)' }} />
             <span className="truncate max-w-[84px] sm:max-w-[130px]">
-              {chat?.model || `${currentModelObj?.shortName || 'Sonnet 4'} · ${THINKING_LABELS[activeThinking] || activeThinking}`}
+              {chat?.model ||
+                (currentModelObj
+                  ? `${currentModelObj.shortName || currentModelObj.name} · ${THINKING_LABELS[activeThinking] || activeThinking}`
+                  : '选择模型')}
             </span>
             <CaretDown size={12} className="dsh-text-ter shrink-0" />
           </button>
@@ -300,7 +313,9 @@ export function ChatPane({
                   );
                 })}
                 {pinnedModels.length === 0 && (
-                  <div className="py-4 text-center text-xs dsh-text-ter">还没有勾选快捷模型</div>
+                  <div className="py-4 text-center text-xs dsh-text-ter">
+                    {isLiveConnected ? '还没有配置并勾选快捷模型' : '连接宿主机后将同步 Pi 模型配置'}
+                  </div>
                 )}
               </div>
 
@@ -353,8 +368,43 @@ export function ChatPane({
         className="flex-1 overflow-y-auto quiet-scroll px-4 sm:px-6 pt-20 pb-32"
         onClick={() => modelPopOpen && setModelPopOpen(false)}
       >
-        {!chat ? (
-          /* Blank New Chat View (DSH Go Style) */
+        {!host || !isLiveConnected ? (
+          /* Real Unpaired / Connecting Onboarding State (Zero Demo Data) */
+          <div className="max-w-[460px] mx-auto pt-14 text-center space-y-5">
+            <div
+              className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-xl font-bold"
+              style={{ background: 'color-mix(in srgb, var(--dsh-text) 9%, transparent)' }}
+            >
+              π
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-xl font-bold tracking-tight">
+                {host ? `正在连接 ${host.name}` : '连接你的 Pi-Go 宿主机'}
+              </h1>
+              <p className="text-xs sm:text-sm dsh-text-sec leading-relaxed">
+                {host
+                  ? `${host.shortStatus} · 若宿主机已重置，请重新输入 8 位配对码绑定。`
+                  : '端到端加密直连宿主机上的 Pi Coding Agent。首次访问需要通过 8 位滚动配对码 + 4 位安全码核验本人身份。'}
+              </p>
+            </div>
+            <div className="dsh-glass-card rounded-[22px] p-4 text-left space-y-2.5 text-xs dsh-text-sec">
+              <div className="font-semibold text-[var(--dsh-text)]">配对步骤</div>
+              <div>
+                1. 在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>（Docker 环境运行{' '}
+                <code className="dsh-inline-code">docker exec -it pi-go-host node packages/host/dist/cli.js pair</code>）
+              </div>
+              <div>2. 点击下方按钮输入 60 秒滚动 8 位短码，核对双端 4 位 SAS 安全码一致后确认批准</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveSheet('pair')}
+              className="h-11 px-6 rounded-full dsh-accent-btn text-sm font-semibold"
+            >
+              输入 8 位配对码连接宿主机
+            </button>
+          </div>
+        ) : !chat ? (
+          /* Real Connected Blank New Chat View (DSH Go Style) */
           <div className="max-w-[520px] mx-auto pt-12 text-center space-y-5">
             <div
               className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-xl font-bold"
@@ -363,8 +413,8 @@ export function ChatPane({
               π
             </div>
             <div className="space-y-1">
-              <h1 className="text-xl font-bold tracking-tight">Pi</h1>
-              <p className="text-xs sm:text-sm dsh-text-sec">轻量的开源编程 Agent</p>
+              <h1 className="text-xl font-bold tracking-tight">Pi · {host.name}</h1>
+              <p className="text-xs sm:text-sm dsh-text-sec">已建立 E2EE 加密连接，消息将直接送达宿主机 `pi --mode rpc`</p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5 text-xs dsh-text-sec">
               <button
@@ -391,13 +441,23 @@ export function ChatPane({
               >
                 ＋ 浏览主机目录
               </button>
+              {pinnedModels.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => openSettings('models')}
+                  className="px-3 py-1.5 rounded-full pressable font-medium"
+                  style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+                >
+                  配置模型 API Key →
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-2.5 pt-2 text-left">
               {[
-                { t: '讲讲这个项目', s: '结构、入口和运行' },
-                { t: '找个 bug 修掉', s: '复现、修好再验证' },
-                { t: '补几个测试', s: '挑最缺测试的地方' },
-                { t: '看看最近的改动', s: '提交和本地修改' }
+                { t: '讲讲这个工作区', s: '检查目录结构与入口' },
+                { t: '排查当前代码问题', s: '定位根因并验证修复' },
+                { t: '补充自动化测试', s: '覆盖关键边界条件' },
+                { t: '检查 git 状态与改动', s: '查看最近提交与本地变更' }
               ].map((card) => (
                 <button
                   key={card.t}
@@ -415,214 +475,229 @@ export function ChatPane({
             </div>
           </div>
         ) : (
-          /* Active Conversation (DSH Go Borderless Reading Flow) */
-          <div className="max-w-[720px] mx-auto space-y-5">
-            <div className="flex justify-end">
-              <div className="dsh-user-bubble rounded-[22px] rounded-br-[6px] px-4 py-2.5 text-[14.5px] max-w-[82%] leading-[1.62] select-text">
-                {chat.userText}
-              </div>
-            </div>
+          /* Real Active Multi-Turn Conversation */
+          <div className="max-w-[720px] mx-auto space-y-6">
+            {chat.turns.map((turn, turnIdx) => {
+              const isLastTurn = turnIdx === chat.turns.length - 1;
+              const turnRunning = isRunning && isLastTurn;
+              const totalAdd = turn.changedFiles.reduce((s, f) => s + (parseInt(f.add.replace('+', ''), 10) || 0), 0);
+              const totalDel = turn.changedFiles.reduce((s, f) => s + (parseInt(f.del.replace('-', ''), 10) || 0), 0);
 
-            <div className="space-y-3">
-              {/* Collapsible Thinking + Tool StreamRows */}
-              <div className="space-y-0.5">
-                {chat.thinking && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setThinkingOpen((v) => !v)}
-                      className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-6 h-6 flex items-center justify-center shrink-0">
-                          <Lightbulb size={16} style={{ color: isRunning ? 'var(--dsh-brand-blue)' : 'var(--dsh-text-tertiary)' }} />
-                        </span>
-                        <span className="text-[13.5px] dsh-text-sec font-medium">
-                          {isRunning ? '思考中…' : `已思考 · ${chat.thinkingDuration || '1.8 秒'}`}
-                        </span>
+              return (
+                <div key={turn.id} className="space-y-4">
+                  {turn.userText && (
+                    <div className="flex justify-end">
+                      <div className="dsh-user-bubble rounded-[22px] rounded-br-[6px] px-4 py-2.5 text-[14.5px] max-w-[82%] leading-[1.62] select-text">
+                        {turn.userText}
                       </div>
-                      <CaretDown size={14} className={`dsh-text-ter transition-transform ${thinkingOpen ? 'rotate-180' : ''}`} />
-                    </button>
-                    {thinkingOpen && (
-                      <div className="dsh-stream-guide pt-1 pb-2">
-                        <div className="text-[13px] dsh-text-sec leading-relaxed select-text">{chat.thinking}</div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {!isRunning && chat.steps.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setTraceOpen((v) => !v)}
-                    className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-6 h-6 flex items-center justify-center shrink-0">
-                        <CheckCircle size={16} style={{ color: 'var(--dsh-ok)' }} />
-                      </span>
-                      <span className="text-[13.5px] dsh-text-sec">已完成 · {chat.steps.length} 次工具调用</span>
                     </div>
-                    <CaretDown size={14} className={`dsh-text-ter transition-transform ${traceOpen ? 'rotate-180' : ''}`} />
-                  </button>
-                )}
+                  )}
 
-                {(isRunning || traceOpen) &&
-                  chat.steps.map((st, idx) => {
-                    const key = `${chat.id}:${idx}`;
-                    const open = Boolean(openStepKeys[key]);
-                    return (
-                      <div key={key}>
+                  <div className="space-y-3">
+                    <div className="space-y-0.5">
+                      {turn.thinking && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setThinkingOpen((v) => !v)}
+                            className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-6 h-6 flex items-center justify-center shrink-0">
+                                <Lightbulb size={16} style={{ color: turnRunning ? 'var(--dsh-brand-blue)' : 'var(--dsh-text-tertiary)' }} />
+                              </span>
+                              <span className="text-[13.5px] dsh-text-sec font-medium">
+                                {turnRunning ? '思考中…' : `已思考${turn.thinkingDuration ? ` · ${turn.thinkingDuration}` : ''}`}
+                              </span>
+                            </div>
+                            <CaretDown size={14} className={`dsh-text-ter transition-transform ${thinkingOpen ? 'rotate-180' : ''}`} />
+                          </button>
+                          {thinkingOpen && (
+                            <div className="dsh-stream-guide pt-1 pb-2">
+                              <div className="text-[13px] dsh-text-sec leading-relaxed select-text whitespace-pre-wrap">{turn.thinking}</div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {!turnRunning && turn.steps.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => setOpenStepKeys((m) => ({ ...m, [key]: !m[key] }))}
+                          onClick={() => setTraceOpen((v) => !v)}
                           className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            <span className="w-6 h-6 flex items-center justify-center shrink-0">{renderStepIcon(st.kind)}</span>
-                            <span className="text-[13.5px] dsh-text-sec shrink-0">{STEP_LABELS[st.kind]}</span>
-                            <span className="text-[12.5px] dsh-text-ter font-mono truncate">{st.text}</span>
-                          </div>
-                          {st.running ? (
-                            <span className="quiet-arc shrink-0" />
-                          ) : st.diff ? (
-                            <span className="text-xs font-mono tabular shrink-0">
-                              <span style={{ color: 'var(--dsh-ok)' }}>{st.diff.split(' ')[0]}</span>{' '}
-                              <span style={{ color: 'var(--dsh-err)' }}>{st.diff.split(' ')[1]}</span>
+                            <span className="w-6 h-6 flex items-center justify-center shrink-0">
+                              <CheckCircle size={16} style={{ color: 'var(--dsh-ok)' }} />
                             </span>
-                          ) : null}
-                        </button>
-                        {open && st.detail && (
-                          <div className="dsh-stream-guide pt-1 pb-2">
-                            <pre
-                              className="text-[12px] font-mono dsh-text-sec whitespace-pre-wrap rounded-xl px-3 py-2 select-text"
-                              style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
-                            >
-                              {st.detail}
-                            </pre>
+                            <span className="text-[13.5px] dsh-text-sec">已完成 · {turn.steps.length} 步</span>
                           </div>
+                          <CaretDown size={14} className={`dsh-text-ter transition-transform ${traceOpen ? 'rotate-180' : ''}`} />
+                        </button>
+                      )}
+
+                      {(turnRunning || traceOpen) &&
+                        turn.steps.map((st, idx) => {
+                          const key = `${chat.id}:${turn.id}:${idx}`;
+                          const open = Boolean(openStepKeys[key]);
+                          return (
+                            <div key={key}>
+                              <button
+                                type="button"
+                                onClick={() => setOpenStepKeys((m) => ({ ...m, [key]: !m[key] }))}
+                                className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="w-6 h-6 flex items-center justify-center shrink-0">{renderStepIcon(st.kind)}</span>
+                                  <span className="text-[13.5px] dsh-text-sec shrink-0">{STEP_LABELS[st.kind]}</span>
+                                  <span className="text-[12.5px] dsh-text-ter font-mono truncate">{st.text}</span>
+                                </div>
+                                {st.running ? (
+                                  <span className="quiet-arc shrink-0" />
+                                ) : st.diff ? (
+                                  <span className="text-xs font-mono tabular shrink-0">
+                                    <span style={{ color: 'var(--dsh-ok)' }}>{st.diff.split(' ')[0]}</span>{' '}
+                                    <span style={{ color: 'var(--dsh-err)' }}>{st.diff.split(' ')[1]}</span>
+                                  </span>
+                                ) : null}
+                              </button>
+                              {open && st.detail && (
+                                <div className="dsh-stream-guide pt-1 pb-2">
+                                  <pre
+                                    className="text-[12px] font-mono dsh-text-sec whitespace-pre-wrap rounded-xl px-3 py-2 select-text"
+                                    style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
+                                  >
+                                    {st.detail}
+                                  </pre>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                    </div>
+
+                    {turn.reply && (
+                      <AssistantMarkdown text={turn.reply} streaming={turnRunning} fontSizeClass={replyFontClass} />
+                    )}
+
+                    {turn.changedFiles.length > 0 && (
+                      <div className="dsh-glass-card rounded-[20px] overflow-hidden mt-4">
+                        <div className="px-4 pt-4 pb-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <GitDiff size={18} className="dsh-text-sec shrink-0" />
+                            <span className="text-[14px] font-semibold truncate">改动了 {turn.changedFiles.length} 个文件</span>
+                          </div>
+                          {turn.changedFiles.length > 1 && (
+                            <span className="text-xs font-mono tabular shrink-0">
+                              <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdd}</span>
+                              {totalDel > 0 && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">−{totalDel}</span>}
+                            </span>
+                          )}
+                        </div>
+                        <div className="pb-1">
+                          {turn.changedFiles.map((f) => (
+                            <button
+                              key={f.path}
+                              type="button"
+                              onClick={openChangesTab}
+                              className="w-full h-10 px-4 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                {f.created ? (
+                                  <FilePlus size={17} style={{ color: 'var(--dsh-ok)' }} className="shrink-0" />
+                                ) : (
+                                  <FileText size={17} className="dsh-text-ter shrink-0" />
+                                )}
+                                <span className="text-[13.5px] font-medium truncate shrink-0">{f.name}</span>
+                                {f.created && <span className="text-[11px] font-medium shrink-0" style={{ color: 'var(--dsh-ok)' }}>新建</span>}
+                                <span className="text-[11.5px] font-mono dsh-text-ter truncate">{f.dir}</span>
+                              </div>
+                              <span className="text-xs font-mono tabular shrink-0">
+                                <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>
+                                {f.del !== '-0' && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">{f.del.replace('-', '−')}</span>}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={openChangesTab}
+                          className="w-full h-11 px-4 dsh-hair-t flex items-center justify-between text-[13px] font-medium hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                          style={{ color: 'var(--dsh-accent)' }}
+                        >
+                          <span>查看改动</span>
+                          <CaretRight size={15} />
+                        </button>
+                      </div>
+                    )}
+
+                    {!turnRunning && turn.reply && (
+                      <div className="flex items-center justify-between gap-2 pt-0.5 -ml-2">
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(turn.reply).catch(() => {});
+                              setCopiedReply(true);
+                              window.setTimeout(() => setCopiedReply(false), 1400);
+                            }}
+                            className="dsh-act-btn"
+                            style={{ color: copiedReply ? 'var(--dsh-ok)' : undefined }}
+                            title="复制回答"
+                          >
+                            {copiedReply ? <Check size={16} weight="bold" /> : <Copy size={16} />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => sendMessageOrCommand('/fork')}
+                            className="dsh-act-btn"
+                            title="从这里分叉"
+                          >
+                            <GitFork size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (turn.userText) sendMessageOrCommand(turn.userText);
+                            }}
+                            className="dsh-act-btn"
+                            title="重新回答"
+                          >
+                            <ArrowCounterClockwise size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRightOpen(true);
+                              setRightView('detail');
+                              setDetailTab('tree');
+                            }}
+                            className="dsh-act-btn"
+                            title="查看分支树"
+                          >
+                            <DotsThree size={18} weight="bold" />
+                          </button>
+                        </div>
+                        {turn.stats && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRightOpen(true);
+                              setRightView('detail');
+                              setDetailTab('trajectory');
+                            }}
+                            className="px-2 py-1 rounded-lg text-[12px] dsh-text-ter tabular flex items-center gap-0.5 hover:bg-[var(--dsh-pill-bg)]"
+                          >
+                            <span className="truncate">{turn.stats}</span>
+                            <CaretRight size={13} />
+                          </button>
                         )}
                       </div>
-                    );
-                  })}
-              </div>
-
-              {/* Assistant Markdown + CodeBlock + Mermaid */}
-              {chat.reply && (
-                <AssistantMarkdown text={chat.reply} streaming={isRunning} fontSizeClass={replyFontClass} />
-              )}
-
-              {/* DSH Go ChangeCard */}
-              {chat.changedFiles.length > 0 && (
-                <div className="dsh-glass-card rounded-[20px] overflow-hidden mt-4">
-                  <div className="px-4 pt-4 pb-2 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <GitDiff size={18} className="dsh-text-sec shrink-0" />
-                      <span className="text-[14px] font-semibold truncate">改动了 {chat.changedFiles.length} 个文件</span>
-                    </div>
-                    {chat.changedFiles.length > 1 && (
-                      <span className="text-xs font-mono tabular shrink-0">
-                        <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdd}</span>
-                        {totalDel > 0 && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">−{totalDel}</span>}
-                      </span>
                     )}
                   </div>
-                  <div className="pb-1">
-                    {chat.changedFiles.map((f) => (
-                      <button
-                        key={f.path}
-                        type="button"
-                        onClick={openChangesTab}
-                        className="w-full h-10 px-4 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          {f.created ? (
-                            <FilePlus size={17} style={{ color: 'var(--dsh-ok)' }} className="shrink-0" />
-                          ) : (
-                            <FileText size={17} className="dsh-text-ter shrink-0" />
-                          )}
-                          <span className="text-[13.5px] font-medium truncate shrink-0">{f.name}</span>
-                          {f.created && <span className="text-[11px] font-medium shrink-0" style={{ color: 'var(--dsh-ok)' }}>新建</span>}
-                          <span className="text-[11.5px] font-mono dsh-text-ter truncate">{f.dir}</span>
-                        </div>
-                        <span className="text-xs font-mono tabular shrink-0">
-                          <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>
-                          {f.del !== '-0' && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">{f.del.replace('-', '−')}</span>}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={openChangesTab}
-                    className="w-full h-11 px-4 dsh-hair-t flex items-center justify-between text-[13px] font-medium hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                    style={{ color: 'var(--dsh-accent)' }}
-                  >
-                    <span>查看改动</span>
-                    <CaretRight size={15} />
-                  </button>
                 </div>
-              )}
-
-              {/* DSH Go ReplyActionRow + TurnFootnote */}
-              {!isRunning && chat.reply && (
-                <div className="flex items-center justify-between gap-2 pt-0.5 -ml-2">
-                  <div className="flex items-center gap-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(chat.reply).catch(() => {});
-                        setCopiedReply(true);
-                        window.setTimeout(() => setCopiedReply(false), 1400);
-                      }}
-                      className="dsh-act-btn"
-                      style={{ color: copiedReply ? 'var(--dsh-ok)' : undefined }}
-                      title="复制回答"
-                    >
-                      {copiedReply ? <Check size={16} weight="bold" /> : <Copy size={16} />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => showToast('已从此处分叉出新对话（RPC fork）')}
-                      className="dsh-act-btn"
-                      title="从这里分叉"
-                    >
-                      <GitFork size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => showToast('正在重新生成回答…')}
-                      className="dsh-act-btn"
-                      title="重新回答"
-                    >
-                      <ArrowCounterClockwise size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => showToast('支持：引用回复 / 自由选中 / 查看分支树')}
-                      className="dsh-act-btn"
-                      title="更多"
-                    >
-                      <DotsThree size={18} weight="bold" />
-                    </button>
-                  </div>
-                  {chat.stats && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRightOpen(true);
-                        setRightView('detail');
-                        setDetailTab('trajectory');
-                      }}
-                      className="px-2 py-1 rounded-lg text-[12px] dsh-text-ter tabular flex items-center gap-0.5 hover:bg-[var(--dsh-pill-bg)]"
-                    >
-                      <span className="truncate">{chat.stats}</span>
-                      <CaretRight size={13} />
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+              );
+            })}
 
             {/* Queued Follow-up Strip */}
             {chat.queuedMsg && (
