@@ -151,9 +151,11 @@ export interface PiModelEntry {
   name: string;
   shortName?: string;
   contextWindow?: number;
+  maxTokens?: number;
   reasoning?: boolean;
   thinkingLevels?: string[];
   vision?: boolean;
+  video?: boolean;
   pinned?: boolean;
   custom?: boolean;
 }
@@ -212,6 +214,23 @@ export type ClientRpcRequest =
   | { id: string; method: 'providers.test'; params: { providerId: string; api?: string; baseUrl?: string; apiKey?: string; headers?: ProviderHeaderEntry[]; modelId?: string } }
   | { id: string; method: 'providers.delete'; params: { providerId: string } }
   | { id: string; method: 'models.addCustom'; params: { providerId: string; model: PiModelEntry } }
+  | {
+      id: string;
+      method: 'models.update';
+      params: {
+        providerId: string;
+        modelId: string;
+        patch: {
+          name?: string;
+          contextWindow?: number;
+          maxTokens?: number;
+          reasoning?: boolean;
+          thinkingLevels?: string[];
+          vision?: boolean;
+          video?: boolean;
+        };
+      };
+    }
   | { id: string; method: 'models.deleteCustom'; params: { providerId: string; modelId: string } }
   | { id: string; method: 'models.setEnabled'; params: { enabledModels: string[]; defaultModel?: string } }
   | { id: string; method: 'devices.list' }

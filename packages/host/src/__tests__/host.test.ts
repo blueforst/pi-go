@@ -142,6 +142,78 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     expect(listed.defaultModel).toBe('my-gateway/qwen3-coder-480b');
   });
 
+  it('updates model contextWindow, maxTokens, image/video multimodal, and reasoning levels while keeping models.json schema-valid', () => {
+    const agentDir = makeTempDir('pigo-pi-model-meta-');
+    cleanups.push(() => fs.rmSync(agentDir, { recursive: true, force: true }));
+    const mgr = new PiConfigManager(agentDir);
+
+    mgr.upsertProvider({
+      id: 'my-gw',
+      name: 'My GW',
+      custom: true,
+      api: 'openai-completions',
+      baseUrl: 'https://example.invalid/v1',
+      headers: []
+    });
+    mgr.addCustomModel('my-gw', {
+      id: 'omni-1',
+      name: 'Omni 1',
+      contextWindow: 128_000,
+      reasoning: false,
+      vision: false
+    });
+
+    const initialBuiltinProv = mgr.listProviders().providers.find((p) => !p.custom && p.models.length > 0)!;
+    const targetBuiltinModel = initialBuiltinProv.models[0]!;
+
+    // Update custom model + a built-in provider model override
+    mgr.updateModel('my-gw', 'omni-1', {
+      contextWindow: 1_000_000,
+      maxTokens: 32_000,
+      vision: true,
+      video: true,
+      thinkingLevels: ['off', 'minimal', 'medium', 'max']
+    });
+    mgr.updateModel(initialBuiltinProv.id, targetBuiltinModel.id, {
+      maxTokens: 16_384,
+      vision: true,
+      video: true,
+      thinkingLevels: ['off', 'low', 'high']
+    });
+
+    // Verify models.json never writes unsupported "video" into Pi's input enum
+    const rawModelsJson = JSON.parse(fs.readFileSync(mgr.modelsPath, 'utf8')) as {
+      providers: Record<string, { models?: Array<{ id: string; input?: string[] }>; modelOverrides?: Record<string, { input?: string[]; maxTokens?: number; reasoning?: boolean }> }>;
+    };
+    expect(rawModelsJson.providers['my-gw']?.models?.[0]?.input).toEqual(['text', 'image']);
+    expect(rawModelsJson.providers[initialBuiltinProv.id]?.modelOverrides?.[targetBuiltinModel.id]?.input).toEqual(['text', 'image']);
+    expect(rawModelsJson.providers[initialBuiltinProv.id]?.modelOverrides?.[targetBuiltinModel.id]?.maxTokens).toBe(16_384);
+    expect(rawModelsJson.providers[initialBuiltinProv.id]?.modelOverrides?.[targetBuiltinModel.id]?.reasoning).toBe(true);
+
+    // Verify listProviders merges models.json + pi-go-model-meta.json cleanly
+    const listed = mgr.listProviders();
+    const customModel = listed.providers.find((p) => p.id === 'my-gw')?.models.find((m) => m.id === 'omni-1');
+    expect(customModel).toMatchObject({
+      contextWindow: 1_000_000,
+      maxTokens: 32_000,
+      vision: true,
+      video: true,
+      reasoning: true,
+      thinkingLevels: ['off', 'minimal', 'medium', 'max']
+    });
+
+    const builtinUpdated = listed.providers
+      .find((p) => p.id === initialBuiltinProv.id)
+      ?.models.find((m) => m.id === targetBuiltinModel.id);
+    expect(builtinUpdated).toMatchObject({
+      maxTokens: 16_384,
+      vision: true,
+      video: true,
+      reasoning: true,
+      thinkingLevels: ['off', 'low', 'high']
+    });
+  });
+
   it('completes full Client <-> Relay <-> Headless Host 8-char code pair + SAS approval + E2EE RPC roundtrip', async () => {
     const cfgDir = makeTempDir('pigo-cfg-');
     const agentDir = makeTempDir('pigo-agent-');

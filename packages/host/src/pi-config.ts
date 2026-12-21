@@ -26,9 +26,20 @@ interface PiModelsFile {
         id: string;
         name?: string;
         contextWindow?: number;
+        maxTokens?: number;
         reasoning?: boolean;
         input?: string[];
       }>;
+      modelOverrides?: Record<
+        string,
+        {
+          name?: string;
+          contextWindow?: number;
+          maxTokens?: number;
+          reasoning?: boolean;
+          input?: string[];
+        }
+      >;
     }
   >;
 }
@@ -189,6 +200,7 @@ interface LoadedPiAiModule {
     reasoning?: boolean;
     input?: string[];
     contextWindow?: number;
+    maxTokens?: number;
   }>;
   getEnvApiKey?: (provider: string) => string | undefined;
 }
@@ -266,6 +278,7 @@ export async function preloadPiBuiltinCatalog(): Promise<void> {
           name: m.name || m.id,
           shortName: makeShortName(m.name || m.id, m.id),
           contextWindow: m.contextWindow ?? 128_000,
+          ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
           reasoning: Boolean(m.reasoning),
           thinkingLevels: m.reasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
           vision: Boolean(m.input?.includes('image'))
@@ -319,11 +332,19 @@ function headersToRecord(entries: ProviderHeaderEntry[]): Record<string, string>
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+interface PiGoModelMetaFile {
+  [modelKey: string]: {
+    video?: boolean;
+    thinkingLevels?: string[];
+  };
+}
+
 export class PiConfigManager {
   readonly agentDir: string;
   readonly authPath: string;
   readonly modelsPath: string;
   readonly settingsPath: string;
+  readonly metaPath: string;
 
   constructor(agentDir?: string) {
     this.agentDir =
@@ -334,6 +355,7 @@ export class PiConfigManager {
     this.authPath = path.join(this.agentDir, 'auth.json');
     this.modelsPath = path.join(this.agentDir, 'models.json');
     this.settingsPath = path.join(this.agentDir, 'settings.json');
+    this.metaPath = path.join(this.agentDir, 'pi-go-model-meta.json');
   }
 
   listProviders(): {
@@ -344,6 +366,7 @@ export class PiConfigManager {
     const auth = readJsonSafe<PiAuthFile>(this.authPath, {});
     const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
     const settings = readJsonSafe<PiSettingsFile>(this.settingsPath, {});
+    const metaFile = readJsonSafe<PiGoModelMetaFile>(this.metaPath, {});
     const enabledSet = new Set(settings.enabledModels ?? []);
     const customProvMap = modelsFile.providers ?? {};
     const providers: PiProviderEntry[] = [];
@@ -372,21 +395,53 @@ export class PiConfigManager {
         authLabel = def.envVar ? `环境变量 · ${def.envVar}` : '环境变量已配置';
       }
 
-      const mergedModels: PiModelEntry[] = def.models.map((m) => ({
-        ...m,
-        pinned: enabledSet.has(`${def.id}/${m.id}`)
-      }));
+      const mergedModels: PiModelEntry[] = def.models.map((m) => {
+        const mo = override?.modelOverrides?.[m.id];
+        const meta = metaFile[`${def.id}/${m.id}`];
+        const nextName = mo?.name || m.name;
+        const nextReasoning = mo?.reasoning !== undefined ? Boolean(mo.reasoning) : Boolean(m.reasoning);
+        const nextVision = mo?.input !== undefined ? Boolean(mo.input.includes('image')) : Boolean(m.vision);
+        const nextVideo = meta?.video !== undefined ? Boolean(meta.video) : Boolean(m.video);
+        const nextLevels =
+          meta?.thinkingLevels && meta.thinkingLevels.length > 0
+            ? meta.thinkingLevels
+            : nextReasoning
+              ? ['off', 'low', 'medium', 'high']
+              : ['off'];
+        return {
+          ...m,
+          name: nextName,
+          shortName: makeShortName(nextName, m.id),
+          contextWindow: mo?.contextWindow ?? m.contextWindow,
+          ...(mo?.maxTokens !== undefined ? { maxTokens: mo.maxTokens } : m.maxTokens ? { maxTokens: m.maxTokens } : {}),
+          reasoning: nextReasoning,
+          thinkingLevels: nextLevels,
+          vision: nextVision,
+          ...(nextVideo ? { video: true } : {}),
+          pinned: enabledSet.has(`${def.id}/${m.id}`)
+        };
+      });
 
       for (const cm of override?.models ?? []) {
         if (!mergedModels.some((x) => x.id === cm.id)) {
+          const meta = metaFile[`${def.id}/${cm.id}`];
+          const nextReasoning = Boolean(cm.reasoning);
+          const nextLevels =
+            meta?.thinkingLevels && meta.thinkingLevels.length > 0
+              ? meta.thinkingLevels
+              : nextReasoning
+                ? ['off', 'low', 'medium', 'high']
+                : ['off'];
           mergedModels.push({
             id: cm.id,
             name: cm.name || cm.id,
             shortName: makeShortName(cm.name || cm.id, cm.id),
             contextWindow: cm.contextWindow ?? 128_000,
-            reasoning: Boolean(cm.reasoning),
-            thinkingLevels: cm.reasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
+            ...(cm.maxTokens ? { maxTokens: cm.maxTokens } : {}),
+            reasoning: nextReasoning,
+            thinkingLevels: nextLevels,
             vision: Boolean(cm.input?.includes('image')),
+            ...(meta?.video ? { video: true } : {}),
             pinned: enabledSet.has(`${def.id}/${cm.id}`),
             custom: true
           });
@@ -429,17 +484,29 @@ export class PiConfigManager {
         authType,
         authLabel,
         headers,
-        models: (entry.models ?? []).map((cm) => ({
-          id: cm.id,
-          name: cm.name || cm.id,
-          shortName: (cm.name || cm.id).slice(0, 16),
-          contextWindow: cm.contextWindow ?? 128_000,
-          reasoning: Boolean(cm.reasoning),
-          thinkingLevels: cm.reasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
-          vision: Boolean(cm.input?.includes('image')),
-          pinned: enabledSet.has(`${id}/${cm.id}`),
-          custom: true
-        }))
+        models: (entry.models ?? []).map((cm) => {
+          const meta = metaFile[`${id}/${cm.id}`];
+          const nextReasoning = Boolean(cm.reasoning);
+          const nextLevels =
+            meta?.thinkingLevels && meta.thinkingLevels.length > 0
+              ? meta.thinkingLevels
+              : nextReasoning
+                ? ['off', 'low', 'medium', 'high']
+                : ['off'];
+          return {
+            id: cm.id,
+            name: cm.name || cm.id,
+            shortName: (cm.name || cm.id).slice(0, 16),
+            contextWindow: cm.contextWindow ?? 128_000,
+            ...(cm.maxTokens ? { maxTokens: cm.maxTokens } : {}),
+            reasoning: nextReasoning,
+            thinkingLevels: nextLevels,
+            vision: Boolean(cm.input?.includes('image')),
+            ...(meta?.video ? { video: true } : {}),
+            pinned: enabledSet.has(`${id}/${cm.id}`),
+            custom: true
+          };
+        })
       });
     }
 
@@ -519,11 +586,112 @@ export class PiConfigManager {
       id: model.id,
       name: model.name || model.id,
       contextWindow: model.contextWindow ?? 128_000,
+      ...(model.maxTokens && model.maxTokens > 0 ? { maxTokens: model.maxTokens } : {}),
       reasoning: Boolean(model.reasoning),
       input: model.vision ? ['text', 'image'] : ['text']
     });
     modelsFile.providers[providerId] = { ...prev, models: list };
     writeJsonSafe(this.modelsPath, modelsFile, 0o600);
+  }
+
+  updateModel(
+    providerId: string,
+    modelId: string,
+    patch: {
+      name?: string;
+      contextWindow?: number;
+      maxTokens?: number;
+      reasoning?: boolean;
+      thinkingLevels?: string[];
+      vision?: boolean;
+      video?: boolean;
+    }
+  ): void {
+    const VALID_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    const normalizedLevels =
+      patch.thinkingLevels !== undefined
+        ? VALID_LEVELS.filter((lvl) => patch.thinkingLevels!.includes(lvl))
+        : undefined;
+    const effectiveLevels =
+      normalizedLevels !== undefined ? (normalizedLevels.length > 0 ? normalizedLevels : ['off']) : undefined;
+    const derivedReasoning =
+      patch.reasoning !== undefined
+        ? Boolean(patch.reasoning)
+        : effectiveLevels !== undefined
+          ? effectiveLevels.some((l) => l !== 'off')
+          : undefined;
+
+    const hasModelsJsonChange =
+      Boolean(patch.name?.trim()) ||
+      (patch.contextWindow !== undefined && patch.contextWindow > 0) ||
+      patch.maxTokens !== undefined ||
+      derivedReasoning !== undefined ||
+      patch.vision !== undefined;
+
+    if (hasModelsJsonChange) {
+      const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+      modelsFile.providers = modelsFile.providers ?? {};
+      const prev = modelsFile.providers[providerId] ?? {};
+      const customList = prev.models ?? [];
+      const customIdx = customList.findIndex((m) => m.id === modelId);
+
+      if (customIdx >= 0) {
+        const existing = customList[customIdx]!;
+        const next = {
+          ...existing,
+          ...(patch.name?.trim() ? { name: patch.name.trim() } : {}),
+          ...(patch.contextWindow && patch.contextWindow > 0 ? { contextWindow: Math.round(patch.contextWindow) } : {}),
+          ...(patch.maxTokens !== undefined
+            ? patch.maxTokens > 0
+              ? { maxTokens: Math.round(patch.maxTokens) }
+              : { maxTokens: undefined }
+            : {}),
+          ...(derivedReasoning !== undefined ? { reasoning: derivedReasoning } : {}),
+          ...(patch.vision !== undefined ? { input: patch.vision ? ['text', 'image'] : ['text'] } : {})
+        };
+        if (next.maxTokens === undefined) delete next.maxTokens;
+        customList[customIdx] = next;
+        modelsFile.providers[providerId] = { ...prev, models: customList };
+      } else {
+        const overrides = { ...(prev.modelOverrides ?? {}) };
+        const existingMo = overrides[modelId] ?? {};
+        const nextMo = {
+          ...existingMo,
+          ...(patch.name?.trim() ? { name: patch.name.trim() } : {}),
+          ...(patch.contextWindow && patch.contextWindow > 0 ? { contextWindow: Math.round(patch.contextWindow) } : {}),
+          ...(patch.maxTokens !== undefined
+            ? patch.maxTokens > 0
+              ? { maxTokens: Math.round(patch.maxTokens) }
+              : { maxTokens: undefined }
+            : {}),
+          ...(derivedReasoning !== undefined ? { reasoning: derivedReasoning } : {}),
+          ...(patch.vision !== undefined ? { input: patch.vision ? ['text', 'image'] : ['text'] } : {})
+        };
+        if (nextMo.maxTokens === undefined) delete nextMo.maxTokens;
+        overrides[modelId] = nextMo;
+        modelsFile.providers[providerId] = { ...prev, modelOverrides: overrides };
+      }
+      writeJsonSafe(this.modelsPath, modelsFile, 0o600);
+    }
+
+    if (patch.video !== undefined || effectiveLevels !== undefined) {
+      const metaFile = readJsonSafe<PiGoModelMetaFile>(this.metaPath, {});
+      const metaKey = `${providerId}/${modelId}`;
+      const prevMeta = metaFile[metaKey] ?? {};
+      const nextMeta = {
+        ...prevMeta,
+        ...(patch.video !== undefined ? { video: Boolean(patch.video) } : {}),
+        ...(effectiveLevels !== undefined ? { thinkingLevels: effectiveLevels } : {})
+      };
+      if (!nextMeta.video) delete nextMeta.video;
+      if (!nextMeta.thinkingLevels || nextMeta.thinkingLevels.length === 0) delete nextMeta.thinkingLevels;
+      if (Object.keys(nextMeta).length === 0) {
+        delete metaFile[metaKey];
+      } else {
+        metaFile[metaKey] = nextMeta;
+      }
+      writeJsonSafe(this.metaPath, metaFile, 0o600);
+    }
   }
 
   deleteCustomModel(providerId: string, modelId: string): void {
@@ -532,6 +700,12 @@ export class PiConfigManager {
     if (!prov?.models) return;
     prov.models = prov.models.filter((m) => m.id !== modelId);
     writeJsonSafe(this.modelsPath, modelsFile, 0o600);
+    const metaFile = readJsonSafe<PiGoModelMetaFile>(this.metaPath, {});
+    const metaKey = `${providerId}/${modelId}`;
+    if (metaKey in metaFile) {
+      delete metaFile[metaKey];
+      writeJsonSafe(this.metaPath, metaFile, 0o600);
+    }
   }
 
   setEnabledModels(enabledModels: string[], defaultModel?: string): void {

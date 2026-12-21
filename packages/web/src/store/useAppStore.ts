@@ -87,6 +87,7 @@ export type SettingsPage =
   | 'hub'
   | 'models'
   | 'provider-detail'
+  | 'model-detail'
   | 'appearance'
   | 'hosts'
   | 'relay'
@@ -248,6 +249,7 @@ export interface AppState {
   settingsOpen: boolean;
   settingsPage: SettingsPage;
   selectedProviderId: string | null;
+  selectedModelId: string | null;
 
   // Live Hosts & Conversations (zero demo data)
   hosts: HostItem[];
@@ -300,7 +302,7 @@ export interface AppState {
   resetLayoutWidths: () => void;
   openSettings: (page?: SettingsPage) => void;
   closeSettings: () => void;
-  setSettingsPage: (page: SettingsPage, providerId?: string | null) => void;
+  setSettingsPage: (page: SettingsPage, providerId?: string | null, modelId?: string | null) => void;
   selectHost: (hostId: string) => void;
   selectChat: (chatId: string | null) => void;
   setBlankWsId: (wsId: string) => void;
@@ -341,6 +343,19 @@ export interface AppState {
   }) => string;
   deleteCustomProvider: (providerId: string) => void;
   addCustomModel: (providerId: string, model: PiModelEntry) => void;
+  updateModelConfig: (
+    providerId: string,
+    modelId: string,
+    patch: {
+      name?: string;
+      contextWindow?: number;
+      maxTokens?: number;
+      reasoning?: boolean;
+      thinkingLevels?: string[];
+      vision?: boolean;
+      video?: boolean;
+    }
+  ) => void;
   deleteCustomModel: (providerId: string, modelId: string) => void;
   revokeDevice: (deviceId: string) => void;
   togglePlugin: (key: string) => void;
@@ -372,6 +387,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsOpen: false,
   settingsPage: 'hub',
   selectedProviderId: null,
+  selectedModelId: null,
 
   hosts: [],
   connectedHostId: null,
@@ -561,10 +577,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openSettings: (page = 'hub') => set({ settingsOpen: true, settingsPage: page, leftOpenOverlay: false, activeSheet: null }),
   closeSettings: () => set({ settingsOpen: false }),
-  setSettingsPage: (settingsPage, providerId) =>
+  setSettingsPage: (settingsPage, providerId, modelId) =>
     set((s) => ({
       settingsPage,
-      selectedProviderId: providerId !== undefined ? providerId : s.selectedProviderId
+      selectedProviderId: providerId !== undefined ? providerId : s.selectedProviderId,
+      selectedModelId: modelId !== undefined ? modelId : s.selectedModelId
     })),
 
   selectHost: (activeHostId) => {
@@ -1111,6 +1128,74 @@ export const useAppStore = create<AppState>((set, get) => ({
       void liveTransport.rpc({ method: 'models.addCustom', params: { providerId, model: nextModel } }).catch(() => {});
     }
     s.showToast(`已添加模型 ${model.name}`);
+  },
+
+  updateModelConfig: (providerId, modelId, patch) => {
+    const s = get();
+    const modelKey = `${providerId}/${modelId}`;
+    let nextActiveThinking = s.activeThinking;
+
+    set({
+      providers: s.providers.map((p) => {
+        if (p.id !== providerId) return p;
+        return {
+          ...p,
+          models: p.models.map((m) => {
+            if (m.id !== modelId) return m;
+            const nextName = patch.name?.trim() || m.name;
+            const nextLevels =
+              patch.thinkingLevels && patch.thinkingLevels.length > 0
+                ? patch.thinkingLevels
+                : patch.reasoning !== undefined
+                  ? patch.reasoning
+                    ? m.thinkingLevels?.some((l) => l !== 'off')
+                      ? m.thinkingLevels
+                      : ['off', 'low', 'medium', 'high']
+                    : ['off']
+                  : m.thinkingLevels;
+            const nextReasoning =
+              patch.reasoning !== undefined
+                ? patch.reasoning
+                : nextLevels
+                  ? nextLevels.some((l) => l !== 'off')
+                  : m.reasoning;
+            const nextVision = patch.vision !== undefined ? patch.vision : m.vision;
+            const nextVideo = patch.video !== undefined ? patch.video : m.video;
+            if (s.activeModelKey === modelKey && nextLevels?.length && !nextLevels.includes(nextActiveThinking)) {
+              nextActiveThinking = nextLevels[0]!;
+            }
+            return {
+              ...m,
+              name: nextName,
+              shortName: nextName.length > 18 ? `${nextName.slice(0, 17)}…` : nextName,
+              contextWindow: patch.contextWindow && patch.contextWindow > 0 ? patch.contextWindow : m.contextWindow,
+              ...(patch.maxTokens !== undefined
+                ? patch.maxTokens > 0
+                  ? { maxTokens: patch.maxTokens }
+                  : { maxTokens: undefined }
+                : {}),
+              reasoning: nextReasoning,
+              thinkingLevels: nextLevels,
+              vision: nextVision,
+              ...(nextVideo ? { video: true } : { video: undefined })
+            };
+          })
+        };
+      }),
+      ...(nextActiveThinking !== s.activeThinking ? { activeThinking: nextActiveThinking } : {})
+    });
+    if (liveTransport.isConnected) {
+      void liveTransport
+        .rpc<{ providers: PiProviderEntry[] }>({
+          method: 'models.update',
+          params: { providerId, modelId, patch }
+        })
+        .then((res) => {
+          if (res.providers?.length) set({ providers: res.providers });
+        })
+        .catch(() => {});
+    }
+    s.showToast('模型配置已保存');
   },
 
   deleteCustomModel: (providerId, modelId) => {

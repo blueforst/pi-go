@@ -19,7 +19,9 @@ import {
 } from '@phosphor-icons/react';
 import type { ProviderHeaderEntry, ProviderTestResult } from '@pi-go/protocol';
 import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
-import { platformBridge, useAppStore } from '../store/useAppStore';
+import { platformBridge, THINKING_LABELS, useAppStore } from '../store/useAppStore';
+
+const ALL_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 function maskHeaderVal(key: string, val: string): string {
   if (!val) return '';
@@ -107,6 +109,7 @@ export function SettingsPane() {
   const {
     settingsPage,
     selectedProviderId,
+    selectedModelId,
     themePref,
     accentSource,
     preset,
@@ -141,6 +144,7 @@ export function SettingsPane() {
     addCustomProvider,
     deleteCustomProvider,
     addCustomModel,
+    updateModelConfig,
     deleteCustomModel,
     revokeDevice,
     togglePlugin,
@@ -174,6 +178,13 @@ export function SettingsPane() {
   const [newModelCtx, setNewModelCtx] = useState('200K');
   const [newModelReasoning, setNewModelReasoning] = useState(true);
   const [newModelVision, setNewModelVision] = useState(true);
+
+  // Level 3 Model Detail parameter editor state (empty string = keep default placeholder)
+  const [editModelCtx, setEditModelCtx] = useState('');
+  const [editModelMaxTokens, setEditModelMaxTokens] = useState('');
+  const [editModelVision, setEditModelVision] = useState(false);
+  const [editModelVideo, setEditModelVideo] = useState(false);
+  const [editModelThinkingLevels, setEditModelThinkingLevels] = useState<string[]>(['off']);
 
   const [providerTests, setProviderTests] = useState<Record<string, { loading: boolean; result?: ProviderTestResult }>>({});
   const [modelTests, setModelTests] = useState<Record<string, { loading: boolean; result?: ProviderTestResult }>>({});
@@ -214,6 +225,7 @@ export function SettingsPane() {
   const isDark = mode === 'dark';
   const activeAccent = getActiveAccent(mode, accentSource, preset, customHue);
   const activeProv = providers.find((p) => p.id === selectedProviderId) ?? null;
+  const activeModel = activeProv?.models.find((m) => m.id === selectedModelId) ?? null;
 
   const pinnedModels = useMemo(
     () =>
@@ -229,6 +241,7 @@ export function SettingsPane() {
     hub: '设置',
     models: '模型与供应商',
     'provider-detail': activeProv?.name || '供应商详情',
+    'model-detail': activeModel?.name || '模型详情',
     appearance: '主题',
     hosts: '远程主机',
     relay: '自托管 Relay',
@@ -238,7 +251,9 @@ export function SettingsPane() {
   };
 
   const handleBack = () => {
-    if (settingsPage === 'provider-detail') {
+    if (settingsPage === 'model-detail') {
+      setSettingsPage('provider-detail');
+    } else if (settingsPage === 'provider-detail') {
       setEditingAuth(false);
       setAddingModel(false);
       setSettingsPage('models');
@@ -258,12 +273,46 @@ export function SettingsPane() {
     help: isDark ? { bg: 'rgba(164, 172, 188, 0.16)', fg: '#B9C1D1' } : { bg: 'rgba(92, 99, 112, 0.12)', fg: '#505766' }
   };
 
+  const fmtCtx = (n?: number) => {
+    if (!n) return '';
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+    if (n >= 1000) return `${Math.round(n / 1000)}K`;
+    return String(n);
+  };
+
+  const parseTokenInput = (raw: string): number | undefined => {
+    const s = raw.trim().toUpperCase();
+    if (!s) return undefined;
+    const match = s.match(/^(\d+(?:\.\d+)?)\s*([KM])?$/);
+    if (!match) return undefined;
+    const num = parseFloat(match[1]!);
+    if (!Number.isFinite(num) || num <= 0) return undefined;
+    if (match[2] === 'M') return Math.round(num * 1_000_000);
+    if (match[2] === 'K') return Math.round(num * 1000);
+    return Math.round(num);
+  };
+
   const openProvider = (provId: string) => {
     setModelQuery('');
     setEditingAuth(false);
     setAddingModel(false);
     setShowAllModels(false);
-    setSettingsPage('provider-detail', provId);
+    setSettingsPage('provider-detail', provId, null);
+  };
+
+  const openModelDetail = (provId: string, model: (typeof providers)[number]['models'][number]) => {
+    setEditModelCtx('');
+    setEditModelMaxTokens('');
+    setEditModelVision(Boolean(model.vision));
+    setEditModelVideo(Boolean(model.video));
+    setEditModelThinkingLevels(
+      model.thinkingLevels && model.thinkingLevels.length > 0
+        ? [...model.thinkingLevels]
+        : model.reasoning
+          ? ['off', 'low', 'medium', 'high']
+          : ['off']
+    );
+    setSettingsPage('model-detail', provId, model.id);
   };
 
   // Configured providers ALWAYS sorted to top
@@ -280,17 +329,11 @@ export function SettingsPane() {
   const filteredProvModels = (activeProv?.models ?? [])
     .filter((m) => {
       if (!mq) return true;
-      const hay = `${m.name} ${m.id} ${m.reasoning ? '推理 reasoning' : ''} ${m.vision ? '视觉 vision' : ''} ${m.custom ? '自定义 custom' : ''}`.toLowerCase();
+      const hay = `${m.name} ${m.id} ${m.reasoning ? '推理 reasoning' : ''} ${m.vision ? '图片 视觉 vision image' : ''} ${m.video ? '视频 video' : ''} ${m.custom ? '自定义 custom' : ''}`.toLowerCase();
       return hay.includes(mq);
     })
     .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   const visibleProvModels = mq || showAllModels ? filteredProvModels : filteredProvModels.slice(0, 50);
-
-  const fmtCtx = (n?: number) => {
-    if (!n) return '';
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
-    return `${Math.round(n / 1000)}K`;
-  };
 
   const renderProviderRow = (prov: (typeof providers)[number], idx: number) => {
     const configured = prov.authType !== 'none';
@@ -375,7 +418,8 @@ export function SettingsPane() {
     devices: 1,
     plugins: 1,
     about: 1,
-    'provider-detail': 2
+    'provider-detail': 2,
+    'model-detail': 3
   };
   const prevPageRef = useRef({ page: settingsPage, depth: PAGE_DEPTH[settingsPage] ?? 0 });
   const navDirRef = useRef<'push' | 'pop' | 'none'>('none');
@@ -391,16 +435,16 @@ export function SettingsPane() {
     <div className="flex-1 flex flex-col min-w-0 relative h-full">
       <div className="absolute inset-x-0 top-0 h-20 dsh-top-fade z-10" />
       <header className="absolute inset-x-0 top-0 z-20 px-4 pt-3 flex items-center justify-between gap-2 pointer-events-none">
-        <div className="flex items-center gap-2 pointer-events-auto">
+        <div className="flex items-center gap-2 pointer-events-auto min-w-0">
           <button
             type="button"
             onClick={handleBack}
-            className="w-10 h-10 rounded-full dsh-glass-pill flex items-center justify-center pressable"
+            className="w-10 h-10 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
           >
             <ArrowLeft size={18} />
           </button>
-          <span className="h-10 px-4 rounded-full dsh-glass-pill flex items-center text-[15px] font-semibold overflow-hidden">
-            <span key={`${settingsPage}:${activeProv?.id ?? ''}`} className="dsh-title-enter truncate">
+          <span className="h-10 px-4 rounded-full dsh-glass-pill flex items-center text-[15px] font-semibold overflow-hidden max-w-[260px] sm:max-w-[380px]">
+            <span key={`${settingsPage}:${activeProv?.id ?? ''}:${activeModel?.id ?? ''}`} className="dsh-title-enter truncate">
               {PAGE_TITLES[settingsPage] || '设置'}
             </span>
           </span>
@@ -417,7 +461,7 @@ export function SettingsPane() {
       </header>
 
       <div className="flex-1 overflow-y-auto quiet-scroll px-4 pt-20 pb-12 overflow-x-hidden">
-        <div key={`${settingsPage}:${selectedProviderId ?? ''}`} className={`max-w-[640px] mx-auto space-y-6 ${pageAnimClass}`}>
+        <div key={`${settingsPage}:${selectedProviderId ?? ''}:${selectedModelId ?? ''}`} className={`max-w-[640px] mx-auto space-y-6 ${pageAnimClass}`}>
           {/* 1. SETTINGS HUB */}
           {settingsPage === 'hub' && (
             <>
@@ -1003,108 +1047,74 @@ export function SettingsPane() {
                     return (
                       <React.Fragment key={m.id}>
                         {idx > 0 && <div className="dsh-settings-divider" />}
-                        <div className={`transition-colors hover:bg-[var(--dsh-pill-bg)] ${!configured ? 'opacity-65' : ''}`}>
-                          <div className="px-4 py-3 flex items-center justify-between gap-2.5">
-                            <button
-                              type="button"
-                              onClick={() => togglePinModel(activeProv.id, m.id)}
-                              className="flex-1 min-w-0 flex items-center gap-3 text-left pressable"
-                            >
-                              <span
-                                className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors duration-200"
-                                style={{
-                                  background: m.pinned && configured ? 'var(--dsh-accent)' : 'transparent',
-                                  border: `1.8px solid ${m.pinned && configured ? 'var(--dsh-accent)' : 'var(--dsh-text-tertiary)'}`,
-                                  color: '#fff'
-                                }}
-                              >
-                                {m.pinned && configured && <Check size={11} weight="bold" className="dsh-check-pop" />}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="text-[14px] font-medium truncate">{m.name}</span>
-                                  {m.custom && (
-                                    <span className="px-1.5 py-0.5 rounded-md text-[10px] shrink-0" style={{ background: 'var(--dsh-pill-bg)' }}>
-                                      自定义
-                                    </span>
-                                  )}
-                                  {isDef && (
-                                    <span
-                                      className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0 dsh-check-pop"
-                                      style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
-                                    >
-                                      默认
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[11.5px] dsh-text-ter font-mono truncate mt-0.5">
-                                  {m.id}
-                                  {ctxLabel ? ` · ${ctxLabel}` : ''}
-                                  {m.reasoning ? ' · 推理' : ''}
-                                  {m.vision ? ' · 视觉' : ''}
-                                </div>
-                              </div>
-                            </button>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {configured && m.pinned && !isDef && (
-                                <button type="button" onClick={() => setDefaultModel(key)} className="px-2.5 py-1 rounded-full text-[11px] dsh-text-sec hover:bg-[var(--dsh-pill-bg)] pressable">
-                                  设为默认
-                                </button>
-                              )}
-                              {configured && (
-                                <button
-                                  type="button"
-                                  disabled={mTest?.loading}
-                                  onClick={() => void runModelTest(activeProv.id, m.id)}
-                                  className="px-2.5 py-1 rounded-full text-[11px] font-medium pressable inline-flex items-center gap-1 disabled:opacity-60"
-                                  style={{
-                                    background: mTest?.result
-                                      ? mTest.result.ok
-                                        ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
-                                        : 'color-mix(in srgb, var(--dsh-err) 12%, transparent)'
-                                      : 'var(--dsh-pill-bg)',
-                                    color: mTest?.result
-                                      ? mTest.result.ok
-                                        ? 'var(--dsh-ok)'
-                                        : 'var(--dsh-err)'
-                                      : 'var(--dsh-text-secondary)'
-                                  }}
-                                  title="发送最小探测请求测试该模型是否可用"
-                                >
-                                  {mTest?.loading ? (
-                                    <>
-                                      <span className="quiet-arc" style={{ width: 11, height: 11 }} />
-                                      <span>测试中</span>
-                                    </>
-                                  ) : mTest?.result ? (
-                                    mTest.result.ok ? (
-                                      <span className="tabular">✓ {mTest.result.latencyMs}ms</span>
-                                    ) : (
-                                      <span>✕ 不可用</span>
-                                    )
-                                  ) : (
-                                    <span>测试</span>
-                                  )}
-                                </button>
-                              )}
-                              {m.custom && (
-                                <button type="button" onClick={() => deleteCustomModel(activeProv.id, m.id)} className="w-7 h-7 rounded-full flex items-center justify-center text-xs hover:bg-[var(--dsh-pill-bg)] pressable" style={{ color: 'var(--dsh-err)' }}>
-                                  ✕
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                          {mTest?.result && !mTest.result.ok && (
-                            <div
-                              className="mx-4 mb-2.5 px-3 py-1.5 rounded-xl text-[11.5px] font-mono break-all dsh-tab-enter"
+                        <div className={`px-4 py-3 flex items-center gap-3 transition-colors hover:bg-[var(--dsh-pill-bg)] ${!configured ? 'opacity-65' : ''}`}>
+                          <button
+                            type="button"
+                            onClick={() => togglePinModel(activeProv.id, m.id)}
+                            className="w-6 h-6 rounded-full flex items-center justify-center shrink-0 pressable"
+                            title={m.pinned ? '取消主页快捷勾选' : '勾选加入主页快捷切换'}
+                            aria-label={`勾选 ${m.name}`}
+                          >
+                            <span
+                              className="w-5 h-5 rounded-full flex items-center justify-center transition-colors duration-200"
                               style={{
-                                background: 'color-mix(in srgb, var(--dsh-err) 9%, transparent)',
-                                color: 'var(--dsh-err)'
+                                background: m.pinned && configured ? 'var(--dsh-accent)' : 'transparent',
+                                border: `1.8px solid ${m.pinned && configured ? 'var(--dsh-accent)' : 'var(--dsh-text-tertiary)'}`,
+                                color: '#fff'
                               }}
                             >
-                              {mTest.result.message}
+                              {m.pinned && configured && <Check size={11} weight="bold" className="dsh-check-pop" />}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openModelDetail(activeProv.id, m)}
+                            className="flex-1 min-w-0 flex items-center justify-between gap-2.5 text-left pressable"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-[14px] font-medium truncate">{m.name}</span>
+                                {m.custom && (
+                                  <span className="px-1.5 py-0.5 rounded-md text-[10px] shrink-0" style={{ background: 'var(--dsh-pill-bg)' }}>
+                                    自定义
+                                  </span>
+                                )}
+                                {isDef && (
+                                  <span
+                                    className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0 dsh-check-pop"
+                                    style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+                                  >
+                                    默认
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11.5px] dsh-text-ter font-mono truncate mt-0.5">
+                                {m.id}
+                                {ctxLabel ? ` · ${ctxLabel}` : ''}
+                                {m.maxTokens ? ` · 输出 ${fmtCtx(m.maxTokens)}` : ''}
+                                {m.reasoning ? ' · 推理' : ''}
+                                {m.vision ? ' · 图片' : ''}
+                                {m.video ? ' · 视频' : ''}
+                              </div>
                             </div>
-                          )}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {mTest?.result && (
+                                <span
+                                  className="px-2 py-0.5 rounded-full text-[10.5px] font-medium tabular"
+                                  style={{
+                                    background: mTest.result.ok
+                                      ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                                      : 'color-mix(in srgb, var(--dsh-err) 12%, transparent)',
+                                    color: mTest.result.ok ? 'var(--dsh-ok)' : 'var(--dsh-err)'
+                                  }}
+                                >
+                                  {mTest.result.ok ? `✓ ${mTest.result.latencyMs}ms` : '✕ 不可用'}
+                                </span>
+                              )}
+                              <CaretRight size={15} className="dsh-text-ter" />
+                            </div>
+                          </button>
                         </div>
                       </React.Fragment>
                     );
@@ -1158,6 +1168,353 @@ export function SettingsPane() {
               )}
             </>
           )}
+
+          {/* 3.5 MODEL DETAIL (Level 3: Availability Test + Quick Pin/Default + Context & Multimodal Editor) */}
+          {settingsPage === 'model-detail' && activeProv && activeModel && (() => {
+            const mKey = `${activeProv.id}/${activeModel.id}`;
+            const isDef = mKey === defaultModelKey;
+            const configured = activeProv.authType !== 'none';
+            const mTest = modelTests[mKey];
+
+            return (
+              <>
+                {/* Overview + Availability Test Card */}
+                <div>
+                  <div className="px-4 pb-2 flex items-center justify-between">
+                    <span className="text-[13px] font-medium dsh-text-sec">模型概览与可用性测试</span>
+                    <span className="text-[11px] font-mono dsh-text-ter">
+                      {activeModel.custom ? '自定义模型' : 'Pi 内置模型'}
+                    </span>
+                  </div>
+                  <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                    <div className="px-4 py-3.5 flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[15px] font-semibold">{activeModel.name}</span>
+                          {isDef && (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold"
+                              style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+                            >
+                              默认模型
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-mono dsh-text-ter break-all">{activeModel.id}</div>
+                        <div className="text-[11.5px] dsh-text-sec flex items-center gap-1.5 flex-wrap pt-0.5">
+                          <span>{activeProv.name}</span>
+                          <span className="dsh-text-ter">·</span>
+                          <span className="font-mono">{activeProv.api}</span>
+                          {activeModel.contextWindow && (
+                            <>
+                              <span className="dsh-text-ter">·</span>
+                              <span className="font-mono">上下文 {fmtCtx(activeModel.contextWindow)}</span>
+                            </>
+                          )}
+                          {activeModel.maxTokens && (
+                            <>
+                              <span className="dsh-text-ter">·</span>
+                              <span className="font-mono">最大输出 {fmtCtx(activeModel.maxTokens)}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={mTest?.loading}
+                        onClick={() => void runModelTest(activeProv.id, activeModel.id)}
+                        className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold shrink-0 inline-flex items-center gap-1.5 disabled:opacity-65"
+                      >
+                        {mTest?.loading && <span className="quiet-arc" style={{ width: 12, height: 12, borderColor: 'rgba(255,255,255,0.35)', borderTopColor: '#fff' }} />}
+                        <span>{mTest?.loading ? '测试中…' : '测试可用性'}</span>
+                      </button>
+                    </div>
+
+                    {mTest?.result && (
+                      <div
+                        className="px-4 py-2.5 dsh-hair-t space-y-1 dsh-tab-enter"
+                        style={{
+                          background: mTest.result.ok
+                            ? 'color-mix(in srgb, var(--dsh-ok) 10%, transparent)'
+                            : 'color-mix(in srgb, var(--dsh-err) 10%, transparent)',
+                          color: mTest.result.ok ? 'var(--dsh-ok)' : 'var(--dsh-err)'
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs font-medium">
+                          <span className="break-all">
+                            {mTest.result.ok ? '✓ ' : '✕ '}
+                            {mTest.result.message}
+                          </span>
+                          <span className="font-mono text-[11px] tabular shrink-0 opacity-85">
+                            {mTest.result.latencyMs}ms
+                          </span>
+                        </div>
+                        {mTest.result.endpoint && (
+                          <div className="text-[11px] font-mono opacity-75 break-all">{mTest.result.endpoint}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Quick Pin & Default Actions */}
+                <div>
+                  <div className="px-4 pb-2 text-[13px] font-medium dsh-text-sec">快捷切换</div>
+                  <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => togglePinModel(activeProv.id, activeModel.id)}
+                      className="w-full px-4 h-[52px] flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[14.5px]">加入主页快捷切换</div>
+                        {!configured && <div className="text-[11px] dsh-text-ter">需先为 {activeProv.name} 配置密钥</div>}
+                      </div>
+                      <ToggleSwitch on={Boolean(activeModel.pinned && configured)} />
+                    </button>
+                    <div className="dsh-settings-divider" />
+                    <button
+                      type="button"
+                      disabled={!configured || isDef}
+                      onClick={() => {
+                        if (!activeModel.pinned) togglePinModel(activeProv.id, activeModel.id);
+                        setDefaultModel(mKey);
+                      }}
+                      className="w-full px-4 h-[52px] flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-60"
+                    >
+                      <span className="text-[14.5px]">设为默认模型</span>
+                      <span className="text-xs font-medium" style={{ color: isDef ? 'var(--dsh-ok)' : 'var(--dsh-accent)' }}>
+                        {isDef ? '当前默认' : configured ? '设为默认' : '需先配置密钥'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Model Parameters, Multimodal & Reasoning Levels Editor */}
+                <div>
+                  <div className="px-4 pb-2 flex items-center justify-between">
+                    <span className="text-[13px] font-medium dsh-text-sec">模型参数与能力</span>
+                    <span className="text-[11px] font-mono dsh-text-ter">
+                      {activeModel.custom ? 'models.json · models' : 'models.json · modelOverrides'}
+                    </span>
+                  </div>
+                  <div className="dsh-glass-card rounded-[20px] p-4 space-y-4">
+                    {/* 1 & 2. Context Window (default placeholder) & Max Output Tokens */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label className="dsh-text-sec font-medium">上下文窗口</label>
+                          <span className="text-[11px] font-mono dsh-text-ter">
+                            当前 {fmtCtx(activeModel.contextWindow) || '128K'}
+                          </span>
+                        </div>
+                        <input
+                          value={editModelCtx}
+                          onChange={(e) => setEditModelCtx(e.target.value)}
+                          placeholder={`默认 ${fmtCtx(activeModel.contextWindow) || '128K'}（${activeModel.contextWindow ?? 128_000}）`}
+                          className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+                          style={{ background: 'var(--dsh-pill-bg)' }}
+                        />
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {['64K', '128K', '200K', '256K', '1M'].map((presetCtx) => {
+                            const active = editModelCtx.trim().toUpperCase() === presetCtx;
+                            return (
+                              <button
+                                key={presetCtx}
+                                type="button"
+                                onClick={() => setEditModelCtx(active ? '' : presetCtx)}
+                                className="px-2 py-0.5 rounded-full text-[10.5px] font-mono pressable"
+                                style={{
+                                  background: active ? 'var(--dsh-active-row)' : 'var(--dsh-pill-bg)',
+                                  color: active ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)'
+                                }}
+                              >
+                                {presetCtx}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label className="dsh-text-sec font-medium">最大输出 Token</label>
+                          <span className="text-[11px] font-mono dsh-text-ter">
+                            {activeModel.maxTokens ? `当前 ${fmtCtx(activeModel.maxTokens)}` : '跟随模型'}
+                          </span>
+                        </div>
+                        <input
+                          value={editModelMaxTokens}
+                          onChange={(e) => setEditModelMaxTokens(e.target.value)}
+                          placeholder={
+                            activeModel.maxTokens
+                              ? `默认 ${fmtCtx(activeModel.maxTokens)}（${activeModel.maxTokens}）`
+                              : '默认（跟随模型）'
+                          }
+                          className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+                          style={{ background: 'var(--dsh-pill-bg)' }}
+                        />
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {['8K', '16K', '32K', '64K'].map((presetMax) => {
+                            const active = editModelMaxTokens.trim().toUpperCase() === presetMax;
+                            return (
+                              <button
+                                key={presetMax}
+                                type="button"
+                                onClick={() => setEditModelMaxTokens(active ? '' : presetMax)}
+                                className="px-2 py-0.5 rounded-full text-[10.5px] font-mono pressable"
+                                style={{
+                                  background: active ? 'var(--dsh-active-row)' : 'var(--dsh-pill-bg)',
+                                  color: active ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)'
+                                }}
+                              >
+                                {presetMax}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 3. Multimodal Capabilities (Image & Video) */}
+                    <div className="pt-2 dsh-hair-t space-y-2">
+                      <div className="text-xs dsh-text-sec font-medium">模型多模态能力</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditModelVision((v) => !v)}
+                          className="px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-left pressable"
+                          style={{ background: 'var(--dsh-pill-bg)' }}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13.5px] font-medium">图片（Image）</div>
+                            <div className="text-[11px] dsh-text-ter truncate">支持图像识别输入</div>
+                          </div>
+                          <ToggleSwitch on={editModelVision} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditModelVideo((v) => !v)}
+                          className="px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-left pressable"
+                          style={{ background: 'var(--dsh-pill-bg)' }}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13.5px] font-medium">视频（Video）</div>
+                            <div className="text-[11px] dsh-text-ter truncate">支持视频理解输入</div>
+                          </div>
+                          <ToggleSwitch on={editModelVideo} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 4. Reasoning Levels */}
+                    <div className="pt-2 dsh-hair-t space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs dsh-text-sec font-medium">推理等级（Reasoning Levels）</span>
+                        <span className="text-[11px] dsh-text-ter">
+                          {editModelThinkingLevels.some((l) => l !== 'off')
+                            ? `已选 ${editModelThinkingLevels.length} 档`
+                            : '已关闭推理'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ALL_THINKING_LEVELS.map((lvl) => {
+                          const selected = editModelThinkingLevels.includes(lvl);
+                          return (
+                            <button
+                              key={lvl}
+                              type="button"
+                              onClick={() => {
+                                setEditModelThinkingLevels((prev) => {
+                                  if (prev.includes(lvl)) {
+                                    const next = prev.filter((x) => x !== lvl);
+                                    return next.length > 0 ? next : ['off'];
+                                  }
+                                  return ALL_THINKING_LEVELS.filter((x) => prev.includes(x) || x === lvl);
+                                });
+                              }}
+                              className="px-3 py-1.5 rounded-full text-xs font-medium pressable inline-flex items-center gap-1"
+                              style={{
+                                background: selected ? 'var(--dsh-active-row)' : 'var(--dsh-pill-bg)',
+                                color: selected ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)'
+                              }}
+                            >
+                              {selected && <Check size={11} weight="bold" />}
+                              <span>{THINKING_LABELS[lvl] || lvl}</span>
+                              <span className="text-[10.5px] font-mono opacity-65">{lvl}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="text-[11px] dsh-text-ter">
+                        勾选该模型支持的思考深度档位；仅保留「关」即关闭推理模式。
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const patch: {
+                            contextWindow?: number;
+                            maxTokens?: number;
+                            reasoning?: boolean;
+                            thinkingLevels?: string[];
+                            vision?: boolean;
+                            video?: boolean;
+                          } = {
+                            vision: editModelVision,
+                            video: editModelVideo,
+                            reasoning: editModelThinkingLevels.some((l) => l !== 'off'),
+                            thinkingLevels: editModelThinkingLevels
+                          };
+
+                          if (editModelCtx.trim()) {
+                            const parsedCtx = parseTokenInput(editModelCtx);
+                            if (!parsedCtx) {
+                              showToast('上下文窗口格式无效，请填写如 128K、200K、1M 或正整数');
+                              return;
+                            }
+                            patch.contextWindow = parsedCtx;
+                          }
+
+                          if (editModelMaxTokens.trim()) {
+                            const parsedMax = parseTokenInput(editModelMaxTokens);
+                            if (!parsedMax) {
+                              showToast('最大输出 Token 格式无效，请填写如 8K、16K、64K 或正整数');
+                              return;
+                            }
+                            patch.maxTokens = parsedMax;
+                          }
+
+                          updateModelConfig(activeProv.id, activeModel.id, patch);
+                          setEditModelCtx('');
+                          setEditModelMaxTokens('');
+                        }}
+                        className="px-5 py-2 rounded-full dsh-accent-btn text-xs font-semibold"
+                      >
+                        保存模型配置
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {activeModel.custom && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteCustomModel(activeProv.id, activeModel.id);
+                      setSettingsPage('provider-detail');
+                    }}
+                    className="w-full h-11 rounded-full text-xs font-medium pressable"
+                    style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
+                  >
+                    删除自定义模型「{activeModel.name}」
+                  </button>
+                )}
+              </>
+            );
+          })()}
 
           {/* 4. APPEARANCE PAGE (Live OKLCH full-canvas preview) */}
           {settingsPage === 'appearance' && (

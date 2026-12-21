@@ -771,6 +771,10 @@ export class PiGoHostDaemon {
         this.piConfig.addCustomModel(req.params.providerId, req.params.model);
         return this.piConfig.listProviders();
 
+      case 'models.update':
+        this.piConfig.updateModel(req.params.providerId, req.params.modelId, req.params.patch);
+        return this.piConfig.listProviders();
+
       case 'models.deleteCustom':
         this.piConfig.deleteCustomModel(req.params.providerId, req.params.modelId);
         return this.piConfig.listProviders();
