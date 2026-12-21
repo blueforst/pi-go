@@ -28,6 +28,8 @@ export interface OverviewWidgetContext {
     model: string;
     turnCount: number;
     stepCount: number;
+    runDurationMs: number;
+    compactionCount: number;
     changedFileCount: number;
     changedFiles: Array<{ name: string; path: string; add: string; del: string }>;
     recentSteps: Array<{ kind: 'read' | 'edit' | 'run' | 'think'; text: string; running?: boolean }>;

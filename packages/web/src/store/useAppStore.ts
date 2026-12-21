@@ -71,6 +71,7 @@ export interface ChatItem {
   unread: boolean;
   model: string;
   loaded?: boolean;
+  compactionCount?: number;
   turns: ChatTurn[];
   queuedMsg: string | null;
 }
@@ -270,15 +271,34 @@ function parseRawUsage(raw: unknown): TurnUsage | undefined {
   };
 }
 
-function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
+function parseEntryTs(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms) && ms > 0) return ms;
+  }
+  return undefined;
+}
+
+function parseSessionEntries(entries: Array<Record<string, unknown>>): {
+  turns: ChatTurn[];
+  compactionCount: number;
+} {
   const turns: ChatTurn[] = [];
   let current: ChatTurn | null = null;
   let seq = 1;
+  let compactionCount = 0;
+
   for (const e of entries) {
+    if (e.type === 'compaction') {
+      compactionCount += 1;
+      continue;
+    }
     if (e.type !== 'message') continue;
     const msg = e.message as Record<string, unknown> | undefined;
     if (!msg) continue;
     const role = String(msg.role || '');
+    const entryTs = parseEntryTs(e.timestamp) ?? parseEntryTs(msg.timestamp);
     const { text, thinking } = extractTextContent(msg.content);
     if (role === 'user') {
       current = {
@@ -287,6 +307,7 @@ function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
         steps: [],
         reply: '',
         stats: '',
+        ...(entryTs ? { startedAt: entryTs } : {}),
         changedFiles: []
       };
       turns.push(current);
@@ -298,6 +319,7 @@ function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
           steps: [],
           reply: '',
           stats: '',
+          ...(entryTs ? { startedAt: entryTs } : {}),
           changedFiles: []
         };
         turns.push(current);
@@ -323,6 +345,13 @@ function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
         }
       }
 
+      if (current.startedAt && entryTs && entryTs > current.startedAt) {
+        const dur = entryTs - current.startedAt;
+        if (dur <= 30 * 60 * 1000) {
+          current.durationMs = Math.max(100, dur);
+        }
+      }
+
       const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : '';
       const errMsg = typeof msg.errorMessage === 'string' ? msg.errorMessage : '';
       if (stopReason === 'error' && errMsg) {
@@ -334,7 +363,10 @@ function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
         const parsed = parseRawUsage(msg.usage);
         if (parsed) {
           current.usage = parsed;
-          current.stats = `${parsed.input} in · ${parsed.output} out`;
+          if (parsed.output > 0 && current.durationMs && current.durationMs > 0) {
+            current.tps = Number((parsed.output / (current.durationMs / 1000)).toFixed(1));
+          }
+          current.stats = `${parsed.input} in · ${parsed.output} out${current.tps ? ` · ${current.tps} tok/s` : ''}`;
         }
       }
     } else if (role === 'toolResult' && current && current.steps.length > 0) {
@@ -347,7 +379,7 @@ function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
       }
     }
   }
-  return turns;
+  return { turns, compactionCount };
 }
 
 export const platformBridge = detectPlatformBridge();
@@ -815,14 +847,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       })
       .then((res) => {
         if (!res.entries) return;
-        const turns = entriesToTurns(res.entries);
+        const { turns, compactionCount } = parseSessionEntries(res.entries);
         set((cur) => ({
           hosts: cur.hosts.map((h) =>
             h.id !== cur.activeHostId
               ? h
               : {
                   ...h,
-                  chats: h.chats.map((c) => (c.id === activeChatId ? { ...c, loaded: true, turns } : c))
+                  chats: h.chats.map((c) => (c.id === activeChatId ? { ...c, loaded: true, turns, compactionCount } : c))
                 }
           )
         }));
@@ -878,16 +910,31 @@ export const useAppStore = create<AppState>((set, get) => ({
         return;
       }
       if (cmd === '/compact' && s.activeChatId) {
+        const targetSessionId = s.activeChatId;
         void liveTransport
-          .rpc({ method: 'sessions.compact', params: { sessionId: s.activeChatId } })
-          .then(() => s.showToast('已触发上下文压缩（RPC compact）'))
+          .rpc({ method: 'sessions.compact', params: { sessionId: targetSessionId } })
+          .then(() => {
+            set((cur) => ({
+              hosts: cur.hosts.map((h) =>
+                h.id !== cur.activeHostId
+                  ? h
+                  : {
+                      ...h,
+                      chats: h.chats.map((c) =>
+                        c.id === targetSessionId ? { ...c, compactionCount: (c.compactionCount ?? 0) + 1 } : c
+                      )
+                    }
+              )
+            }));
+            s.showToast('已完成上下文压缩');
+          })
           .catch((err) => s.showToast(`压缩失败：${err instanceof Error ? err.message : String(err)}`));
         return;
       }
       if (cmd === '/fork' && s.activeChatId) {
         void liveTransport
           .rpc({ method: 'sessions.fork', params: { sessionId: s.activeChatId } })
-          .then(() => s.showToast('已分叉当前会话（RPC fork）'))
+          .then(() => s.showToast('已分叉当前会话'))
           .catch((err) => s.showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`));
         return;
       }
@@ -1685,6 +1732,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                 ...(tps ? { tps } : {})
               };
               return { ...c, id: sessionId, status: 'idle', queuedMsg: null, turns };
+            }
+
+            if (evType === 'auto_compaction_end' && !ev.aborted) {
+              return { ...c, id: sessionId, compactionCount: (c.compactionCount ?? 0) + 1 };
             }
 
             return c;

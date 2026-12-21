@@ -15,6 +15,19 @@ function fmtNum(n: number): string {
   return n.toLocaleString();
 }
 
+function fmtDuration(ms: number): string {
+  if (ms <= 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const totalSec = ms / 1000;
+  if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = Math.floor(totalSec % 60);
+  if (mins < 60) return `${mins}m ${secs}s`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hrs}h ${remMins}m`;
+}
+
 const THINKING_LABEL_MAP: Record<string, string> = {
   off: '关',
   minimal: '极简',
@@ -29,25 +42,30 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
   {
     id: 'session-summary',
     title: '会话概览',
-    description: '展示执行步数、Token 消耗、缓存命中率与生成速度（TPS）',
+    description: '展示对话轮次、执行步数、会话运行时间与改动文件数',
     category: 'builtin',
     defaultEnabled: true,
     order: 10,
     render: (ctx: OverviewWidgetContext) => {
+      const turns = ctx.chat?.turnCount ?? 0;
       const steps = ctx.chat?.stepCount ?? 0;
-      const totalTokens = ctx.chat?.usage.totalTokens ?? 0;
-      const cacheHitRate = ctx.chat?.usage.cacheHitRate;
-      const tps = ctx.chat?.usage.tps;
+      const runDurationMs = ctx.chat?.runDurationMs ?? 0;
+      const changedCount = ctx.chat?.changedFileCount ?? 0;
+      const statusLabel = !ctx.chat ? '未开始' : ctx.chat.status === 'running' ? '运行中' : '空闲';
       return (
         <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold">会话概览</span>
             <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
               {ctx.chat?.status === 'running' && <span className="quiet-arc" style={{ width: 10, height: 10 }} />}
-              <span>{ctx.chat ? `${ctx.chat.turnCount} 轮` : '未开始'}</span>
+              <span>{statusLabel}</span>
             </span>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
+            <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10px] dsh-text-ter">轮次</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">{turns}</div>
+            </div>
             <button
               type="button"
               onClick={() => ctx.actions.openDetailTab('trajectory')}
@@ -57,28 +75,19 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
               <div className="text-[10px] dsh-text-ter">步数</div>
               <div className="text-[13px] font-mono font-semibold tabular mt-0.5">{steps}</div>
             </button>
+            <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10px] dsh-text-ter">运行时间</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">{fmtDuration(runDurationMs)}</div>
+            </div>
             <button
               type="button"
-              onClick={() => ctx.actions.openDetailTab('usage')}
+              onClick={() => ctx.actions.openDetailTab('changes')}
               className="rounded-lg px-2.5 py-1.5 text-left pressable hover:opacity-85"
               style={{ background: 'var(--dsh-pill-bg)' }}
             >
-              <div className="text-[10px] dsh-text-ter">Token 消耗</div>
-              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">{fmtNum(totalTokens)}</div>
+              <div className="text-[10px] dsh-text-ter">改动文件</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">{changedCount}</div>
             </button>
-            <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <div className="text-[10px] dsh-text-ter">缓存命中率</div>
-              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
-                {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
-              </div>
-            </div>
-            <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <div className="text-[10px] dsh-text-ter">TPS</div>
-              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
-                {tps !== undefined ? `${tps}` : '—'}
-                {tps !== undefined && <span className="text-[10px] font-normal dsh-text-ter ml-0.5">tok/s</span>}
-              </div>
-            </div>
           </div>
           {!ctx.host && (
             <div className="text-[11px] dsh-text-ter">
@@ -92,18 +101,15 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
   {
     id: 'context-window',
     title: '上下文',
-    description: '实时展示上下文窗口占用率、输入输出 Token 与一键压缩',
+    description: '展示 Token 消耗、缓存命中率、生成速度（TPS）与压缩次数',
     category: 'builtin',
     defaultEnabled: true,
     order: 15,
     render: (ctx: OverviewWidgetContext) => {
-      const limit = ctx.activeModel?.contextWindow ?? 128_000;
-      const latestIn = ctx.chat?.usage.latestInput ?? 0;
-      const totalIn = ctx.chat?.usage.totalInput ?? 0;
-      const totalOut = ctx.chat?.usage.totalOutput ?? 0;
-      const cacheRead = ctx.chat?.usage.cacheRead ?? 0;
-      const pct = Math.min(100, (latestIn / Math.max(1, limit)) * 100);
-      const barColor = pct >= 85 ? 'var(--dsh-err)' : pct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
+      const totalTokens = ctx.chat?.usage.totalTokens ?? 0;
+      const cacheHitRate = ctx.chat?.usage.cacheHitRate;
+      const tps = ctx.chat?.usage.tps;
+      const compactionCount = ctx.chat?.compactionCount ?? 0;
 
       return (
         <div className="dsh-glass-card rounded-[14px] p-2.5 space-y-2 text-xs">
@@ -111,9 +117,6 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             <span className="font-semibold flex items-center gap-1 min-w-0">
               <Gauge size={13} className="dsh-text-sec shrink-0" />
               <span>上下文</span>
-              <span className="font-mono text-[11px] font-normal dsh-text-ter tabular">
-                {pct.toFixed(1)}%
-              </span>
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               {ctx.chat && (
@@ -136,30 +139,38 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             </div>
           </div>
 
-          <div className="space-y-1">
-            <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <div
-                className="h-full rounded-full transition-all duration-300"
-                style={{ width: `${Math.max(latestIn > 0 ? 2 : 0, pct)}%`, background: barColor }}
-              />
-            </div>
-            <div className="flex items-center justify-between text-[10.5px] dsh-text-ter font-mono tabular">
-              <span>{fmtNum(latestIn)} / {fmtTok(limit)}</span>
-              <span className="truncate max-w-[120px] font-sans">{ctx.activeModel?.name || '默认模型'}</span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-1 text-center">
-            {[
-              ['输入', fmtNum(totalIn)],
-              ['输出', fmtNum(totalOut)],
-              ['缓存', fmtNum(cacheRead)]
-            ].map(([k, v]) => (
-              <div key={k} className="rounded-lg py-1 px-1" style={{ background: 'var(--dsh-pill-bg)' }}>
-                <div className="text-[10px] dsh-text-ter">{k}</div>
-                <div className="text-[11px] font-mono font-semibold tabular mt-0.5">{v}</div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => ctx.actions.openDetailTab('usage')}
+              className="rounded-lg px-2.5 py-1.5 text-left pressable hover:opacity-85"
+              style={{ background: 'var(--dsh-pill-bg)' }}
+            >
+              <div className="text-[10px] dsh-text-ter">Token 消耗</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">{fmtNum(totalTokens)}</div>
+            </button>
+            <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10px] dsh-text-ter">缓存命中率</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
+                {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
               </div>
-            ))}
+            </div>
+            <div className="rounded-lg px-2.5 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10px] dsh-text-ter">TPS</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">
+                {tps !== undefined ? `${tps}` : '—'}
+                {tps !== undefined && <span className="text-[10px] font-normal dsh-text-ter ml-0.5">tok/s</span>}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => ctx.actions.openDetailTab('context')}
+              className="rounded-lg px-2.5 py-1.5 text-left pressable hover:opacity-85"
+              style={{ background: 'var(--dsh-pill-bg)' }}
+            >
+              <div className="text-[10px] dsh-text-ter">压缩次数</div>
+              <div className="text-[13px] font-mono font-semibold tabular mt-0.5">{compactionCount}</div>
+            </button>
           </div>
         </div>
       );

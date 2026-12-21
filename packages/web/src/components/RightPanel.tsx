@@ -57,6 +57,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
 
   const [editingOverview, setEditingOverview] = useState(false);
   const [dragState, setDragState] = useState<{ id: string; offsetY: number } | null>(null);
+  const [nowTs, setNowTs] = useState(() => Date.now());
   const widgetItemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const activeIdsRef = useRef<string[]>([]);
   const dragSessionRef = useRef<{ id: string; pointerId: number; lastY: number; offsetY: number } | null>(null);
@@ -69,6 +70,14 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;
   const allSteps = chat ? chat.turns.flatMap((t) => t.steps) : [];
   const allChanged = chat ? chat.turns.flatMap((t) => t.changedFiles) : [];
+
+  const isChatRunning = chat?.status === 'running';
+  useEffect(() => {
+    if (!isChatRunning) return;
+    setNowTs(Date.now());
+    const id = window.setInterval(() => setNowTs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isChatRunning]);
 
   const rightVisible = plan.effectiveRightOpen;
   const caps = useMemo(
@@ -153,6 +162,14 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
             model: chat.model,
             turnCount: chat.turns.length,
             stepCount: allSteps.length,
+            runDurationMs: chat.turns.reduce((sum, t, idx) => {
+              if (typeof t.durationMs === 'number' && t.durationMs > 0) return sum + t.durationMs;
+              if (chat.status === 'running' && idx === chat.turns.length - 1 && t.startedAt) {
+                return sum + Math.max(0, nowTs - t.startedAt);
+              }
+              return sum;
+            }, 0),
+            compactionCount: chat.compactionCount ?? 0,
             changedFileCount: allChanged.length,
             changedFiles: allChanged.map((f) => ({
               name: f.name,
@@ -212,6 +229,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
       chat,
       allSteps,
       allChanged,
+      nowTs,
       activeModelObj,
       steerMode,
       setRightView,
