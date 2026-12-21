@@ -260,6 +260,11 @@ html, body, #root {
   pointer-events: none;
 }
 
+.dsh-bottom-fade {
+  background: linear-gradient(0deg, var(--dsh-bg-bottom) 36%, transparent 100%);
+  pointer-events: none;
+}
+
 .quiet-arc {
   width: 14px;
   height: 14px;
