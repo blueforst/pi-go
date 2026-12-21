@@ -16,12 +16,13 @@ export function Sheets() {
     addWorkspaceToActiveHost,
     hydrateFromLiveHost,
     handleLiveHostEvent,
-    clearPrefillPairCode,
-    showToast
+    clearPrefillPairCode
   } = useAppStore();
 
   const [pairCode, setPairCode] = useState('');
   const [pairSas, setPairSas] = useState<string | null>(null);
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairError, setPairError] = useState<string | null>(null);
   const [pickerPath, setPickerPath] = useState('/workspace');
   const [remoteDirs, setRemoteDirs] = useState<Array<{ name: string; path: string }>>([]);
   const [mmdZoom, setMmdZoom] = useState(1.1);
@@ -55,6 +56,35 @@ export function Sheets() {
       clearPrefillPairCode();
     }
   }, [activeSheet, prefillPairCode, clearPrefillPairCode]);
+
+  useEffect(() => {
+    if (activeSheet !== 'pair') {
+      setPairBusy(false);
+      setPairError(null);
+    }
+  }, [activeSheet]);
+
+  // Safety net: relay never answered the lookup
+  useEffect(() => {
+    if (!pairBusy) return;
+    const timer = window.setTimeout(() => {
+      setPairBusy(false);
+      setPairError('连接超时：中继没有响应，请确认配对码未过期、Relay 地址可达');
+    }, 20000);
+    return () => window.clearTimeout(timer);
+  }, [pairBusy]);
+
+  useEffect(() => {
+    if (!activeSheet) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPairSas(null);
+        setActiveSheet(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeSheet, setActiveSheet]);
 
   useEffect(() => {
     if (activeSheet !== 'picker' || !liveTransport.isConnected) return;
@@ -141,12 +171,15 @@ export function Sheets() {
 
   if (renderedSheet === 'pair') {
     const startPair = async () => {
+      if (pairBusy) return;
       if (!pairCode.trim()) {
-        showToast('请输入宿主机显示的 8 位配对码');
+        setPairError('请输入宿主机显示的 8 位配对码');
         return;
       }
-      const identity = await platformBridge.getOrCreateIdentity();
+      setPairError(null);
+      setPairBusy(true);
       try {
+        const identity = await platformBridge.getOrCreateIdentity();
         await liveTransport.pairViaShortCode({
           relayUrl,
           code: pairCode,
@@ -154,17 +187,26 @@ export function Sheets() {
           deviceName: platformBridge.deviceName,
           platform: platformBridge.kind,
           callbacks: {
-            onSasReady: (sas) => setPairSas(sas),
+            onSasReady: (sas) => {
+              setPairBusy(false);
+              setPairSas(sas);
+            },
             onConnected: (hostId) => {
+              setPairBusy(false);
               close();
               void hydrateFromLiveHost(hostId);
             },
             onEvent: (msg) => handleLiveHostEvent(msg),
-            onError: (msg) => showToast(msg)
+            onError: (msg) => {
+              setPairBusy(false);
+              setPairSas(null);
+              setPairError(msg || '连接中继失败，请检查网络后重试');
+            }
           }
         });
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '配对码格式错误');
+        setPairBusy(false);
+        setPairError(err instanceof Error ? err.message : '配对码格式错误');
       }
     };
 
@@ -177,7 +219,7 @@ export function Sheets() {
         <div className="dsh-modal-sheet dsh-composer rounded-t-[20px] sm:rounded-[20px] w-full max-w-md p-3.5 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[14px] font-semibold">连接新主机</span>
-            <button type="button" onClick={close} className="w-7 h-7 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <button type="button" onClick={close} className="w-7 h-7 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }} aria-label="关闭">
               <X size={14} />
             </button>
           </div>
@@ -192,18 +234,39 @@ export function Sheets() {
           ) : (
             <div key="code" className="space-y-2 dsh-tab-enter">
               <div className="text-xs dsh-text-sec">
-                在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>，输入一次性 8 位配对码即可绑定：
+                在宿主机运行 <code className="dsh-inline-code whitespace-nowrap">pi-go pair</code>，输入一次性 8 位配对码即可绑定：
               </div>
               <input
                 value={pairCode}
-                onChange={(e) => setPairCode(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  setPairCode(e.target.value.toUpperCase());
+                  if (pairError) setPairError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void startPair();
+                }}
                 placeholder="例如 A7K9-M2QX"
-                className="w-full rounded-xl px-3 py-2 text-center text-base font-mono tracking-widest focus:outline-none"
-                style={{ background: 'var(--dsh-pill-bg)' }}
+                aria-invalid={pairError ? 'true' : 'false'}
+                className="w-full rounded-xl px-3 py-2 text-center text-base font-mono tracking-widest focus:outline-none transition-colors"
+                style={{
+                  background: 'var(--dsh-pill-bg)',
+                  boxShadow: pairError ? 'inset 0 0 0 1px color-mix(in srgb, var(--dsh-err) 45%, transparent)' : undefined
+                }}
               />
-              <div className="text-[11px] dsh-text-ter font-mono break-all">中继：{relayUrl}</div>
-              <button type="button" onClick={() => void startPair()} className="w-full h-9 rounded-full dsh-accent-btn text-xs font-semibold">
-                连接并绑定宿主机
+              {pairError && (
+                <div role="alert" className="text-[11.5px] leading-relaxed dsh-tab-enter" style={{ color: 'var(--dsh-err)' }}>
+                  {pairError}
+                </div>
+              )}
+              <div className="text-[11px] dsh-text-ter font-mono truncate" title={relayUrl}>中继：{relayUrl}</div>
+              <button
+                type="button"
+                onClick={() => void startPair()}
+                disabled={pairBusy}
+                className="w-full h-9 rounded-full dsh-accent-btn text-xs font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-70"
+              >
+                {pairBusy && <span className="dsh-spinner" aria-hidden="true" />}
+                {pairBusy ? '正在连接中继…' : '连接并绑定宿主机'}
               </button>
             </div>
           )}

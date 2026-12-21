@@ -82,15 +82,14 @@ export function Sidebar({
     <aside
       aria-hidden={!leftVisible}
       className={`dsh-sidebar flex flex-col shrink-0 overflow-hidden z-30 dsh-panel-motion ${
-        !leftIsDocked ? 'absolute inset-y-0 left-0 shadow-2xl' : ''
+        !leftIsDocked ? 'dsh-drawer absolute inset-y-0 left-0 shadow-2xl' : ''
       }`}
       style={
         !leftIsDocked
           ? {
-              width: plan.tier === 'phone' ? 'min(284px, 84%)' : '280px',
+              width: plan.tier === 'phone' ? 'min(300px, 86%)' : '296px',
               borderRightWidth: 1,
-              transform: leftOpenOverlay ? 'translateX(0)' : 'translateX(-104%)',
-              opacity: leftOpenOverlay ? 1 : 0,
+              transform: leftOpenOverlay ? 'translateX(0)' : 'translateX(-105%)',
               pointerEvents: leftOpenOverlay ? 'auto' : 'none'
             }
           : {
@@ -268,23 +267,12 @@ export function Sidebar({
           </div>
         ))}
         {visibleChats.length === 0 && (
-          <div className="py-8 px-3 text-center text-xs dsh-text-ter space-y-2">
-            <div>
-              {q
-                ? `未找到匹配「${sidebarSearch.trim()}」的对话`
-                : host
-                  ? '暂无历史对话'
-                  : '尚未连接任何宿主机'}
-            </div>
-            {!host && (
-              <button
-                type="button"
-                onClick={() => setActiveSheet('pair')}
-                className="px-3.5 h-8 rounded-full dsh-accent-btn text-xs font-medium"
-              >
-                连接宿主机
-              </button>
-            )}
+          <div className="py-8 px-3 text-center text-xs dsh-text-ter leading-relaxed">
+            {q
+              ? `未找到匹配「${sidebarSearch.trim()}」的对话`
+              : host
+                ? '暂无历史对话'
+                : '连接宿主机后，对话会显示在这里'}
           </div>
         )}
       </div>

@@ -91,6 +91,28 @@ export function ChatPane({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
+  const modelPopRef = useRef<HTMLDivElement>(null);
+  const activeSheet = useAppStore((s) => s.activeSheet);
+
+  // Model popover: Escape / outside click / any sheet opening closes it
+  useEffect(() => {
+    if (!modelPopOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelPopOpen(false);
+    };
+    const onPointer = (e: PointerEvent) => {
+      if (modelPopRef.current && !modelPopRef.current.contains(e.target as Node)) setModelPopOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+    };
+  }, [modelPopOpen]);
+  useEffect(() => {
+    if (activeSheet) setModelPopOpen(false);
+  }, [activeSheet]);
 
   const pinnedModels = useMemo(
     () =>
@@ -149,7 +171,13 @@ export function ChatPane({
     const el = inputRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    if (!inputText) {
+      el.style.overflowY = 'hidden';
+      return;
+    }
+    const next = Math.min(el.scrollHeight, 160);
+    el.style.height = `${next}px`;
+    el.style.overflowY = el.scrollHeight > 160 ? 'auto' : 'hidden';
   }, [inputText]);
 
   // Keep stream scrolled to bottom when pinned and new content arrives
@@ -302,20 +330,20 @@ export function ChatPane({
             />
             <div className="min-w-0 flex flex-col justify-center text-left leading-none">
               <div className="text-[12.5px] font-semibold truncate">
-                {chat ? chat.title : host ? '新对话' : '未连接宿主机'}
+                {chat ? chat.title : host ? '新对话' : 'Pi-Go'}
               </div>
               <div className="text-[10px] dsh-text-ter truncate mt-[2px]">
                 {isRunning
                   ? '生成中'
                   : host
                     ? `${host.name} · ${ws?.name || host.shortStatus}`
-                    : '点击输入 8 位配对码'}
+                    : '未配对'}
               </div>
             </div>
           </button>
         </div>
 
-        <div className="shrink-0 flex items-center gap-1 pointer-events-auto relative">
+        <div ref={modelPopRef} className="shrink-0 flex items-center gap-1 pointer-events-auto relative">
           <button
             type="button"
             onClick={() => setModelPopOpen((v) => !v)}
@@ -331,15 +359,17 @@ export function ChatPane({
             <CaretDown size={11} className={`dsh-text-ter shrink-0 dsh-chevron ${modelPopOpen ? 'rotate-180' : ''}`} />
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleRight}
-            className="w-8 h-8 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
-            style={{ color: plan.effectiveRightOpen ? 'var(--dsh-accent)' : undefined }}
-            title="对话概览与详情"
-          >
-            <SidebarSimple size={16} />
-          </button>
+          {!plan.effectiveRightOpen && (
+            <button
+              type="button"
+              onClick={onToggleRight}
+              className="w-8 h-8 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
+              title="对话概览与详情"
+              aria-label="打开对话概览与详情"
+            >
+              <SidebarSimple size={16} />
+            </button>
+          )}
 
           {/* Pinned-Only Model Quick Switcher Popover */}
           <div
@@ -445,19 +475,26 @@ export function ChatPane({
                 <h1 className="text-lg font-bold tracking-tight">
                   {host ? `正在连接 ${host.name}` : '连接你的 Pi-Go 宿主机'}
                 </h1>
-                <p className="text-xs sm:text-[13px] dsh-text-sec leading-relaxed">
+                <p className="text-xs sm:text-[13px] dsh-text-sec leading-relaxed [text-wrap:balance]">
                   {host
                     ? `${host.shortStatus} · 若宿主机已重置，请重新输入 8 位配对码绑定。`
                     : '连接宿主机上的 Pi，首次访问输入一次性 8 位配对码即可完成绑定。'}
                 </p>
               </div>
-              <div className="dsh-glass-card rounded-[14px] p-3 text-left space-y-1.5 text-xs dsh-text-sec">
+              <div className="dsh-glass-card rounded-[14px] p-3 text-left space-y-2 text-xs dsh-text-sec">
                 <div className="font-semibold text-[var(--dsh-text)]">配对步骤</div>
-                <div className="leading-relaxed">
-                  1. 在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>（Docker 环境运行{' '}
-                  <code className="dsh-inline-code break-all">docker exec -it pi-go-host node packages/host/dist/cli.js pair</code>）
+                <div className="leading-relaxed space-y-1.5">
+                  <div>
+                    1. 在宿主机运行 <code className="dsh-inline-code whitespace-nowrap">pi-go pair</code>，Docker 环境运行：
+                  </div>
+                  <div
+                    className="rounded-[9px] px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                    style={{ background: 'var(--dsh-inline-bg)', color: 'var(--dsh-text)' }}
+                  >
+                    docker exec -it pi-go-host node packages/host/dist/cli.js pair
+                  </div>
                 </div>
-                <div className="leading-relaxed">2. 点击下方按钮填入一次性 8 位配对码即可连接（用后失效）</div>
+                <div className="leading-relaxed">2. 点击下方按钮，填入一次性 8 位配对码（用后失效）</div>
               </div>
               <button
                 type="button"
@@ -901,9 +938,11 @@ export function ChatPane({
                   ? steerMode === 'queue'
                     ? '生成中 · 发送将加入队列'
                     : '生成中 · 可直接插话'
-                  : '给 Pi 发消息，Shift+Enter 换行，输入 / 呼出指令…'
+                  : plan.tier === 'phone' || plan.tier === 'compact'
+                    ? '给 Pi 发消息，输入 / 呼出指令'
+                    : '给 Pi 发消息，Shift+Enter 换行，输入 / 呼出指令…'
               }
-              className="flex-1 min-w-0 bg-transparent text-[14px] leading-[1.42] py-1 px-1 resize-none max-h-[160px] quiet-scroll focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+              className="dsh-composer-input flex-1 min-w-0 bg-transparent text-[14px] leading-[1.42] py-1 px-1 resize-none max-h-[160px] quiet-scroll focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
             />
 
             <button

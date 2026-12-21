@@ -54,10 +54,15 @@ export function App() {
     applyDshThemeToRoot({ mode, accentSource, preset, customHue, motionLevel });
   }, [themePref, accentSource, preset, customHue, motionLevel]);
 
+  const [tierSnapping, setTierSnapping] = useState(false);
+
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
     let prevTier = computeTier(el.clientWidth || window.innerWidth, el.clientHeight || window.innerHeight);
+    // Only roomy layouts open the right panel by default; tablet / phone start with chat focused.
+    if (prevTier !== 'expanded') setRightOpen(false);
+    let snapTimer: number | undefined;
     const update = () => {
       const w = el.clientWidth || window.innerWidth;
       const h = el.clientHeight || window.innerHeight;
@@ -65,7 +70,11 @@ export function App() {
       const nextTier = computeTier(w, h);
       if (nextTier !== prevTier) {
         prevTier = nextTier;
-        setRightOpen(nextTier === 'tablet' || nextTier === 'expanded');
+        // Snap panels to the new geometry instead of animating half-faded panels across breakpoints.
+        setTierSnapping(true);
+        window.clearTimeout(snapTimer);
+        snapTimer = window.setTimeout(() => setTierSnapping(false), 120);
+        setRightOpen(nextTier === 'expanded');
         setRightExpanded(false);
         setLeftOpenOverlay(false);
       }
@@ -73,7 +82,10 @@ export function App() {
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      window.clearTimeout(snapTimer);
+    };
   }, [setRightOpen, setRightExpanded, setLeftOpenOverlay]);
 
   const plan = resolveAdaptiveLayout({
@@ -179,7 +191,9 @@ export function App() {
   return (
     <div
       ref={stageRef}
-      className={`dsh-canvas w-full h-full flex overflow-hidden relative ${resizingSide ? 'is-resizing' : ''}`}
+      className={`dsh-canvas w-full h-full flex overflow-hidden relative ${resizingSide ? 'is-resizing' : ''} ${
+        tierSnapping ? 'is-snapping' : ''
+      }`}
     >
       <div
         aria-hidden={!showScrim}

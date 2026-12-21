@@ -8,6 +8,7 @@
   --dsh-bg-bottom: #E7ECF6;
   --dsh-glow: rgba(154, 178, 236, 0.34);
   --dsh-sidebar-bg: rgba(244, 246, 252, 0.88);
+  --dsh-drawer-bg: #F5F7FC;
   --dsh-glass-bg: rgba(255, 255, 255, 0.78);
   --dsh-glass-strong: rgba(255, 255, 255, 0.90);
   --dsh-composer-bg: rgba(255, 255, 255, 0.92);
@@ -60,6 +61,7 @@
   --dsh-bg-bottom: #191D29;
   --dsh-glow: rgba(114, 146, 224, 0.16);
   --dsh-sidebar-bg: rgba(22, 26, 36, 0.92);
+  --dsh-drawer-bg: #181C27;
   --dsh-glass-bg: rgba(31, 36, 51, 0.80);
   --dsh-glass-strong: rgba(36, 42, 58, 0.92);
   --dsh-composer-bg: rgba(32, 38, 52, 0.94);
@@ -70,8 +72,8 @@
   --dsh-active-row: rgba(151, 177, 240, 0.15);
   --dsh-text: #EDF0F7;
   --dsh-text-secondary: #A1AABF;
-  --dsh-text-tertiary: #6F788E;
-  --dsh-hairline: rgba(255, 255, 255, 0.085);
+  --dsh-text-tertiary: #8A93A8;
+  --dsh-hairline: rgba(255, 255, 255, 0.12);
   --dsh-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
   --dsh-ok: #4AC28F;
   --dsh-warn: #E2A34B;
@@ -200,12 +202,23 @@ html, body, #root {
     width var(--dsh-dur-panel) var(--dsh-ease),
     transform var(--dsh-dur-panel) var(--dsh-ease),
     opacity var(--dsh-dur-panel) var(--dsh-ease),
+    visibility var(--dsh-dur-panel) var(--dsh-ease),
     border-width var(--dsh-dur-panel) var(--dsh-ease),
     border-color var(--dsh-dur-panel) var(--dsh-ease),
     box-shadow var(--dsh-dur-panel) var(--dsh-ease);
 }
-.is-resizing .dsh-panel-motion {
+/* Fully hidden once the exit slide ends: never leaks at screen edges or into tab order */
+.dsh-panel-motion[aria-hidden="true"] {
+  visibility: hidden;
+}
+.is-resizing .dsh-panel-motion,
+.is-snapping .dsh-panel-motion,
+.is-snapping .dsh-scrim {
   transition: none !important;
+}
+/* Overlay drawers (phone / tablet): opaque surface so page content never bleeds through */
+.dsh-drawer {
+  background: var(--dsh-drawer-bg);
 }
 
 .dsh-scrim {
@@ -265,6 +278,11 @@ html, body, #root {
 }
 .dsh-composer:focus-within {
   border-color: color-mix(in srgb, var(--dsh-accent) 34%, var(--dsh-hairline));
+}
+.dsh-composer-input::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dsh-accent-btn {
@@ -328,6 +346,14 @@ html, body, #root {
   animation: spinArc 0.9s linear infinite;
 }
 @keyframes spinArc { to { transform: rotate(360deg); } }
+.dsh-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 1.6px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  animation: spinArc 0.9s linear infinite;
+}
 
 .tabular { font-variant-numeric: tabular-nums; }
 .pressable {
@@ -721,4 +747,14 @@ html, body, #root {
   border: 2.5px solid var(--dsh-accent);
   box-shadow: 0 2px 8px rgba(16, 24, 48, 0.22);
   cursor: pointer;
+}
+
+/* Quiet full-bleed settings row hover (pointer devices only, no sticky touch hover) */
+.dsh-row {
+  transition: background-color var(--dsh-dur-fast) var(--dsh-ease);
+}
+@media (hover: hover) {
+  .dsh-row:hover {
+    background: color-mix(in srgb, var(--dsh-text) 3.5%, transparent);
+  }
 }

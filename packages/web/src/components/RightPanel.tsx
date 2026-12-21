@@ -359,8 +359,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
           width: '100%',
           background: 'linear-gradient(180deg, var(--dsh-bg-top) 0%, var(--dsh-bg-bottom) 100%)',
           borderLeftWidth: 0,
-          transform: rightVisible ? 'translateX(0)' : 'translateX(104%)',
-          opacity: rightVisible ? 1 : 0,
+          transform: rightVisible ? 'translateX(0)' : 'translateX(105%)',
           pointerEvents: rightVisible ? 'auto' : 'none'
         }
       : !plan.rightIsDocked
@@ -368,8 +367,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
             width: rightExpanded ? 'min(680px, 84%)' : 'min(360px, 86%)',
             background: 'linear-gradient(180deg, var(--dsh-bg-top) 0%, var(--dsh-bg-bottom) 100%)',
             borderLeftWidth: 1,
-            transform: rightVisible ? 'translateX(0)' : 'translateX(104%)',
-            opacity: rightVisible ? 1 : 0,
+            transform: rightVisible ? 'translateX(0)' : 'translateX(105%)',
             pointerEvents: rightVisible ? 'auto' : 'none'
           }
         : {
@@ -401,6 +399,12 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
       <div className="flex flex-col flex-1 min-h-0" style={{ minWidth: dockedMinWidth }}>
         {/* DSH Go ConversationPanel header: full-width SegmentedPill + quiet borderless PanelKeys */}
         <div className="px-3 pt-2.5 pb-1.5 flex items-center gap-1.5 shrink-0">
+          {editingOverview && rightView === 'overview' ? (
+            <div className="flex-1 min-w-0 h-[32px] pl-1.5 flex items-center gap-1.5">
+              <PencilSimple size={14} className="dsh-text-ter shrink-0" />
+              <span className="text-[13px] font-semibold truncate">自定义概览</span>
+            </div>
+          ) : (
           <div
             className="flex-1 min-w-0 relative h-[32px] p-[2.5px] rounded-full grid grid-cols-2 items-center text-[12px]"
             style={{
@@ -434,6 +438,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               </button>
             ))}
           </div>
+          )}
           <div className="flex items-center gap-0.5 shrink-0">
             {rightView === 'overview' && (
               editingOverview ? (
@@ -591,7 +596,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                                       </span>
                                     </div>
                                     {w.description && (
-                                      <div className="text-[10.5px] dsh-text-ter truncate mt-0.5">{w.description}</div>
+                                      <div className="text-[10.5px] dsh-text-ter line-clamp-2 mt-0.5">{w.description}</div>
                                     )}
                                   </div>
                                 </div>

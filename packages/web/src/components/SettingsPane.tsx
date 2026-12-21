@@ -423,7 +423,7 @@ export function SettingsPane() {
         <button
           type="button"
           onClick={() => openProvider(prov.id)}
-          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable dsh-row"
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <span
@@ -651,7 +651,7 @@ export function SettingsPane() {
                           <button
                             type="button"
                             onClick={r.onClick}
-                            className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                            className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable dsh-row"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <span
@@ -690,7 +690,7 @@ export function SettingsPane() {
                       type="text"
                       value={providerQuery}
                       onChange={(e) => setProviderQuery(e.target.value)}
-                      placeholder={`搜索 ${providers.length} 个供应商（名称、ID、协议）…`}
+                      placeholder={providers.length > 0 ? `搜索 ${providers.length} 个供应商（名称、ID、协议）…` : '搜索供应商…'}
                       className="w-full bg-transparent text-[14px] focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
                     />
                     {providerQuery && (
@@ -822,9 +822,45 @@ export function SettingsPane() {
               )}
 
               {matchedProvs.length === 0 && (
-                <div className="dsh-glass-card rounded-[14px] p-4 text-center text-xs dsh-text-ter">
-                  {providers.length === 0 ? '连接宿主机后将加载全部 Pi 内置供应商' : `未找到匹配「${providerQuery.trim()}」的供应商`}
-                </div>
+                providers.length === 0 ? (
+                  <div className="dsh-glass-card rounded-[14px] px-5 py-7 text-center space-y-3">
+                    <div
+                      className="w-10 h-10 mx-auto rounded-xl flex items-center justify-center"
+                      style={{ background: 'color-mix(in srgb, var(--dsh-accent) 12%, transparent)', color: 'var(--dsh-accent)' }}
+                    >
+                      <Sparkle size={19} />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[13.5px] font-semibold">还没有可用的供应商</div>
+                      <div className="text-xs dsh-text-ter leading-relaxed [text-wrap:balance]">
+                        连接宿主机后会同步 Pi 内置的全部供应商与模型，也可以先添加一个自定义的 OpenAI / Anthropic 兼容端点。
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-center gap-2 pt-0.5">
+                      {!host && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveSheet('pair')}
+                          className="h-8 px-3.5 rounded-full text-xs font-medium pressable"
+                          style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+                        >
+                          连接宿主机
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setAddingProvider(true)}
+                        className="h-8 px-3.5 rounded-full dsh-soft-btn text-xs font-medium"
+                      >
+                        添加自定义供应商
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="dsh-glass-card rounded-[14px] p-4 text-center text-xs dsh-text-ter">
+                    未找到匹配「{providerQuery.trim()}」的供应商
+                  </div>
+                )
               )}
             </>
           )}
@@ -1338,7 +1374,7 @@ export function SettingsPane() {
                     <button
                       type="button"
                       onClick={() => togglePinModel(activeProv.id, activeModel.id)}
-                      className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                      className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable dsh-row"
                     >
                       <div className="min-w-0">
                         <div className="text-[14.5px]">加入主页快捷切换</div>
@@ -1354,7 +1390,7 @@ export function SettingsPane() {
                         if (!activeModel.pinned) togglePinModel(activeProv.id, activeModel.id);
                         setDefaultModel(mKey);
                       }}
-                      className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-60"
+                      className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable dsh-row disabled:opacity-60"
                     >
                       <span className="text-[14.5px]">设为默认模型</span>
                       <span className="text-xs font-medium" style={{ color: isDef ? 'var(--dsh-ok)' : 'var(--dsh-accent)' }}>
@@ -1604,7 +1640,7 @@ export function SettingsPane() {
                     const active = themePref === m.id;
                     return (
                       <button key={m.id} type="button" onClick={() => setThemePref(m.id)} className="flex flex-col items-center gap-2 pressable">
-                        <div className="w-full aspect-[4/3] rounded-xl p-2 flex flex-col justify-between transition-colors" style={{ background: m.bg, border: `2px solid ${active ? 'var(--dsh-accent)' : 'var(--dsh-hairline)'}` }}>
+                        <div className="w-full aspect-[4/3] rounded-xl p-2 flex flex-col justify-between overflow-hidden transition-colors" style={{ background: `${m.bg} border-box`, border: `2px solid ${active ? 'var(--dsh-accent)' : 'var(--dsh-hairline)'}` }}>
                           <div className="w-8 h-1.5 rounded-full" style={{ background: m.bar, opacity: 0.75 }} />
                           <div className="space-y-1">
                             <div className="w-3/4 h-2 rounded-full ml-auto" style={{ background: m.bar, opacity: 0.28 }} />
@@ -1655,9 +1691,15 @@ export function SettingsPane() {
                       className="dsh-hue-slider"
                     />
                   </div>
+                  <div className="pt-3 dsh-hair-t flex items-center justify-between text-xs">
+                    <span className="dsh-text-sec">当前主色</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-3 h-3 rounded-full" style={{ background: activeAccent, boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.08)' }} />
+                      <span className="font-mono text-[11.5px] dsh-text-sec uppercase">{activeAccent}</span>
+                    </span>
+                  </div>
                 </div>
               </div>
-              <div className="px-3 text-xs dsh-text-ter">当前主色：<span className="font-mono">{activeAccent}</span></div>
             </>
           )}
 
@@ -1668,7 +1710,7 @@ export function SettingsPane() {
                 {hosts.map((h, i) => (
                   <React.Fragment key={h.id}>
                     {i > 0 && <div className="dsh-settings-divider" />}
-                    <button type="button" onClick={() => selectHost(h.id)} className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]">
+                    <button type="button" onClick={() => selectHost(h.id)} className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable dsh-row">
                       <div className="flex items-center gap-2 min-w-0">
                         <Desktop size={20} className="dsh-text-sec shrink-0" />
                         <div className="min-w-0">
@@ -1808,7 +1850,7 @@ export function SettingsPane() {
                       <button
                         type="button"
                         onClick={() => togglePlugin(p.key)}
-                        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable dsh-row"
                       >
                         <div className="min-w-0">
                           <div className="text-[13.5px] font-medium truncate">{p.name}</div>
@@ -1830,7 +1872,7 @@ export function SettingsPane() {
                 <button
                   type="button"
                   onClick={() => togglePlugin('magicContext')}
-                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left pressable dsh-row"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
@@ -2047,7 +2089,7 @@ export function SettingsPane() {
                       if (fallback) setTitleSummaryDraft(fallback);
                     }
                   }}
-                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left pressable dsh-row"
                 >
                   <div className="min-w-0">
                     <div className="text-[14px] font-semibold">自动总结新会话标题</div>

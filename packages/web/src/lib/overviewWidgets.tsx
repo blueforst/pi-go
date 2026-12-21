@@ -65,7 +65,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             <div className="grid grid-cols-2">
               <div className="px-3 py-2">
                 <div className="text-[10.5px] dsh-text-ter">轮次</div>
-                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{turns}</div>
+                <div className="text-[15px] font-medium tabular tracking-tight mt-0.5">{turns}</div>
               </div>
               <button
                 type="button"
@@ -73,11 +73,11 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                 className="px-3 py-2 border-l border-[var(--dsh-hairline)] text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
               >
                 <div className="text-[10.5px] dsh-text-ter">步数</div>
-                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{steps}</div>
+                <div className="text-[15px] font-medium tabular tracking-tight mt-0.5">{steps}</div>
               </button>
               <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
                 <div className="text-[10.5px] dsh-text-ter">运行时间</div>
-                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtDuration(runDurationMs)}</div>
+                <div className="text-[15px] font-medium tabular tracking-tight mt-0.5">{fmtDuration(runDurationMs)}</div>
               </div>
               <button
                 type="button"
@@ -85,7 +85,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                 className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)] text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
               >
                 <div className="text-[10.5px] dsh-text-ter">改动文件</div>
-                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{changedCount}</div>
+                <div className="text-[15px] font-medium tabular tracking-tight mt-0.5">{changedCount}</div>
               </button>
             </div>
             {!ctx.host && (
@@ -121,7 +121,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             <span className="font-medium dsh-text-sec flex items-center gap-1 min-w-0">
               <Gauge size={13} className="shrink-0 opacity-75" />
               <span>上下文</span>
-              <span className="font-mono text-[11px] dsh-text-ter tabular">{pct.toFixed(1)}%</span>
+              <span className="text-[11px] dsh-text-ter tabular">{pct.toFixed(1)}%</span>
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               {ctx.chat && (
@@ -152,7 +152,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                   style={{ width: `${Math.max(latestIn > 0 ? 2 : 0, pct)}%`, background: barColor }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[10.5px] dsh-text-ter font-mono tabular">
+              <div className="flex items-center justify-between text-[10.5px] dsh-text-ter tabular">
                 <span>{fmtNum(latestIn)} / {fmtTok(limit)}</span>
                 <span className="truncate max-w-[130px] font-sans">{ctx.activeModel?.name || '默认模型'}</span>
               </div>
@@ -165,17 +165,17 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                 className="px-3 py-2 text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
               >
                 <div className="text-[10.5px] dsh-text-ter">Token 消耗</div>
-                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtNum(totalTokens)}</div>
+                <div className="text-[15px] font-medium tabular tracking-tight mt-0.5">{fmtNum(totalTokens)}</div>
               </button>
               <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
                 <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
-                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
+                <div className="text-[15px] font-medium tabular tracking-tight mt-0.5">
                   {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
                 </div>
               </div>
               <div className="px-3 py-2 border-t border-[var(--dsh-hairline)]">
                 <div className="text-[10.5px] dsh-text-ter">TPS</div>
-                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
+                <div className="text-[15px] font-medium tabular tracking-tight mt-0.5">
                   {tps !== undefined ? `${tps}` : '—'}
                   {tps !== undefined && <span className="text-[10px] font-normal dsh-text-ter ml-0.5">tok/s</span>}
                 </div>
@@ -186,7 +186,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                 className="px-3 py-2 border-t border-l border-[var(--dsh-hairline)] text-left pressable hover:bg-[var(--dsh-pill-bg)] transition-colors"
               >
                 <div className="text-[10.5px] dsh-text-ter">压缩次数</div>
-                <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{compactionCount}</div>
+                <div className="text-[15px] font-medium tabular tracking-tight mt-0.5">{compactionCount}</div>
               </button>
             </div>
           </div>
@@ -235,7 +235,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
           <div className="dsh-hair-t mx-3" />
           <div className="px-3 h-9 flex items-center justify-between">
             <span className="dsh-text-sec">执行主机</span>
-            <span className="font-mono truncate max-w-[170px]">{ctx.host?.name || '未连接'}</span>
+            <span className="truncate max-w-[170px]">{ctx.host?.name || '未连接'}</span>
           </div>
           <div className="dsh-hair-t mx-3" />
           <button
@@ -336,11 +336,11 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
               <div className="grid grid-cols-2">
                 <div className="px-3 py-2">
                   <div className="text-[10.5px] dsh-text-ter">上下文窗口</div>
-                  <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">{fmtTok(ctx.activeModel.contextWindow)}</div>
+                  <div className="text-[14.5px] font-medium tabular tracking-tight mt-0.5">{fmtTok(ctx.activeModel.contextWindow)}</div>
                 </div>
                 <div className="px-3 py-2 border-l border-[var(--dsh-hairline)]">
                   <div className="text-[10.5px] dsh-text-ter">最大输出</div>
-                  <div className="text-[13.5px] font-mono font-semibold tabular mt-0.5">{fmtTok(ctx.activeModel.maxTokens)}</div>
+                  <div className="text-[14.5px] font-medium tabular tracking-tight mt-0.5">{fmtTok(ctx.activeModel.maxTokens)}</div>
                 </div>
               </div>
               <div className="px-3 py-1.5 border-t border-[var(--dsh-hairline)] flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] dsh-text-sec">
