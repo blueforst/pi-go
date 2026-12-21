@@ -37,6 +37,8 @@ export interface OverviewWidgetContext {
       totalOutput: number;
       cacheRead: number;
       totalTokens: number;
+      cacheHitRate?: number;
+      tps?: number;
     };
   } | null;
   activeModel: {

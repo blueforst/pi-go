@@ -29,49 +29,65 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
   {
     id: 'session-summary',
     title: '会话概览',
-    description: '当前对话标题、轮次、工具调用与改动文件统计',
+    description: '展示执行步数、Token 消耗、缓存命中率与生成速度（TPS）',
     category: 'builtin',
     defaultEnabled: true,
     order: 10,
-    render: (ctx: OverviewWidgetContext) => (
-      <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-[15px] font-semibold truncate">
-            {ctx.chat?.title || (ctx.host ? '新空白对话' : '未连接宿主机')}
+    render: (ctx: OverviewWidgetContext) => {
+      const steps = ctx.chat?.stepCount ?? 0;
+      const totalTokens = ctx.chat?.usage.totalTokens ?? 0;
+      const cacheHitRate = ctx.chat?.usage.cacheHitRate;
+      const tps = ctx.chat?.usage.tps;
+      return (
+        <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold">会话概览</span>
+            <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
+              {ctx.chat?.status === 'running' && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
+              <span>{ctx.chat ? `${ctx.chat.turnCount} 轮` : '未开始'}</span>
+            </span>
           </div>
-          {ctx.chat?.status === 'running' && <span className="quiet-arc shrink-0" />}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => ctx.actions.openDetailTab('trajectory')}
+              className="rounded-xl px-3 py-2 text-left pressable hover:opacity-85"
+              style={{ background: 'var(--dsh-pill-bg)' }}
+            >
+              <div className="text-[10.5px] dsh-text-ter">步数</div>
+              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{steps}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => ctx.actions.openDetailTab('usage')}
+              className="rounded-xl px-3 py-2 text-left pressable hover:opacity-85"
+              style={{ background: 'var(--dsh-pill-bg)' }}
+            >
+              <div className="text-[10.5px] dsh-text-ter">Token 消耗</div>
+              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{fmtNum(totalTokens)}</div>
+            </button>
+            <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10.5px] dsh-text-ter">缓存命中率</div>
+              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
+                {cacheHitRate !== undefined ? `${cacheHitRate}%` : '—'}
+              </div>
+            </div>
+            <div className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10.5px] dsh-text-ter">TPS</div>
+              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">
+                {tps !== undefined ? `${tps}` : '—'}
+                {tps !== undefined && <span className="text-[10.5px] font-normal dsh-text-ter ml-0.5">tok/s</span>}
+              </div>
+            </div>
+          </div>
+          {!ctx.host && (
+            <div className="text-[11px] dsh-text-ter">
+              点击左下角输入 8 位配对码连接宿主机。
+            </div>
+          )}
         </div>
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="rounded-xl py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
-            <div className="text-[11px] dsh-text-ter">轮次</div>
-            <div className="text-xs font-semibold tabular mt-0.5">{ctx.chat ? String(ctx.chat.turnCount) : '0'}</div>
-          </div>
-          <button
-            type="button"
-            onClick={() => ctx.actions.openDetailTab('trajectory')}
-            className="rounded-xl py-2 pressable hover:opacity-85"
-            style={{ background: 'var(--dsh-pill-bg)' }}
-          >
-            <div className="text-[11px] dsh-text-ter">工具调用</div>
-            <div className="text-xs font-semibold tabular mt-0.5">{ctx.chat ? String(ctx.chat.stepCount) : '0'}</div>
-          </button>
-          <button
-            type="button"
-            onClick={() => ctx.actions.openDetailTab('changes')}
-            className="rounded-xl py-2 pressable hover:opacity-85"
-            style={{ background: 'var(--dsh-pill-bg)' }}
-          >
-            <div className="text-[11px] dsh-text-ter">改动文件</div>
-            <div className="text-xs font-semibold tabular mt-0.5">{ctx.chat ? String(ctx.chat.changedFileCount) : '0'}</div>
-          </button>
-        </div>
-        {!ctx.host && (
-          <div className="text-[11px] dsh-text-ter">
-            点击左下角输入 8 位配对码连接宿主机。
-          </div>
-        )}
-      </div>
-    )
+      );
+    }
   },
   {
     id: 'context-window',

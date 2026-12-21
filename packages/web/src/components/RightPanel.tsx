@@ -160,16 +160,28 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               text: s.text,
               running: s.running
             })),
-            usage: {
-              latestInput: [...chat.turns].reverse().find((t) => (t.usage?.input ?? 0) > 0)?.usage?.input ?? 0,
-              totalInput: chat.turns.reduce((a, t) => a + (t.usage?.input ?? 0), 0),
-              totalOutput: chat.turns.reduce((a, t) => a + (t.usage?.output ?? 0), 0),
-              cacheRead: chat.turns.reduce((a, t) => a + (t.usage?.cacheRead ?? 0), 0),
-              totalTokens: chat.turns.reduce(
+            usage: (() => {
+              const latestInput = [...chat.turns].reverse().find((t) => (t.usage?.input ?? 0) > 0)?.usage?.input ?? 0;
+              const totalInput = chat.turns.reduce((a, t) => a + (t.usage?.input ?? 0), 0);
+              const totalOutput = chat.turns.reduce((a, t) => a + (t.usage?.output ?? 0), 0);
+              const cacheRead = chat.turns.reduce((a, t) => a + (t.usage?.cacheRead ?? 0), 0);
+              const totalTokens = chat.turns.reduce(
                 (a, t) => a + (t.usage?.totalTokens ?? (t.usage ? t.usage.input + t.usage.output : 0)),
                 0
-              )
-            }
+              );
+              const cacheDenom = totalInput + cacheRead;
+              const cacheHitRate = cacheDenom > 0 ? Number(((cacheRead / cacheDenom) * 100).toFixed(1)) : undefined;
+              const latestTps = [...chat.turns].reverse().find((t) => typeof t.tps === 'number' && t.tps > 0)?.tps;
+              return {
+                latestInput,
+                totalInput,
+                totalOutput,
+                cacheRead,
+                totalTokens,
+                ...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
+                ...(latestTps !== undefined ? { tps: latestTps } : {})
+              };
+            })()
           }
         : null,
       activeModel: activeModelObj,

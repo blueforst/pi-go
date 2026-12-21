@@ -55,6 +55,10 @@ export interface ChatTurn {
   reply: string;
   stats: string;
   usage?: TurnUsage;
+  startedAt?: number;
+  firstTokenAt?: number;
+  durationMs?: number;
+  tps?: number;
   changedFiles: ChangedFileItem[];
 }
 
@@ -896,6 +900,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         steps: [],
         reply: '',
         stats: '',
+        startedAt: Date.now(),
         changedFiles: []
       };
       const optimistic: ChatItem = {
@@ -1001,6 +1006,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       steps: [],
       reply: '',
       stats: '',
+      startedAt: Date.now(),
       changedFiles: []
     };
     set({
@@ -1549,6 +1555,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               if (ame?.type === 'text_delta' && typeof ame.delta === 'string') {
                 turns[turns.length - 1] = {
                   ...last,
+                  firstTokenAt: last.firstTokenAt ?? Date.now(),
                   steps: last.steps.map((st) => ({ ...st, running: false })),
                   reply: `${last.reply}${ame.delta}`
                 };
@@ -1557,6 +1564,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               if (ame?.type === 'thinking_delta' && typeof ame.delta === 'string') {
                 turns[turns.length - 1] = {
                   ...last,
+                  firstTokenAt: last.firstTokenAt ?? Date.now(),
                   thinking: `${last.thinking || ''}${ame.delta}`
                 };
                 return { ...c, id: sessionId, turns };
@@ -1566,6 +1574,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             if (evType === 'message_delta' && typeof ev.delta === 'string') {
               turns[turns.length - 1] = {
                 ...last,
+                firstTokenAt: last.firstTokenAt ?? Date.now(),
                 steps: last.steps.map((st) => ({ ...st, running: false })),
                 reply: `${last.reply}${ev.delta}`
               };
@@ -1637,6 +1646,12 @@ export const useAppStore = create<AppState>((set, get) => ({
               const stopReason = typeof lastAsst?.stopReason === 'string' ? lastAsst.stopReason : '';
               const errMsg = typeof lastAsst?.errorMessage === 'string' ? lastAsst.errorMessage : '';
               const parsedUsage = parseRawUsage(lastAsst?.usage);
+              const originTs = last.firstTokenAt ?? last.startedAt;
+              const durationMs = originTs ? Math.max(100, Date.now() - originTs) : undefined;
+              const tps =
+                parsedUsage && parsedUsage.output > 0 && durationMs
+                  ? Number((parsedUsage.output / (durationMs / 1000)).toFixed(1))
+                  : undefined;
 
               let reply = last.reply;
               let stats = last.stats;
@@ -1645,7 +1660,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 reply = reply ? `${reply}\n\n> **模型调用失败**：\`${errMsg}\`` : `> **模型调用失败**\n>\n> \`${errMsg}\``;
                 stats = '调用失败';
               } else if (parsedUsage) {
-                stats = `${parsedUsage.input} in · ${parsedUsage.output} out`;
+                stats = `${parsedUsage.input} in · ${parsedUsage.output} out${tps ? ` · ${tps} tok/s` : ''}`;
               }
 
               turns[turns.length - 1] = {
@@ -1653,7 +1668,9 @@ export const useAppStore = create<AppState>((set, get) => ({
                 steps: last.steps.map((st) => ({ ...st, running: false })),
                 reply,
                 stats,
-                ...(parsedUsage ? { usage: parsedUsage } : {})
+                ...(parsedUsage ? { usage: parsedUsage } : {}),
+                ...(durationMs ? { durationMs } : {}),
+                ...(tps ? { tps } : {})
               };
               return { ...c, id: sessionId, status: 'idle', queuedMsg: null, turns };
             }
