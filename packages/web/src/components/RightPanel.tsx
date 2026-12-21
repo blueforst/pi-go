@@ -75,6 +75,8 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
             pointerEvents: rightVisible ? 'auto' : 'none'
           };
 
+  const dockedMinWidth = plan.rightIsDocked ? `${Math.max(280, plan.rightWidth)}px` : undefined;
+
   return (
     <aside
       aria-hidden={!rightVisible}
@@ -87,93 +89,105 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
       }`}
       style={containerStyle}
     >
-      <div className="px-3.5 pt-3 pb-2.5 flex items-center justify-between gap-2 dsh-hair-b shrink-0">
-        <div className="p-0.5 rounded-full flex items-center text-xs" style={{ background: 'var(--dsh-pill-bg)' }}>
-          {(['overview', 'detail'] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              onClick={() => setRightView(v)}
-              className="px-3 py-1 rounded-full font-medium transition-colors"
+      <div className="flex flex-col flex-1 min-h-0" style={{ minWidth: dockedMinWidth }}>
+        <div className="px-3.5 pt-3 pb-2.5 flex items-center justify-between gap-2 dsh-hair-b shrink-0">
+          <div className="relative p-0.5 rounded-full grid grid-cols-2 items-center text-xs" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <span
+              aria-hidden="true"
+              className="dsh-seg-thumb absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-full shadow-xs pointer-events-none"
               style={{
-                background: rightView === v ? 'var(--dsh-glass-strong)' : 'transparent',
-                color: rightView === v ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)'
+                background: 'var(--dsh-glass-strong)',
+                transform: rightView === 'detail' ? 'translateX(100%)' : 'translateX(0%)'
               }}
-            >
-              {v === 'overview' ? '概览' : '对话详情'}
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-1">
-          {plan.tier !== 'phone' && (
-            <button
-              type="button"
-              onClick={() => setRightExpanded(!rightExpanded)}
-              className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
-              title="宽幅展开"
-            >
-              <ArrowsOutSimple size={15} />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setRightOpen(false);
-              setRightExpanded(false);
-            }}
-            className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
-            title="收起右侧栏"
-          >
-            <X size={15} />
-          </button>
-        </div>
-      </div>
-
-      {rightView === 'detail' && (
-        <div className="px-3.5 py-2 flex items-center gap-1.5 overflow-x-auto quiet-scroll dsh-hair-b shrink-0">
-          {detailTabs.map((t) => {
-            const active = detailTab === t.id;
-            return (
+            />
+            {(['overview', 'detail'] as const).map((v) => (
               <button
-                key={t.id}
+                key={v}
                 type="button"
-                onClick={() => setDetailTab(t.id)}
-                className="px-2.5 py-1 rounded-full text-xs font-medium shrink-0 pressable"
+                onClick={() => setRightView(v)}
+                className="relative z-10 px-3 py-1 rounded-full font-medium transition-colors text-center whitespace-nowrap"
                 style={{
-                  background: active ? 'var(--dsh-pill-active-bg)' : 'var(--dsh-pill-bg)',
-                  color: active ? 'var(--dsh-pill-active-fg)' : 'var(--dsh-text-secondary)'
+                  color: rightView === v ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)'
                 }}
               >
-                {t.label}
+                {v === 'overview' ? '概览' : '对话详情'}
               </button>
-            );
-          })}
+            ))}
+          </div>
+          <div className="flex items-center gap-1">
+            {plan.tier !== 'phone' && (
+              <button
+                type="button"
+                onClick={() => setRightExpanded(!rightExpanded)}
+                className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
+                style={{ color: rightExpanded ? 'var(--dsh-accent)' : undefined }}
+                title="宽幅展开"
+              >
+                <ArrowsOutSimple size={15} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setRightOpen(false);
+                setRightExpanded(false);
+              }}
+              className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)]"
+              title="收起右侧栏"
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
-      )}
 
-      <div className="flex-1 overflow-y-auto quiet-scroll p-3.5 space-y-4">
-        {rightView === 'overview' ? (
-          <>
-            <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
-              <div className="text-[15px] font-semibold truncate">
-                {chat?.title || (host ? '新空白对话' : '未连接宿主机')}
-              </div>
-              <div className="grid grid-cols-3 gap-2 text-center">
-                {[
-                  ['轮次', chat ? String(chat.turns.length) : '0'],
-                  ['工具调用', String(allSteps.length)],
-                  ['改动文件', String(allChanged.length)]
-                ].map(([k, v]) => (
-                  <div key={k} className="rounded-xl py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
-                    <div className="text-[11px] dsh-text-ter">{k}</div>
-                    <div className="text-xs font-semibold tabular mt-0.5">{v}</div>
-                  </div>
-                ))}
-              </div>
-              <div className="text-[11px] dsh-text-ter">
-                {host ? host.detail : '点击左下角或中间按钮通过 8 位滚动配对码连接你的 pi-go-host。'}
-              </div>
+        <div className="dsh-collapse shrink-0" data-open={rightView === 'detail' ? 'true' : 'false'}>
+          <div className="dsh-collapse-inner">
+            <div className="px-3.5 py-2 flex items-center gap-1.5 overflow-x-auto quiet-scroll dsh-hair-b">
+              {detailTabs.map((t) => {
+                const active = detailTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setDetailTab(t.id)}
+                    className="px-2.5 py-1 rounded-full text-xs font-medium shrink-0 pressable"
+                    style={{
+                      background: active ? 'var(--dsh-pill-active-bg)' : 'var(--dsh-pill-bg)',
+                      color: active ? 'var(--dsh-pill-active-fg)' : 'var(--dsh-text-secondary)'
+                    }}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
             </div>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto quiet-scroll p-3.5">
+          <div key={`${rightView}:${rightView === 'detail' ? detailTab : 'ov'}`} className="space-y-4 dsh-tab-enter">
+            {rightView === 'overview' ? (
+              <>
+                <div className="dsh-glass-card rounded-[20px] p-4 space-y-3">
+                  <div className="text-[15px] font-semibold truncate">
+                    {chat?.title || (host ? '新空白对话' : '未连接宿主机')}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    {[
+                      ['轮次', chat ? String(chat.turns.length) : '0'],
+                      ['工具调用', String(allSteps.length)],
+                      ['改动文件', String(allChanged.length)]
+                    ].map(([k, v]) => (
+                      <div key={k} className="rounded-xl py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+                        <div className="text-[11px] dsh-text-ter">{k}</div>
+                        <div className="text-xs font-semibold tabular mt-0.5">{v}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="text-[11px] dsh-text-ter">
+                    {host ? host.detail : '点击左下角或中间按钮通过 8 位滚动配对码连接你的 pi-go-host。'}
+                  </div>
+                </div>
 
             <div className="dsh-glass-card rounded-[20px] overflow-hidden text-xs">
               <button
@@ -268,6 +282,8 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
         ) : (
           pluginTabs.find((p) => p.id === detailTab)?.render({ sessionId: activeChatId }) ?? null
         )}
+          </div>
+        </div>
       </div>
     </aside>
   );

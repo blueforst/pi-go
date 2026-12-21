@@ -25,8 +25,15 @@
   --dsh-warn: #B8721D;
   --dsh-err: #C44747;
   --dsh-brand-blue: #3D6CE6;
-  --dsh-panel-dur: 240ms;
-  --dsh-panel-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dsh-panel-dur: 340ms;
+  --dsh-panel-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --dsh-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dsh-ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
+  --dsh-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --dsh-dur-fast: 180ms;
+  --dsh-dur-base: 260ms;
+  --dsh-dur-sheet: 320ms;
+  --dsh-dur-exit: 200ms;
   --dsh-code-bg: rgba(255, 255, 255, 0.74);
   --dsh-code-head: rgba(16, 24, 48, 0.032);
   --dsh-inline-bg: rgba(16, 24, 48, 0.058);
@@ -75,15 +82,34 @@
 }
 
 .motion-lively {
-  --dsh-panel-dur: 320ms;
-  --dsh-panel-ease: cubic-bezier(0.2, 1.12, 0.32, 1);
+  --dsh-panel-dur: 420ms;
+  --dsh-panel-ease: cubic-bezier(0.22, 1.06, 0.32, 1);
+  --dsh-ease-spring: cubic-bezier(0.18, 1.22, 0.32, 1);
+  --dsh-dur-fast: 220ms;
+  --dsh-dur-base: 320ms;
+  --dsh-dur-sheet: 380ms;
+  --dsh-dur-exit: 230ms;
 }
 .motion-reduced {
   --dsh-panel-dur: 0ms;
+  --dsh-dur-fast: 0ms;
+  --dsh-dur-base: 0ms;
+  --dsh-dur-sheet: 0ms;
+  --dsh-dur-exit: 0ms;
+}
+.motion-reduced *,
+.motion-reduced *::before,
+.motion-reduced *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
 }
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dsh-panel-dur: 0ms;
+    --dsh-dur-fast: 0ms;
+    --dsh-dur-base: 0ms;
+    --dsh-dur-sheet: 0ms;
+    --dsh-dur-exit: 0ms;
   }
 }
 
@@ -99,7 +125,7 @@ html, body, #root {
     radial-gradient(62% 52% at 12% 86%, var(--dsh-glow), transparent 72%),
     linear-gradient(180deg, var(--dsh-bg-top) 0%, var(--dsh-bg-bottom) 100%);
   color: var(--dsh-text);
-  transition: background 0.3s ease, color 0.2s ease;
+  transition: background 0.38s var(--dsh-ease-out), color 0.24s ease;
 }
 
 .dsh-sidebar {
@@ -117,14 +143,31 @@ html, body, #root {
 }
 
 .dsh-panel-motion {
+  will-change: width, transform, opacity;
   transition:
     width var(--dsh-panel-dur) var(--dsh-panel-ease),
     transform var(--dsh-panel-dur) var(--dsh-panel-ease),
-    opacity var(--dsh-panel-dur) ease,
-    border-color var(--dsh-panel-dur) ease;
+    opacity calc(var(--dsh-panel-dur) * 0.85) var(--dsh-ease-out),
+    border-color var(--dsh-panel-dur) ease,
+    box-shadow var(--dsh-panel-dur) ease;
 }
 .is-resizing .dsh-panel-motion {
   transition: none !important;
+}
+
+.dsh-scrim {
+  background: rgba(16, 22, 36, 0.30);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--dsh-panel-dur) var(--dsh-ease-out),
+    backdrop-filter var(--dsh-panel-dur) var(--dsh-ease-out);
+}
+.dsh-scrim[data-open="true"] {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .dsh-glass-pill {
@@ -134,6 +177,12 @@ html, body, #root {
   border: 1px solid var(--dsh-hairline);
   box-shadow: var(--dsh-shadow);
   color: var(--dsh-text);
+  transition:
+    background-color var(--dsh-dur-fast) ease,
+    border-color var(--dsh-dur-fast) ease,
+    color var(--dsh-dur-fast) ease,
+    box-shadow var(--dsh-dur-fast) var(--dsh-ease-out),
+    transform var(--dsh-dur-fast) var(--dsh-ease-spring);
 }
 
 .dsh-glass-card {
@@ -142,6 +191,11 @@ html, body, #root {
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--dsh-hairline);
   color: var(--dsh-text);
+  transition:
+    background-color var(--dsh-dur-fast) ease,
+    border-color var(--dsh-dur-fast) ease,
+    box-shadow var(--dsh-dur-fast) var(--dsh-ease-out),
+    transform var(--dsh-dur-fast) var(--dsh-ease-spring);
 }
 
 .dsh-composer {
@@ -151,15 +205,25 @@ html, body, #root {
   border: 1px solid var(--dsh-hairline);
   box-shadow: var(--dsh-shadow);
   color: var(--dsh-text);
+  transition:
+    border-color var(--dsh-dur-fast) ease,
+    box-shadow var(--dsh-dur-fast) var(--dsh-ease-out);
+}
+.dsh-composer:focus-within {
+  border-color: color-mix(in srgb, var(--dsh-accent) 34%, var(--dsh-hairline));
 }
 
 .dsh-accent-btn {
   background: var(--dsh-accent);
   color: var(--dsh-accent-fg);
-  transition: transform 0.14s ease, filter 0.14s ease;
+  transition:
+    transform var(--dsh-dur-fast) var(--dsh-ease-spring),
+    filter var(--dsh-dur-fast) ease,
+    background-color var(--dsh-dur-fast) ease,
+    box-shadow var(--dsh-dur-fast) ease;
 }
-.dsh-accent-btn:hover { filter: brightness(1.05); }
-.dsh-accent-btn:active { transform: scale(0.97); }
+.dsh-accent-btn:hover { filter: brightness(1.06); }
+.dsh-accent-btn:active { transform: scale(0.955); }
 
 .dsh-user-bubble { background: var(--dsh-bubble); color: var(--dsh-text); }
 .dsh-text-sec { color: var(--dsh-text-secondary); }
@@ -184,8 +248,197 @@ html, body, #root {
 @keyframes spinArc { to { transform: rotate(360deg); } }
 
 .tabular { font-variant-numeric: tabular-nums; }
-.pressable { transition: transform 0.14s ease, background-color 0.14s ease; }
-.pressable:active { transform: scale(0.97); }
+.pressable {
+  transition:
+    transform var(--dsh-dur-fast) var(--dsh-ease-spring),
+    background-color var(--dsh-dur-fast) ease,
+    color var(--dsh-dur-fast) ease,
+    border-color var(--dsh-dur-fast) ease,
+    opacity var(--dsh-dur-fast) ease;
+}
+.pressable:active { transform: scale(0.968); }
+
+/* --- Cohesive Apple / DSH Go Motion Primitives --- */
+@keyframes dshViewEnter {
+  from { opacity: 0; transform: translateY(8px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.dsh-view-enter {
+  animation: dshViewEnter var(--dsh-dur-base) var(--dsh-ease-out) both;
+}
+
+@keyframes dshPagePush {
+  from { opacity: 0; transform: translateX(22px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes dshPagePop {
+  from { opacity: 0; transform: translateX(-18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.dsh-page-push {
+  animation: dshPagePush var(--dsh-dur-base) var(--dsh-ease-out) both;
+}
+.dsh-page-pop {
+  animation: dshPagePop var(--dsh-dur-base) var(--dsh-ease-out) both;
+}
+
+@keyframes dshTitleEnter {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.dsh-title-enter {
+  animation: dshTitleEnter var(--dsh-dur-fast) var(--dsh-ease-out) both;
+}
+
+@keyframes dshTabEnter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.dsh-tab-enter {
+  animation: dshTabEnter var(--dsh-dur-base) var(--dsh-ease-out) both;
+}
+
+@keyframes dshTurnEnter {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.dsh-turn-enter {
+  animation: dshTurnEnter var(--dsh-dur-base) var(--dsh-ease-out) both;
+}
+
+@keyframes dshCheckPop {
+  from { opacity: 0; transform: scale(0.45); }
+  to { opacity: 1; transform: scale(1); }
+}
+.dsh-check-pop {
+  animation: dshCheckPop 220ms var(--dsh-ease-spring) both;
+}
+
+/* Smooth persistent popovers (animate both open AND close) */
+.dsh-popover {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(var(--pop-y, -8px)) scale(0.95);
+  transition:
+    opacity var(--dsh-dur-fast) var(--dsh-ease-out),
+    transform var(--dsh-dur-base) var(--dsh-ease-spring),
+    visibility var(--dsh-dur-fast) linear;
+  will-change: transform, opacity;
+}
+.dsh-popover[data-open="true"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+.dsh-popover-top-right { transform-origin: top right; --pop-y: -8px; }
+.dsh-popover-bottom-left { transform-origin: bottom left; --pop-y: 8px; }
+.dsh-popover-bottom { transform-origin: bottom center; --pop-y: 8px; }
+
+/* Smooth height + opacity CSS grid accordion */
+.dsh-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dsh-dur-base) var(--dsh-panel-ease),
+    opacity calc(var(--dsh-dur-base) * 0.85) var(--dsh-ease-out);
+}
+.dsh-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.dsh-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Smooth Sheets & Modals (enter + exit, mobile bottom sheet / desktop spring card) */
+@keyframes dshBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes dshBackdropOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes dshSheetUpIn {
+  from { opacity: 0; transform: translateY(34px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes dshSheetUpOut {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(24px); }
+}
+@keyframes dshModalIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes dshModalOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(8px) scale(0.96); }
+}
+.dsh-modal-backdrop {
+  animation: dshBackdropIn var(--dsh-dur-base) var(--dsh-ease-out) both;
+}
+.dsh-modal-backdrop.is-closing {
+  animation: dshBackdropOut var(--dsh-dur-exit) var(--dsh-ease-in) both;
+  pointer-events: none;
+}
+.dsh-modal-sheet {
+  animation: dshSheetUpIn var(--dsh-dur-sheet) var(--dsh-panel-ease) both;
+  will-change: transform, opacity;
+}
+.dsh-modal-backdrop.is-closing .dsh-modal-sheet {
+  animation: dshSheetUpOut var(--dsh-dur-exit) var(--dsh-ease-in) both;
+}
+@media (min-width: 640px) {
+  .dsh-modal-sheet {
+    animation: dshModalIn var(--dsh-dur-sheet) var(--dsh-ease-spring) both;
+  }
+  .dsh-modal-backdrop.is-closing .dsh-modal-sheet {
+    animation: dshModalOut var(--dsh-dur-exit) var(--dsh-ease-in) both;
+  }
+}
+
+/* Smooth floating toast (persistent mount for graceful enter & exit) */
+.dsh-toast {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -10px) scale(0.94);
+  transition:
+    opacity var(--dsh-dur-fast) var(--dsh-ease-out),
+    transform var(--dsh-dur-base) var(--dsh-ease-spring);
+  will-change: transform, opacity;
+}
+.dsh-toast[data-open="true"] {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+/* Spring ToggleSwitch & Segmented Control Thumb */
+.dsh-toggle-track {
+  transition: background-color 240ms var(--dsh-ease-out);
+}
+.dsh-toggle-knob {
+  transition:
+    transform 280ms var(--dsh-ease-spring),
+    width 180ms var(--dsh-ease-out);
+  will-change: transform;
+}
+.dsh-seg-thumb {
+  transition: transform 280ms var(--dsh-ease-spring);
+  will-change: transform;
+}
+.dsh-chevron {
+  transition: transform 240ms var(--dsh-ease-out);
+}
+.dsh-swatch {
+  transition:
+    box-shadow 220ms var(--dsh-ease-out),
+    transform 220ms var(--dsh-ease-spring);
+}
 
 .quiet-scroll::-webkit-scrollbar { width: 4px; height: 4px; }
 .quiet-scroll::-webkit-scrollbar-track { background: transparent; }

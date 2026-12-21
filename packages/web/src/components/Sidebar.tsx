@@ -137,11 +137,13 @@ export function Sidebar({
             ? {
                 width: plan.tier === 'phone' ? 'min(290px, 84%)' : '300px',
                 transform: leftOpenOverlay ? 'translateX(0)' : 'translateX(-104%)',
+                opacity: leftOpenOverlay ? 1 : 0,
                 pointerEvents: leftOpenOverlay ? 'auto' : 'none'
               }
             : {
                 width: `${plan.leftWidth}px`,
-                transform: 'none'
+                transform: 'none',
+                opacity: 1
               }
         }
       >
@@ -215,7 +217,7 @@ export function Sidebar({
                     key={c.id}
                     type="button"
                     onClick={() => selectChat(c.id)}
-                    className="w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors hover:bg-[var(--dsh-pill-bg)]"
+                    className="w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 pressable hover:bg-[var(--dsh-pill-bg)]"
                     style={{ background: active ? 'var(--dsh-active-row)' : undefined }}
                   >
                     <div className="min-w-0">
@@ -251,48 +253,50 @@ export function Sidebar({
         </div>
 
         <div className="p-2.5 dsh-hair-t relative shrink-0">
-          {hostPopoverOpen && (
-            <div className="absolute left-2.5 right-2.5 bottom-16 dsh-composer rounded-2xl p-2 space-y-1 z-40">
-              <div className="px-2 py-1 text-[11px] dsh-text-ter">已绑定宿主机</div>
-              {hosts.length === 0 && (
-                <div className="px-2 py-2 text-xs dsh-text-ter">暂无已绑定主机</div>
-              )}
-              {hosts.map((h) => (
-                <button
-                  key={h.id}
-                  type="button"
-                  onClick={() => {
-                    selectHost(h.id);
-                    setHostPopoverOpen(false);
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-xl text-xs flex items-center justify-between gap-2 pressable"
-                  style={{ background: h.id === host?.id ? 'var(--dsh-active-row)' : 'transparent' }}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ background: h.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
-                    />
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{h.name}</div>
-                      <div className="text-[11px] dsh-text-ter truncate">{h.detail}</div>
-                    </div>
-                  </div>
-                </button>
-              ))}
+          <div
+            aria-hidden={!hostPopoverOpen}
+            data-open={hostPopoverOpen ? 'true' : 'false'}
+            className="dsh-popover dsh-popover-bottom-left absolute left-2.5 right-2.5 bottom-16 dsh-composer rounded-2xl p-2 space-y-1 z-40"
+          >
+            <div className="px-2 py-1 text-[11px] dsh-text-ter">已绑定宿主机</div>
+            {hosts.length === 0 && (
+              <div className="px-2 py-2 text-xs dsh-text-ter">暂无已绑定主机</div>
+            )}
+            {hosts.map((h) => (
               <button
+                key={h.id}
                 type="button"
                 onClick={() => {
+                  selectHost(h.id);
                   setHostPopoverOpen(false);
-                  setActiveSheet('pair');
                 }}
-                className="w-full py-2 rounded-xl text-xs font-semibold pressable"
-                style={{ color: 'var(--dsh-accent)' }}
+                className="w-full text-left px-2.5 py-2 rounded-xl text-xs flex items-center justify-between gap-2 pressable"
+                style={{ background: h.id === host?.id ? 'var(--dsh-active-row)' : 'transparent' }}
               >
-                ＋ 连接新主机（8 位码 / 扫码）
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ background: h.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{h.name}</div>
+                    <div className="text-[11px] dsh-text-ter truncate">{h.detail}</div>
+                  </div>
+                </div>
               </button>
-            </div>
-          )}
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setHostPopoverOpen(false);
+                setActiveSheet('pair');
+              }}
+              className="w-full py-2 rounded-xl text-xs font-semibold pressable hover:bg-[var(--dsh-pill-bg)]"
+              style={{ color: 'var(--dsh-accent)' }}
+            >
+              ＋ 连接新主机（8 位码 / 扫码）
+            </button>
+          </div>
 
           <div className="flex items-center gap-1.5">
             <button

@@ -128,6 +128,9 @@ export function ChatPane({
       (c) => c.name.toLowerCase().includes(slashQuery) || c.description.toLowerCase().includes(slashQuery.slice(1))
     );
   }, [slashQuery, allCommands]);
+  const lastSlashMatchesRef = useRef(slashMatches);
+  if (slashMatches.length > 0) lastSlashMatchesRef.current = slashMatches;
+  const slashDisplayMatches = slashMatches.length > 0 ? slashMatches : lastSlashMatchesRef.current;
 
   const isRunning = chat?.status === 'running';
   const showStop = Boolean(isRunning && !inputText.trim());
@@ -269,7 +272,7 @@ export function ChatPane({
                   ? `${currentModelObj.shortName || currentModelObj.name} · ${THINKING_LABELS[activeThinking] || activeThinking}`
                   : '选择模型')}
             </span>
-            <CaretDown size={12} className="dsh-text-ter shrink-0" />
+            <CaretDown size={12} className={`dsh-text-ter shrink-0 dsh-chevron ${modelPopOpen ? 'rotate-180' : ''}`} />
           </button>
 
           <button
@@ -283,83 +286,85 @@ export function ChatPane({
           </button>
 
           {/* Pinned-Only Model Quick Switcher Popover */}
-          {modelPopOpen && (
-            <div className="absolute right-0 top-12 w-72 dsh-composer rounded-[22px] p-3 space-y-2.5 z-40">
-              <div className="px-2 flex items-center justify-between text-[11px] dsh-text-ter">
-                <span>快捷模型（来自设置勾选）</span>
-                <span className="font-mono">{pinnedModels.length} 个</span>
-              </div>
-              <div className="space-y-0.5 max-h-[210px] overflow-y-auto quiet-scroll">
-                {pinnedModels.map((m) => {
-                  const active = m.key === activeModelKey;
-                  return (
-                    <button
-                      key={m.key}
-                      type="button"
-                      onClick={() => {
-                        selectModel(m.key, activeThinking);
-                        setModelPopOpen(false);
-                        showToast(`已切换模型：${m.name}`);
-                      }}
-                      className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left pressable"
-                      style={{ background: active ? 'var(--dsh-active-row)' : 'transparent' }}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">{m.name}</div>
-                        <div className="text-[11px] dsh-text-ter truncate">{m.providerName}</div>
-                      </div>
-                      {active && <Check size={14} weight="bold" style={{ color: 'var(--dsh-accent)' }} />}
-                    </button>
-                  );
-                })}
-                {pinnedModels.length === 0 && (
-                  <div className="py-4 text-center text-xs dsh-text-ter">
-                    {isLiveConnected ? '还没有配置并勾选快捷模型' : '连接宿主机后将同步 Pi 模型配置'}
-                  </div>
-                )}
-              </div>
-
-              {currentModelObj && (currentModelObj.thinkingLevels?.length ?? 0) > 1 && (
-                <div className="pt-2 dsh-hair-t space-y-1.5">
-                  <div className="px-2 text-[11px] dsh-text-ter">思考深度</div>
-                  <div className="p-1 rounded-full flex items-center gap-0.5" style={{ background: 'var(--dsh-pill-bg)' }}>
-                    {(currentModelObj.thinkingLevels ?? []).map((lvl) => {
-                      const active = lvl === activeThinking;
-                      return (
-                        <button
-                          key={lvl}
-                          type="button"
-                          onClick={() => selectModel(activeModelKey, lvl)}
-                          className="flex-1 py-1 rounded-full text-[11px] font-medium pressable"
-                          style={{
-                            background: active ? 'var(--dsh-glass-strong)' : 'transparent',
-                            color: active ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)'
-                          }}
-                        >
-                          {THINKING_LABELS[lvl] || lvl}
-                        </button>
-                      );
-                    })}
-                  </div>
+          <div
+            aria-hidden={!modelPopOpen}
+            data-open={modelPopOpen ? 'true' : 'false'}
+            className="dsh-popover dsh-popover-top-right absolute right-0 top-12 w-72 dsh-composer rounded-[22px] p-3 space-y-2.5 z-40"
+          >
+            <div className="px-2 flex items-center justify-between text-[11px] dsh-text-ter">
+              <span>快捷模型（来自设置勾选）</span>
+              <span className="font-mono">{pinnedModels.length} 个</span>
+            </div>
+            <div className="space-y-0.5 max-h-[210px] overflow-y-auto quiet-scroll">
+              {pinnedModels.map((m) => {
+                const active = m.key === activeModelKey;
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => {
+                      selectModel(m.key, activeThinking);
+                      setModelPopOpen(false);
+                      showToast(`已切换模型：${m.name}`);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                    style={{ background: active ? 'var(--dsh-active-row)' : 'transparent' }}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{m.name}</div>
+                      <div className="text-[11px] dsh-text-ter truncate">{m.providerName}</div>
+                    </div>
+                    {active && <Check size={14} weight="bold" className="dsh-check-pop" style={{ color: 'var(--dsh-accent)' }} />}
+                  </button>
+                );
+              })}
+              {pinnedModels.length === 0 && (
+                <div className="py-4 text-center text-xs dsh-text-ter">
+                  {isLiveConnected ? '还没有配置并勾选快捷模型' : '连接宿主机后将同步 Pi 模型配置'}
                 </div>
               )}
-
-              <div className="pt-1.5 dsh-hair-t">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setModelPopOpen(false);
-                    openSettings('models');
-                  }}
-                  className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between text-xs font-medium pressable hover:bg-[var(--dsh-pill-bg)]"
-                  style={{ color: 'var(--dsh-accent)' }}
-                >
-                  <span>管理 Pi 供应商与勾选模型</span>
-                  <CaretRight size={14} />
-                </button>
-              </div>
             </div>
-          )}
+
+            {currentModelObj && (currentModelObj.thinkingLevels?.length ?? 0) > 1 && (
+              <div className="pt-2 dsh-hair-t space-y-1.5">
+                <div className="px-2 text-[11px] dsh-text-ter">思考深度</div>
+                <div className="p-1 rounded-full flex items-center gap-0.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+                  {(currentModelObj.thinkingLevels ?? []).map((lvl) => {
+                    const active = lvl === activeThinking;
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => selectModel(activeModelKey, lvl)}
+                        className="flex-1 py-1 rounded-full text-[11px] font-medium pressable"
+                        style={{
+                          background: active ? 'var(--dsh-glass-strong)' : 'transparent',
+                          color: active ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)'
+                        }}
+                      >
+                        {THINKING_LABELS[lvl] || lvl}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="pt-1.5 dsh-hair-t">
+              <button
+                type="button"
+                onClick={() => {
+                  setModelPopOpen(false);
+                  openSettings('models');
+                }}
+                className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between text-xs font-medium pressable hover:bg-[var(--dsh-pill-bg)]"
+                style={{ color: 'var(--dsh-accent)' }}
+              >
+                <span>管理 Pi 供应商与勾选模型</span>
+                <CaretRight size={14} />
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -370,7 +375,7 @@ export function ChatPane({
       >
         {!host || !isLiveConnected ? (
           /* Real Unpaired / Connecting Onboarding State (Zero Demo Data) */
-          <div className="max-w-[460px] mx-auto pt-14 text-center space-y-5">
+          <div key="onboarding" className="max-w-[460px] mx-auto pt-14 text-center space-y-5 dsh-turn-enter">
             <div
               className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-xl font-bold"
               style={{ background: 'color-mix(in srgb, var(--dsh-text) 9%, transparent)' }}
@@ -405,7 +410,7 @@ export function ChatPane({
           </div>
         ) : !chat ? (
           /* Real Connected Blank New Chat View (DSH Go Style) */
-          <div className="max-w-[520px] mx-auto pt-12 text-center space-y-5">
+          <div key="blank-chat" className="max-w-[520px] mx-auto pt-12 text-center space-y-5 dsh-turn-enter">
             <div
               className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-xl font-bold"
               style={{ background: 'color-mix(in srgb, var(--dsh-text) 9%, transparent)' }}
@@ -466,7 +471,7 @@ export function ChatPane({
                     setInputText(card.t);
                     inputRef.current?.focus();
                   }}
-                  className="dsh-glass-card rounded-2xl p-3.5 space-y-1 pressable text-left"
+                  className="dsh-glass-card rounded-2xl p-3.5 space-y-1 pressable text-left hover:bg-[var(--dsh-pill-bg)]"
                 >
                   <div className="text-[13px] font-semibold">{card.t}</div>
                   <div className="text-xs dsh-text-sec">{card.s}</div>
@@ -476,7 +481,7 @@ export function ChatPane({
           </div>
         ) : (
           /* Real Active Multi-Turn Conversation */
-          <div className="max-w-[720px] mx-auto space-y-6">
+          <div key={chat.id} className="max-w-[720px] mx-auto space-y-6 dsh-tab-enter">
             {chat.turns.map((turn, turnIdx) => {
               const isLastTurn = turnIdx === chat.turns.length - 1;
               const turnRunning = isRunning && isLastTurn;
@@ -484,7 +489,7 @@ export function ChatPane({
               const totalDel = turn.changedFiles.reduce((s, f) => s + (parseInt(f.del.replace('-', ''), 10) || 0), 0);
 
               return (
-                <div key={turn.id} className="space-y-4">
+                <div key={turn.id} className="space-y-4 dsh-turn-enter">
                   {turn.userText && (
                     <div className="flex justify-end">
                       <div className="dsh-user-bubble rounded-[22px] rounded-br-[6px] px-4 py-2.5 text-[14.5px] max-w-[82%] leading-[1.62] select-text">
@@ -510,13 +515,15 @@ export function ChatPane({
                                 {turnRunning ? '思考中…' : `已思考${turn.thinkingDuration ? ` · ${turn.thinkingDuration}` : ''}`}
                               </span>
                             </div>
-                            <CaretDown size={14} className={`dsh-text-ter transition-transform ${thinkingOpen ? 'rotate-180' : ''}`} />
+                            <CaretDown size={14} className={`dsh-text-ter dsh-chevron ${thinkingOpen ? 'rotate-180' : ''}`} />
                           </button>
-                          {thinkingOpen && (
-                            <div className="dsh-stream-guide pt-1 pb-2">
-                              <div className="text-[13px] dsh-text-sec leading-relaxed select-text whitespace-pre-wrap">{turn.thinking}</div>
+                          <div className="dsh-collapse" data-open={thinkingOpen ? 'true' : 'false'}>
+                            <div className="dsh-collapse-inner">
+                              <div className="dsh-stream-guide pt-1 pb-2">
+                                <div className="text-[13px] dsh-text-sec leading-relaxed select-text whitespace-pre-wrap">{turn.thinking}</div>
+                              </div>
                             </div>
-                          )}
+                          </div>
                         </div>
                       )}
 
@@ -532,48 +539,57 @@ export function ChatPane({
                             </span>
                             <span className="text-[13.5px] dsh-text-sec">已完成 · {turn.steps.length} 步</span>
                           </div>
-                          <CaretDown size={14} className={`dsh-text-ter transition-transform ${traceOpen ? 'rotate-180' : ''}`} />
+                          <CaretDown size={14} className={`dsh-text-ter dsh-chevron ${traceOpen ? 'rotate-180' : ''}`} />
                         </button>
                       )}
 
-                      {(turnRunning || traceOpen) &&
-                        turn.steps.map((st, idx) => {
-                          const key = `${chat.id}:${turn.id}:${idx}`;
-                          const open = Boolean(openStepKeys[key]);
-                          return (
-                            <div key={key}>
-                              <button
-                                type="button"
-                                onClick={() => setOpenStepKeys((m) => ({ ...m, [key]: !m[key] }))}
-                                className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
-                              >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className="w-6 h-6 flex items-center justify-center shrink-0">{renderStepIcon(st.kind)}</span>
-                                  <span className="text-[13.5px] dsh-text-sec shrink-0">{STEP_LABELS[st.kind]}</span>
-                                  <span className="text-[12.5px] dsh-text-ter font-mono truncate">{st.text}</span>
-                                </div>
-                                {st.running ? (
-                                  <span className="quiet-arc shrink-0" />
-                                ) : st.diff ? (
-                                  <span className="text-xs font-mono tabular shrink-0">
-                                    <span style={{ color: 'var(--dsh-ok)' }}>{st.diff.split(' ')[0]}</span>{' '}
-                                    <span style={{ color: 'var(--dsh-err)' }}>{st.diff.split(' ')[1]}</span>
-                                  </span>
-                                ) : null}
-                              </button>
-                              {open && st.detail && (
-                                <div className="dsh-stream-guide pt-1 pb-2">
-                                  <pre
-                                    className="text-[12px] font-mono dsh-text-sec whitespace-pre-wrap rounded-xl px-3 py-2 select-text"
-                                    style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
+                      {turn.steps.length > 0 && (
+                        <div className="dsh-collapse" data-open={turnRunning || traceOpen ? 'true' : 'false'}>
+                          <div className="dsh-collapse-inner space-y-0.5">
+                            {turn.steps.map((st, idx) => {
+                              const key = `${chat.id}:${turn.id}:${idx}`;
+                              const open = Boolean(openStepKeys[key]);
+                              return (
+                                <div key={key}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setOpenStepKeys((m) => ({ ...m, [key]: !m[key] }))}
+                                    className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
                                   >
-                                    {st.detail}
-                                  </pre>
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span className="w-6 h-6 flex items-center justify-center shrink-0">{renderStepIcon(st.kind)}</span>
+                                      <span className="text-[13.5px] dsh-text-sec shrink-0">{STEP_LABELS[st.kind]}</span>
+                                      <span className="text-[12.5px] dsh-text-ter font-mono truncate">{st.text}</span>
+                                    </div>
+                                    {st.running ? (
+                                      <span className="quiet-arc shrink-0" />
+                                    ) : st.diff ? (
+                                      <span className="text-xs font-mono tabular shrink-0">
+                                        <span style={{ color: 'var(--dsh-ok)' }}>{st.diff.split(' ')[0]}</span>{' '}
+                                        <span style={{ color: 'var(--dsh-err)' }}>{st.diff.split(' ')[1]}</span>
+                                      </span>
+                                    ) : null}
+                                  </button>
+                                  {st.detail && (
+                                    <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
+                                      <div className="dsh-collapse-inner">
+                                        <div className="dsh-stream-guide pt-1 pb-2">
+                                          <pre
+                                            className="text-[12px] font-mono dsh-text-sec whitespace-pre-wrap rounded-xl px-3 py-2 select-text"
+                                            style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
+                                          >
+                                            {st.detail}
+                                          </pre>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                          );
-                        })}
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {turn.reply && (
@@ -722,41 +738,43 @@ export function ChatPane({
       {/* Bottom Floating Single-Capsule Composer + Slash Popover (NO standalone / button!) */}
       <div className="absolute inset-x-0 bottom-0 z-20 px-3 sm:px-5 pb-3 pt-2 pointer-events-none">
         <div className="max-w-[720px] mx-auto relative pointer-events-auto">
-          {slashMatches.length > 0 && (
-            <div className="absolute inset-x-0 bottom-16 dsh-composer rounded-[22px] p-2 space-y-1 max-h-64 overflow-y-auto quiet-scroll">
-              <div className="px-2.5 py-1 flex items-center justify-between text-[11px] dsh-text-ter">
-                <span>斜杠指令（↑↓ 选择 · Tab 补全 · Enter 执行）</span>
-                <span className="font-mono">{slashMatches.length}</span>
-              </div>
-              {slashMatches.map((cmd, idx) => (
-                <button
-                  key={cmd.name}
-                  type="button"
-                  onClick={() => {
-                    if (cmd.name === '/name') setInputText('/name ');
-                    else if (cmd.name === '/model') {
-                      setInputText('');
-                      setModelPopOpen(true);
-                    } else {
-                      sendMessageOrCommand(cmd.name);
-                      setInputText('');
-                    }
-                    inputRef.current?.focus();
-                  }}
-                  className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left pressable"
-                  style={{ background: idx === slashIdx ? 'var(--dsh-active-row)' : 'transparent' }}
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-mono font-semibold">{cmd.usage || cmd.name}</div>
-                    <div className="text-[11px] dsh-text-ter truncate">{cmd.description}</div>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono shrink-0" style={{ background: 'var(--dsh-pill-bg)' }}>
-                    {cmd.source}
-                  </span>
-                </button>
-              ))}
+          <div
+            aria-hidden={slashMatches.length === 0}
+            data-open={slashMatches.length > 0 ? 'true' : 'false'}
+            className="dsh-popover dsh-popover-bottom absolute inset-x-0 bottom-16 dsh-composer rounded-[22px] p-2 space-y-1 max-h-64 overflow-y-auto quiet-scroll"
+          >
+            <div className="px-2.5 py-1 flex items-center justify-between text-[11px] dsh-text-ter">
+              <span>斜杠指令（↑↓ 选择 · Tab 补全 · Enter 执行）</span>
+              <span className="font-mono">{slashDisplayMatches.length}</span>
             </div>
-          )}
+            {slashDisplayMatches.map((cmd, idx) => (
+              <button
+                key={cmd.name}
+                type="button"
+                onClick={() => {
+                  if (cmd.name === '/name') setInputText('/name ');
+                  else if (cmd.name === '/model') {
+                    setInputText('');
+                    setModelPopOpen(true);
+                  } else {
+                    sendMessageOrCommand(cmd.name);
+                    setInputText('');
+                  }
+                  inputRef.current?.focus();
+                }}
+                className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
+                style={{ background: idx === slashIdx ? 'var(--dsh-active-row)' : 'transparent' }}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-mono font-semibold">{cmd.usage || cmd.name}</div>
+                  <div className="text-[11px] dsh-text-ter truncate">{cmd.description}</div>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono shrink-0" style={{ background: 'var(--dsh-pill-bg)' }}>
+                  {cmd.source}
+                </span>
+              </button>
+            ))}
+          </div>
 
           <div className="dsh-composer rounded-[28px] px-2.5 py-2 flex items-center gap-2">
             <button

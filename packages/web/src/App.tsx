@@ -159,6 +159,11 @@ export function App() {
     target.addEventListener('pointercancel', onUp);
   };
 
+  const [displayToast, setDisplayToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (toastText) setDisplayToast(toastText);
+  }, [toastText]);
+
   const leftDockedVisible = plan.leftMode === 'sidebar';
   const rightDockedVisible = plan.rightIsDocked && plan.effectiveRightOpen;
   const showScrim =
@@ -170,19 +175,18 @@ export function App() {
       ref={stageRef}
       className={`dsh-canvas w-full h-full flex overflow-hidden relative ${resizingSide ? 'is-resizing' : ''}`}
     >
-      {showScrim && (
-        <div
-          onClick={() => {
-            setLeftOpenOverlay(false);
-            if (!plan.rightIsDocked || rightExpanded) {
-              setRightOpen(false);
-              setRightExpanded(false);
-            }
-          }}
-          className="absolute inset-0 z-20"
-          style={{ background: 'rgba(16, 22, 36, 0.28)', backdropFilter: 'blur(2px)' }}
-        />
-      )}
+      <div
+        aria-hidden={!showScrim}
+        data-open={showScrim ? 'true' : 'false'}
+        onClick={() => {
+          setLeftOpenOverlay(false);
+          if (!plan.rightIsDocked || rightExpanded) {
+            setRightOpen(false);
+            setRightExpanded(false);
+          }
+        }}
+        className="dsh-scrim absolute inset-0 z-20"
+      />
 
       <Sidebar plan={plan} onToggleLeft={handleToggleLeft} />
 
@@ -199,12 +203,14 @@ export function App() {
         />
       )}
 
-      <main className="flex-1 flex min-w-0 relative h-full">
-        {settingsOpen ? (
-          <SettingsPane />
-        ) : (
-          <ChatPane plan={plan} onToggleLeft={handleToggleLeft} onToggleRight={handleToggleRight} />
-        )}
+      <main className="flex-1 flex min-w-0 relative h-full overflow-hidden">
+        <div key={settingsOpen ? 'settings' : 'chat'} className="flex-1 flex min-w-0 h-full dsh-view-enter">
+          {settingsOpen ? (
+            <SettingsPane />
+          ) : (
+            <ChatPane plan={plan} onToggleLeft={handleToggleLeft} onToggleRight={handleToggleRight} />
+          )}
+        </div>
       </main>
 
       {rightDockedVisible && (
@@ -223,11 +229,14 @@ export function App() {
       <RightPanel plan={plan} />
       <Sheets />
 
-      {toastText && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 dsh-glass-pill rounded-full px-4 py-2 text-xs font-medium shadow-lg">
-          {toastText}
-        </div>
-      )}
+      <div
+        role="status"
+        aria-live="polite"
+        data-open={toastText ? 'true' : 'false'}
+        className="dsh-toast absolute top-16 left-1/2 z-50 dsh-glass-pill rounded-full px-4 py-2 text-xs font-medium shadow-lg whitespace-nowrap"
+      >
+        {displayToast}
+      </div>
     </div>
   );
 }
