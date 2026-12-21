@@ -168,16 +168,11 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     });
     const wsRec = store.addWorkspace(wsDir, 'my-repo');
 
-    let lastPairSas = '';
     const daemon = new PiGoHostDaemon({
       store,
       piConfig: new PiConfigManager(agentDir),
       indexer: new ReadOnlySessionIndexer(sessDir),
-      forceMockPi: true,
-      onPairRequest: (req) => {
-        lastPairSas = req.sasCode;
-        daemon.decidePair(req.pendingId, true);
-      }
+      forceMockPi: true
     });
     const hostInfo = await daemon.start();
     cleanups.push(() => daemon.stop());
@@ -213,11 +208,11 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     if (ackMsg.type !== 'relay_signal' || ackMsg.payload.type !== 'e2ee_hello_ack') {
       throw new Error('Expected e2ee_hello_ack');
     }
+    expect(ackMsg.payload.pairingPending).toBe(false);
 
     const clientCh = completeClientHandshake({ hello, clientEphemeral: ephemeral, ack: ackMsg.payload });
     const approved = await readJson();
     expect(approved.type).toBe('relay_signal');
-    expect(clientCh.sasCode).toBe(lastPairSas);
 
     // Send encrypted workspaces.list RPC over Relay
     const respBinP = nextBinary(clientWs);

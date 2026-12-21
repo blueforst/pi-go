@@ -21,7 +21,7 @@ import {
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
 import { ReadOnlySessionIndexer } from './jsonl-indexer.js';
-import { PiConfigManager } from './pi-config.js';
+import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
 import { SessionPool } from './session-pool.js';
 import { HostStore, type HostConfig } from './store.js';
 
@@ -44,6 +44,8 @@ export interface HostDaemonOptions {
   piConfig?: PiConfigManager;
   indexer?: ReadOnlySessionIndexer;
   forceMockPi?: boolean;
+  /** Default false: valid one-time 8-char pairing code auto-approves immediately and is consumed. */
+  requireSasConfirm?: boolean;
   onPairRequest?: (req: PendingPairRequest) => void;
 }
 
@@ -78,6 +80,7 @@ export class PiGoHostDaemon {
   private readonly peers = new Map<string, ActivePeer>();
   private readonly pendingPairs = new Map<string, PendingPairRequest>();
   private activePairCode: { code: string; codeHash: string; expiresAt: number } | null = null;
+  private readonly requireSasConfirm: boolean;
   private readonly onPairRequest?: (req: PendingPairRequest) => void;
 
   constructor(opts: HostDaemonOptions = {}) {
@@ -85,6 +88,7 @@ export class PiGoHostDaemon {
     this.config = this.store.loadOrCreateConfig();
     this.piConfig = opts.piConfig ?? new PiConfigManager();
     this.indexer = opts.indexer ?? new ReadOnlySessionIndexer();
+    this.requireSasConfirm = opts.requireSasConfirm ?? false;
     this.onPairRequest = opts.onPairRequest;
     this.pool = new SessionPool({
       maxWorkers: this.config.maxConcurrentWorkers,
@@ -116,6 +120,7 @@ export class PiGoHostDaemon {
 
   async start(): Promise<{ listenPort: number; listenHost: string; hostId: string }> {
     this.stopping = false;
+    await preloadPiBuiltinCatalog();
     await new Promise<void>((resolve, reject) => {
       this.httpServer.once('error', reject);
       this.httpServer.listen(this.config.listenPort, this.config.listenHost, () => {
@@ -462,16 +467,52 @@ export class PiGoHostDaemon {
       return;
     }
 
+    const autoApprovePair = Boolean(!trusted && pairValid && !this.requireSasConfirm);
+    const shouldPairPending = !trusted && !autoApprovePair;
+
     let ack;
     let channel: E2EEChannel;
     try {
       ({ ack, channel } = acceptClientHello({
         hello: params.hello,
         hostIdentity: this.config.identity,
-        pairingPending: !trusted
+        pairingPending: shouldPairPending
       }));
     } catch {
       params.directWs?.close(4003, 'Bad signature');
+      return;
+    }
+
+    if (autoApprovePair) {
+      // Single-use 8-char code: consume immediately so nobody else can reuse it
+      this.activePairCode = null;
+      this.store.addOrUpdateDevice({
+        id: params.hello.deviceId,
+        name: params.hello.deviceName || '新设备',
+        platform: params.hello.platform || 'web',
+        publicKey: params.hello.clientSignPub
+      });
+      this.peers.set(params.connId, {
+        connId: params.connId,
+        deviceId: params.hello.deviceId,
+        clientPubKey: params.hello.clientSignPub,
+        via: params.via,
+        channel,
+        directWs: params.directWs
+      });
+      if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
+        this.relayWs.send(JSON.stringify({ type: 'host_pair_code_clear' }));
+        this.relayWs.send(JSON.stringify({ type: 'relay_signal', connId: params.connId, payload: ack }));
+        this.relayWs.send(
+          JSON.stringify({ type: 'relay_signal', connId: params.connId, payload: { type: 'pair_approved' } })
+        );
+        this.syncWhitelistToRelay();
+      } else if (params.directWs?.readyState === WebSocket.OPEN) {
+        params.directWs.send(JSON.stringify(ack));
+      }
+      console.log(
+        `[pi-go] Paired & trusted "${params.hello.deviceName || '新设备'}" (${params.hello.platform || 'web'}, IP ${params.clientIp}) via one-time code`
+      );
       return;
     }
 

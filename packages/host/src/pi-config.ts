@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { PiModelEntry, PiProviderEntry, ProviderHeaderEntry } from '@pi-go/protocol';
 
 interface PiAuthFile {
@@ -44,8 +46,55 @@ interface BuiltinProviderDef {
   name: string;
   api: string;
   baseUrl: string;
-  envVar: string;
+  envVar?: string;
   models: PiModelEntry[];
+}
+
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  'openai-codex': 'OpenAI Codex',
+  google: 'Google Gemini',
+  'google-vertex': 'Google Vertex AI',
+  'amazon-bedrock': 'Amazon Bedrock',
+  'azure-openai-responses': 'Azure OpenAI',
+  deepseek: 'DeepSeek',
+  openrouter: 'OpenRouter',
+  'github-copilot': 'GitHub Copilot',
+  xai: 'xAI (Grok)',
+  groq: 'Groq',
+  cerebras: 'Cerebras',
+  fireworks: 'Fireworks AI',
+  mistral: 'Mistral',
+  huggingface: 'Hugging Face',
+  'vercel-ai-gateway': 'Vercel AI Gateway',
+  'cloudflare-ai-gateway': 'Cloudflare AI Gateway',
+  'cloudflare-workers-ai': 'Cloudflare Workers AI',
+  'kimi-coding': 'Kimi Coding',
+  moonshotai: 'Moonshot AI',
+  'moonshotai-cn': 'Moonshot AI (中国)',
+  minimax: 'MiniMax',
+  'minimax-cn': 'MiniMax (中国)',
+  opencode: 'OpenCode',
+  'opencode-go': 'OpenCode Go',
+  xiaomi: 'Xiaomi MiMo',
+  'xiaomi-token-plan-cn': 'Xiaomi Token Plan (中国)',
+  'xiaomi-token-plan-sgp': 'Xiaomi Token Plan (新加坡)',
+  'xiaomi-token-plan-ams': 'Xiaomi Token Plan (欧洲)',
+  zai: 'Z.AI (智谱)'
+};
+
+function formatProviderName(id: string): string {
+  if (PROVIDER_DISPLAY_NAMES[id]) return PROVIDER_DISPLAY_NAMES[id]!;
+  return id
+    .split('-')
+    .map((s) => (s ? s[0]!.toUpperCase() + s.slice(1) : s))
+    .join(' ');
+}
+
+function makeShortName(name: string, id: string): string {
+  const clean = (name || id).replace(/^Claude\s+/i, '').trim();
+  return clean.length > 18 ? `${clean.slice(0, 17)}…` : clean;
 }
 
 export const BUILTIN_PI_PROVIDERS: BuiltinProviderDef[] = [
@@ -77,7 +126,7 @@ export const BUILTIN_PI_PROVIDERS: BuiltinProviderDef[] = [
     id: 'google',
     name: 'Google Gemini',
     api: 'google-generative-ai',
-    baseUrl: 'https://generativelanguage.googleapis.com',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     envVar: 'GEMINI_API_KEY',
     models: [
       { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', shortName: 'Gemini Pro', contextWindow: 1_000_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true },
@@ -88,7 +137,7 @@ export const BUILTIN_PI_PROVIDERS: BuiltinProviderDef[] = [
     id: 'deepseek',
     name: 'DeepSeek',
     api: 'openai-completions',
-    baseUrl: 'https://api.deepseek.com/v1',
+    baseUrl: 'https://api.deepseek.com',
     envVar: 'DEEPSEEK_API_KEY',
     models: [
       { id: 'deepseek-reasoner', name: 'DeepSeek R1', shortName: 'DeepSeek R1', contextWindow: 128_000, reasoning: true, thinkingLevels: ['low', 'medium', 'high'], vision: false },
@@ -103,8 +152,7 @@ export const BUILTIN_PI_PROVIDERS: BuiltinProviderDef[] = [
     envVar: 'OPENROUTER_API_KEY',
     models: [
       { id: 'qwen/qwen3-coder', name: 'Qwen3 Coder', shortName: 'Qwen3 Coder', contextWindow: 256_000, reasoning: true, thinkingLevels: ['off', 'medium', 'high'], vision: false },
-      { id: 'moonshotai/kimi-k2', name: 'Kimi K2', shortName: 'Kimi K2', contextWindow: 128_000, reasoning: false, thinkingLevels: ['off'], vision: false },
-      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4 (OR)', shortName: 'Sonnet OR', contextWindow: 200_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true }
+      { id: 'moonshotai/kimi-k2', name: 'Kimi K2', shortName: 'Kimi K2', contextWindow: 128_000, reasoning: false, thinkingLevels: ['off'], vision: false }
     ]
   },
   {
@@ -114,22 +162,99 @@ export const BUILTIN_PI_PROVIDERS: BuiltinProviderDef[] = [
     baseUrl: 'https://api.x.ai/v1',
     envVar: 'XAI_API_KEY',
     models: [
-      { id: 'grok-4', name: 'Grok 4', shortName: 'Grok 4', contextWindow: 256_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true },
-      { id: 'grok-code-fast-1', name: 'Grok Code Fast', shortName: 'Grok Code', contextWindow: 256_000, reasoning: false, thinkingLevels: ['off'], vision: false }
+      { id: 'grok-4', name: 'Grok 4', shortName: 'Grok 4', contextWindow: 256_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true }
     ]
   },
   {
     id: 'mistral',
     name: 'Mistral',
-    api: 'openai-completions',
-    baseUrl: 'https://api.mistral.ai/v1',
+    api: 'mistral-conversations',
+    baseUrl: 'https://api.mistral.ai',
     envVar: 'MISTRAL_API_KEY',
     models: [
-      { id: 'devstral-medium', name: 'Devstral Medium', shortName: 'Devstral', contextWindow: 128_000, reasoning: false, thinkingLevels: ['off'], vision: false },
-      { id: 'codestral-latest', name: 'Codestral', shortName: 'Codestral', contextWindow: 256_000, reasoning: false, thinkingLevels: ['off'], vision: false }
+      { id: 'devstral-medium', name: 'Devstral Medium', shortName: 'Devstral', contextWindow: 128_000, reasoning: false, thinkingLevels: ['off'], vision: false }
     ]
   }
 ];
+
+interface LoadedPiAiModule {
+  getProviders: () => string[];
+  getModels: (provider: string) => Array<{
+    id: string;
+    name?: string;
+    api?: string;
+    baseUrl?: string;
+    reasoning?: boolean;
+    input?: string[];
+    contextWindow?: number;
+  }>;
+  getEnvApiKey?: (provider: string) => string | undefined;
+}
+
+let cachedCatalog: { defs: BuiltinProviderDef[]; getEnvApiKey?: (p: string) => string | undefined } | null = null;
+
+function resolvePiAiEntryPath(): string | null {
+  try {
+    const whichCmd = process.platform === 'win32' ? 'where' : 'which';
+    const raw = execFileSync(whichCmd, ['pi'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .split(/\r?\n/)[0]
+      ?.trim();
+    if (!raw) return null;
+    const real = fs.realpathSync(raw);
+    const pkgRoot = path.resolve(path.dirname(real), '..');
+    const candidates = [
+      path.join(pkgRoot, 'node_modules/@mariozechner/pi-ai/dist/index.js'),
+      path.join(pkgRoot, 'node_modules/@earendil-works/pi-ai/dist/index.js'),
+      path.join(pkgRoot, '../pi-ai/dist/index.js')
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
+  } catch {
+    // pi CLI not installed on this host; fallback catalog will be used
+  }
+  return null;
+}
+
+export async function preloadPiBuiltinCatalog(): Promise<void> {
+  if (cachedCatalog) return;
+  const entry = resolvePiAiEntryPath();
+  if (!entry) return;
+  try {
+    const mod = (await import(pathToFileURL(entry).href)) as Partial<LoadedPiAiModule>;
+    if (typeof mod.getProviders !== 'function' || typeof mod.getModels !== 'function') return;
+    const providerIds = mod.getProviders();
+    const defs: BuiltinProviderDef[] = [];
+    for (const id of providerIds) {
+      const rawModels = mod.getModels(id) || [];
+      const first = rawModels[0];
+      defs.push({
+        id,
+        name: formatProviderName(id),
+        api: first?.api || 'openai-completions',
+        baseUrl: first?.baseUrl || '',
+        models: rawModels.map((m) => ({
+          id: m.id,
+          name: m.name || m.id,
+          shortName: makeShortName(m.name || m.id, m.id),
+          contextWindow: m.contextWindow ?? 128_000,
+          reasoning: Boolean(m.reasoning),
+          thinkingLevels: m.reasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
+          vision: Boolean(m.input?.includes('image'))
+        }))
+      });
+    }
+    if (defs.length > 0) {
+      cachedCatalog = { defs, getEnvApiKey: mod.getEnvApiKey };
+    }
+  } catch {
+    // keep static fallback
+  }
+}
+
+function getActiveBuiltinProviders(): BuiltinProviderDef[] {
+  return cachedCatalog?.defs ?? BUILTIN_PI_PROVIDERS;
+}
 
 function readJsonSafe<T>(filePath: string, fallback: T): T {
   try {
@@ -193,12 +318,16 @@ export class PiConfigManager {
     const enabledSet = new Set(settings.enabledModels ?? []);
     const customProvMap = modelsFile.providers ?? {};
     const providers: PiProviderEntry[] = [];
+    const builtins = getActiveBuiltinProviders();
 
-    for (const def of BUILTIN_PI_PROVIDERS) {
+    for (const def of builtins) {
       const override = customProvMap[def.id];
       const authEntry = auth[def.id];
       let authType: PiProviderEntry['authType'] = 'none';
       let authLabel = '未配置';
+
+      const detectedEnvKey =
+        cachedCatalog?.getEnvApiKey?.(def.id) || (def.envVar ? process.env[def.envVar] : undefined);
 
       if (authEntry?.type === 'oauth' || authEntry?.access) {
         authType = 'oauth';
@@ -209,9 +338,9 @@ export class PiConfigManager {
       } else if (override?.apiKey) {
         authType = 'apikey';
         authLabel = `API Key · ${maskKey(override.apiKey)}`;
-      } else if (process.env[def.envVar]) {
+      } else if (detectedEnvKey) {
         authType = 'env';
-        authLabel = `环境变量 · ${def.envVar}`;
+        authLabel = def.envVar ? `环境变量 · ${def.envVar}` : '环境变量已配置';
       }
 
       const mergedModels: PiModelEntry[] = def.models.map((m) => ({
@@ -224,7 +353,7 @@ export class PiConfigManager {
           mergedModels.push({
             id: cm.id,
             name: cm.name || cm.id,
-            shortName: (cm.name || cm.id).slice(0, 16),
+            shortName: makeShortName(cm.name || cm.id, cm.id),
             contextWindow: cm.contextWindow ?? 128_000,
             reasoning: Boolean(cm.reasoning),
             thinkingLevels: cm.reasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
@@ -248,7 +377,7 @@ export class PiConfigManager {
       });
     }
 
-    const builtinIds = new Set(BUILTIN_PI_PROVIDERS.map((p) => p.id));
+    const builtinIds = new Set(builtins.map((p) => p.id));
     for (const [id, entry] of Object.entries(customProvMap)) {
       if (builtinIds.has(id)) continue;
       const authEntry = auth[id];
@@ -309,26 +438,33 @@ export class PiConfigManager {
       writeJsonSafe(this.authPath, auth, 0o600);
     }
 
-    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
-    modelsFile.providers = modelsFile.providers ?? {};
-    const prev = modelsFile.providers[params.id] ?? {};
+    const builtins = getActiveBuiltinProviders();
+    const builtinDef = builtins.find((p) => p.id === params.id);
     const headerRec = headersToRecord(params.headers);
+    const baseUrlChanged = Boolean(builtinDef && params.baseUrl.trim() && params.baseUrl.trim() !== builtinDef.baseUrl);
+    const shouldWriteModelsJson = params.custom || Boolean(headerRec) || baseUrlChanged;
 
-    modelsFile.providers[params.id] = {
-      ...prev,
-      name: params.name,
-      api: params.api,
-      baseUrl: params.baseUrl,
-      ...(headerRec ? { headers: headerRec } : { headers: undefined })
-    };
-    if (!headerRec) {
-      delete modelsFile.providers[params.id]!.headers;
+    if (shouldWriteModelsJson) {
+      const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+      modelsFile.providers = modelsFile.providers ?? {};
+      const prev = modelsFile.providers[params.id] ?? {};
+
+      modelsFile.providers[params.id] = {
+        ...prev,
+        name: params.name,
+        api: params.api,
+        baseUrl: params.baseUrl,
+        ...(headerRec ? { headers: headerRec } : { headers: undefined })
+      };
+      if (!headerRec) {
+        delete modelsFile.providers[params.id]!.headers;
+      }
+      writeJsonSafe(this.modelsPath, modelsFile, 0o600);
     }
-    writeJsonSafe(this.modelsPath, modelsFile, 0o600);
   }
 
   deleteCustomProvider(providerId: string): void {
-    const isBuiltin = BUILTIN_PI_PROVIDERS.some((p) => p.id === providerId);
+    const isBuiltin = getActiveBuiltinProviders().some((p) => p.id === providerId);
     if (isBuiltin) {
       throw new Error(`Cannot delete built-in Pi provider: ${providerId}`);
     }

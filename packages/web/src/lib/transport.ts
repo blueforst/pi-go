@@ -79,6 +79,13 @@ export class PiGoTransport {
       ws.send(JSON.stringify({ type: 'client_pair_lookup', connId, codeHash, hello }));
     };
 
+    let connectedFired = false;
+    const fireConnected = (hid: string) => {
+      if (connectedFired) return;
+      connectedFired = true;
+      params.callbacks.onConnected?.(hid);
+    };
+
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
         this.handleBinary(new Uint8Array(ev.data), params.callbacks);
@@ -91,12 +98,13 @@ export class PiGoTransport {
         if (msg.payload.type === 'e2ee_hello_ack') {
           const ch = completeClientHandshake({ hello, clientEphemeral: ephemeral, ack: msg.payload });
           this.channel = ch;
-          params.callbacks.onSasReady?.(ch.sasCode, ch.hostId);
-          if (!msg.payload.pairingPending) {
-            params.callbacks.onConnected?.(ch.hostId);
+          if (msg.payload.pairingPending) {
+            params.callbacks.onSasReady?.(ch.sasCode, ch.hostId);
+          } else {
+            fireConnected(ch.hostId);
           }
         } else if (msg.payload.type === 'pair_approved' && this.channel) {
-          params.callbacks.onConnected?.(this.channel.hostId);
+          fireConnected(this.channel.hostId);
         } else if (msg.payload.type === 'pair_rejected') {
           params.callbacks.onError?.(msg.payload.reason || '配对请求被拒绝');
           this.disconnect();

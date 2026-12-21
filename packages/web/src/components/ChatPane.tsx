@@ -384,7 +384,7 @@ export function ChatPane({
               <p className="text-xs sm:text-sm dsh-text-sec leading-relaxed">
                 {host
                   ? `${host.shortStatus} · 若宿主机已重置，请重新输入 8 位配对码绑定。`
-                  : '端到端加密直连宿主机上的 Pi Coding Agent。首次访问需要通过 8 位滚动配对码 + 4 位安全码核验本人身份。'}
+                  : '端到端加密直连宿主机上的 Pi Coding Agent。首次访问输入一次性 8 位配对码即可自动完成绑定。'}
               </p>
             </div>
             <div className="dsh-glass-card rounded-[22px] p-4 text-left space-y-2.5 text-xs dsh-text-sec">
@@ -393,7 +393,7 @@ export function ChatPane({
                 1. 在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>（Docker 环境运行{' '}
                 <code className="dsh-inline-code">docker exec -it pi-go-host node packages/host/dist/cli.js pair</code>）
               </div>
-              <div>2. 点击下方按钮输入 60 秒滚动 8 位短码，核对双端 4 位 SAS 安全码一致后确认批准</div>
+              <div>2. 点击下方按钮填入一次性 8 位短码，立即完成 E2EE 加密绑定（用后即失效）</div>
             </div>
             <button
               type="button"

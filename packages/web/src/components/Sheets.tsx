@@ -165,7 +165,9 @@ export function Sheets() {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="text-xs dsh-text-sec">在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>，输入 60 秒滚动 8 位码：</div>
+              <div className="text-xs dsh-text-sec">
+                在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>，输入一次性 8 位配对码即可直接建立 E2EE 连接：
+              </div>
               <input
                 value={pairCode}
                 onChange={(e) => setPairCode(e.target.value.toUpperCase())}
@@ -175,7 +177,7 @@ export function Sheets() {
               />
               <div className="text-[11px] dsh-text-ter font-mono break-all">中继：{relayUrl}</div>
               <button type="button" onClick={() => void startPair()} className="w-full h-11 rounded-full dsh-accent-btn text-sm font-semibold">
-                发起 E2EE 握手并核对安全码
+                连接并绑定宿主机
               </button>
             </div>
           )}

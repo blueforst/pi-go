@@ -128,53 +128,16 @@ WantedBy=default.target
       }
 
       if (daemonRunning) {
+        const ttlArg = Number(getArg(args, '--ttl') || 180);
         const startRes = await fetch(`${localBase}/__local/pair/start`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ttlSec: 60 })
+          body: JSON.stringify({ ttlSec: Number.isFinite(ttlArg) ? ttlArg : 180 })
         });
         const win = (await startRes.json()) as { code: string; expiresAt: number; pairLink: string };
-        console.log(`[pi-go] Attached to running daemon on ${localBase}`);
-        console.log(`[pi-go] 60s Rolling Pairing Code : ${win.code}`);
-        console.log(`[pi-go] One-Click Pair Link      : ${win.pairLink}`);
-        console.log(`[pi-go] Waiting for incoming pairing request (Ctrl+C to exit)...`);
-
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        const seen = new Set<string>();
-        let asking = false;
-        const timer = setInterval(() => {
-          if (asking) return;
-          void fetch(`${localBase}/__local/pair/pending`)
-            .then((r) => r.json() as Promise<{ pending: Array<{ pendingId: string; deviceName: string; platform: string; clientIp: string; sasCode: string }> }>)
-            .then(({ pending }) => {
-              const next = pending.find((p) => !seen.has(p.pendingId));
-              if (!next) return;
-              seen.add(next.pendingId);
-              asking = true;
-              console.log(`\n[pi-go] Incoming pair request from "${next.deviceName}" (${next.platform}, IP ${next.clientIp})`);
-              console.log(`[pi-go] 4-digit SAS security fingerprint: ${next.sasCode}`);
-              rl.question('Approve this device? [y/N] ', (answer) => {
-                const approve = answer.trim().toLowerCase() === 'y';
-                void fetch(`${localBase}/__local/pair/decide`, {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ pendingId: next.pendingId, approve })
-                }).then(() => {
-                  console.log(approve ? '[pi-go] Device approved and saved to devices.json' : '[pi-go] Device rejected');
-                  clearInterval(timer);
-                  rl.close();
-                  process.exit(0);
-                });
-              });
-            })
-            .catch(() => {});
-        }, 500);
-
-        process.on('SIGINT', () => {
-          clearInterval(timer);
-          rl.close();
-          process.exit(0);
-        });
+        console.log(`[pi-go] One-Time Pairing Code (${Math.round((win.expiresAt - Date.now()) / 1000)}s) : ${win.code}`);
+        console.log(`[pi-go] One-Click Pair Link        : ${win.pairLink}`);
+        console.log(`[pi-go] Valid code auto-approves immediately and is consumed after single use.`);
         return;
       }
     }
