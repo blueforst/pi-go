@@ -720,6 +720,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                 workspaceId: ws?.id ?? null,
                 chatStatus: chat?.status ?? ('idle' as const),
                 turnCount: chat?.turns.length ?? 0,
+                contextWindow: activeModelObj?.contextWindow,
                 onSendCommand: (text: string) => sendMessageOrCommand(text),
                 onOpenSettings: (page?: string) => openSettings((page as SettingsPage | undefined) ?? 'plugins')
               };

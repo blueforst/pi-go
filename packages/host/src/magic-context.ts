@@ -428,12 +428,17 @@ export async function readMagicContextFromDb(opts: {
         : db.prepare("SELECT COUNT(*) as cnt FROM memories WHERE status = 'active'").get();
       const memoryCount = Number(memRow?.cnt ?? 0);
 
-      const inputTokens = Number(meta?.last_input_tokens ?? meta?.total_input_tokens ?? 0) || 0;
+      const inputTokens =
+        (Number(meta?.last_input_tokens) > 0 ? Number(meta?.last_input_tokens) : 0) ||
+        (Number(meta?.total_input_tokens) > 0 ? Number(meta?.total_input_tokens) : 0);
+      const rawPct = typeof meta?.last_context_percentage === 'number' ? Number(meta.last_context_percentage) : 0;
       const usableContextTokens =
-        Number(meta?.detected_context_limit ?? meta?.last_usage_context_limit ?? 0) || 0;
+        (Number(meta?.detected_context_limit) > 0 ? Number(meta?.detected_context_limit) : 0) ||
+        (Number(meta?.last_usage_context_limit) > 0 ? Number(meta?.last_usage_context_limit) : 0) ||
+        (rawPct > 0 && inputTokens > 0 ? Math.round(inputTokens / (rawPct / 100)) : 0);
       const usagePercentage =
-        typeof meta?.last_context_percentage === 'number'
-          ? Number(meta.last_context_percentage)
+        rawPct > 0
+          ? rawPct
           : usableContextTokens > 0
             ? Number(((inputTokens / usableContextTokens) * 100).toFixed(1))
             : 0;

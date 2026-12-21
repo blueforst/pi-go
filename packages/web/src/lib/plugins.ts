@@ -71,6 +71,7 @@ export interface RightPanelTabRenderContext {
   workspaceId?: string | null;
   chatStatus?: 'idle' | 'running';
   turnCount?: number;
+  contextWindow?: number;
   onSendCommand?: (text: string) => void;
   onOpenSettings?: (page?: string) => void;
 }

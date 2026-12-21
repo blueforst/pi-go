@@ -178,9 +178,18 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
   const signalKey = `${ctx.host?.status ?? ''}:${ctx.chat?.status ?? ''}:${ctx.chat?.turnCount ?? 0}`;
   const { data, loading, refresh } = useCtxStatus(ctx.sessionId, ctx.workspace?.id ?? null, signalKey);
 
-  const pct = Math.min(100, Math.max(0, Number(data?.fields.usagePercentage ?? 0)));
   const inTok = data?.fields.inputTokens ?? 0;
-  const maxTok = data?.fields.usableContextTokens ?? ctx.activeModel?.contextWindow ?? 0;
+  const maxTok =
+    (data?.fields.usableContextTokens && data.fields.usableContextTokens > 0
+      ? data.fields.usableContextTokens
+      : 0) ||
+    ctx.activeModel?.contextWindow ||
+    0;
+  const rawPct = Number(data?.fields.usagePercentage ?? 0);
+  const pct = Math.min(
+    100,
+    Math.max(0, rawPct > 0 ? rawPct : maxTok > 0 && inTok > 0 ? (inTok / maxTok) * 100 : 0)
+  );
   const details = data?.details;
   const historianRunning = Boolean(details?.historian?.inProgress);
   const installed = data ? data.installed : true;
@@ -335,9 +344,16 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
 
   const details = data?.details;
   const fields = data?.fields;
-  const pct = Math.min(100, Math.max(0, Number(fields?.usagePercentage ?? 0)));
   const inTok = fields?.inputTokens ?? 0;
-  const maxTok = fields?.usableContextTokens ?? 0;
+  const maxTok =
+    (fields?.usableContextTokens && fields.usableContextTokens > 0 ? fields.usableContextTokens : 0) ||
+    ctx.contextWindow ||
+    0;
+  const rawPct = Number(fields?.usagePercentage ?? 0);
+  const pct = Math.min(
+    100,
+    Math.max(0, rawPct > 0 ? rawPct : maxTok > 0 && inTok > 0 ? (inTok / maxTok) * 100 : 0)
+  );
   const barColor = pressureColor(pct);
   const historianModel = details?.historianModel || fields?.historianRunner || '';
 
