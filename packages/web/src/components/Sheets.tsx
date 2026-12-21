@@ -169,7 +169,7 @@ export function Sheets() {
       >
         <div className="dsh-modal-sheet dsh-composer rounded-t-[28px] sm:rounded-[28px] w-full max-w-md p-5 space-y-4">
           <div className="flex items-center justify-between">
-            <span className="text-[15px] font-semibold">连接新主机（E2EE 绑定）</span>
+            <span className="text-[15px] font-semibold">连接新主机</span>
             <button type="button" onClick={close} className="w-8 h-8 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
               <X size={15} />
             </button>
@@ -185,7 +185,7 @@ export function Sheets() {
           ) : (
             <div key="code" className="space-y-3 dsh-tab-enter">
               <div className="text-xs dsh-text-sec">
-                在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>，输入一次性 8 位配对码即可直接建立 E2EE 连接：
+                在宿主机运行 <code className="dsh-inline-code">pi-go pair</code>，输入一次性 8 位配对码即可绑定：
               </div>
               <input
                 value={pairCode}

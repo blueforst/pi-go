@@ -59,9 +59,11 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
             <div className="text-xs font-semibold tabular mt-0.5">{ctx.chat ? String(ctx.chat.changedFileCount) : '0'}</div>
           </button>
         </div>
-        <div className="text-[11px] dsh-text-ter">
-          {ctx.host ? ctx.host.detail : '点击左下角或中间按钮通过 8 位滚动配对码连接你的 pi-go-host。'}
-        </div>
+        {!ctx.host && (
+          <div className="text-[11px] dsh-text-ter">
+            点击左下角输入 8 位配对码连接宿主机。
+          </div>
+        )}
       </div>
     )
   },

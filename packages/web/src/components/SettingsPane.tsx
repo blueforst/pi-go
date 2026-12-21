@@ -511,7 +511,7 @@ export function SettingsPane() {
                       />
                     </div>
                     <div className="text-xs dsh-text-sec truncate">
-                      {host?.status === 'online' ? 'Pi RPC 引擎就绪 · E2EE 双向加密' : '尚未建立 E2EE 宿主机连接'}
+                      {host?.status === 'online' ? '在线' : '未连接'}
                     </div>
                   </div>
                 </button>

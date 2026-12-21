@@ -1478,8 +1478,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         hostSignPub: info.hostSignPub,
         relayUrl: get().relayUrl,
         status: 'online',
-        shortStatus: 'E2EE 已直连',
-        detail: `端到端加密已建立 · ${info.platform || 'linux'}`,
+        shortStatus: '在线',
+        detail: `${info.platform || 'linux'} · ${workspaces.length} 个工作区`,
         workspaces,
         chats
       };
