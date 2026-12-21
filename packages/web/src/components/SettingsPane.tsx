@@ -276,15 +276,14 @@ export function SettingsPane() {
 
   const selectableProviderModels = useMemo(() => {
     const configured = providers.filter((p) => p.authType !== 'none');
-    const items: Array<{ key: string; label: string; providerName: string; pinned: boolean }> = [];
+    const items: Array<{ key: string; label: string; providerName: string }> = [];
     for (const p of configured) {
-      const sorted = [...p.models].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-      for (const m of sorted) {
+      for (const m of p.models) {
+        if (!m.pinned) continue;
         items.push({
           key: `${p.id}/${m.id}`,
           label: `${p.name} · ${m.name} (${p.id}/${m.id})`,
-          providerName: p.name,
-          pinned: Boolean(m.pinned)
+          providerName: p.name
         });
       }
     }
@@ -1937,10 +1936,9 @@ export function SettingsPane() {
                         className="w-full h-9 rounded-xl px-2.5 text-xs focus:outline-none"
                         style={{ background: 'var(--dsh-pill-bg)' }}
                       >
-                        <option value="">从已配置供应商模型中快速选择…</option>
+                        <option value="">从已选模型中选择…</option>
                         {selectableProviderModels.map((m) => (
                           <option key={m.key} value={m.key}>
-                            {m.pinned ? '★ ' : ''}
                             {m.label}
                           </option>
                         ))}
@@ -1982,10 +1980,9 @@ export function SettingsPane() {
                             className="w-full h-9 rounded-xl px-2.5 text-xs focus:outline-none"
                             style={{ background: 'var(--dsh-pill-bg)' }}
                           >
-                            <option value="">选择 Dreamer 使用的模型…</option>
+                            <option value="">从已选模型中选择…</option>
                             {selectableProviderModels.map((m) => (
                               <option key={m.key} value={m.key}>
-                                {m.pinned ? '★ ' : ''}
                                 {m.label}
                               </option>
                             ))}
@@ -2085,7 +2082,7 @@ export function SettingsPane() {
                     const next = !titleSummaryEnabled;
                     setTitleSummaryEnabled(next);
                     if (next && !titleSummaryDraft.trim()) {
-                      const fallback = pinnedModels[0]?.key || selectableProviderModels[0]?.key || '';
+                      const fallback = pinnedModels[0]?.key || '';
                       if (fallback) setTitleSummaryDraft(fallback);
                     }
                   }}
@@ -2118,10 +2115,9 @@ export function SettingsPane() {
                       className="w-full h-9 rounded-xl px-2.5 text-xs focus:outline-none disabled:opacity-50"
                       style={{ background: 'var(--dsh-pill-bg)' }}
                     >
-                      <option value="">从已配置供应商模型中选择…</option>
+                      <option value="">从已选模型中选择…</option>
                       {selectableProviderModels.map((m) => (
                         <option key={m.key} value={m.key}>
-                          {m.pinned ? '★ ' : ''}
                           {m.label}
                         </option>
                       ))}
