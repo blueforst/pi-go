@@ -191,16 +191,88 @@ export interface ProviderTestResult {
   modelCount?: number;
 }
 
+export interface WorkspaceFileEntry {
+  name: string;
+  relativePath: string;
+  isDir: boolean;
+  size?: number;
+  mtime?: string;
+}
+
+export interface WorkspaceFileReadResult {
+  relativePath: string;
+  content: string;
+  truncated: boolean;
+  binary: boolean;
+  size: number;
+  lineCount: number;
+}
+
+export interface WorkspaceGitChange {
+  path: string;
+  status: 'M' | 'A' | 'D' | 'R' | '?';
+  added: number;
+  deleted: number;
+  diff: string;
+}
+
+export interface WorkspaceGitChangesResult {
+  isGitRepo: boolean;
+  branch: string;
+  files: WorkspaceGitChange[];
+}
+
+export interface SessionTreeNode {
+  id: string;
+  parentId?: string;
+  type: string;
+  role?: string;
+  preview: string;
+  timestamp?: string;
+  model?: string;
+  depth: number;
+  isLeaf?: boolean;
+  usage?: {
+    input: number;
+    output: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    totalTokens?: number;
+    cost?: number;
+  };
+}
+
+export interface SessionUsageSummary {
+  totalInput: number;
+  totalOutput: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  totalCost: number;
+  latestInput: number;
+  turnCount: number;
+}
+
+export interface SessionTreeResult {
+  sessionId: string;
+  nodes: SessionTreeNode[];
+  usage: SessionUsageSummary;
+}
+
 export type ClientRpcRequest =
   | { id: string; method: 'host.info' }
   | { id: string; method: 'workspaces.list' }
   | { id: string; method: 'workspaces.add'; params: { path: string; name?: string } }
   | { id: string; method: 'workspaces.rename'; params: { id: string; name: string } }
   | { id: string; method: 'workspaces.remove'; params: { id: string } }
+  | { id: string; method: 'workspaces.files'; params: { workspaceId: string; subPath?: string } }
+  | { id: string; method: 'workspaces.readFile'; params: { workspaceId: string; relativePath: string } }
+  | { id: string; method: 'workspaces.gitChanges'; params: { workspaceId: string } }
   | { id: string; method: 'directoryPicker.list'; params: { path?: string } }
   | { id: string; method: 'directoryPicker.createDirectory'; params: { parentPath: string; name: string } }
   | { id: string; method: 'sessions.list'; params?: { workspaceId?: string } }
   | { id: string; method: 'sessions.get'; params: { sessionId: string; lastSeq?: number } }
+  | { id: string; method: 'sessions.tree'; params: { sessionId: string } }
   | { id: string; method: 'sessions.create'; params: { workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }
   | { id: string; method: 'sessions.prompt'; params: { sessionId: string; text: string; streamingBehavior?: 'steer' | 'followUp' } }
   | { id: string; method: 'sessions.abort'; params: { sessionId: string } }

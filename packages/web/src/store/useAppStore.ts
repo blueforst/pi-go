@@ -16,12 +16,25 @@ import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewWidgets';
 import { detectPlatformBridge } from '../lib/platform';
 import { PiGoTransport } from '../lib/transport';
 
+export interface TurnUsage {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  totalTokens?: number;
+  cost?: number;
+}
+
 export interface ChatStep {
   kind: 'read' | 'edit' | 'run' | 'think';
+  toolName?: string;
   text: string;
   diff?: string;
   detail?: string;
   running?: boolean;
+  isError?: boolean;
+  startedAt?: number;
+  durationMs?: number;
 }
 
 export interface ChangedFileItem {
@@ -41,6 +54,7 @@ export interface ChatTurn {
   steps: ChatStep[];
   reply: string;
   stats: string;
+  usage?: TurnUsage;
   changedFiles: ChangedFileItem[];
 }
 
@@ -191,6 +205,67 @@ function extractTextContent(content: unknown): { text: string; thinking?: string
   };
 }
 
+function classifyToolKind(toolName: string): ChatStep['kind'] {
+  const n = toolName.toLowerCase();
+  if (n.includes('read') || n.includes('grep') || n.includes('find') || n.includes('ls') || n.includes('search')) return 'read';
+  if (n.includes('edit') || n.includes('write') || n.includes('patch') || n.includes('replace')) return 'edit';
+  return 'run';
+}
+
+function summarizeToolArgs(toolName: string, args: unknown): { label: string; detail?: string } {
+  if (!args || typeof args !== 'object') {
+    return { label: toolName };
+  }
+  const obj = args as Record<string, unknown>;
+  const target =
+    typeof obj.path === 'string'
+      ? obj.path
+      : typeof obj.file === 'string'
+        ? obj.file
+        : typeof obj.command === 'string'
+          ? obj.command
+          : typeof obj.pattern === 'string'
+            ? obj.pattern
+            : '';
+  const detail = JSON.stringify(obj, null, 2).slice(0, 1200);
+  return {
+    label: target ? `${toolName} · ${target.slice(0, 72)}` : toolName,
+    detail
+  };
+}
+
+function parseRawUsage(raw: unknown): TurnUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const u = raw as {
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    totalTokens?: number;
+    cost?: number | { total?: number; input?: number; output?: number };
+  };
+  const input = Number(u.input ?? 0) || 0;
+  const output = Number(u.output ?? 0) || 0;
+  const cacheRead = Number(u.cacheRead ?? 0) || 0;
+  const cacheWrite = Number(u.cacheWrite ?? 0) || 0;
+  const totalTokens = Number(u.totalTokens ?? input + output + cacheRead + cacheWrite) || input + output;
+  const cost =
+    typeof u.cost === 'number'
+      ? u.cost
+      : typeof u.cost === 'object' && u.cost
+        ? Number(u.cost.total ?? (u.cost.input ?? 0) + (u.cost.output ?? 0)) || 0
+        : 0;
+  if (input === 0 && output === 0 && totalTokens === 0) return undefined;
+  return {
+    input,
+    output,
+    ...(cacheRead > 0 ? { cacheRead } : {}),
+    ...(cacheWrite > 0 ? { cacheWrite } : {}),
+    totalTokens,
+    ...(cost > 0 ? { cost } : {})
+  };
+}
+
 function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
   const turns: ChatTurn[] = [];
   let current: ChatTurn | null = null;
@@ -225,6 +300,25 @@ function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
       }
       if (thinking) current.thinking = current.thinking ? `${current.thinking}\n${thinking}` : thinking;
       if (text) current.reply = current.reply ? `${current.reply}\n\n${text}` : text;
+
+      if (Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          if (!part || typeof part !== 'object') continue;
+          const p = part as Record<string, unknown>;
+          if (p.type === 'toolCall' || p.type === 'tool_use') {
+            const toolName = String(p.name || p.toolName || 'tool');
+            const summary = summarizeToolArgs(toolName, p.arguments ?? p.input);
+            current.steps.push({
+              kind: classifyToolKind(toolName),
+              toolName,
+              text: summary.label,
+              detail: summary.detail,
+              running: false
+            });
+          }
+        }
+      }
+
       const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : '';
       const errMsg = typeof msg.errorMessage === 'string' ? msg.errorMessage : '';
       if (stopReason === 'error' && errMsg) {
@@ -233,10 +327,19 @@ function entriesToTurns(entries: Array<Record<string, unknown>>): ChatTurn[] {
           : `> **模型调用失败**\n>\n> \`${errMsg}\``;
         current.stats = '调用失败';
       } else {
-        const usage = msg.usage as { input?: number; output?: number } | undefined;
-        if (usage && ((usage.input ?? 0) > 0 || (usage.output ?? 0) > 0)) {
-          current.stats = `${usage.input ?? 0} in · ${usage.output ?? 0} out`;
+        const parsed = parseRawUsage(msg.usage);
+        if (parsed) {
+          current.usage = parsed;
+          current.stats = `${parsed.input} in · ${parsed.output} out`;
         }
+      }
+    } else if (role === 'toolResult' && current && current.steps.length > 0) {
+      const lastStep = current.steps[current.steps.length - 1]!;
+      const isErr = Boolean(msg.isError);
+      const outSnippet = text.trim().slice(0, 1200);
+      lastStep.isError = isErr;
+      if (outSnippet) {
+        lastStep.detail = lastStep.detail ? `${lastStep.detail}\n\n--- 输出 ---\n${outSnippet}` : outSnippet;
       }
     }
   }
@@ -1471,21 +1574,49 @@ export const useAppStore = create<AppState>((set, get) => ({
 
             if (evType === 'tool_execution_start') {
               const toolName = String(ev.toolName || ev.name || 'tool');
+              const summary = summarizeToolArgs(toolName, ev.args ?? ev.arguments ?? ev.input);
               turns[turns.length - 1] = {
                 ...last,
                 steps: [
                   ...last.steps.map((st) => ({ ...st, running: false })),
-                  { kind: toolName.includes('read') ? 'read' : toolName.includes('edit') || toolName.includes('write') ? 'edit' : 'run', text: `执行工具 ${toolName}`, running: true }
+                  {
+                    kind: classifyToolKind(toolName),
+                    toolName,
+                    text: summary.label,
+                    detail: summary.detail,
+                    running: true,
+                    startedAt: Date.now()
+                  }
                 ]
               };
               return { ...c, id: sessionId, turns };
             }
 
             if (evType === 'tool_execution_end') {
-              turns[turns.length - 1] = {
-                ...last,
-                steps: last.steps.map((st) => ({ ...st, running: false }))
-              };
+              const isError = Boolean(ev.isError);
+              const rawRes = ev.result;
+              let outText = '';
+              if (typeof rawRes === 'string') outText = rawRes;
+              else if (rawRes && typeof rawRes === 'object') {
+                const resObj = rawRes as { content?: unknown };
+                outText = resObj.content ? extractTextContent(resObj.content).text : JSON.stringify(rawRes, null, 2);
+              }
+              const trimmedOut = outText.trim().slice(0, 1200);
+              const nextSteps = [...last.steps];
+              if (nextSteps.length > 0) {
+                const idx = nextSteps.length - 1;
+                const prev = nextSteps[idx]!;
+                nextSteps[idx] = {
+                  ...prev,
+                  running: false,
+                  isError,
+                  ...(prev.startedAt ? { durationMs: Math.max(1, Date.now() - prev.startedAt) } : {}),
+                  ...(trimmedOut
+                    ? { detail: prev.detail ? `${prev.detail}\n\n--- 输出 ---\n${trimmedOut}` : trimmedOut }
+                    : {})
+                };
+              }
+              turns[turns.length - 1] = { ...last, steps: nextSteps };
               return { ...c, id: sessionId, turns };
             }
 
@@ -1505,7 +1636,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               const lastAsst = [...msgs].reverse().find((m) => m.role === 'assistant');
               const stopReason = typeof lastAsst?.stopReason === 'string' ? lastAsst.stopReason : '';
               const errMsg = typeof lastAsst?.errorMessage === 'string' ? lastAsst.errorMessage : '';
-              const usage = lastAsst?.usage as { input?: number; output?: number; totalTokens?: number } | undefined;
+              const parsedUsage = parseRawUsage(lastAsst?.usage);
 
               let reply = last.reply;
               let stats = last.stats;
@@ -1513,15 +1644,16 @@ export const useAppStore = create<AppState>((set, get) => ({
               if (stopReason === 'error' && errMsg) {
                 reply = reply ? `${reply}\n\n> **模型调用失败**：\`${errMsg}\`` : `> **模型调用失败**\n>\n> \`${errMsg}\``;
                 stats = '调用失败';
-              } else if (usage && ((usage.input ?? 0) > 0 || (usage.output ?? 0) > 0)) {
-                stats = `${usage.input ?? 0} in · ${usage.output ?? 0} out`;
+              } else if (parsedUsage) {
+                stats = `${parsedUsage.input} in · ${parsedUsage.output} out`;
               }
 
               turns[turns.length - 1] = {
                 ...last,
                 steps: last.steps.map((st) => ({ ...st, running: false })),
                 reply,
-                stats
+                stats,
+                ...(parsedUsage ? { usage: parsedUsage } : {})
               };
               return { ...c, id: sessionId, status: 'idle', turns };
             }

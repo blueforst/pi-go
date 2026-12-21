@@ -1,0 +1,1087 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowClockwise,
+  CaretDown,
+  CaretRight,
+  Check,
+  Copy,
+  FileCode,
+  FileText,
+  FolderSimple,
+  GitBranch,
+  GitDiff,
+  GitFork,
+  MagnifyingGlass,
+  PencilSimpleLine,
+  Sparkle,
+  TerminalWindow,
+  WarningCircle
+} from '@phosphor-icons/react';
+import type {
+  SessionTreeResult,
+  WorkspaceFileEntry,
+  WorkspaceFileReadResult,
+  WorkspaceGitChange,
+  WorkspaceGitChangesResult
+} from '@pi-go/protocol';
+import { tokenizeCode } from '../lib/markdown';
+import { liveTransport, type ChatItem, type ChatStep, type HostItem, type WorkspaceItem, useAppStore } from '../store/useAppStore';
+
+function fmtBytes(bytes?: number): string {
+  if (bytes === undefined) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fmtNum(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1000).toFixed(1)}K`;
+  return n.toLocaleString();
+}
+
+function fmtCtx(n?: number): string {
+  if (!n) return '128K';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}K`;
+  return String(n);
+}
+
+function fmtTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function inferLang(filePath: string): string {
+  const ext = filePath.split('.').pop()?.toLowerCase() || '';
+  const map: Record<string, string> = {
+    ts: 'ts',
+    tsx: 'tsx',
+    js: 'js',
+    jsx: 'jsx',
+    mjs: 'js',
+    cjs: 'js',
+    json: 'json',
+    py: 'python',
+    rs: 'rust',
+    go: 'go',
+    sh: 'bash',
+    bash: 'bash',
+    yml: 'yaml',
+    yaml: 'yaml',
+    css: 'css',
+    html: 'html',
+    md: 'markdown'
+  };
+  return map[ext] || '';
+}
+
+function splitFilePath(p: string): { name: string; dir: string } {
+  const idx = p.lastIndexOf('/');
+  if (idx < 0) return { name: p, dir: '' };
+  return { name: p.slice(idx + 1), dir: p.slice(0, idx) };
+}
+
+function DiffBlock({ diff }: { diff: string }) {
+  const lines = diff.split('\n');
+  return (
+    <div
+      className="overflow-x-auto quiet-scroll font-mono text-[11px] leading-[1.55] py-2 select-text"
+      style={{ background: 'var(--dsh-code-bg)' }}
+    >
+      {lines.map((line, i) => {
+        const isAdd = line.startsWith('+') && !line.startsWith('+++');
+        const isDel = line.startsWith('-') && !line.startsWith('---');
+        const isHunk = line.startsWith('@@');
+        const isMeta = line.startsWith('diff ') || line.startsWith('index ') || line.startsWith('---') || line.startsWith('+++');
+        return (
+          <div
+            key={i}
+            className="px-3 whitespace-pre"
+            style={{
+              background: isAdd
+                ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                : isDel
+                  ? 'color-mix(in srgb, var(--dsh-err) 12%, transparent)'
+                  : isHunk
+                    ? 'color-mix(in srgb, var(--dsh-accent) 9%, transparent)'
+                    : undefined,
+              color: isAdd
+                ? 'var(--dsh-ok)'
+                : isDel
+                  ? 'var(--dsh-err)'
+                  : isHunk
+                    ? 'var(--dsh-accent)'
+                    : isMeta
+                      ? 'var(--dsh-text-tertiary)'
+                      : 'var(--dsh-text-secondary)'
+            }}
+          >
+            {line || ' '}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function CodePreview({ content, filePath }: { content: string; filePath: string }) {
+  const lang = inferLang(filePath);
+  const lines = content.split('\n');
+  return (
+    <div
+      className="overflow-x-auto quiet-scroll font-mono text-[11.5px] leading-[1.6] py-2.5 select-text"
+      style={{ background: 'var(--dsh-code-bg)' }}
+    >
+      {lines.map((line, idx) => {
+        const tokens = tokenizeCode(line, lang);
+        return (
+          <div key={idx} className="px-3 flex gap-3 whitespace-pre">
+            <span className="w-7 text-right shrink-0 select-none dsh-text-ter opacity-55 tabular">{idx + 1}</span>
+            <span className="flex-1 min-w-0">
+              {tokens.length === 0
+                ? ' '
+                : tokens.map((tok, ti) => (
+                    <span key={ti} className={tok.kind === 'plain' ? undefined : `tok-${tok.kind}`}>
+                      {tok.text}
+                    </span>
+                  ))}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function ConversationDetail({
+  tab,
+  host,
+  chat,
+  workspace
+}: {
+  tab: string;
+  host: HostItem | null;
+  chat: ChatItem | null;
+  workspace: WorkspaceItem | null;
+}) {
+  const { providers, activeModelKey, sendMessageOrCommand, showToast, openSettings } = useAppStore();
+
+  // Trajectory state
+  const [stepFilter, setStepFilter] = useState<'all' | 'read' | 'edit' | 'run'>('all');
+  const [openStepKey, setOpenStepKey] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Git Changes state
+  const [gitData, setGitData] = useState<WorkspaceGitChangesResult | null>(null);
+  const [gitLoading, setGitLoading] = useState(false);
+  const [gitError, setGitError] = useState<string | null>(null);
+  const [expandedDiffPath, setExpandedDiffPath] = useState<string | null>(null);
+
+  // Files explorer state
+  const [fileDir, setFileDir] = useState('');
+  const [fileEntries, setFileEntries] = useState<WorkspaceFileEntry[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [fileSearch, setFileSearch] = useState('');
+  const [previewFile, setPreviewFile] = useState<WorkspaceFileReadResult | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  // Session Tree & Usage state
+  const [treeData, setTreeData] = useState<SessionTreeResult | null>(null);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [forkingId, setForkingId] = useState<string | null>(null);
+
+  const isConnected = liveTransport.isConnected && Boolean(host);
+  const chatTurnCount = chat?.turns.length ?? 0;
+  const chatStatus = chat?.status ?? 'idle';
+
+  const copyText = (key: string, text: string) => {
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1400);
+  };
+
+  // Load Git Changes
+  const loadGitChanges = useCallback(async () => {
+    if (!isConnected || !workspace) {
+      setGitData(null);
+      return;
+    }
+    setGitLoading(true);
+    setGitError(null);
+    try {
+      const res = await liveTransport.rpc<WorkspaceGitChangesResult>({
+        method: 'workspaces.gitChanges',
+        params: { workspaceId: workspace.id }
+      });
+      setGitData(res);
+      if (res.files.length === 1) {
+        setExpandedDiffPath(res.files[0]!.path);
+      }
+    } catch (err) {
+      setGitError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGitLoading(false);
+    }
+  }, [isConnected, workspace]);
+
+  // Load Workspace Files
+  const loadFiles = useCallback(
+    async (subPath: string) => {
+      if (!isConnected || !workspace) {
+        setFileEntries([]);
+        return;
+      }
+      setFilesLoading(true);
+      setFilesError(null);
+      try {
+        const res = await liveTransport.rpc<{ path: string; relativePath: string; entries: WorkspaceFileEntry[] }>({
+          method: 'workspaces.files',
+          params: { workspaceId: workspace.id, subPath }
+        });
+        setFileEntries(res.entries || []);
+        setFileDir(res.relativePath || '');
+      } catch (err) {
+        setFilesError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setFilesLoading(false);
+      }
+    },
+    [isConnected, workspace]
+  );
+
+  const openFilePreview = useCallback(
+    async (relativePath: string) => {
+      if (!isConnected || !workspace) return;
+      setPreviewLoading(true);
+      try {
+        const res = await liveTransport.rpc<WorkspaceFileReadResult>({
+          method: 'workspaces.readFile',
+          params: { workspaceId: workspace.id, relativePath }
+        });
+        setPreviewFile(res);
+      } catch (err) {
+        showToast(`读取文件失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setPreviewLoading(false);
+      }
+    },
+    [isConnected, workspace, showToast]
+  );
+
+  // Load Session Tree & Usage
+  const loadSessionTree = useCallback(async () => {
+    if (!isConnected || !chat || chat.id.startsWith('pending-')) {
+      setTreeData(null);
+      return;
+    }
+    setTreeLoading(true);
+    try {
+      const res = await liveTransport.rpc<SessionTreeResult>({
+        method: 'sessions.tree',
+        params: { sessionId: chat.id }
+      });
+      setTreeData(res);
+    } catch {
+      setTreeData(null);
+    } finally {
+      setTreeLoading(false);
+    }
+  }, [isConnected, chat]);
+
+  useEffect(() => {
+    if (tab === 'changes') void loadGitChanges();
+  }, [tab, loadGitChanges, chatStatus, chatTurnCount]);
+
+  useEffect(() => {
+    setFileDir('');
+    setPreviewFile(null);
+    setFileSearch('');
+    if (tab === 'files') void loadFiles('');
+  }, [tab, workspace?.id, loadFiles]);
+
+  useEffect(() => {
+    if (tab === 'tree' || tab === 'usage') void loadSessionTree();
+  }, [tab, loadSessionTree, chatStatus, chatTurnCount]);
+
+  const activeModelMeta = useMemo(() => {
+    if (!activeModelKey || !activeModelKey.includes('/')) return null;
+    const idx = activeModelKey.indexOf('/');
+    const pId = activeModelKey.slice(0, idx);
+    const mId = activeModelKey.slice(idx + 1);
+    const prov = providers.find((p) => p.id === pId);
+    const model = prov?.models.find((m) => m.id === mId);
+    return model ? { providerId: pId, modelId: mId, name: model.shortName || model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens } : null;
+  }, [activeModelKey, providers]);
+
+  // ──────────────────────── 1. TRAJECTORY ────────────────────────
+  if (tab === 'trajectory') {
+    const turns = chat?.turns ?? [];
+    const allSteps = turns.flatMap((t) => t.steps);
+    const counts = {
+      all: allSteps.length,
+      read: allSteps.filter((s) => s.kind === 'read').length,
+      edit: allSteps.filter((s) => s.kind === 'edit').length,
+      run: allSteps.filter((s) => s.kind === 'run' || s.kind === 'think').length
+    };
+    const runningCount = allSteps.filter((s) => s.running).length;
+
+    const filterStep = (s: ChatStep) => {
+      if (stepFilter === 'all') return true;
+      if (stepFilter === 'run') return s.kind === 'run' || s.kind === 'think';
+      return s.kind === stepFilter;
+    };
+
+    const kindMeta = (k: ChatStep['kind']) => {
+      if (k === 'read') return { label: '读取', icon: <FileText size={13} /> };
+      if (k === 'edit') return { label: '编辑', icon: <PencilSimpleLine size={13} /> };
+      return { label: '执行', icon: <TerminalWindow size={13} /> };
+    };
+
+    return (
+      <div className="space-y-3">
+        {/* Filter bar */}
+        <div className="dsh-glass-card rounded-[20px] p-3 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold">工具执行轨迹</span>
+            <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
+              {runningCount > 0 && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
+              <span>{runningCount > 0 ? `${runningCount} 项运行中` : `共 ${allSteps.length} 步`}</span>
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {([
+              ['all', '全部', counts.all],
+              ['read', '读取', counts.read],
+              ['edit', '编辑', counts.edit],
+              ['run', '命令', counts.run]
+            ] as const).map(([id, label, cnt]) => {
+              const active = stepFilter === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setStepFilter(id)}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-medium pressable tabular"
+                  style={{
+                    background: active ? 'var(--dsh-pill-active-bg)' : 'var(--dsh-pill-bg)',
+                    color: active ? 'var(--dsh-pill-active-fg)' : 'var(--dsh-text-secondary)'
+                  }}
+                >
+                  {label} {cnt > 0 ? cnt : ''}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {allSteps.length === 0 ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 text-center space-y-1.5">
+            <div className="text-xs font-medium">暂无工具调用记录</div>
+            <div className="text-[11.5px] dsh-text-ter leading-relaxed">
+              当 Pi 调用读文件、编辑代码或终端命令时，每一步的参数与输出会实时记录在这里。
+            </div>
+          </div>
+        ) : (
+          turns.map((turn, tIdx) => {
+            const matched = turn.steps.map((st, sIdx) => ({ st, sIdx })).filter(({ st }) => filterStep(st));
+            if (matched.length === 0) return null;
+            return (
+              <div key={turn.id} className="dsh-glass-card rounded-[20px] overflow-hidden">
+                <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="font-medium truncate">
+                    <span className="dsh-text-ter mr-1.5">#{tIdx + 1}</span>
+                    {turn.userText || '对话轮次'}
+                  </span>
+                  <span className="dsh-text-ter shrink-0 tabular">{matched.length} 步</span>
+                </div>
+                <div className="divide-y divide-[var(--dsh-hairline)]">
+                  {matched.map(({ st, sIdx }) => {
+                    const key = `${turn.id}:${sIdx}`;
+                    const open = openStepKey === key;
+                    const meta = kindMeta(st.kind);
+                    return (
+                      <div key={key}>
+                        <button
+                          type="button"
+                          onClick={() => setOpenStepKey(open ? null : key)}
+                          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span
+                              className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                              style={{
+                                background: st.isError
+                                  ? 'color-mix(in srgb, var(--dsh-err) 14%, transparent)'
+                                  : 'var(--dsh-pill-bg)',
+                                color: st.isError ? 'var(--dsh-err)' : 'var(--dsh-text-secondary)'
+                              }}
+                            >
+                              {st.isError ? <WarningCircle size={13} /> : meta.icon}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-mono truncate">{st.text}</div>
+                              <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5">
+                                <span>{meta.label}</span>
+                                {st.durationMs !== undefined && <span className="tabular">· {st.durationMs}ms</span>}
+                                {st.isError && <span style={{ color: 'var(--dsh-err)' }}>· 失败</span>}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {st.running ? (
+                              <span className="quiet-arc" style={{ width: 12, height: 12 }} />
+                            ) : st.detail ? (
+                              <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-180' : ''}`} />
+                            ) : null}
+                          </div>
+                        </button>
+                        {st.detail && (
+                          <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
+                            <div className="dsh-collapse-inner">
+                              <div className="px-3.5 pb-3 pt-1 space-y-1.5">
+                                <div className="flex items-center justify-between text-[10.5px] dsh-text-ter">
+                                  <span>参数与输出</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(key, st.detail!)}
+                                    className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)]"
+                                  >
+                                    {copiedKey === key ? <Check size={11} /> : <Copy size={11} />}
+                                    <span>{copiedKey === key ? '已复制' : '复制'}</span>
+                                  </button>
+                                </div>
+                                <pre
+                                  className="text-[11px] font-mono dsh-text-sec whitespace-pre-wrap break-all rounded-xl p-2.5 max-h-56 overflow-y-auto quiet-scroll select-text"
+                                  style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
+                                >
+                                  {st.detail}
+                                </pre>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    );
+  }
+
+  // ──────────────────────── 2. GIT CHANGES & DIFF ────────────────────────
+  if (tab === 'changes') {
+    const files: WorkspaceGitChange[] = gitData?.files ?? [];
+    const totalAdded = files.reduce((acc, f) => acc + f.added, 0);
+    const totalDeleted = files.reduce((acc, f) => acc + f.deleted, 0);
+
+    const statusBadge = (st: WorkspaceGitChange['status']) => {
+      if (st === 'A' || st === '?') return { label: st === '?' ? '新' : '增', color: 'var(--dsh-ok)' };
+      if (st === 'D') return { label: '删', color: 'var(--dsh-err)' };
+      if (st === 'R') return { label: '移', color: 'var(--dsh-accent)' };
+      return { label: '改', color: 'var(--dsh-warn)' };
+    };
+
+    return (
+      <div className="space-y-3">
+        <div className="dsh-glass-card rounded-[20px] p-3.5 flex items-center justify-between gap-2 text-xs">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <GitDiff size={14} className="dsh-text-sec shrink-0" />
+              <span>工作区改动</span>
+              {gitData?.branch && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium inline-flex items-center gap-1"
+                  style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
+                >
+                  <GitBranch size={10} />
+                  {gitData.branch}
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] dsh-text-ter tabular">
+              {files.length > 0 ? (
+                <>
+                  {files.length} 个文件 · <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdded}</span>{' '}
+                  <span style={{ color: 'var(--dsh-err)' }}>−{totalDeleted}</span>
+                </>
+              ) : gitData?.isGitRepo === false ? (
+                '当前目录不是 Git 仓库'
+              ) : (
+                '工作区暂无未提交改动'
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={gitLoading}
+            onClick={() => void loadGitChanges()}
+            className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] shrink-0 disabled:opacity-50"
+            title="刷新 Git 改动"
+          >
+            <ArrowClockwise size={14} className={gitLoading ? 'animate-spin' : ''} />
+          </button>
+        </div>
+
+        {gitError && (
+          <div
+            className="rounded-2xl px-3.5 py-2.5 text-xs"
+            style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
+          >
+            读取 Git 状态失败：{gitError}
+          </div>
+        )}
+
+        {!isConnected ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
+            连接宿主机后可实时查看工作区 Git 改动与 Diff
+          </div>
+        ) : gitLoading && !gitData ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 flex items-center justify-center gap-2 text-xs dsh-text-ter">
+            <span className="quiet-arc" />
+            <span>正在检查工作区改动…</span>
+          </div>
+        ) : files.length === 0 ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 text-center space-y-1">
+            <div className="text-xs font-medium">{gitData?.isGitRepo === false ? '未检测到 Git 仓库' : '工作区干净'}</div>
+            <div className="text-[11.5px] dsh-text-ter">
+              {workspace ? `目录：${workspace.path}` : '请先绑定工作区目录'}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {files.map((f) => {
+              const open = expandedDiffPath === f.path;
+              const badge = statusBadge(f.status);
+              const { name, dir } = splitFilePath(f.path);
+              return (
+                <div key={f.path} className="dsh-glass-card rounded-[18px] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedDiffPath(open ? null : f.path)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span
+                        className="w-5 h-5 rounded-md text-[10px] font-semibold flex items-center justify-center shrink-0"
+                        style={{
+                          background: `color-mix(in srgb, ${badge.color} 14%, transparent)`,
+                          color: badge.color
+                        }}
+                      >
+                        {badge.label}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium font-mono truncate">{name}</div>
+                        {dir && <div className="text-[10.5px] font-mono dsh-text-ter truncate">{dir}</div>}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px] font-mono tabular">
+                        {f.added > 0 && <span style={{ color: 'var(--dsh-ok)' }}>+{f.added}</span>}
+                        {f.deleted > 0 && (
+                          <span style={{ color: 'var(--dsh-err)' }} className="ml-1">
+                            −{f.deleted}
+                          </span>
+                        )}
+                      </span>
+                      <CaretDown size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-180' : ''}`} />
+                    </div>
+                  </button>
+                  <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
+                    <div className="dsh-collapse-inner">
+                      <div className="dsh-hair-t">
+                        {f.diff ? (
+                          <>
+                            <div className="px-3 py-1.5 flex items-center justify-between text-[10.5px] dsh-text-ter dsh-hair-b">
+                              <span className="font-mono truncate">{f.path}</span>
+                              <button
+                                type="button"
+                                onClick={() => copyText(`diff:${f.path}`, f.diff)}
+                                className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)] shrink-0 ml-2"
+                              >
+                                {copiedKey === `diff:${f.path}` ? <Check size={11} /> : <Copy size={11} />}
+                                <span>{copiedKey === `diff:${f.path}` ? '已复制' : '复制 Diff'}</span>
+                              </button>
+                            </div>
+                            <DiffBlock diff={f.diff} />
+                          </>
+                        ) : (
+                          <div className="px-3.5 py-3 text-[11.5px] dsh-text-ter">二进制文件或暂无文本差异</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ──────────────────────── 3. WORKSPACE FILES & PREVIEW ────────────────────────
+  if (tab === 'files') {
+    const q = fileSearch.trim().toLowerCase();
+    const visibleEntries = q
+      ? fileEntries.filter((e) => e.name.toLowerCase().includes(q))
+      : fileEntries;
+    const segments = fileDir ? fileDir.split('/') : [];
+
+    if (previewFile) {
+      return (
+        <div className="space-y-3">
+          <div className="dsh-glass-card rounded-[20px] p-3 flex items-center justify-between gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setPreviewFile(null)}
+              className="inline-flex items-center gap-1.5 font-medium pressable shrink-0"
+            >
+              <ArrowLeft size={14} />
+              <span>返回</span>
+            </button>
+            <div className="min-w-0 flex-1 text-center">
+              <div className="font-mono font-medium truncate">{splitFilePath(previewFile.relativePath).name}</div>
+              <div className="text-[10.5px] dsh-text-ter tabular">
+                {previewFile.binary ? '二进制文件' : `${previewFile.lineCount} 行 · ${fmtBytes(previewFile.size)}`}
+                {previewFile.truncated ? ' · 已截断前 128KB' : ''}
+              </div>
+            </div>
+            {!previewFile.binary && (
+              <button
+                type="button"
+                onClick={() => copyText('file-preview', previewFile.content)}
+                className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] shrink-0"
+                title="复制文件内容"
+              >
+                {copiedKey === 'file-preview' ? <Check size={14} style={{ color: 'var(--dsh-ok)' }} /> : <Copy size={14} />}
+              </button>
+            )}
+          </div>
+
+          <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+            {previewFile.binary ? (
+              <div className="p-5 text-center text-xs dsh-text-ter">
+                不支持预览二进制文件（{fmtBytes(previewFile.size)}）
+              </div>
+            ) : (
+              <CodePreview content={previewFile.content} filePath={previewFile.relativePath} />
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-3">
+        <div className="dsh-glass-card rounded-[20px] p-3 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 min-w-0 overflow-x-auto quiet-scroll font-mono text-[11.5px]">
+              <button
+                type="button"
+                onClick={() => void loadFiles('')}
+                className="font-semibold hover:underline shrink-0"
+              >
+                {workspace?.name || '工作区'}
+              </button>
+              {segments.map((seg, i) => {
+                const target = segments.slice(0, i + 1).join('/');
+                return (
+                  <React.Fragment key={target}>
+                    <span className="dsh-text-ter">/</span>
+                    <button
+                      type="button"
+                      onClick={() => void loadFiles(target)}
+                      className="hover:underline truncate max-w-[110px]"
+                    >
+                      {seg}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              disabled={filesLoading}
+              onClick={() => void loadFiles(fileDir)}
+              className="w-7 h-7 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] shrink-0 disabled:opacity-50"
+              title="刷新目录"
+            >
+              <ArrowClockwise size={13} className={filesLoading ? 'animate-spin' : ''} />
+            </button>
+          </div>
+          <div className="flex items-center gap-2 px-3 h-8 rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
+            <MagnifyingGlass size={13} className="dsh-text-ter shrink-0" />
+            <input
+              type="text"
+              value={fileSearch}
+              onChange={(e) => setFileSearch(e.target.value)}
+              placeholder="过滤当前目录文件…"
+              className="w-full bg-transparent text-xs focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
+            />
+          </div>
+        </div>
+
+        {filesError && (
+          <div
+            className="rounded-2xl px-3.5 py-2.5 text-xs"
+            style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
+          >
+            读取目录失败：{filesError}
+          </div>
+        )}
+
+        {!isConnected || !workspace ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
+            连接宿主机并绑定工作区后可浏览文件并预览代码
+          </div>
+        ) : filesLoading || previewLoading ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 flex items-center justify-center gap-2 text-xs dsh-text-ter">
+            <span className="quiet-arc" />
+            <span>{previewLoading ? '正在加载文件内容…' : '正在加载目录…'}</span>
+          </div>
+        ) : (
+          <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+            {fileDir && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const parent = segments.slice(0, -1).join('/');
+                    void loadFiles(parent);
+                  }}
+                  className="w-full px-3.5 h-10 flex items-center gap-2 text-xs dsh-text-sec hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                >
+                  <ArrowLeft size={13} />
+                  <span className="font-mono">..</span>
+                </button>
+                <div className="dsh-hair-t" />
+              </>
+            )}
+            {visibleEntries.length === 0 ? (
+              <div className="p-5 text-center text-xs dsh-text-ter">
+                {q ? `未找到匹配「${fileSearch}」的文件` : '当前目录为空'}
+              </div>
+            ) : (
+              visibleEntries.map((ent, idx) => (
+                <React.Fragment key={ent.relativePath}>
+                  {idx > 0 && <div className="dsh-hair-t mx-3.5" />}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (ent.isDir) {
+                        setFileSearch('');
+                        void loadFiles(ent.relativePath);
+                      } else {
+                        void openFilePreview(ent.relativePath);
+                      }
+                    }}
+                    className="w-full px-3.5 h-10 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {ent.isDir ? (
+                        <FolderSimple size={15} className="dsh-text-sec shrink-0" weight="fill" />
+                      ) : (
+                        <FileCode size={15} className="dsh-text-ter shrink-0" />
+                      )}
+                      <span className="text-xs font-mono truncate">{ent.name}</span>
+                    </div>
+                    {ent.isDir ? (
+                      <CaretRight size={13} className="dsh-text-ter shrink-0" />
+                    ) : (
+                      <span className="text-[10.5px] dsh-text-ter tabular shrink-0">{fmtBytes(ent.size)}</span>
+                    )}
+                  </button>
+                </React.Fragment>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ──────────────────────── 4. SESSION BRANCH TREE ────────────────────────
+  if (tab === 'tree') {
+    const nodes = treeData?.nodes ?? [];
+
+    const handleForkNode = async (entryId: string) => {
+      if (!chat || !isConnected) return;
+      setForkingId(entryId);
+      try {
+        await liveTransport.rpc({
+          method: 'sessions.fork',
+          params: { sessionId: chat.id, entryId }
+        });
+        showToast('已从该节点分叉新分支');
+        void loadSessionTree();
+      } catch (err) {
+        showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setForkingId(null);
+      }
+    };
+
+    return (
+      <div className="space-y-3">
+        <div className="dsh-glass-card rounded-[20px] p-3.5 flex items-center justify-between gap-2 text-xs">
+          <div className="min-w-0">
+            <div className="font-semibold flex items-center gap-1.5">
+              <GitFork size={14} className="dsh-text-sec" />
+              <span>会话分支树</span>
+            </div>
+            <div className="text-[11px] dsh-text-ter mt-0.5 truncate font-mono">
+              {chat ? `${nodes.length} 个节点 · ${chat.id}` : '尚未选择会话'}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={treeLoading}
+            onClick={() => void loadSessionTree()}
+            className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--dsh-pill-bg)] shrink-0 disabled:opacity-50"
+            title="刷新分支树"
+          >
+            <ArrowClockwise size={14} className={treeLoading ? 'animate-spin' : ''} />
+          </button>
+        </div>
+
+        {!chat ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
+            开始对话后，这里会实时展示 Pi 会话树结构，并支持从任意节点分叉。
+          </div>
+        ) : treeLoading && nodes.length === 0 ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 flex items-center justify-center gap-2 text-xs dsh-text-ter">
+            <span className="quiet-arc" />
+            <span>正在读取会话树…</span>
+          </div>
+        ) : nodes.length === 0 ? (
+          <div className="dsh-glass-card rounded-[20px] p-5 text-center text-xs dsh-text-ter">
+            当前会话尚未落盘节点，发送消息后刷新即可查看。
+          </div>
+        ) : (
+          <div className="dsh-glass-card rounded-[20px] overflow-hidden divide-y divide-[var(--dsh-hairline)]">
+            {nodes.map((node) => {
+              const isUser = node.role === 'user';
+              const isAsst = node.role === 'assistant';
+              const roleLabel =
+                node.type !== 'message'
+                  ? node.type === 'compaction'
+                    ? '压缩'
+                    : node.type === 'model_change'
+                      ? '模型'
+                      : '分支'
+                  : isUser
+                    ? '你'
+                    : isAsst
+                      ? 'Pi'
+                      : '工具';
+              return (
+                <div
+                  key={node.id}
+                  className="px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs"
+                  style={{ paddingLeft: `${14 + node.depth * 14}px` }}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0"
+                        style={{
+                          background: isUser
+                            ? 'var(--dsh-pill-active-bg)'
+                            : isAsst
+                              ? 'var(--dsh-active-row)'
+                              : 'var(--dsh-pill-bg)',
+                          color: isUser
+                            ? 'var(--dsh-pill-active-fg)'
+                            : isAsst
+                              ? 'var(--dsh-accent)'
+                              : 'var(--dsh-text-secondary)'
+                        }}
+                      >
+                        {roleLabel}
+                      </span>
+                      {node.isLeaf && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-md text-[10px] font-medium"
+                          style={{ background: 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)', color: 'var(--dsh-ok)' }}
+                        >
+                          当前
+                        </span>
+                      )}
+                      {node.timestamp && (
+                        <span className="text-[10.5px] dsh-text-ter tabular">{fmtTime(node.timestamp)}</span>
+                      )}
+                      {node.usage && (
+                        <span className="text-[10.5px] font-mono dsh-text-ter tabular">
+                          {fmtNum(node.usage.input)}→{fmtNum(node.usage.output)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[12px] dsh-text-sec line-clamp-2 leading-relaxed">{node.preview}</div>
+                  </div>
+                  {node.type === 'message' && (isUser || isAsst) && (
+                    <button
+                      type="button"
+                      disabled={forkingId === node.id}
+                      onClick={() => void handleForkNode(node.id)}
+                      className="dsh-soft-btn px-2 py-1 rounded-full text-[10.5px] font-medium shrink-0 disabled:opacity-50"
+                      title="从此节点分叉"
+                    >
+                      {forkingId === node.id ? '分叉中' : '分叉'}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ──────────────────────── 5. TOKEN USAGE & CONTEXT WINDOW ────────────────────────
+  const liveTurns = chat?.turns ?? [];
+  const liveInput = liveTurns.reduce((a, t) => a + (t.usage?.input ?? 0), 0);
+  const liveOutput = liveTurns.reduce((a, t) => a + (t.usage?.output ?? 0), 0);
+  const liveCacheRead = liveTurns.reduce((a, t) => a + (t.usage?.cacheRead ?? 0), 0);
+  const liveTotal = liveTurns.reduce((a, t) => a + (t.usage?.totalTokens ?? (t.usage ? t.usage.input + t.usage.output : 0)), 0);
+  const liveCost = liveTurns.reduce((a, t) => a + (t.usage?.cost ?? 0), 0);
+  const liveLatestInput = [...liveTurns].reverse().find((t) => (t.usage?.input ?? 0) > 0)?.usage?.input ?? 0;
+
+  const totalInput = Math.max(liveInput, treeData?.usage.totalInput ?? 0);
+  const totalOutput = Math.max(liveOutput, treeData?.usage.totalOutput ?? 0);
+  const cacheRead = Math.max(liveCacheRead, treeData?.usage.cacheRead ?? 0);
+  const totalTokens = Math.max(liveTotal, treeData?.usage.totalTokens ?? 0);
+  const totalCost = Math.max(liveCost, treeData?.usage.totalCost ?? 0);
+  const latestInput = liveLatestInput || treeData?.usage.latestInput || 0;
+  const ctxLimit = activeModelMeta?.contextWindow ?? 128_000;
+  const ctxPct = Math.min(100, (latestInput / Math.max(1, ctxLimit)) * 100);
+  const barColor = ctxPct >= 85 ? 'var(--dsh-err)' : ctxPct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
+
+  const maxTurnTok = Math.max(
+    1,
+    ...liveTurns.map((t) => (t.usage ? t.usage.input + t.usage.output : 0))
+  );
+
+  return (
+    <div className="space-y-3">
+      {/* Context Window Gauge */}
+      <div className="dsh-glass-card rounded-[20px] p-4 space-y-3 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-semibold flex items-center gap-1.5">
+              <Sparkle size={14} className="dsh-text-sec shrink-0" />
+              <span className="truncate">{activeModelMeta?.name || chat?.model || '上下文窗口'}</span>
+            </div>
+            <div className="text-[11px] dsh-text-ter mt-0.5 tabular">
+              最近输入 {fmtNum(latestInput)} / {fmtCtx(ctxLimit)}（{ctxPct.toFixed(1)}%）
+            </div>
+          </div>
+          {chat && (
+            <button
+              type="button"
+              onClick={() => sendMessageOrCommand('/compact')}
+              className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0"
+              title="触发 Pi 会话上下文压缩"
+            >
+              压缩
+            </button>
+          )}
+        </div>
+        <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <div
+            className="h-full rounded-full transition-all duration-300"
+            style={{ width: `${Math.max(latestInput > 0 ? 2 : 0, ctxPct)}%`, background: barColor }}
+          />
+        </div>
+        {activeModelMeta && (
+          <div className="flex items-center justify-between text-[11px] dsh-text-ter">
+            <span>最大输出：{activeModelMeta.maxTokens ? fmtCtx(activeModelMeta.maxTokens) : '跟随模型'}</span>
+            <button
+              type="button"
+              onClick={() => openSettings('model-detail', activeModelMeta.providerId, activeModelMeta.modelId)}
+              className="hover:underline"
+            >
+              调整窗口上限
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 4-Metric KPI Grid */}
+      <div className="dsh-glass-card rounded-[20px] p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-semibold">会话累计用量</span>
+          {totalCost > 0 && (
+            <span className="text-[11px] font-mono dsh-text-sec tabular">
+              估算 ${totalCost.toFixed(4)}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {[
+            ['输入 Token', fmtNum(totalInput)],
+            ['输出 Token', fmtNum(totalOutput)],
+            ['缓存读取', fmtNum(cacheRead)],
+            ['累计总计', fmtNum(totalTokens)]
+          ].map(([label, val]) => (
+            <div key={label} className="rounded-xl px-3 py-2" style={{ background: 'var(--dsh-pill-bg)' }}>
+              <div className="text-[10.5px] dsh-text-ter">{label}</div>
+              <div className="text-[14px] font-mono font-semibold tabular mt-0.5">{val}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Per-turn breakdown */}
+      <div className="dsh-glass-card rounded-[20px] overflow-hidden">
+        <div className="px-3.5 py-2.5 dsh-hair-b flex items-center justify-between text-xs">
+          <span className="font-semibold">分轮次明细</span>
+          <span className="text-[11px] dsh-text-ter tabular">{liveTurns.length} 轮</span>
+        </div>
+        {liveTurns.length === 0 ? (
+          <div className="p-4 text-center text-xs dsh-text-ter">发起对话后将逐轮统计 Token 消耗</div>
+        ) : (
+          <div className="divide-y divide-[var(--dsh-hairline)]">
+            {liveTurns.map((t, i) => {
+              const inp = t.usage?.input ?? 0;
+              const out = t.usage?.output ?? 0;
+              const sum = inp + out;
+              const pct = sum > 0 ? Math.max(4, (sum / maxTurnTok) * 100) : 0;
+              return (
+                <div key={t.id} className="px-3.5 py-2.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[12px]">
+                      <span className="dsh-text-ter mr-1">#{i + 1}</span>
+                      {t.userText || '消息'}
+                    </span>
+                    <span className="font-mono text-[11px] dsh-text-sec tabular shrink-0">
+                      {sum > 0 ? `${fmtNum(inp)} · ${fmtNum(out)}` : t.stats || '—'}
+                    </span>
+                  </div>
+                  {pct > 0 && (
+                    <div className="h-1 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+                      <div
+                        className="h-full rounded-full"
+                        style={{ width: `${pct}%`, background: 'var(--dsh-text-secondary)', opacity: 0.45 }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -24,6 +24,7 @@ import { ReadOnlySessionIndexer } from './jsonl-indexer.js';
 import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
 import { SessionPool } from './session-pool.js';
 import { HostStore, type HostConfig } from './store.js';
+import { getWorkspaceGitChanges, listWorkspaceFiles, readWorkspaceFile } from './workspace-inspect.js';
 
 export interface PendingPairRequest {
   pendingId: string;
@@ -630,6 +631,24 @@ export class PiGoHostDaemon {
       case 'workspaces.remove':
         return { removed: this.store.removeWorkspace(req.params.id) };
 
+      case 'workspaces.files': {
+        const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
+        if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
+        return listWorkspaceFiles(ws.path, req.params.subPath);
+      }
+
+      case 'workspaces.readFile': {
+        const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
+        if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
+        return readWorkspaceFile(ws.path, req.params.relativePath);
+      }
+
+      case 'workspaces.gitChanges': {
+        const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
+        if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
+        return getWorkspaceGitChanges(ws.path);
+      }
+
       case 'directoryPicker.list': {
         const target = path.resolve((req.params.path || os.homedir()).replace(/^~(?=\/|$)/, os.homedir()));
         const entries = fs
@@ -673,6 +692,9 @@ export class PiGoHostDaemon {
           maxSeq: replay.maxSeq
         };
       }
+
+      case 'sessions.tree':
+        return this.indexer.buildSessionTree(req.params.sessionId);
 
       case 'sessions.create': {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);

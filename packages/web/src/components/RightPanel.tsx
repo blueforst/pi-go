@@ -14,6 +14,7 @@ import type { AdaptiveLayoutPlan } from '../lib/layout';
 import { BUILTIN_OVERVIEW_WIDGETS, resolveOrderedOverviewWidgets } from '../lib/overviewWidgets';
 import { pluginRegistry, type OverviewWidgetContext } from '../lib/plugins';
 import { BUILTIN_SLASH_COMMANDS, type SettingsPage, useAppStore } from '../store/useAppStore';
+import { ConversationDetail } from './ConversationDetail';
 
 const BUILTIN_TABS = [
   { id: 'trajectory', label: '轨迹' },
@@ -543,58 +544,8 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                   ))}
                 </>
               )
-            ) : detailTab === 'trajectory' ? (
-              <div className="space-y-2.5">
-                {allSteps.length === 0 && (
-                  <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">暂无工具执行记录</div>
-                )}
-                {allSteps.map((st, idx) => (
-                  <div key={idx} className="dsh-glass-card rounded-2xl p-3 space-y-1">
-                    <div className="flex items-center justify-between text-xs font-medium">
-                      <span className="truncate font-mono">{st.text}</span>
-                      <span className="dsh-text-ter tabular">{st.running ? '运行中' : '完成'}</span>
-                    </div>
-                    {st.detail && <div className="text-[11.5px] dsh-text-sec whitespace-pre-wrap">{st.detail}</div>}
-                  </div>
-                ))}
-              </div>
-            ) : detailTab === 'changes' ? (
-              <div className="space-y-2.5">
-                {allChanged.length === 0 && (
-                  <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">当前对话暂无文件改动</div>
-                )}
-                {allChanged.map((f) => (
-                  <div key={f.path} className="dsh-glass-card rounded-2xl overflow-hidden">
-                    <div className="px-3.5 py-2.5 flex items-center justify-between text-xs font-mono">
-                      <span className="truncate">{f.path}</span>
-                      <span>
-                        <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>{' '}
-                        <span style={{ color: 'var(--dsh-err)' }}>{f.del}</span>
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : detailTab === 'files' ? (
-              <div className="space-y-2">
-                {ws ? (
-                  <div className="dsh-glass-card rounded-2xl p-4 text-xs space-y-1.5">
-                    <div className="font-semibold">{ws.name}</div>
-                    <div className="font-mono dsh-text-ter break-all">{ws.path}</div>
-                  </div>
-                ) : (
-                  <div className="dsh-glass-card rounded-2xl p-4 text-xs dsh-text-ter text-center">暂无绑定工作区</div>
-                )}
-              </div>
-            ) : detailTab === 'tree' ? (
-              <div className="dsh-glass-card rounded-2xl p-4 space-y-2 text-xs">
-                <div className="font-semibold">Pi 原生会话分支树（get_tree）</div>
-                <div className="dsh-text-ter">{chat ? `当前会话：${chat.id}` : '开始对话后可在此查看分支树'}</div>
-              </div>
-            ) : detailTab === 'usage' ? (
-              <div className="dsh-glass-card rounded-2xl p-4 space-y-2 text-xs dsh-text-ter">
-                <div>连接宿主机并发起对话后，将实时展示 Pi 会话 Token 用量。</div>
-              </div>
+            ) : BUILTIN_TABS.some((t) => t.id === detailTab) ? (
+              <ConversationDetail tab={detailTab} host={host} chat={chat} workspace={ws} />
             ) : (
               pluginTabs.find((p) => p.id === detailTab)?.render({ sessionId: activeChatId }) ?? null
             )}

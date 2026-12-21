@@ -18,9 +18,11 @@ import {
   EventRingBuffer,
   HostStore,
   LineSplitter0x0A,
+  listWorkspaceFiles,
   PiConfigManager,
   PiGoHostDaemon,
-  ReadOnlySessionIndexer
+  ReadOnlySessionIndexer,
+  readWorkspaceFile
 } from '../index.js';
 
 function makeTempDir(prefix: string): string {
@@ -211,6 +213,50 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
       video: true,
       reasoning: true,
       thinkingLevels: ['off', 'low', 'high']
+    });
+  });
+
+  it('lists and reads workspace files safely while building session branch trees and token usage', () => {
+    const wsDir = makeTempDir('pigo-ws-inspect-');
+    const sessDir = makeTempDir('pigo-sess-tree-');
+    cleanups.push(() => {
+      fs.rmSync(wsDir, { recursive: true, force: true });
+      fs.rmSync(sessDir, { recursive: true, force: true });
+    });
+
+    fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, 'src', 'app.ts'), 'export const answer = 42;\n', 'utf8');
+
+    const rootList = listWorkspaceFiles(wsDir);
+    expect(rootList.entries[0]).toMatchObject({ name: 'src', isDir: true });
+    const fileRes = readWorkspaceFile(wsDir, 'src/app.ts');
+    expect(fileRes).toMatchObject({ relativePath: 'src/app.ts', binary: false, lineCount: 2 });
+    expect(fileRes.content).toContain('answer = 42');
+    expect(() => readWorkspaceFile(wsDir, '../etc/passwd')).toThrow(/escapes workspace/);
+
+    const indexer = new ReadOnlySessionIndexer(sessDir);
+    const sessFile = indexer.ensureSessionFile('sess-tree-1', wsDir);
+    fs.appendFileSync(
+      sessFile,
+      [
+        JSON.stringify({ type: 'message', id: 'm1', message: { role: 'user', content: 'Hello tree' } }),
+        JSON.stringify({
+          type: 'message',
+          id: 'm2',
+          parentId: 'm1',
+          message: { role: 'assistant', content: 'Hi!', usage: { input: 500, output: 120, cacheRead: 200 } }
+        })
+      ].join('\n') + '\n'
+    );
+    const tree = indexer.buildSessionTree('sess-tree-1');
+    expect(tree.nodes).toHaveLength(2);
+    expect(tree.nodes[1]?.isLeaf).toBe(true);
+    expect(tree.usage).toMatchObject({
+      totalInput: 500,
+      totalOutput: 120,
+      cacheRead: 200,
+      latestInput: 500,
+      turnCount: 1
     });
   });
 

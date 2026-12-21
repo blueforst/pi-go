@@ -181,6 +181,195 @@ export class ReadOnlySessionIndexer {
     return entries;
   }
 
+  buildSessionTree(sessionId: string): {
+    sessionId: string;
+    nodes: Array<{
+      id: string;
+      parentId?: string;
+      type: string;
+      role?: string;
+      preview: string;
+      timestamp?: string;
+      model?: string;
+      depth: number;
+      isLeaf?: boolean;
+      usage?: {
+        input: number;
+        output: number;
+        cacheRead?: number;
+        cacheWrite?: number;
+        totalTokens?: number;
+        cost?: number;
+      };
+    }>;
+    usage: {
+      totalInput: number;
+      totalOutput: number;
+      cacheRead: number;
+      cacheWrite: number;
+      totalTokens: number;
+      totalCost: number;
+      latestInput: number;
+      turnCount: number;
+    };
+  } {
+    const entries = this.readSessionEntries(sessionId);
+    let totalInput = 0;
+    let totalOutput = 0;
+    let cacheRead = 0;
+    let cacheWrite = 0;
+    let totalTokens = 0;
+    let totalCost = 0;
+    let latestInput = 0;
+    let turnCount = 0;
+
+    const rawNodes: Array<{
+      id: string;
+      parentId?: string;
+      type: string;
+      role?: string;
+      preview: string;
+      timestamp?: string;
+      model?: string;
+      usage?: {
+        input: number;
+        output: number;
+        cacheRead?: number;
+        cacheWrite?: number;
+        totalTokens?: number;
+        cost?: number;
+      };
+    }> = [];
+
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i]!;
+      if (e.type === 'session' || e.type === 'session_info') continue;
+      const nodeId = typeof e.id === 'string' && e.id ? e.id : `entry-${i}`;
+      const parentId = typeof e.parentId === 'string' && e.parentId ? e.parentId : undefined;
+
+      if (e.type === 'message' && e.message) {
+        const role = e.message.role || 'unknown';
+        if (role === 'user') turnCount += 1;
+        const text = extractTextFromContent(e.message.content).replace(/\s+/g, ' ').trim();
+        const msgObj = e.message as Record<string, unknown>;
+        const rawUsage = msgObj.usage as
+          | {
+              input?: number;
+              output?: number;
+              cacheRead?: number;
+              cacheWrite?: number;
+              totalTokens?: number;
+              cost?: { total?: number; input?: number; output?: number } | number;
+            }
+          | undefined;
+
+        let usage:
+          | {
+              input: number;
+              output: number;
+              cacheRead?: number;
+              cacheWrite?: number;
+              totalTokens?: number;
+              cost?: number;
+            }
+          | undefined;
+
+        if (rawUsage && role === 'assistant') {
+          const inp = Number(rawUsage.input ?? 0) || 0;
+          const out = Number(rawUsage.output ?? 0) || 0;
+          const cr = Number(rawUsage.cacheRead ?? 0) || 0;
+          const cw = Number(rawUsage.cacheWrite ?? 0) || 0;
+          const tot = Number(rawUsage.totalTokens ?? inp + out + cr + cw) || inp + out;
+          const costVal =
+            typeof rawUsage.cost === 'number'
+              ? rawUsage.cost
+              : typeof rawUsage.cost === 'object' && rawUsage.cost
+                ? Number(rawUsage.cost.total ?? (rawUsage.cost.input ?? 0) + (rawUsage.cost.output ?? 0)) || 0
+                : 0;
+          totalInput += inp;
+          totalOutput += out;
+          cacheRead += cr;
+          cacheWrite += cw;
+          totalTokens += tot;
+          totalCost += costVal;
+          if (inp > 0) latestInput = inp;
+          usage = {
+            input: inp,
+            output: out,
+            ...(cr > 0 ? { cacheRead: cr } : {}),
+            ...(cw > 0 ? { cacheWrite: cw } : {}),
+            totalTokens: tot,
+            ...(costVal > 0 ? { cost: costVal } : {})
+          };
+        }
+
+        rawNodes.push({
+          id: nodeId,
+          parentId,
+          type: 'message',
+          role,
+          preview: text ? text.slice(0, 90) : role === 'toolResult' ? '(工具输出)' : '(无文本)',
+          timestamp: e.timestamp,
+          model: e.message.model,
+          ...(usage ? { usage } : {})
+        });
+      } else if (e.type === 'compaction' || e.type === 'branch_summary' || e.type === 'model_change') {
+        const label =
+          e.type === 'compaction'
+            ? '上下文压缩节点'
+            : e.type === 'branch_summary'
+              ? '分支摘要'
+              : `切换模型 ${String(e.modelId || e.model || '')}`.trim();
+        rawNodes.push({
+          id: nodeId,
+          parentId,
+          type: e.type,
+          preview: label,
+          timestamp: e.timestamp
+        });
+      }
+    }
+
+    const parentSet = new Set(rawNodes.map((n) => n.parentId).filter((x): x is string => Boolean(x)));
+    const depthById = new Map<string, number>();
+    const childrenMap = new Map<string, number>();
+    for (const n of rawNodes) {
+      if (n.parentId) {
+        childrenMap.set(n.parentId, (childrenMap.get(n.parentId) ?? 0) + 1);
+      }
+    }
+
+    const nodes = rawNodes.map((n, idx) => {
+      let depth = 0;
+      if (n.parentId && depthById.has(n.parentId)) {
+        const parentDepth = depthById.get(n.parentId)!;
+        const siblings = childrenMap.get(n.parentId) ?? 1;
+        depth = siblings > 1 ? Math.min(parentDepth + 1, 5) : parentDepth;
+      }
+      depthById.set(n.id, depth);
+      return {
+        ...n,
+        depth,
+        isLeaf: !parentSet.has(n.id) && (idx === rawNodes.length - 1 || rawNodes.length > 0)
+      };
+    });
+
+    return {
+      sessionId,
+      nodes,
+      usage: {
+        totalInput,
+        totalOutput,
+        cacheRead,
+        cacheWrite,
+        totalTokens,
+        totalCost,
+        latestInput,
+        turnCount
+      }
+    };
+  }
+
   ensureSessionFile(sessionId: string, cwd: string): string {
     const safeDir = path.join(this.sessionsRoot, cwd.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(-48) || 'default');
     fs.mkdirSync(safeDir, { recursive: true });
