@@ -214,16 +214,39 @@ html, body, #root {
 }
 
 .dsh-accent-btn {
-  background: var(--dsh-accent);
-  color: var(--dsh-accent-fg);
+  background: var(--dsh-pill-active-bg);
+  color: var(--dsh-pill-active-fg);
+  border: 1px solid color-mix(in srgb, var(--dsh-text) 10%, transparent);
+  box-shadow: 0 2px 8px rgba(18, 24, 38, 0.12);
   transition:
     transform var(--dsh-dur-fast) var(--dsh-ease-spring),
-    filter var(--dsh-dur-fast) ease,
+    opacity var(--dsh-dur-fast) ease,
     background-color var(--dsh-dur-fast) ease,
     box-shadow var(--dsh-dur-fast) ease;
 }
-.dsh-accent-btn:hover { filter: brightness(1.06); }
-.dsh-accent-btn:active { transform: scale(0.955); }
+.dsh-accent-btn:hover {
+  opacity: 0.9;
+  box-shadow: 0 4px 12px rgba(18, 24, 38, 0.16);
+}
+.dsh-accent-btn:active { transform: scale(0.96); }
+
+.dsh-soft-btn {
+  background: var(--dsh-glass-strong);
+  color: var(--dsh-text);
+  border: 1px solid var(--dsh-hairline);
+  box-shadow: 0 1px 3px rgba(20, 30, 56, 0.05);
+  transition:
+    transform var(--dsh-dur-fast) var(--dsh-ease-spring),
+    background-color var(--dsh-dur-fast) ease,
+    border-color var(--dsh-dur-fast) ease,
+    box-shadow var(--dsh-dur-fast) ease;
+}
+.dsh-soft-btn:hover {
+  background: var(--dsh-glass-bg);
+  border-color: color-mix(in srgb, var(--dsh-text) 16%, transparent);
+  box-shadow: 0 3px 10px rgba(20, 30, 56, 0.08);
+}
+.dsh-soft-btn:active { transform: scale(0.96); }
 
 .dsh-user-bubble { background: var(--dsh-bubble); color: var(--dsh-text); }
 .dsh-text-sec { color: var(--dsh-text-secondary); }

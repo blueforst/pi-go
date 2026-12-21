@@ -77,10 +77,10 @@ export function Sidebar({
             <button
               type="button"
               onClick={() => selectChat(null)}
-              className="w-11 h-11 rounded-full dsh-accent-btn flex items-center justify-center"
+              className="w-11 h-11 rounded-full dsh-soft-btn flex items-center justify-center"
               title="新对话"
             >
-              <Plus size={19} weight="bold" />
+              <Plus size={19} weight="regular" />
             </button>
             <button
               type="button"
@@ -162,9 +162,9 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => selectChat(null)}
-            className="dsh-accent-btn rounded-full px-3 py-1.5 text-xs font-semibold flex items-center gap-1"
+            className="dsh-soft-btn rounded-full px-3 py-1.5 text-xs font-medium flex items-center gap-1"
           >
-            <Plus size={14} weight="bold" />
+            <Plus size={14} weight="regular" />
             <span>新对话</span>
           </button>
         </div>

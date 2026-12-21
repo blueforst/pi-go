@@ -1225,7 +1225,7 @@ export function SettingsPane() {
                         onClick={() => void runModelTest(activeProv.id, activeModel.id)}
                         className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold shrink-0 inline-flex items-center gap-1.5 disabled:opacity-65"
                       >
-                        {mTest?.loading && <span className="quiet-arc" style={{ width: 12, height: 12, borderColor: 'rgba(255,255,255,0.35)', borderTopColor: '#fff' }} />}
+                        {mTest?.loading && <span className="quiet-arc" style={{ width: 12, height: 12, borderColor: 'color-mix(in srgb, currentColor 28%, transparent)', borderTopColor: 'currentColor' }} />}
                         <span>{mTest?.loading ? '测试中…' : '测试可用性'}</span>
                       </button>
                     </div>
