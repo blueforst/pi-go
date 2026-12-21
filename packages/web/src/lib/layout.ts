@@ -119,8 +119,8 @@ export function resolveAdaptiveLayout(input: AdaptiveLayoutInput): AdaptiveLayou
   const sidebarFits = rightDockedVisible ? threeColFits : sidebarRoom >= 0;
   const wantLeftDocked =
     input.leftPref === 'closed' ? false : input.leftPref === 'open' ? true : threeColFits;
-  const leftMode = wantLeftDocked && sidebarFits ? 'sidebar' : 'rail';
-  const railW = leftMode === 'rail' ? LAYOUT_LIMITS.railWidth : 0;
+  const leftMode = wantLeftDocked && sidebarFits ? 'sidebar' : 'none';
+  const railW = 0;
 
   let lw = leftMode === 'sidebar' ? desiredLeft : 0;
   let rw = rightDockedVisible ? desiredRight : 0;

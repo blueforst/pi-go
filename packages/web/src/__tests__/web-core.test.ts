@@ -22,7 +22,7 @@ describe('@pi-go/web layout & markdown core', () => {
     expect(tablet.rightIsDocked).toBe(true);
     expect(tablet.rightWidth).toBe(320);
 
-    // Medium screen (1050px) opening Settings must keep left as 68px rail (no surprise popup!)
+    // Medium screen (1050px) opening Settings must keep left collapsed (no border/rail, no surprise popup!)
     const mediumSettings = resolveAdaptiveLayout({
       width: 1050,
       height: 800,
@@ -34,7 +34,7 @@ describe('@pi-go/web layout & markdown core', () => {
       rightWidth: 0,
       resizingSide: null
     });
-    expect(mediumSettings.leftMode).toBe('rail');
+    expect(mediumSettings.leftMode).toBe('none');
 
     // Wide desktop (1360px) defaults to 3 columns
     const wide = resolveAdaptiveLayout({

@@ -3,7 +3,6 @@ import {
   Desktop,
   FolderSimple,
   GearSix,
-  List,
   MagnifyingGlass,
   Plus,
   SquaresFour
@@ -12,11 +11,10 @@ import type { AdaptiveLayoutPlan } from '../lib/layout';
 import { useAppStore } from '../store/useAppStore';
 
 export function Sidebar({
-  plan,
-  onToggleLeft
+  plan
 }: {
   plan: AdaptiveLayoutPlan;
-  onToggleLeft: () => void;
+  onToggleLeft?: () => void;
 }) {
   const {
     hosts,
@@ -40,7 +38,6 @@ export function Sidebar({
 
   const [hostPopoverOpen, setHostPopoverOpen] = useState(false);
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
-  const showLeftRail = plan.leftMode === 'rail';
   const leftIsOverlay = plan.leftMode !== 'sidebar';
 
   const q = sidebarSearch.trim().toLowerCase();
@@ -63,71 +60,6 @@ export function Sidebar({
 
   return (
     <>
-      {showLeftRail && (
-        <nav className="w-[54px] py-2 flex flex-col items-center justify-between shrink-0 z-10 dsh-sidebar">
-          <div className="flex flex-col items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onToggleLeft}
-              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable"
-              title="展开对话列表"
-            >
-              <List size={17} />
-            </button>
-            <button
-              type="button"
-              onClick={() => selectChat(null)}
-              className="w-9 h-9 rounded-full dsh-soft-btn flex items-center justify-center"
-              title="新对话"
-            >
-              <Plus size={17} weight="regular" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSheet(host ? 'picker' : 'pair')}
-              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable"
-              title={host ? '工作区目录' : '连接宿主机'}
-            >
-              <FolderSimple size={17} />
-            </button>
-          </div>
-          <div className="flex flex-col items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setLeftOpenOverlay(true);
-                setHostPopoverOpen(true);
-              }}
-              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable relative"
-              title={host ? `当前主机：${host.name}` : '未连接宿主机'}
-            >
-              <Desktop size={16} />
-              <span
-                className="w-2 h-2 rounded-full absolute top-1.5 right-1.5"
-                style={{ background: host?.status === 'online' ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)' }}
-              />
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSheet('features')}
-              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable"
-              title="全部功能"
-            >
-              <SquaresFour size={17} />
-            </button>
-            <button
-              type="button"
-              onClick={() => (settingsOpen ? closeSettings() : openSettings('hub'))}
-              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable"
-              style={{ color: settingsOpen ? 'var(--dsh-accent)' : undefined }}
-              title="设置"
-            >
-              <GearSix size={17} />
-            </button>
-          </div>
-        </nav>
-      )}
-
       <aside
         className={`dsh-sidebar flex flex-col shrink-0 z-30 dsh-panel-motion ${
           leftIsOverlay ? 'absolute inset-y-0 left-0 shadow-2xl' : ''

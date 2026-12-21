@@ -149,7 +149,7 @@ export function App() {
       if (collapse) {
         if (side === 'left') {
           setLeftPref(plan.threeColFits ? 'closed' : 'auto');
-          showToast('已收起左侧栏为图标轨');
+          showToast('已收起左侧栏');
         } else {
           setRightOpen(false);
           showToast('已收起右侧栏');
