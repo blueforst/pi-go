@@ -30,6 +30,8 @@ export interface TurnUsage {
 export interface ChatStep {
   kind: 'read' | 'edit' | 'run' | 'think';
   toolName?: string;
+  toolCallId?: string;
+  resultApplied?: boolean;
   text: string;
   diff?: string;
   detail?: string;
@@ -419,10 +421,13 @@ function parseSessionEntries(entries: Array<Record<string, unknown>>): {
           const p = part as Record<string, unknown>;
           if (p.type === 'toolCall' || p.type === 'tool_use') {
             const toolName = String(p.name || p.toolName || 'tool');
+            const rawCallId = p.id ?? p.toolCallId ?? p.callId;
+            const toolCallId = typeof rawCallId === 'string' && rawCallId.trim() ? rawCallId.trim() : undefined;
             const summary = summarizeToolArgs(toolName, p.arguments ?? p.input);
             current.steps.push({
               kind: classifyToolKind(toolName),
               toolName,
+              ...(toolCallId ? { toolCallId } : {}),
               text: summary.label,
               detail: summary.detail,
               running: false
@@ -456,16 +461,58 @@ function parseSessionEntries(entries: Array<Record<string, unknown>>): {
         }
       }
     } else if (role === 'toolResult' && current && current.steps.length > 0) {
-      const lastStep = current.steps[current.steps.length - 1]!;
-      const isErr = Boolean(msg.isError);
-      const outSnippet = text.trim().slice(0, 1200);
-      lastStep.isError = isErr;
-      if (outSnippet) {
-        lastStep.detail = lastStep.detail ? `${lastStep.detail}\n\n--- 输出 ---\n${outSnippet}` : outSnippet;
+      const rawCallId = msg.toolCallId ?? msg.tool_use_id ?? msg.callId;
+      const callId = typeof rawCallId === 'string' && rawCallId.trim() ? rawCallId.trim() : undefined;
+      const rawToolName = msg.toolName ?? msg.name;
+      const toolName = typeof rawToolName === 'string' && rawToolName.trim() ? rawToolName.trim() : undefined;
+      const idx = findMatchingStepIndex(current.steps, callId, toolName, false);
+      if (idx >= 0) {
+        const targetStep = current.steps[idx]!;
+        if (!targetStep.resultApplied) {
+          const isErr = Boolean(msg.isError);
+          const outSnippet = text.trim().slice(0, 1200);
+          targetStep.isError = isErr;
+          targetStep.resultApplied = true;
+          if (outSnippet) {
+            targetStep.detail = targetStep.detail ? `${targetStep.detail}\n\n--- 输出 ---\n${outSnippet}` : outSnippet;
+          }
+        }
       }
     }
   }
   return { turns, compactionCount };
+}
+
+function findMatchingStepIndex(
+  steps: ChatStep[],
+  toolCallId?: string,
+  toolName?: string,
+  preferRunning = true
+): number {
+  if (toolCallId) {
+    return steps.findIndex((st) => st.toolCallId === toolCallId);
+  }
+  // Legacy fallback (no toolCallId): only match when target ownership is unambiguous (unique candidate)
+  const unresolvedIndices: number[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i]!;
+    if (st.resultApplied) continue;
+    if (preferRunning && !st.running) continue;
+    if (toolName && st.toolName && st.toolName !== toolName) continue;
+    unresolvedIndices.push(i);
+  }
+  if (unresolvedIndices.length === 1) return unresolvedIndices[0]!;
+  if (preferRunning && unresolvedIndices.length === 0) {
+    const anyUnresolved: number[] = [];
+    for (let i = 0; i < steps.length; i++) {
+      const st = steps[i]!;
+      if (st.resultApplied) continue;
+      if (toolName && st.toolName && st.toolName !== toolName) continue;
+      anyUnresolved.push(i);
+    }
+    if (anyUnresolved.length === 1) return anyUnresolved[0]!;
+  }
+  return -1;
 }
 
 export const platformBridge = detectPlatformBridge();
@@ -2551,14 +2598,20 @@ export const useAppStore = create<AppState>((set, get) => ({
 
             if (evType === 'tool_execution_start') {
               const toolName = String(ev.toolName || ev.name || 'tool');
+              const rawCallId = ev.toolCallId ?? ev.callId ?? ev.id;
+              const toolCallId = typeof rawCallId === 'string' && rawCallId.trim() ? rawCallId.trim() : undefined;
               const summary = summarizeToolArgs(toolName, ev.args ?? ev.arguments ?? ev.input);
+              if (toolCallId && last.steps.some((st) => st.toolCallId === toolCallId)) {
+                return c;
+              }
               turns[turns.length - 1] = {
                 ...last,
                 steps: [
-                  ...last.steps.map((st) => ({ ...st, running: false })),
+                  ...last.steps,
                   {
                     kind: classifyToolKind(toolName),
                     toolName,
+                    ...(toolCallId ? { toolCallId } : {}),
                     text: summary.label,
                     detail: summary.detail,
                     running: true,
@@ -2571,6 +2624,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
             if (evType === 'tool_execution_end') {
               const isError = Boolean(ev.isError);
+              const rawCallId = ev.toolCallId ?? ev.callId ?? ev.id;
+              const toolCallId = typeof rawCallId === 'string' && rawCallId.trim() ? rawCallId.trim() : undefined;
+              const toolName =
+                typeof ev.toolName === 'string'
+                  ? ev.toolName
+                  : typeof ev.name === 'string'
+                    ? ev.name
+                    : undefined;
               const rawRes = ev.result;
               let outText = '';
               if (typeof rawRes === 'string') outText = rawRes;
@@ -2580,12 +2641,16 @@ export const useAppStore = create<AppState>((set, get) => ({
               }
               const trimmedOut = outText.trim().slice(0, 1200);
               const nextSteps = [...last.steps];
-              if (nextSteps.length > 0) {
-                const idx = nextSteps.length - 1;
+              const idx = findMatchingStepIndex(nextSteps, toolCallId, toolName, true);
+              if (idx >= 0) {
                 const prev = nextSteps[idx]!;
+                if (prev.resultApplied) {
+                  return c;
+                }
                 nextSteps[idx] = {
                   ...prev,
                   running: false,
+                  resultApplied: true,
                   isError,
                   ...(prev.startedAt ? { durationMs: Math.max(1, Date.now() - prev.startedAt) } : {}),
                   ...(trimmedOut
