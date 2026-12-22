@@ -195,6 +195,13 @@ export class PiGoRelayServer {
         }
         const prev = this.hosts.get(msg.hostId);
         if (prev && prev.ws !== ws) {
+          for (const [connId, route] of [...this.routes.entries()]) {
+            if (route.hostId === msg.hostId) {
+              sendJson(route.client.ws, { type: 'peer_disconnected', connId });
+              route.client.conns.delete(connId);
+              this.routes.delete(connId);
+            }
+          }
           prev.ws.close(4002, 'Replaced by newer host session');
         }
         session = {

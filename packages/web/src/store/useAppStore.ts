@@ -470,6 +470,7 @@ function parseSessionEntries(entries: Array<Record<string, unknown>>): {
 
 export const platformBridge = detectPlatformBridge();
 export const liveTransport = new PiGoTransport();
+let connectAttemptSeq = 0;
 
 export interface AppState {
   // Appearance
@@ -636,7 +637,7 @@ export interface AppState {
     executeThresholdPct?: number;
   }) => Promise<MagicContextConfigResult | null>;
   addWorkspaceToActiveHost: (name: string, dirPath: string) => void;
-  hydrateFromLiveHost: (hostId: string) => Promise<void>;
+  hydrateFromLiveHost: (hostId: string, attemptId?: number) => Promise<void>;
   handleLiveHostEvent: (msg: HostRpcMessage) => void;
 }
 
@@ -747,9 +748,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     const target = savedList.find((h) => h.hostId === hostId);
     if (!target) return;
 
+    const attemptId = ++connectAttemptSeq;
     const identity = await platformBridge.getOrCreateIdentity();
+    if (attemptId !== connectAttemptSeq) return;
+
     const relay = target.relayUrl || get().relayUrl;
     set((s) => ({
+      connectedHostId: null,
       hosts: s.hosts.map((h) =>
         h.id === hostId ? { ...h, status: 'connecting', shortStatus: '正在通过 Relay 重连…' } : h
       )
@@ -763,28 +768,51 @@ export const useAppStore = create<AppState>((set, get) => ({
       watchedHostIds: savedList.map((h) => h.hostId),
       callbacks: {
         onPresence: (onlineHostIds) => {
+          if (attemptId !== connectAttemptSeq) return;
           set((s) => ({
-            hosts: s.hosts.map((h) =>
-              onlineHostIds.includes(h.id)
-                ? { ...h, status: 'online', shortStatus: '在线 · 握手中…' }
-                : { ...h, status: 'offline', shortStatus: '宿主机当前离线' }
-            )
+            hosts: s.hosts.map((h) => {
+              if (!onlineHostIds.includes(h.id)) {
+                return { ...h, status: 'offline', shortStatus: '宿主机当前离线' };
+              }
+              return h.id === hostId
+                ? { ...h, status: 'connecting', shortStatus: '在线 · 握手中…' }
+                : { ...h, status: 'online', shortStatus: '在线' };
+            })
           }));
         },
         onHostPresence: (hid, online) => {
+          if (attemptId !== connectAttemptSeq) return;
           set((s) => ({
-            hosts: s.hosts.map((h) =>
-              h.id === hid
-                ? { ...h, status: online ? 'online' : 'offline', shortStatus: online ? '在线' : '已离线' }
-                : h
-            )
+            connectedHostId: !online && s.connectedHostId === hid ? null : s.connectedHostId,
+            hosts: s.hosts.map((h) => {
+              if (h.id !== hid) return h;
+              if (!online) return { ...h, status: 'offline', shortStatus: '已离线' };
+              if (hid === hostId && s.connectedHostId !== hid) {
+                return { ...h, status: 'connecting', shortStatus: '在线 · 握手中…' };
+              }
+              return { ...h, status: 'online', shortStatus: '在线' };
+            })
           }));
         },
         onConnected: (hid) => {
-          void get().hydrateFromLiveHost(hid);
+          if (attemptId !== connectAttemptSeq) return;
+          void get().hydrateFromLiveHost(hid, attemptId);
         },
-        onEvent: (msg) => get().handleLiveHostEvent(msg),
+        onDisconnected: (reason) => {
+          if (attemptId !== connectAttemptSeq) return;
+          set((s) => ({
+            connectedHostId: s.connectedHostId === hostId ? null : s.connectedHostId,
+            hosts: s.hosts.map((h) =>
+              h.id === hostId ? { ...h, status: 'offline', shortStatus: reason || '连接已断开' } : h
+            )
+          }));
+        },
+        onEvent: (msg) => {
+          if (attemptId !== connectAttemptSeq) return;
+          get().handleLiveHostEvent(msg);
+        },
         onError: (msg) => {
+          if (attemptId !== connectAttemptSeq) return;
           set((s) => ({
             connectedHostId: s.connectedHostId === hostId ? null : s.connectedHostId,
             hosts: s.hosts.map((h) =>
@@ -799,7 +827,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   showToast(msg) {
     set({ toastText: msg });
-    window.setTimeout(() => {
+    setTimeout(() => {
       if (get().toastText === msg) set({ toastText: null });
     }, 2600);
   },
@@ -2072,7 +2100,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       .catch((err) => get().showToast(`添加工作区失败：${err instanceof Error ? err.message : String(err)}`));
   },
 
-  hydrateFromLiveHost: async (hostId) => {
+  hydrateFromLiveHost: async (hostId, attemptId) => {
     try {
       const [info, wsRes, provRes, devRes, sessRes, cmdRes, mcCfg] = await Promise.all([
         liveTransport.rpc<{
@@ -2114,6 +2142,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           .rpc<MagicContextConfigResult>({ method: 'plugins.magicContext.getConfig' })
           .catch(() => null)
       ]);
+
+      if (attemptId !== undefined && attemptId !== connectAttemptSeq) {
+        return;
+      }
 
       const workspaces: WorkspaceItem[] = (wsRes.workspaces || []).map((w) => ({
         id: w.id,
@@ -2173,6 +2205,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         mcCfg?.installed || (cmdRes.commands || []).some((c) => c.name === '/ctx-status')
       );
 
+      let resumedChatId: string | null = null;
       earlySessionEvents.clear();
       pendingCreateControls.clear();
       set((s) => {
@@ -2181,10 +2214,16 @@ export const useAppStore = create<AppState>((set, get) => ({
           hostHasMagicContext && !hasSavedPluginPref('magicContext')
             ? { ...s.enabledPlugins, magicContext: true }
             : s.enabledPlugins;
+        const canKeepActive =
+          s.activeHostId === liveHost.id &&
+          s.activeChatId &&
+          !isPendingChatId(s.activeChatId) &&
+          chats.some((c) => c.id === s.activeChatId && !c.archived);
+        resumedChatId = canKeepActive ? s.activeChatId : null;
         return {
           connectedHostId: liveHost.id,
           activeHostId: liveHost.id,
-          activeChatId: null,
+          activeChatId: resumedChatId,
           blankWsId: workspaces[0]?.id ?? '',
           hosts: [liveHost, ...others],
           providers,
@@ -2206,8 +2245,37 @@ export const useAppStore = create<AppState>((set, get) => ({
         relayUrl: get().relayUrl
       });
 
+      // On reconnect to the same host, refresh active chat via sessions.get to catch up missed events
+      if (resumedChatId && liveTransport.isConnected) {
+        const sid = resumedChatId;
+        void liveTransport
+          .rpc<{ mode: string; entries?: Array<Record<string, unknown>> }>({
+            method: 'sessions.get',
+            params: { sessionId: sid }
+          })
+          .then((res) => {
+            if (attemptId !== undefined && attemptId !== connectAttemptSeq) return;
+            if (!res.entries) return;
+            const { turns, compactionCount } = parseSessionEntries(res.entries);
+            set((cur) => ({
+              hosts: cur.hosts.map((h) =>
+                h.id !== liveHost.id
+                  ? h
+                  : {
+                      ...h,
+                      chats: h.chats.map((c) => (c.id === sid ? { ...c, loaded: true, turns, compactionCount } : c))
+                    }
+              )
+            }));
+          })
+          .catch(() => {});
+      }
+
       get().showToast(`已连接宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`);
     } catch (err) {
+      if (attemptId !== undefined && attemptId !== connectAttemptSeq) {
+        return;
+      }
       get().showToast(`拉取宿主机数据失败：${err instanceof Error ? err.message : String(err)}`);
     }
   },

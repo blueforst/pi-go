@@ -1,0 +1,368 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  acceptClientHello,
+  E2EEChannel,
+  generateIdentityKeyPair,
+  unwrapRelayBinary,
+  wrapRelayBinary,
+  type ClientRpcRequest,
+  type HandshakeInitMessage,
+  type IdentityKeyPair
+} from '@pi-go/protocol';
+import { PiGoTransport } from '../lib/transport';
+
+interface MockHostActor {
+  identity: IdentityKeyPair;
+  online: boolean;
+  channels: Map<string, E2EEChannel>;
+  rpcHandler: (req: ClientRpcRequest) => { ok: true; data: unknown } | { ok: false; error: string } | 'hang';
+}
+
+class FakeRelaySocket {
+  static OPEN = 1;
+  static CLOSED = 3;
+  static instances: FakeRelaySocket[] = [];
+  static hosts = new Map<string, MockHostActor>();
+
+  readyState = FakeRelaySocket.OPEN;
+  binaryType = 'arraybuffer';
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onerror: ((ev?: unknown) => void) | null = null;
+  onclose: ((ev?: { code?: number; reason?: string }) => void) | null = null;
+
+  watchedHostIds = new Set<string>();
+  routes = new Map<string, string>(); // connId -> hostId
+  connectHostCalls: Array<{ connId: string; hostId: string }> = [];
+
+  constructor(public readonly url: string) {
+    FakeRelaySocket.instances.push(this);
+    queueMicrotask(() => {
+      if (this.readyState === FakeRelaySocket.OPEN) {
+        this.onopen?.();
+      }
+    });
+  }
+
+  emitJson(obj: unknown): void {
+    if (this.readyState !== FakeRelaySocket.OPEN) return;
+    this.onmessage?.({ data: JSON.stringify(obj) });
+  }
+
+  emitBinary(bytes: Uint8Array): void {
+    if (this.readyState !== FakeRelaySocket.OPEN) return;
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    this.onmessage?.({ data: ab });
+  }
+
+  serverClose(code = 1006, reason = 'Relay closed'): void {
+    if (this.readyState === FakeRelaySocket.CLOSED) return;
+    this.readyState = FakeRelaySocket.CLOSED;
+    this.onclose?.({ code, reason });
+  }
+
+  close(): void {
+    if (this.readyState === FakeRelaySocket.CLOSED) return;
+    this.readyState = FakeRelaySocket.CLOSED;
+    queueMicrotask(() => {
+      this.onclose?.({ code: 1000, reason: 'Normal closure' });
+    });
+  }
+
+  send(data: unknown): void {
+    if (this.readyState !== FakeRelaySocket.OPEN) {
+      throw new Error('Socket is closed');
+    }
+    if (data instanceof Uint8Array) {
+      const { connId, e2eeFrame } = unwrapRelayBinary(data);
+      const hostId = this.routes.get(connId);
+      if (!hostId) return;
+      const host = FakeRelaySocket.hosts.get(hostId);
+      const ch = host?.channels.get(connId);
+      if (!host || !ch || !host.online) return;
+      const req = ch.decryptJson<ClientRpcRequest>(e2eeFrame);
+      if (!req) return;
+      const outcome = host.rpcHandler(req);
+      if (outcome === 'hang') return;
+      const respFrames = ch.encryptJson(
+        outcome.ok
+          ? { type: 'rpc_response', id: req.id, ok: true, data: outcome.data }
+          : { type: 'rpc_response', id: req.id, ok: false, error: outcome.error }
+      );
+      queueMicrotask(() => {
+        for (const f of respFrames) {
+          this.emitBinary(wrapRelayBinary(connId, f));
+        }
+      });
+      return;
+    }
+
+    const msg = JSON.parse(String(data)) as Record<string, unknown>;
+    if (msg.type === 'client_presence_init') {
+      this.watchedHostIds = new Set((msg.hostIds as string[]) || []);
+      queueMicrotask(() => this.emitJson({ type: 'presence_challenge', nonce: 'test-nonce' }));
+    } else if (msg.type === 'client_presence_auth') {
+      const onlineHostIds = [...this.watchedHostIds].filter((id) => FakeRelaySocket.hosts.get(id)?.online);
+      queueMicrotask(() => this.emitJson({ type: 'presence_snapshot', onlineHostIds }));
+    } else if (msg.type === 'client_connect_host') {
+      const connId = String(msg.connId);
+      const hostId = String(msg.hostId);
+      this.connectHostCalls.push({ connId, hostId });
+      const host = FakeRelaySocket.hosts.get(hostId);
+      if (!host || !host.online) {
+        queueMicrotask(() =>
+          this.emitJson({ type: 'relay_error', connId, code: 'HOST_UNAVAILABLE', message: '主机离线或尚未授权此设备' })
+        );
+        return;
+      }
+      this.routes.set(connId, hostId);
+      const { ack, channel } = acceptClientHello({
+        hello: msg.hello as HandshakeInitMessage,
+        hostIdentity: host.identity,
+        pairingPending: false
+      });
+      host.channels.set(connId, channel);
+      queueMicrotask(() => this.emitJson({ type: 'relay_signal', connId, payload: ack }));
+    }
+  }
+
+  static setHostOnline(hostId: string, online: boolean): void {
+    const host = FakeRelaySocket.hosts.get(hostId);
+    if (!host) return;
+    host.online = online;
+    for (const sock of FakeRelaySocket.instances) {
+      if (sock.readyState !== FakeRelaySocket.OPEN) continue;
+      if (sock.watchedHostIds.has(hostId)) {
+        sock.emitJson({ type: 'host_presence', hostId, online });
+      }
+      if (!online) {
+        for (const [connId, hid] of [...sock.routes.entries()]) {
+          if (hid === hostId) {
+            sock.routes.delete(connId);
+            host.channels.delete(connId);
+            sock.emitJson({ type: 'peer_disconnected', connId });
+          }
+        }
+      }
+    }
+  }
+}
+
+describe('R07: Relay disconnect cleans up pending RPCs and target Host coming online auto-reconnects', () => {
+  const origWebSocket = globalThis.WebSocket;
+
+  beforeAll(() => {
+    Object.defineProperty(globalThis, 'WebSocket', {
+      configurable: true,
+      writable: true,
+      value: FakeRelaySocket
+    });
+  });
+
+  beforeEach(() => {
+    FakeRelaySocket.instances = [];
+    FakeRelaySocket.hosts.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('auto-handshakes once when target host transitions offline -> online, and succeeds on host.info + workspaces.list', async () => {
+    const hostIdObj = generateIdentityKeyPair();
+    const clientIdObj = generateIdentityKeyPair();
+    FakeRelaySocket.hosts.set(hostIdObj.id, {
+      identity: hostIdObj,
+      online: false,
+      channels: new Map(),
+      rpcHandler: (req) => {
+        if (req.method === 'host.info') return { ok: true, data: { hostId: hostIdObj.id, hostName: 'Box' } };
+        if (req.method === 'workspaces.list') return { ok: true, data: { workspaces: [{ id: 'w1', name: 'repo', path: '/repo' }] } };
+        return { ok: true, data: {} };
+      }
+    });
+
+    const transport = new PiGoTransport();
+    const connectedIds: string[] = [];
+    const presenceLog: Array<[string, boolean]> = [];
+
+    await transport.connectTrustedViaRelay({
+      relayUrl: 'ws://relay.test',
+      hostId: hostIdObj.id,
+      expectedHostSignPub: hostIdObj.publicKey,
+      identity: clientIdObj,
+      watchedHostIds: [hostIdObj.id],
+      callbacks: {
+        onHostPresence: (hid, on) => presenceLog.push([hid, on]),
+        onConnected: (hid) => connectedIds.push(hid)
+      }
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(transport.isConnected).toBe(false);
+    expect(connectedIds).toHaveLength(0);
+
+    // Host comes online -> transport should auto-handshake exactly once
+    FakeRelaySocket.setHostOnline(hostIdObj.id, true);
+    // Duplicate presence event must not trigger concurrent duplicate handshake
+    FakeRelaySocket.setHostOnline(hostIdObj.id, true);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(presenceLog.some(([h, on]) => h === hostIdObj.id && on)).toBe(true);
+    expect(connectedIds).toEqual([hostIdObj.id]);
+    expect(transport.isConnected).toBe(true);
+    expect(FakeRelaySocket.instances[0]!.connectHostCalls).toHaveLength(1);
+
+    const info = await transport.rpc<{ hostId: string }>({ method: 'host.info' });
+    const ws = await transport.rpc<{ workspaces: unknown[] }>({ method: 'workspaces.list' });
+    expect(info.hostId).toBe(hostIdObj.id);
+    expect(ws.workspaces).toHaveLength(1);
+
+    // Host restarts (goes offline then back online) -> auto-reconnects again over same Relay WS
+    FakeRelaySocket.setHostOnline(hostIdObj.id, false);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(transport.isConnected).toBe(false);
+
+    FakeRelaySocket.setHostOnline(hostIdObj.id, true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(connectedIds).toEqual([hostIdObj.id, hostIdObj.id]);
+    expect(transport.isConnected).toBe(true);
+    const info2 = await transport.rpc<{ hostId: string }>({ method: 'host.info' });
+    expect(info2.hostId).toBe(hostIdObj.id);
+
+    transport.disconnect();
+  });
+
+  it('rejects in-flight RPC promptly and zeroes pending table when Relay socket closes unexpectedly', async () => {
+    const hostIdObj = generateIdentityKeyPair();
+    const clientIdObj = generateIdentityKeyPair();
+    FakeRelaySocket.hosts.set(hostIdObj.id, {
+      identity: hostIdObj,
+      online: true,
+      channels: new Map(),
+      rpcHandler: () => 'hang'
+    });
+
+    const transport = new PiGoTransport();
+    const errors: string[] = [];
+    let connected = false;
+
+    await transport.connectTrustedViaRelay({
+      relayUrl: 'ws://relay.test',
+      hostId: hostIdObj.id,
+      expectedHostSignPub: hostIdObj.publicKey,
+      identity: clientIdObj,
+      watchedHostIds: [hostIdObj.id],
+      callbacks: {
+        onConnected: () => {
+          connected = true;
+        },
+        onError: (m) => errors.push(m)
+      }
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(connected).toBe(true);
+
+    const reqPromise = transport.rpc({ method: 'workspaces.list' });
+    expect(transport.pendingCount).toBe(1);
+
+    // Relay unexpectedly drops the TCP/WS connection
+    FakeRelaySocket.instances[0]!.serverClose(1006, 'Relay shutdown');
+
+    await expect(reqPromise).rejects.toThrow(/断开|closed|Relay/i);
+    expect(transport.pendingCount).toBe(0);
+    expect(transport.isConnected).toBe(false);
+    expect(errors.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('ignores stale callbacks when switching hosts rapidly and settles old RPCs cleanly', async () => {
+    const hostA = generateIdentityKeyPair();
+    const hostB = generateIdentityKeyPair();
+    const clientId = generateIdentityKeyPair();
+    FakeRelaySocket.hosts.set(hostA.id, {
+      identity: hostA,
+      online: true,
+      channels: new Map(),
+      rpcHandler: () => 'hang'
+    });
+    FakeRelaySocket.hosts.set(hostB.id, {
+      identity: hostB,
+      online: true,
+      channels: new Map(),
+      rpcHandler: (req) => ({ ok: true, data: { hostId: hostB.id, method: req.method } })
+    });
+
+    const transport = new PiGoTransport();
+    const aErrors: string[] = [];
+    const bConnected: string[] = [];
+
+    await transport.connectTrustedViaRelay({
+      relayUrl: 'ws://relay.test',
+      hostId: hostA.id,
+      expectedHostSignPub: hostA.publicKey,
+      identity: clientId,
+      watchedHostIds: [hostA.id, hostB.id],
+      callbacks: { onError: (m) => aErrors.push(m) }
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const pendingA = transport.rpc({ method: 'workspaces.list' });
+
+    // Rapidly switch to Host B
+    await transport.connectTrustedViaRelay({
+      relayUrl: 'ws://relay.test',
+      hostId: hostB.id,
+      expectedHostSignPub: hostB.publicKey,
+      identity: clientId,
+      watchedHostIds: [hostA.id, hostB.id],
+      callbacks: { onConnected: (hid) => bConnected.push(hid) }
+    });
+
+    await expect(pendingA).rejects.toThrow(/Disconnected|断开/i);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Late close/error on old socket A must NOT trigger error callbacks or disrupt Host B
+    FakeRelaySocket.instances[0]!.serverClose(1006, 'Late old socket close');
+    expect(aErrors).toHaveLength(0);
+    expect(bConnected).toEqual([hostB.id]);
+    expect(transport.isConnected).toBe(true);
+    const resB = await transport.rpc<{ hostId: string }>({ method: 'host.info' });
+    expect(resB.hostId).toBe(hostB.id);
+    expect(transport.pendingCount).toBe(0);
+
+    // Manual disconnect rejects any new hanging RPC cleanly
+    transport.disconnect();
+    expect(transport.isConnected).toBe(false);
+    expect(transport.pendingCount).toBe(0);
+
+    // Restore original global WebSocket after last test
+    void origWebSocket;
+  });
+
+  it('rejects hanging RPC when per-request timeout expires and clears pending table', async () => {
+    const host = generateIdentityKeyPair();
+    const client = generateIdentityKeyPair();
+    FakeRelaySocket.hosts.set(host.id, {
+      identity: host,
+      online: true,
+      channels: new Map(),
+      rpcHandler: () => 'hang'
+    });
+
+    const transport = new PiGoTransport({ rpcTimeoutMs: 60 });
+    await transport.connectTrustedViaRelay({
+      relayUrl: 'ws://relay.test',
+      hostId: host.id,
+      expectedHostSignPub: host.publicKey,
+      identity: client,
+      watchedHostIds: [host.id],
+      callbacks: {}
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    await expect(transport.rpc({ method: 'workspaces.list' })).rejects.toThrow(/超时|timeout/i);
+    expect(transport.pendingCount).toBe(0);
+    transport.disconnect();
+  });
+});
