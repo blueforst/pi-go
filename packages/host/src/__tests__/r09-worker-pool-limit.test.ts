@@ -66,4 +66,74 @@ describe('R09: SessionPool enforces maxWorkers concurrency limit and treats pend
     expect(w3.sessionId).toBe('sess-3');
     expect(pool.activeWorkerCount).toBe(1);
   });
+
+  it('protects worker waiting on pending extension UI dialog from eviction until answered, cancelled, or timed out', async () => {
+    const root = makeTempDir('pigo-r09-ui-');
+    const ws = makeTempDir('pigo-r09-ui-ws-');
+    cleanups.push(() => {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(ws, { recursive: true, force: true });
+    });
+
+    const resolvedIds: string[] = [];
+    const indexer = new ReadOnlySessionIndexer(root);
+    const pool = new SessionPool({
+      maxWorkers: 1,
+      indexer,
+      forceMock: true,
+      onEvent() {},
+      onUiRequestResolved: (info) => resolvedIds.push(info.requestId)
+    });
+    cleanups.push(() => pool.stopAll());
+
+    const feedLine = (w: unknown, obj: Record<string, unknown>) =>
+      (pool as unknown as { handleWorkerLine: (worker: unknown, line: string) => void }).handleWorkerLine(
+        w,
+        JSON.stringify(obj)
+      );
+
+    // 1) Confirm dialog pending (worker not running and zero pendingRpc) -> blocks eviction until answered
+    const w1 = pool.ensureWorker('sess-ui-1', ws, { create: true });
+    feedLine(w1, { type: 'extension_ui_request', id: 'ui-confirm-1', method: 'confirm', title: 'Proceed?' });
+
+    expect(() => pool.ensureWorker('sess-ui-2', ws, { create: true })).toThrow(/WORKER_POOL_BUSY|忙碌|扩展/i);
+    expect(pool.hasWorker('sess-ui-1')).toBe(true);
+    expect(indexer.findSessionFile('sess-ui-2')).toBeNull();
+
+    // Answering the dialog succeeds (never UI_REQUEST_WORKER_GONE) and frees pool capacity
+    const ans = pool.respondExtensionUi('sess-ui-1', 'ui-confirm-1', { confirmed: true });
+    expect(ans.handled).toBe(true);
+    expect(resolvedIds).toContain('ui-confirm-1');
+
+    const w2 = pool.ensureWorker('sess-ui-2', ws, { create: true });
+    expect(w2.sessionId).toBe('sess-ui-2');
+    expect(pool.hasWorker('sess-ui-1')).toBe(false);
+
+    // 2) Pending dialog settled via cancel -> frees capacity
+    feedLine(w2, { type: 'extension_ui_request', id: 'ui-cancel-2', method: 'input', title: 'Enter token' });
+    expect(() => pool.ensureWorker('sess-ui-3', ws, { create: true })).toThrow(/WORKER_POOL_BUSY/i);
+    const cancelled = pool.respondExtensionUi('sess-ui-2', 'ui-cancel-2', { cancelled: true });
+    expect(cancelled.handled).toBe(true);
+
+    const w3 = pool.ensureWorker('sess-ui-3', ws, { create: true });
+    expect(w3.sessionId).toBe('sess-ui-3');
+    expect(pool.hasWorker('sess-ui-2')).toBe(false);
+
+    // 3) Pending dialog settled via timeout -> frees capacity automatically
+    feedLine(w3, {
+      type: 'extension_ui_request',
+      id: 'ui-timeout-3',
+      method: 'confirm',
+      title: 'Auto timeout',
+      timeout: 50
+    });
+    expect(() => pool.ensureWorker('sess-ui-4', ws, { create: true })).toThrow(/WORKER_POOL_BUSY/i);
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(resolvedIds).toContain('ui-timeout-3');
+
+    const w4 = pool.ensureWorker('sess-ui-4', ws, { create: true });
+    expect(w4.sessionId).toBe('sess-ui-4');
+    expect(pool.hasWorker('sess-ui-3')).toBe(false);
+  });
 });

@@ -243,4 +243,117 @@ describe('R02: pending session isolation, unique binding, and no pending-* RPCs'
     );
     expect(followUpCall).toBeTruthy();
   });
+
+  it.each([199, 200, 203])(
+    'recovers full content and idle terminal state when %i early text deltas + agent_end arrive before sessions.create returns',
+    async (deltaCount) => {
+      const createDef = deferred<{ sessionId: string }>();
+      const sessionId = `sess-burst-${deltaCount}`;
+      const allEvents: Array<{ seq: number; event: Record<string, unknown> }> = [];
+      let expectedReply = '';
+
+      for (let i = 1; i <= deltaCount; i++) {
+        const chunk = `[${i}]`;
+        expectedReply += chunk;
+        allEvents.push({
+          seq: i,
+          event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: chunk } }
+        });
+      }
+      allEvents.push({ seq: deltaCount + 1, event: { type: 'agent_end' } });
+
+      let getCalls = 0;
+      rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation((req: { method: string; params?: Record<string, unknown> }) => {
+        rpcCalls.push(req);
+        if (req.method === 'sessions.create') {
+          return createDef.promise as Promise<never>;
+        }
+        if (req.method === 'sessions.get') {
+          getCalls += 1;
+          const lastSeq = typeof req.params?.lastSeq === 'number' ? req.params.lastSeq : 0;
+          return Promise.resolve({
+            mode: 'delta',
+            events: allEvents.filter((e) => e.seq > lastSeq),
+            maxSeq: deltaCount + 1,
+            running: false
+          }) as Promise<never>;
+        }
+        return Promise.resolve({ ok: true }) as Promise<never>;
+      });
+
+      useAppStore.getState().sendMessageOrCommand(`prompt ${deltaCount}`);
+      const pendingId = useAppStore.getState().activeChatId!;
+      expect(pendingId.startsWith('pending-')).toBe(true);
+
+      // Emit all early events BEFORE sessions.create resolves
+      for (const item of allEvents) {
+        useAppStore.getState().handleLiveHostEvent({
+          type: 'session_event',
+          sessionId,
+          seq: item.seq,
+          event: item.event
+        });
+      }
+
+      createDef.resolve({ sessionId });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const chat = useAppStore.getState().hosts[0]!.chats.find((c) => c.id === sessionId);
+      expect(chat).toBeDefined();
+      expect(chat?.status).toBe('idle');
+      expect(chat?.turns[0]?.reply).toBe(expectedReply);
+
+      // 199 deltas + 1 agent_end = 200 events -> fits within bound, no resync needed;
+      // 200 or 203 deltas + 1 agent_end -> overflowed bound -> triggers sessions.get resync!
+      if (deltaCount === 199) {
+        expect(getCalls).toBe(0);
+      } else {
+        expect(getCalls).toBe(1);
+      }
+    }
+  );
+
+  it('deduplicates repeated sequenced events both during early buffering and live streaming', async () => {
+    const createDef = deferred<{ sessionId: string }>();
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation((req: { method: string }) => {
+      if (req.method === 'sessions.create') return createDef.promise as Promise<never>;
+      return Promise.resolve({ ok: true }) as Promise<never>;
+    });
+
+    useAppStore.getState().sendMessageOrCommand('dedupe check');
+
+    // Duplicate seq 1 and seq 2 while still buffered
+    const emit = (seq: number, delta: string) =>
+      useAppStore.getState().handleLiveHostEvent({
+        type: 'session_event',
+        sessionId: 'sess-dedupe',
+        seq,
+        event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } }
+      });
+
+    emit(1, 'Hello');
+    emit(1, 'Hello');
+    emit(2, ' ');
+    emit(2, ' ');
+
+    createDef.resolve({ sessionId: 'sess-dedupe' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Re-send already applied seq 2 and duplicate live seq 3
+    emit(2, ' ');
+    emit(3, 'World');
+    emit(3, 'World');
+    useAppStore.getState().handleLiveHostEvent({
+      type: 'session_event',
+      sessionId: 'sess-dedupe',
+      seq: 4,
+      event: { type: 'agent_end' }
+    });
+
+    const chat = useAppStore.getState().hosts[0]!.chats.find((c) => c.id === 'sess-dedupe');
+    expect(chat?.turns[0]?.reply).toBe('Hello World');
+    expect(chat?.status).toBe('idle');
+    expect(chat?.lastEventSeq).toBe(4);
+  });
 });

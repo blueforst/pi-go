@@ -169,4 +169,39 @@ describe('R04 (Web): safe delete awaits host confirmation, blocks offline persis
     expect(retrySummary).toMatchObject({ succeeded: 1, failed: 0 });
     expect(useAppStore.getState().hosts[0]!.chats.map((c) => c.id)).toEqual(['active-1']);
   });
+
+  it('halts batch deleteAllArchivedChats immediately upon SESSION_READ_ERROR and preserves remaining chats', async () => {
+    useAppStore.setState({
+      hosts: [
+        {
+          id: 'h1',
+          name: 'Host 1',
+          status: 'online',
+          shortStatus: '在线',
+          detail: 'linux · 1 个工作区',
+          workspaces: [{ id: 'ws-1', name: 'repo', path: '/tmp/repo', branch: 'main', files: [] }],
+          chats: [
+            makeChat('arch-1', { archived: true, pinned: true }),
+            makeChat('arch-2', { archived: true }),
+            makeChat('arch-3', { archived: true })
+          ]
+        }
+      ],
+      activeChatId: null
+    });
+
+    const attempted: string[] = [];
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation((req) => {
+      const sid = 'params' in req ? (req.params as { sessionId?: string } | undefined)?.sessionId : undefined;
+      if (sid) attempted.push(sid);
+      return Promise.reject(new Error('SESSION_READ_ERROR: permission denied'));
+    });
+
+    const summary = await useAppStore.getState().deleteAllArchivedChats();
+    expect(summary).toMatchObject({ succeeded: 0, alreadyGone: 0, failed: 3 });
+    // Must stop immediately after first directory read error rather than attempting remaining deletes
+    expect(attempted).toEqual(['arch-1']);
+    expect(useAppStore.getState().hosts[0]!.chats.map((c) => c.id)).toEqual(['arch-1', 'arch-2', 'arch-3']);
+    expect(toasts[toasts.length - 1]).toMatch(/读取异常|中止批量清理/);
+  });
 });

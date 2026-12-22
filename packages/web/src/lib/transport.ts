@@ -62,6 +62,7 @@ export class PiGoTransport {
   private connState: TransportState = 'disconnected';
   private activeTargetHostId: string | null = null;
   private currentRelayUrl = '';
+  private activeCallbacks: TransportCallbacks | null = null;
   private handshakeInFlight = false;
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly defaultRpcTimeoutMs: number;
@@ -117,7 +118,9 @@ export class PiGoTransport {
     }
   }
 
-  disconnect(reason = 'Disconnected'): void {
+  disconnect(reason = 'Disconnected', opts?: { notify?: boolean }): void {
+    const prevState = this.connState;
+    const prevCallbacks = this.activeCallbacks;
     this.generation += 1;
     this.clearHandshakeTimer();
     const prevWs = this.ws;
@@ -126,6 +129,7 @@ export class PiGoTransport {
     this.connId = '';
     this.activeTargetHostId = null;
     this.currentRelayUrl = '';
+    this.activeCallbacks = null;
     this.handshakeInFlight = false;
     this.connState = 'disconnected';
     if (prevWs) {
@@ -140,6 +144,10 @@ export class PiGoTransport {
       }
     }
     this.rejectAllPending(reason);
+    if (opts?.notify !== false && prevState !== 'disconnected') {
+      prevCallbacks?.onStateChange?.('disconnected');
+      prevCallbacks?.onDisconnected?.(reason, true);
+    }
   }
 
   private handleTransportClosed(
@@ -154,6 +162,7 @@ export class PiGoTransport {
     this.ws = null;
     this.channel = null;
     this.connId = '';
+    this.activeCallbacks = null;
     this.handshakeInFlight = false;
     this.setState('disconnected', callbacks);
     this.rejectAllPending(reason);
@@ -170,13 +179,15 @@ export class PiGoTransport {
     identity: IdentityKeyPair;
     deviceName: string;
     platform: string;
+    watchedHostIds?: string[];
     callbacks: TransportCallbacks;
   }): Promise<void> {
-    this.disconnect('Disconnected: switched connection');
+    this.disconnect('Disconnected: switched connection', { notify: false });
     const myGen = ++this.generation;
     this.viaRelay = true;
     this.activeTargetHostId = null;
     this.currentRelayUrl = params.relayUrl.trim().replace(/\/+$/, '');
+    this.activeCallbacks = params.callbacks;
     this.setState('connecting', params.callbacks);
 
     const wsBase = params.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
@@ -184,11 +195,11 @@ export class PiGoTransport {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
-    const connId = `c-${bytesToBase64Url(randomBytes(6))}`;
-    this.connId = connId;
+    const pairConnId = `c-${bytesToBase64Url(randomBytes(6))}`;
+    this.connId = pairConnId;
     const codeHash = hashShortCode(params.code);
     const { hello, ephemeral } = createClientHello({
-      connId,
+      connId: pairConnId,
       hostId: 'pending-pair',
       identity: params.identity,
       pairCodeHash: codeHash,
@@ -197,15 +208,92 @@ export class PiGoTransport {
     });
 
     const reported = { value: false };
-    let connectedFired = false;
-    const fireConnected = (hid: string) => {
-      if (connectedFired || myGen !== this.generation || this.ws !== ws) return;
-      connectedFired = true;
+    let pairedHostId: string | null = null;
+    let pairedHostSignPub: string | null = null;
+    let presenceAuthStarted = false;
+    let activeHandshake: ActiveHandshake | null = null;
+
+    const teardownHostChannel = (reason: string, notifyDisconnected: boolean) => {
+      if (myGen !== this.generation || this.ws !== ws) return;
+      this.clearHandshakeTimer();
+      const hadSession = Boolean(this.channel || this.handshakeInFlight);
+      this.channel = null;
+      this.handshakeInFlight = false;
+      activeHandshake = null;
+      this.connId = '';
+      this.setState('connecting', params.callbacks);
+      this.rejectAllPending(reason);
+      if (notifyDisconnected && hadSession) {
+        params.callbacks.onDisconnected?.(reason, false);
+      }
+    };
+
+    const startTrustedReconnectHandshake = () => {
+      if (!pairedHostId || !pairedHostSignPub) return;
+      if (myGen !== this.generation || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      // Prevent concurrent or duplicate handshakes when already connecting or connected
+      if (this.channel || this.handshakeInFlight) return;
+
+      const nextConnId = `c-${bytesToBase64Url(randomBytes(6))}`;
+      const { hello: reconnectHello, ephemeral: reconnectEph } = createClientHello({
+        connId: nextConnId,
+        hostId: pairedHostId,
+        identity: params.identity
+      });
+      this.connId = nextConnId;
+      activeHandshake = { connId: nextConnId, hello: reconnectHello, ephemeral: reconnectEph };
+      this.handshakeInFlight = true;
+      this.setState('connecting', params.callbacks);
+
+      this.clearHandshakeTimer();
+      this.handshakeTimer = setTimeout(() => {
+        if (myGen !== this.generation || this.ws !== ws || this.channel) return;
+        if (activeHandshake?.connId !== nextConnId) return;
+        this.handshakeInFlight = false;
+        activeHandshake = null;
+        params.callbacks.onError?.('宿主机握手超时，等待重试');
+      }, this.handshakeTimeoutMs);
+
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'client_connect_host',
+            connId: nextConnId,
+            hostId: pairedHostId,
+            hello: reconnectHello
+          })
+        );
+      } catch {
+        teardownHostChannel('发送握手请求失败', true);
+      }
+    };
+
+    const enterTrustedLifecycle = (hid: string, hostSignPub: string) => {
+      if (pairedHostId || myGen !== this.generation || this.ws !== ws) return;
+      pairedHostId = hid;
+      pairedHostSignPub = hostSignPub;
       this.clearHandshakeTimer();
       this.handshakeInFlight = false;
       this.activeTargetHostId = hid;
       this.setState('ready', params.callbacks);
       params.callbacks.onConnected?.(hid);
+
+      // Immediately subscribe to Relay presence on the same open WS so future Host restarts auto-reconnect
+      if (!presenceAuthStarted && ws.readyState === WebSocket.OPEN) {
+        presenceAuthStarted = true;
+        const watchSet = new Set([...(params.watchedHostIds ?? []), hid]);
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'client_presence_init',
+              clientPubKey: params.identity.publicKey,
+              hostIds: [...watchSet]
+            })
+          );
+        } catch {
+          // ignore if socket closed immediately
+        }
+      }
     };
 
     ws.onopen = () => {
@@ -221,7 +309,7 @@ export class PiGoTransport {
           // ignore
         }
       }, this.handshakeTimeoutMs);
-      ws.send(JSON.stringify({ type: 'client_pair_lookup', connId, codeHash, hello }));
+      ws.send(JSON.stringify({ type: 'client_pair_lookup', connId: pairConnId, codeHash, hello }));
     };
 
     ws.onmessage = (ev) => {
@@ -236,24 +324,89 @@ export class PiGoTransport {
       } catch {
         return;
       }
+
+      if (msg.type === 'presence_challenge') {
+        const sig = signB64(
+          utf8ToBytes(`pigo-presence-v1|${msg.nonce}|${params.identity.publicKey}`),
+          params.identity.privateKey
+        );
+        ws.send(JSON.stringify({ type: 'client_presence_auth', signature: sig }));
+        return;
+      }
+
+      if (msg.type === 'presence_snapshot') {
+        params.callbacks.onPresence?.(msg.onlineHostIds);
+        if (pairedHostId && msg.onlineHostIds.includes(pairedHostId)) {
+          startTrustedReconnectHandshake();
+        }
+        return;
+      }
+
+      if (msg.type === 'host_presence') {
+        params.callbacks.onHostPresence?.(msg.hostId, msg.online);
+        if (pairedHostId && msg.hostId === pairedHostId) {
+          if (msg.online) {
+            startTrustedReconnectHandshake();
+          } else {
+            teardownHostChannel('宿主机已离线', true);
+          }
+        }
+        return;
+      }
+
       if (msg.type === 'relay_error') {
-        reported.value = true;
-        this.clearHandshakeTimer();
-        this.handshakeInFlight = false;
-        params.callbacks.onError?.(msg.message);
-      } else if (msg.type === 'relay_signal' && msg.connId === connId) {
-        if (msg.payload.type === 'e2ee_hello_ack') {
+        if (msg.code === 'AUTH_FAILED') {
+          this.handleTransportClosed(myGen, ws, params.callbacks, msg.message || '设备签名校验失败', reported);
           try {
-            const ch = completeClientHandshake({ hello, clientEphemeral: ephemeral, ack: msg.payload });
-            this.channel = ch;
-            this.clearHandshakeTimer();
-            if (msg.payload.pairingPending) {
-              params.callbacks.onSasReady?.(ch.sasCode, ch.hostId);
-            } else {
-              fireConnected(ch.hostId);
+            ws.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        if (activeHandshake && msg.connId === activeHandshake.connId) {
+          this.clearHandshakeTimer();
+          this.handshakeInFlight = false;
+          activeHandshake = null;
+          params.callbacks.onError?.(msg.message);
+          return;
+        }
+        if (!pairedHostId) {
+          reported.value = true;
+          this.clearHandshakeTimer();
+          this.handshakeInFlight = false;
+        }
+        params.callbacks.onError?.(msg.message);
+        return;
+      }
+
+      if (msg.type === 'relay_signal') {
+        // Initial pairing handshake
+        if (!pairedHostId && msg.connId === pairConnId) {
+          if (msg.payload.type === 'e2ee_hello_ack') {
+            try {
+              const ch = completeClientHandshake({ hello, clientEphemeral: ephemeral, ack: msg.payload });
+              this.channel = ch;
+              pairedHostSignPub = msg.payload.hostSignPub;
+              this.clearHandshakeTimer();
+              if (msg.payload.pairingPending) {
+                params.callbacks.onSasReady?.(ch.sasCode, ch.hostId);
+              } else {
+                enterTrustedLifecycle(ch.hostId, msg.payload.hostSignPub);
+              }
+            } catch (err) {
+              const reason = err instanceof Error ? err.message : 'E2EE 握手校验失败';
+              this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
+              try {
+                ws.close();
+              } catch {
+                // ignore
+              }
             }
-          } catch (err) {
-            const reason = err instanceof Error ? err.message : 'E2EE 握手校验失败';
+          } else if (msg.payload.type === 'pair_approved' && this.channel && pairedHostSignPub) {
+            enterTrustedLifecycle(this.channel.hostId, pairedHostSignPub);
+          } else if (msg.payload.type === 'pair_rejected') {
+            const reason = msg.payload.reason || '配对请求被拒绝';
             this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
             try {
               ws.close();
@@ -261,23 +414,54 @@ export class PiGoTransport {
               // ignore
             }
           }
-        } else if (msg.payload.type === 'pair_approved' && this.channel) {
-          fireConnected(this.channel.hostId);
-        } else if (msg.payload.type === 'pair_rejected') {
-          const reason = msg.payload.reason || '配对请求被拒绝';
+          return;
+        }
+
+        // Subsequent trusted reconnect handshake after Host restart
+        if (
+          pairedHostId &&
+          pairedHostSignPub &&
+          activeHandshake &&
+          msg.connId === activeHandshake.connId &&
+          msg.payload.type === 'e2ee_hello_ack'
+        ) {
+          try {
+            const ch = completeClientHandshake({
+              hello: activeHandshake.hello,
+              clientEphemeral: activeHandshake.ephemeral,
+              ack: msg.payload,
+              expectedHostSignPub: pairedHostSignPub
+            });
+            this.channel = ch;
+            this.handshakeInFlight = false;
+            activeHandshake = null;
+            this.clearHandshakeTimer();
+            this.setState('ready', params.callbacks);
+            params.callbacks.onConnected?.(ch.hostId);
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : 'E2EE 握手验证失败';
+            teardownHostChannel(reason, true);
+            params.callbacks.onError?.(reason);
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'peer_disconnected' && (!this.connId || msg.connId === this.connId)) {
+        if (!pairedHostId || msg.reason === 'revoked') {
+          const reason =
+            msg.reason === 'revoked'
+              ? '当前设备已被宿主机吊销，请重新配对'
+              : '宿主机已断开连接或设备已被吊销';
           this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
           try {
             ws.close();
           } catch {
             // ignore
           }
-        }
-      } else if (msg.type === 'peer_disconnected' && msg.connId === connId) {
-        this.handleTransportClosed(myGen, ws, params.callbacks, '宿主机已断开连接或设备已被吊销', reported);
-        try {
-          ws.close();
-        } catch {
-          // ignore
+        } else {
+          // Trusted host temporarily disconnected/restarted: keep Relay WS open and auto-reconnect on host_presence
+          teardownHostChannel('宿主机已离线，等待重连', true);
         }
       }
     };
@@ -304,11 +488,12 @@ export class PiGoTransport {
     watchedHostIds: string[];
     callbacks: TransportCallbacks;
   }): Promise<void> {
-    this.disconnect('Disconnected: switched host connection');
+    this.disconnect('Disconnected: switched host connection', { notify: false });
     const myGen = ++this.generation;
     this.viaRelay = true;
     this.activeTargetHostId = params.hostId;
     this.currentRelayUrl = params.relayUrl.trim().replace(/\/+$/, '');
+    this.activeCallbacks = params.callbacks;
     this.setState('connecting', params.callbacks);
 
     const wsBase = params.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
@@ -424,6 +609,7 @@ export class PiGoTransport {
           });
           this.channel = ch;
           this.handshakeInFlight = false;
+          activeHandshake = null;
           this.clearHandshakeTimer();
           this.setState('ready', params.callbacks);
           params.callbacks.onConnected?.(ch.hostId);
@@ -433,9 +619,27 @@ export class PiGoTransport {
           params.callbacks.onError?.(reason);
         }
       } else if (msg.type === 'peer_disconnected' && (!this.connId || msg.connId === this.connId)) {
-        // Keep Relay WS open so when the Host comes back online via host_presence we auto-reconnect
-        teardownHostChannel('宿主机已断开连接或设备已被吊销', true);
+        if (msg.reason === 'revoked') {
+          this.handleTransportClosed(myGen, ws, params.callbacks, '当前设备已被宿主机吊销，请重新配对', reported);
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        } else {
+          // Keep Relay WS open so when the Host comes back online via host_presence we auto-reconnect
+          teardownHostChannel('宿主机已离线，等待重连', true);
+        }
       } else if (msg.type === 'relay_error') {
+        if (msg.code === 'AUTH_FAILED') {
+          this.handleTransportClosed(myGen, ws, params.callbacks, msg.message || '设备签名校验失败', reported);
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
         if (msg.connId && activeHandshake && msg.connId === activeHandshake.connId) {
           this.clearHandshakeTimer();
           this.handshakeInFlight = false;

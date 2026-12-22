@@ -7,27 +7,10 @@ import { PiGoHostDaemon } from '../daemon.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { PiConfigManager } from '../pi-config.js';
 import { HostStore } from '../store.js';
+import { findRealPiBinary } from './helpers/find-pi.js';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function findRealPiBinary(): string | null {
-  const candidates = [
-    process.env.PI_BIN,
-    '/home/antigravity/.local/pi-cli/node_modules/.bin/pi',
-    '/usr/local/bin/pi',
-    '/usr/bin/pi'
-  ].filter((c): c is string => Boolean(c));
-  for (const c of candidates) {
-    try {
-      fs.accessSync(c, fs.constants.X_OK);
-      return c;
-    } catch {
-      // keep trying
-    }
-  }
-  return null;
 }
 
 describe('R10 (Host): sessions.fork resolves entryId via get_fork_messages, handles cancel, and rebinds worker to new session', () => {
@@ -172,17 +155,82 @@ describe('R10 (Host): sessions.fork resolves entryId via get_fork_messages, hand
     expect(emitted[0]?.sessionId).toBe('sess-new');
   });
 
+  it('allows follow-up sessions.prompt and lists forked session even before Pi writes new JSONL to disk, while still rejecting unknown IDs', async () => {
+    const { daemon, indexer, ws, sessDir, dispatch } = setupHost();
+    const oldFile = indexer.createSessionFile('sess-1turn', ws.path);
+    const oldContentBefore = fs.readFileSync(oldFile, 'utf8');
+    const unmaterializedFile = path.join(sessDir, '2026-12-22_sess-fork-lazy.jsonl');
+    expect(fs.existsSync(unmaterializedFile)).toBe(false);
+
+    daemon.pool.ensureWorker('sess-1turn', ws.path);
+
+    const promptCalls: Array<{ sid: string; cwd: string; cmd: Record<string, unknown> }> = [];
+    vi.spyOn(daemon.pool, 'sendRpc').mockImplementation(async (sid, cwd, cmd) => {
+      if (cmd.type === 'get_fork_messages') return { messages: [{ entryId: 'u1', text: 'first prompt' }] };
+      if (cmd.type === 'fork') return { text: 'first prompt', cancelled: false };
+      if (cmd.type === 'get_state') return { sessionId: 'sess-fork-lazy', sessionFile: unmaterializedFile };
+      if (cmd.type === 'prompt') {
+        promptCalls.push({ sid, cwd, cmd });
+        return { disposition: 'started' };
+      }
+      return { ok: true };
+    });
+
+    const forkRes = (await dispatch({
+      id: 'f-lazy',
+      method: 'sessions.fork',
+      params: { sessionId: 'sess-1turn' }
+    })) as { ok: boolean; sessionId: string; workspaceId?: string };
+
+    expect(forkRes.ok).toBe(true);
+    expect(forkRes.sessionId).toBe('sess-fork-lazy');
+    expect(forkRes.workspaceId).toBe(ws.id);
+    expect(fs.existsSync(unmaterializedFile)).toBe(false);
+
+    // sessions.list must include the newly forked live session alongside the original
+    const listRes = (await dispatch({ id: 'l-lazy', method: 'sessions.list', params: {} })) as {
+      sessions: Array<{ id: string; workspaceId: string }>;
+    };
+    const listedFork = listRes.sessions.find((s) => s.id === 'sess-fork-lazy');
+    expect(listedFork).toBeDefined();
+    expect(listedFork?.workspaceId).toBe(ws.id);
+    expect(listRes.sessions.some((s) => s.id === 'sess-1turn')).toBe(true);
+
+    // Follow-up prompt on the unmaterialized fork must reach pool.sendRpc with trusted cwd
+    await expect(
+      dispatch({
+        id: 'p-lazy',
+        method: 'sessions.prompt',
+        params: { sessionId: 'sess-fork-lazy', text: 'continue after first-turn fork' }
+      })
+    ).resolves.toMatchObject({ disposition: 'started' });
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]?.sid).toBe('sess-fork-lazy');
+    expect(path.resolve(promptCalls[0]!.cwd)).toBe(path.resolve(ws.path));
+
+    // R03 unknown ID rejection must remain strict
+    await expect(
+      dispatch({
+        id: 'p-unknown',
+        method: 'sessions.prompt',
+        params: { sessionId: 'sess-totally-unknown', text: 'should fail' }
+      })
+    ).rejects.toThrow(/SESSION_NOT_FOUND|不存在/i);
+
+    // Original session file remains untouched
+    expect(fs.readFileSync(oldFile, 'utf8')).toBe(oldContentBefore);
+  });
+
   const realPi = findRealPiBinary();
   it.skipIf(!realPi)(
-    'real Pi CLI: forks from valid entryId via get_fork_messages and switches worker to new sessionId while keeping old history',
+    'real Pi CLI: forks from first user message (unmaterialized file), lists new session, allows follow-up prompt, and keeps old history',
     async () => {
       const { daemon, ws, sessDir, dispatch } = setupHost({ realPi: realPi! });
       const oldId = randomUUID();
       const dir = path.join(sessDir, 'real');
       fs.mkdirSync(dir, { recursive: true });
       const oldFile = path.join(dir, `2026-01-01_${oldId}.jsonl`);
-      fs.writeFileSync(
-        oldFile,
+      const originalRaw =
         [
           JSON.stringify({ type: 'session', version: 3, id: oldId, cwd: ws.path, timestamp: '2026-01-01T00:00:00.000Z' }),
           JSON.stringify({
@@ -199,15 +247,14 @@ describe('R10 (Host): sessions.fork resolves entryId via get_fork_messages, hand
             timestamp: '2026-01-01T00:00:02.000Z',
             message: { role: 'assistant', content: 'original assistant answer' }
           })
-        ].join('\n') + '\n',
-        'utf8'
-      );
+        ].join('\n') + '\n';
+      fs.writeFileSync(oldFile, originalRaw, 'utf8');
 
       const res = (await dispatch({
         id: 'f-real',
         method: 'sessions.fork',
         params: { sessionId: oldId }
-      })) as { ok: boolean; cancelled: boolean; sessionId: string; oldSessionId: string; text?: string };
+      })) as { ok: boolean; cancelled: boolean; sessionId: string; oldSessionId: string; sessionFile?: string; text?: string };
 
       expect(res.ok).toBe(true);
       expect(res.cancelled).toBe(false);
@@ -218,14 +265,53 @@ describe('R10 (Host): sessions.fork resolves entryId via get_fork_messages, hand
       expect(daemon.pool.hasWorker(res.sessionId)).toBe(true);
       expect(daemon.pool.hasWorker(oldId)).toBe(false);
 
-      // Original session remains readable with original history
+      // Even before Pi flushes the new file to disk, sessions.list must include the forked session
+      const listRes = (await dispatch({ id: 'l-real', method: 'sessions.list', params: {} })) as {
+        sessions: Array<{ id: string; workspaceId: string }>;
+      };
+      expect(listRes.sessions.some((s) => s.id === res.sessionId && s.workspaceId === ws.id)).toBe(true);
+      expect(listRes.sessions.some((s) => s.id === oldId)).toBe(true);
+
+      // Follow-up sessions.prompt must pass resolveSessionCwd and reach pool.sendRpc (intercepted before network inference)
+      const origSendRpc = daemon.pool.sendRpc.bind(daemon.pool);
+      const intercepted: Array<{ sid: string; cwd: string; type: unknown; message: unknown }> = [];
+      vi.spyOn(daemon.pool, 'sendRpc').mockImplementation(async (sid, cwd, cmd, opts) => {
+        if (cmd.type === 'prompt') {
+          intercepted.push({ sid, cwd, type: cmd.type, message: cmd.message });
+          return { disposition: 'started' };
+        }
+        return origSendRpc(sid, cwd, cmd, opts);
+      });
+
+      const followUp = await dispatch({
+        id: 'p-real-fork',
+        method: 'sessions.prompt',
+        params: { sessionId: res.sessionId, text: 'follow up on first-message fork' }
+      });
+      expect(followUp).toMatchObject({ disposition: 'started' });
+      expect(intercepted).toHaveLength(1);
+      expect(intercepted[0]?.sid).toBe(res.sessionId);
+      expect(path.resolve(intercepted[0]!.cwd)).toBe(path.resolve(ws.path));
+
+      // Unknown session ID must still be rejected by R03
+      await expect(
+        dispatch({
+          id: 'p-real-unknown',
+          method: 'sessions.prompt',
+          params: { sessionId: 'sess-unknown-r03', text: 'must reject' }
+        })
+      ).rejects.toThrow(/SESSION_NOT_FOUND|不存在/i);
+
+      // Original session remains readable with original messages intact
+      expect(fs.readFileSync(oldFile, 'utf8').startsWith(originalRaw)).toBe(true);
       const oldSnap = (await dispatch({
         id: 'g-old',
         method: 'sessions.get',
         params: { sessionId: oldId }
-      })) as { mode: string; entries?: unknown[] };
+      })) as { mode: string; entries?: Array<{ type?: string; id?: string; message?: { role?: string; content?: unknown } }> };
       expect(oldSnap.mode).toBe('snapshot');
-      expect((oldSnap.entries?.length ?? 0) >= 3).toBe(true);
+      const oldMessages = (oldSnap.entries ?? []).filter((e) => e.type === 'message');
+      expect(oldMessages.map((e) => e.id)).toEqual(['u1', 'a1']);
     },
     15000
   );

@@ -2,12 +2,13 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CtxStatusResult, SlashCommandInfo } from '@pi-go/protocol';
+import type { CtxStatusResult, SessionSummary, SlashCommandInfo, WorkspaceRecord } from '@pi-go/protocol';
 import {
   LineSplitter0x0A,
   ReadOnlySessionIndexer,
   SessionConflictError,
-  SessionNotFoundError
+  SessionNotFoundError,
+  SessionReadError
 } from './jsonl-indexer.js';
 import {
   buildCtxStatusResult,
@@ -38,6 +39,8 @@ interface WorkerEntry {
   sessionId: string;
   cwd: string;
   sessionFile: string;
+  title?: string;
+  createdAt: string;
   proc: ChildProcessWithoutNullStreams | null;
   mockMode: boolean;
   terminated: boolean;
@@ -50,6 +53,16 @@ interface WorkerEntry {
   pendingRpc: Map<string, { resolve: (data: unknown) => void; reject: (err: Error) => void }>;
   pendingUiRequests: Map<string, PendingUiEntry>;
   rpcSeq: number;
+}
+
+export interface ActiveWorkerInfo {
+  sessionId: string;
+  cwd: string;
+  sessionFile: string;
+  title?: string;
+  createdAt: string;
+  running: boolean;
+  lastActiveAt: number;
 }
 
 export class SessionPool {
@@ -96,11 +109,62 @@ export class SessionPool {
     return this.workers.has(sessionId);
   }
 
+  getActiveWorkerInfo(sessionId: string): ActiveWorkerInfo | null {
+    const w = this.workers.get(sessionId);
+    if (!w || w.terminated) return null;
+    if (!w.mockMode && (!w.proc || w.proc.exitCode !== null || w.proc.killed)) {
+      return null;
+    }
+    return {
+      sessionId: w.sessionId,
+      cwd: w.cwd,
+      sessionFile: w.sessionFile,
+      title: w.title,
+      createdAt: w.createdAt,
+      running: w.running,
+      lastActiveAt: w.lastActiveAt
+    };
+  }
+
+  setWorkerTitle(sessionId: string, title: string): void {
+    const w = this.workers.get(sessionId);
+    if (w && title.trim()) {
+      w.title = title.trim();
+      w.lastActiveAt = Date.now();
+    }
+  }
+
+  listLiveWorkerSessions(workspaces: WorkspaceRecord[]): SessionSummary[] {
+    const out: SessionSummary[] = [];
+    for (const w of this.workers.values()) {
+      if (w.terminated) continue;
+      if (!w.mockMode && (!w.proc || w.proc.exitCode !== null || w.proc.killed)) continue;
+      const ws = workspaces.find((item) => w.cwd && path.resolve(item.path) === path.resolve(w.cwd));
+      out.push({
+        id: w.sessionId,
+        workspaceId: ws?.id ?? 'unassigned',
+        workspacePath: w.cwd || ws?.path || '',
+        title: w.title || '未命名对话',
+        updatedAt: new Date(w.lastActiveAt).toISOString(),
+        messageCount: 0,
+        running: w.running,
+        preview: '',
+        sizeBytes: 0
+      });
+    }
+    return out;
+  }
+
   get activeWorkerCount(): number {
     return this.workers.size;
   }
 
-  rebindWorkerSession(oldSessionId: string, newSessionId: string, newSessionFile?: string): boolean {
+  rebindWorkerSession(
+    oldSessionId: string,
+    newSessionId: string,
+    newSessionFile?: string,
+    opts?: { title?: string }
+  ): boolean {
     const worker = this.workers.get(oldSessionId);
     if (!worker || !newSessionId || newSessionId === oldSessionId) return false;
     this.workers.delete(oldSessionId);
@@ -108,6 +172,10 @@ export class SessionPool {
     if (newSessionFile && newSessionFile.trim()) {
       worker.sessionFile = path.resolve(newSessionFile);
     }
+    if (opts?.title?.trim()) {
+      worker.title = opts.title.trim();
+    }
+    worker.createdAt = new Date().toISOString();
     worker.ring = new EventRingBuffer(2000);
     worker.lastActiveAt = Date.now();
     this.workers.set(newSessionId, worker);
@@ -182,7 +250,7 @@ export class SessionPool {
   }
 
   private isWorkerBusy(w: WorkerEntry): boolean {
-    return w.running || w.pendingRpc.size > 0;
+    return w.running || w.pendingRpc.size > 0 || w.pendingUiRequests.size > 0;
   }
 
   private ensureCapacityOrThrow(): void {
@@ -195,7 +263,7 @@ export class SessionPool {
       }
       if (!oldestIdle) {
         throw new Error(
-          `WORKER_POOL_BUSY: 当前并发会话已达上限 (${this.maxWorkers}) 且均处于忙碌状态，请等待已有任务完成或中止后再试`
+          `WORKER_POOL_BUSY: 当前并发会话已达上限 (${this.maxWorkers}) 且均处于忙碌或等待扩展确认状态，请等待已有任务或扩展弹窗完成后再试`
         );
       }
       this.stopWorkerGracefully(oldestIdle.sessionId);
@@ -297,6 +365,9 @@ export class SessionPool {
           lookup.matches.map((m) => m.filePath)
         );
       }
+      if (lookup.status === 'unreadable') {
+        throw new SessionReadError(sessionId, lookup.unreadablePaths, lookup.error);
+      }
       if (lookup.status === 'not_found') {
         throw new SessionNotFoundError(sessionId);
       }
@@ -310,6 +381,7 @@ export class SessionPool {
       sessionId,
       cwd: effectiveCwd,
       sessionFile,
+      createdAt: new Date().toISOString(),
       proc: null,
       mockMode: this.forceMock,
       terminated: false,
@@ -417,6 +489,7 @@ export class SessionPool {
           }, parsed.timeout);
         }
         worker.pendingUiRequests.set(requestId, { kind, timeoutTimer });
+        worker.lastActiveAt = Date.now();
         this.onUiRequest?.({
           sessionId: worker.sessionId,
           requestId,
@@ -464,6 +537,7 @@ export class SessionPool {
       return { handled: false, alreadyResolved: true };
     }
     worker.pendingUiRequests.delete(requestId);
+    worker.lastActiveAt = Date.now();
     if (entry.timeoutTimer) {
       clearTimeout(entry.timeoutTimer);
     }

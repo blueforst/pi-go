@@ -188,9 +188,9 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     expect(receivedAtHost.connId).toBe(connId);
     expect(hostCh.decryptJson(receivedAtHost.e2eeFrame)).toEqual({ id: 'req-1', method: 'workspaces.list' });
 
-    // 5. Revoking client pubkey kicks connection immediately
+    // 5. Revoking client pubkey kicks connection immediately with explicit revoked reason
     const peerDiscP = nextJson<RelayServerToClientMessage>(clientWs);
     hostWs.send(JSON.stringify({ type: 'host_whitelist_sync', allowedClientPubKeys: [] }));
-    expect(await peerDiscP).toEqual({ type: 'peer_disconnected', connId });
+    expect(await peerDiscP).toEqual({ type: 'peer_disconnected', connId, reason: 'revoked' });
   });
 });

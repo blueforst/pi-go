@@ -22,7 +22,12 @@ import {
   type PairingLinkPayload,
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
-import { ReadOnlySessionIndexer, SessionConflictError, SessionNotFoundError } from './jsonl-indexer.js';
+import {
+  ReadOnlySessionIndexer,
+  SessionConflictError,
+  SessionNotFoundError,
+  SessionReadError
+} from './jsonl-indexer.js';
 import { getMagicContextConfig, updateMagicContextConfig } from './magic-context.js';
 import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
 import { SessionPool } from './session-pool.js';
@@ -721,12 +726,20 @@ export class PiGoHostDaemon {
 
       case 'sessions.list': {
         const metaMap = this.store.getSessionMetaMap();
-        const all = this.indexer
-          .listSessions(this.store.listWorkspaces(), this.pool.getRunningSessionIds())
+        const workspaces = this.store.listWorkspaces();
+        const diskSessions = this.indexer.listSessions(workspaces, this.pool.getRunningSessionIds());
+        const byId = new Map(diskSessions.map((s) => [s.id, s]));
+        for (const live of this.pool.listLiveWorkerSessions(workspaces)) {
+          if (!byId.has(live.id)) {
+            byId.set(live.id, live);
+          }
+        }
+        const all = [...byId.values()]
           .map((s) => {
             const meta = metaMap[s.id];
             return meta ? { ...s, pinned: Boolean(meta.pinned), archived: Boolean(meta.archived) } : s;
-          });
+          })
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         const sessions = req.params?.workspaceId
           ? all.filter((s) => s.workspaceId === req.params?.workspaceId)
           : all;
@@ -734,17 +747,19 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.get': {
+        const running = this.pool.getRunningSessionIds().has(req.params.sessionId);
         const replay =
           typeof req.params.lastSeq === 'number'
             ? this.pool.replay(req.params.sessionId, req.params.lastSeq)
             : { mode: 'snapshot' as const, minSeq: 1, maxSeq: 0 };
         if (replay.mode === 'delta') {
-          return { mode: 'delta', events: replay.events, maxSeq: replay.maxSeq };
+          return { mode: 'delta', events: replay.events, maxSeq: replay.maxSeq, running };
         }
         return {
           mode: 'snapshot',
           entries: this.indexer.readSessionEntries(req.params.sessionId),
-          maxSeq: replay.maxSeq
+          maxSeq: replay.maxSeq,
+          running
         };
       }
 
@@ -844,6 +859,7 @@ export class PiGoHostDaemon {
         const cwd = this.resolveSessionCwd(req.params.sessionId, { requireExistingDir: false });
         let res: unknown = { ok: true };
         if (this.pool.hasWorker(req.params.sessionId)) {
+          this.pool.setWorkerTitle(req.params.sessionId, title);
           res = await this.pool
             .sendRpc(req.params.sessionId, cwd, {
               type: 'set_session_name',
@@ -892,7 +908,11 @@ export class PiGoHostDaemon {
             preLookup.matches.map((m) => m.filePath)
           );
         }
-        if (preLookup.status === 'found') {
+        if (preLookup.status === 'unreadable') {
+          throw new SessionReadError(sid, preLookup.unreadablePaths, preLookup.error);
+        }
+        const hadLiveWorker = Boolean(this.pool.getActiveWorkerInfo(sid));
+        if (preLookup.status === 'found' || hadLiveWorker) {
           this.pool.stopWorkerGracefully(sid);
         }
         const delResult = this.indexer.deleteSessionFileDetailed(sid);
@@ -900,9 +920,22 @@ export class PiGoHostDaemon {
           throw new SessionConflictError(sid, delResult.paths);
         }
         if (delResult.status === 'io_error') {
+          if (delResult.unreadablePaths?.length) {
+            throw new SessionReadError(sid, delResult.unreadablePaths, delResult.error);
+          }
           throw new Error(`SESSION_DELETE_FAILED: 无法删除会话文件 (${delResult.error})`);
         }
         if (delResult.status === 'not_found') {
+          if (hadLiveWorker) {
+            this.store.deleteSessionMeta(sid);
+            this.broadcastToPeers({
+              type: 'session_event',
+              sessionId: sid,
+              seq: 0,
+              event: { type: 'session_deleted' }
+            });
+            return { ok: true, deleted: true, status: 'deleted' };
+          }
           const hadMeta = Boolean(this.store.getSessionMetaMap()[sid]);
           if (hadMeta) {
             this.store.deleteSessionMeta(sid);
@@ -977,15 +1010,24 @@ export class PiGoHostDaemon {
           // keep fallback if get_state unavailable
         }
 
+        const forkTitle =
+          typeof forkRes?.text === 'string' && forkRes.text.trim()
+            ? `${forkRes.text.trim().slice(0, 40)} (分支)`
+            : '分叉对话';
         if (newSessionId !== oldSid) {
-          this.pool.rebindWorkerSession(oldSid, newSessionId, newSessionFile);
+          this.pool.rebindWorkerSession(oldSid, newSessionId, newSessionFile, { title: forkTitle });
         }
+
+        const matchedWs = this.store
+          .listWorkspaces()
+          .find((w) => w.path && path.resolve(w.path) === path.resolve(cwd));
 
         return {
           ok: true,
           cancelled: false,
           sessionId: newSessionId,
           oldSessionId: oldSid,
+          workspaceId: matchedWs?.id,
           sessionFile: newSessionFile,
           entryId,
           text: forkRes?.text
@@ -1175,12 +1217,27 @@ export class PiGoHostDaemon {
 
   private resolveSessionCwd(sessionId: string, opts: { requireExistingDir?: boolean } = {}): string {
     const requireExistingDir = opts.requireExistingDir ?? true;
+    const activeWorker = this.pool.getActiveWorkerInfo(sessionId);
+    if (activeWorker) {
+      const workerCwd = activeWorker.cwd?.trim();
+      if (!workerCwd) {
+        throw new Error(`SESSION_CWD_MISSING: 会话缺少工作目录记录 (${sessionId})`);
+      }
+      if (requireExistingDir) {
+        return this.assertDirectoryExists(workerCwd, 'SESSION_DIR_MISSING', `会话 "${sessionId}" 对应的工作`);
+      }
+      return path.resolve(workerCwd);
+    }
+
     const lookup = this.indexer.resolveSessionFile(sessionId);
     if (lookup.status === 'conflict') {
       throw new SessionConflictError(
         sessionId,
         lookup.matches.map((m) => m.filePath)
       );
+    }
+    if (lookup.status === 'unreadable') {
+      throw new SessionReadError(sessionId, lookup.unreadablePaths, lookup.error);
     }
     if (lookup.status === 'not_found') {
       throw new SessionNotFoundError(sessionId);

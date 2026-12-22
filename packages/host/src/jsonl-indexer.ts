@@ -70,13 +70,14 @@ export interface ResolvedSessionFile {
 export type SessionFileLookupResult =
   | { status: 'found'; match: ResolvedSessionFile }
   | { status: 'not_found' }
-  | { status: 'conflict'; matches: ResolvedSessionFile[] };
+  | { status: 'conflict'; matches: ResolvedSessionFile[] }
+  | { status: 'unreadable'; unreadablePaths: string[]; matches: ResolvedSessionFile[]; error: string };
 
 export type DeleteSessionFileResult =
   | { status: 'deleted'; filePath: string }
   | { status: 'not_found' }
   | { status: 'conflict'; paths: string[] }
-  | { status: 'io_error'; filePath: string; error: string };
+  | { status: 'io_error'; filePath: string; error: string; retryable?: boolean; unreadablePaths?: string[] };
 
 export class SessionConflictError extends Error {
   readonly code = 'SESSION_ID_CONFLICT' as const;
@@ -104,6 +105,22 @@ export class SessionNotFoundError extends Error {
   }
 }
 
+export class SessionReadError extends Error {
+  readonly code = 'SESSION_READ_ERROR' as const;
+  readonly sessionId: string;
+  readonly unreadablePaths: string[];
+  readonly retryable = true as const;
+
+  constructor(sessionId: string, unreadablePaths: string[], detail?: string) {
+    super(
+      `会话目录存在不可读文件（SESSION_READ_ERROR）：无法安全确认会话 ${sessionId} 的状态（${unreadablePaths.length} 个路径读取失败），已中止破坏性操作并保留原数据，请检查文件权限后重试${detail ? ` (${detail})` : ''}`
+    );
+    this.name = 'SessionReadError';
+    this.sessionId = sessionId;
+    this.unreadablePaths = unreadablePaths;
+  }
+}
+
 function extractTextFromContent(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -128,12 +145,29 @@ export class ReadOnlySessionIndexer {
       path.join(os.homedir(), '.pi', 'agent', 'sessions');
   }
 
-  private collectJsonlFiles(dir: string, out: string[], depth = 0): void {
-    if (depth > 3 || !fs.existsSync(dir)) return;
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+  private collectJsonlFiles(
+    dir: string,
+    out: string[],
+    unreadable: Array<{ path: string; error: string }>,
+    depth = 0
+  ): void {
+    if (depth > 3) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') return;
+      unreadable.push({
+        path: path.resolve(dir),
+        error: err instanceof Error ? err.message : String(err)
+      });
+      return;
+    }
+    for (const ent of entries) {
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        this.collectJsonlFiles(full, out, depth + 1);
+        this.collectJsonlFiles(full, out, unreadable, depth + 1);
       } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
         out.push(full);
       }
@@ -142,7 +176,8 @@ export class ReadOnlySessionIndexer {
 
   listSessions(workspaces: WorkspaceRecord[], runningSessionIds: Set<string>): SessionSummary[] {
     const files: string[] = [];
-    this.collectJsonlFiles(this.sessionsRoot, files);
+    const unreadable: Array<{ path: string; error: string }> = [];
+    this.collectJsonlFiles(this.sessionsRoot, files, unreadable);
     const summaries: SessionSummary[] = [];
 
     for (const file of files) {
@@ -211,7 +246,8 @@ export class ReadOnlySessionIndexer {
 
   resolveSessionFile(sessionId: string): SessionFileLookupResult {
     const files: string[] = [];
-    this.collectJsonlFiles(this.sessionsRoot, files);
+    const unreadable: Array<{ path: string; error: string }> = [];
+    this.collectJsonlFiles(this.sessionsRoot, files, unreadable);
     const seen = new Set<string>();
     const matches: ResolvedSessionFile[] = [];
 
@@ -241,8 +277,15 @@ export class ReadOnlySessionIndexer {
             break;
           }
         }
-      } catch {
-        // ignore unreadable files
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') {
+          continue;
+        }
+        unreadable.push({
+          path: absPath,
+          error: err instanceof Error ? err.message : String(err)
+        });
         continue;
       }
 
@@ -258,10 +301,21 @@ export class ReadOnlySessionIndexer {
       }
     }
 
+    if (matches.length > 1) {
+      matches.sort((a, b) => a.filePath.localeCompare(b.filePath));
+      return { status: 'conflict', matches };
+    }
+    if (unreadable.length > 0) {
+      const unreadablePaths = [...new Set(unreadable.map((u) => u.path))].sort();
+      return {
+        status: 'unreadable',
+        unreadablePaths,
+        matches,
+        error: unreadable[0]!.error
+      };
+    }
     if (matches.length === 0) return { status: 'not_found' };
-    if (matches.length === 1) return { status: 'found', match: matches[0]! };
-    matches.sort((a, b) => a.filePath.localeCompare(b.filePath));
-    return { status: 'conflict', matches };
+    return { status: 'found', match: matches[0]! };
   }
 
   findSessionFile(sessionId: string): string | null {
@@ -272,6 +326,9 @@ export class ReadOnlySessionIndexer {
         res.matches.map((m) => m.filePath)
       );
     }
+    if (res.status === 'unreadable') {
+      throw new SessionReadError(sessionId, res.unreadablePaths, res.error);
+    }
     return res.status === 'found' ? res.match.filePath : null;
   }
 
@@ -281,6 +338,15 @@ export class ReadOnlySessionIndexer {
       return {
         status: 'conflict',
         paths: res.matches.map((m) => m.filePath)
+      };
+    }
+    if (res.status === 'unreadable') {
+      return {
+        status: 'io_error',
+        filePath: res.unreadablePaths[0] ?? path.resolve(this.sessionsRoot),
+        error: `SESSION_READ_ERROR: ${res.error}`,
+        retryable: true,
+        unreadablePaths: res.unreadablePaths
       };
     }
     if (res.status === 'not_found') {
@@ -306,7 +372,8 @@ export class ReadOnlySessionIndexer {
       return {
         status: 'io_error',
         filePath: targetResolved,
-        error: err instanceof Error ? err.message : String(err)
+        error: err instanceof Error ? err.message : String(err),
+        retryable: true
       };
     }
   }
@@ -315,6 +382,9 @@ export class ReadOnlySessionIndexer {
     const result = this.deleteSessionFileDetailed(sessionId);
     if (result.status === 'conflict') {
       throw new SessionConflictError(sessionId, result.paths);
+    }
+    if (result.status === 'io_error' && result.unreadablePaths?.length) {
+      throw new SessionReadError(sessionId, result.unreadablePaths, result.error);
     }
     return result.status === 'deleted';
   }
@@ -548,6 +618,9 @@ export class ReadOnlySessionIndexer {
         sessionId,
         lookup.matches.map((m) => m.filePath)
       );
+    }
+    if (lookup.status === 'unreadable') {
+      throw new SessionReadError(sessionId, lookup.unreadablePaths, lookup.error);
     }
     if (lookup.status === 'found') {
       throw new Error(`会话已存在（${sessionId}）：${lookup.match.filePath}`);

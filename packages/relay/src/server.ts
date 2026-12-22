@@ -197,7 +197,7 @@ export class PiGoRelayServer {
         if (prev && prev.ws !== ws) {
           for (const [connId, route] of [...this.routes.entries()]) {
             if (route.hostId === msg.hostId) {
-              sendJson(route.client.ws, { type: 'peer_disconnected', connId });
+              sendJson(route.client.ws, { type: 'peer_disconnected', connId, reason: 'host_replaced' });
               route.client.conns.delete(connId);
               this.routes.delete(connId);
             }
@@ -231,7 +231,7 @@ export class PiGoRelayServer {
             !route.viaPairCode &&
             !session.allowedClientPubKeys.has(route.clientPubKey)
           ) {
-            sendJson(route.client.ws, { type: 'peer_disconnected', connId });
+            sendJson(route.client.ws, { type: 'peer_disconnected', connId, reason: 'revoked' });
             route.client.conns.delete(connId);
             this.routes.delete(connId);
           }
@@ -276,7 +276,7 @@ export class PiGoRelayServer {
         this.broadcastHostPresence(session.hostId, false);
         for (const [connId, route] of [...this.routes.entries()]) {
           if (route.hostId === session.hostId) {
-            sendJson(route.client.ws, { type: 'peer_disconnected', connId });
+            sendJson(route.client.ws, { type: 'peer_disconnected', connId, reason: 'host_offline' });
             route.client.conns.delete(connId);
             this.routes.delete(connId);
           }

@@ -81,16 +81,26 @@ export interface ChatItem {
   updatedAt?: string;
   sizeBytes?: number;
   compactionCount?: number;
+  lastEventSeq?: number;
   turns: ChatTurn[];
   queuedMsg: string | null;
 }
 
 type SessionEventMessage = Extract<HostRpcMessage, { type: 'session_event' }>;
 
+interface EarlySessionEventBucket {
+  events: SessionEventMessage[];
+  overflowed: boolean;
+  maxBufferedSeq: number;
+  maxSeenSeq: number;
+  lastTerminalEvent?: SessionEventMessage;
+}
+
 let pendingCreateSeq = 0;
 const MAX_EARLY_EVENT_SESSIONS = 32;
 const MAX_EARLY_EVENTS_PER_SESSION = 200;
-const earlySessionEvents = new Map<string, SessionEventMessage[]>();
+const earlySessionEvents = new Map<string, EarlySessionEventBucket>();
+const resyncingSessions = new Map<string, SessionEventMessage[]>();
 
 interface PendingCreateControl {
   queuedPrompts: Array<{ text: string; streamingBehavior: 'steer' | 'followUp' }>;
@@ -102,6 +112,11 @@ function isPendingChatId(id?: string | null): boolean {
   return Boolean(id && id.startsWith('pending-'));
 }
 
+function isTerminalSessionEvent(ev: Record<string, unknown>): boolean {
+  const t = String(ev.type || '');
+  return t === 'agent_end' || t === 'agent_settled' || t === 'agent_error';
+}
+
 function bufferEarlySessionEvent(msg: SessionEventMessage): void {
   const sid = msg.sessionId;
   if (!sid || isPendingChatId(sid)) return;
@@ -111,11 +126,29 @@ function bufferEarlySessionEvent(msg: SessionEventMessage): void {
       const oldestKey = earlySessionEvents.keys().next().value;
       if (oldestKey) earlySessionEvents.delete(oldestKey);
     }
-    bucket = [];
+    bucket = {
+      events: [],
+      overflowed: false,
+      maxBufferedSeq: 0,
+      maxSeenSeq: 0
+    };
     earlySessionEvents.set(sid, bucket);
   }
-  if (bucket.length < MAX_EARLY_EVENTS_PER_SESSION) {
-    bucket.push(msg);
+  const seq = typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? msg.seq : 0;
+  if (seq > 0) {
+    if (seq <= bucket.maxSeenSeq) return;
+    bucket.maxSeenSeq = seq;
+  }
+  if (bucket.events.length < MAX_EARLY_EVENTS_PER_SESSION) {
+    bucket.events.push(msg);
+    if (seq > 0) {
+      bucket.maxBufferedSeq = Math.max(bucket.maxBufferedSeq, seq);
+    }
+    return;
+  }
+  bucket.overflowed = true;
+  if (isTerminalSessionEvent(msg.event)) {
+    bucket.lastTerminalEvent = msg;
   }
 }
 
@@ -591,6 +624,13 @@ export interface AppState {
   // Actions
   bootstrapConnection: () => Promise<void>;
   connectSavedHost: (hostId: string) => Promise<void>;
+  pairHostWithShortCode: (params: {
+    relayUrl: string;
+    code: string;
+    onSasReady?: (sasCode: string, hostId: string) => void;
+    onPaired?: (hostId: string) => void;
+    onError?: (message: string) => void;
+  }) => Promise<void>;
   respondExtensionUi: (
     requestId: string,
     response: { value?: unknown; confirmed?: boolean; cancelled?: boolean }
@@ -887,6 +927,108 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  pairHostWithShortCode: async (params) => {
+    const attemptId = ++connectAttemptSeq;
+    const identity = await platformBridge.getOrCreateIdentity();
+    if (attemptId !== connectAttemptSeq) return;
+
+    const usedRelayUrl = params.relayUrl.trim().replace(/\/+$/, '');
+    const savedList = loadSavedHosts();
+    let pairedHostId: string | null = null;
+
+    await liveTransport.pairViaShortCode({
+      relayUrl: usedRelayUrl,
+      code: params.code,
+      identity,
+      deviceName: platformBridge.deviceName,
+      platform: platformBridge.kind,
+      watchedHostIds: savedList.map((h) => h.hostId),
+      callbacks: {
+        onSasReady: (sas, hid) => {
+          if (attemptId !== connectAttemptSeq) return;
+          params.onSasReady?.(sas, hid);
+        },
+        onPresence: (onlineHostIds) => {
+          if (attemptId !== connectAttemptSeq) return;
+          const targetId = pairedHostId;
+          set((s) => ({
+            hosts: s.hosts.map((h) => {
+              if (!onlineHostIds.includes(h.id)) {
+                return { ...h, status: 'offline', shortStatus: '宿主机当前离线' };
+              }
+              if (targetId && h.id === targetId && s.connectedHostId !== targetId) {
+                return { ...h, status: 'connecting', shortStatus: '在线 · 握手中…' };
+              }
+              return { ...h, status: 'online', shortStatus: '在线' };
+            })
+          }));
+        },
+        onHostPresence: (hid, online) => {
+          if (attemptId !== connectAttemptSeq) return;
+          const targetId = pairedHostId;
+          set((s) => ({
+            connectedHostId: !online && s.connectedHostId === hid ? null : s.connectedHostId,
+            ...(!online && s.connectedHostId === hid ? { pendingUiRequests: [] } : {}),
+            hosts: s.hosts.map((h) => {
+              if (h.id !== hid) return h;
+              if (!online) return { ...h, status: 'offline', shortStatus: '已离线' };
+              if (targetId && hid === targetId && s.connectedHostId !== hid) {
+                return { ...h, status: 'connecting', shortStatus: '在线 · 握手中…' };
+              }
+              return { ...h, status: 'online', shortStatus: '在线' };
+            })
+          }));
+        },
+        onConnected: (hid) => {
+          if (attemptId !== connectAttemptSeq) return;
+          const isFirstConnect = pairedHostId === null;
+          pairedHostId = hid;
+          if (isFirstConnect) {
+            params.onPaired?.(hid);
+          }
+          void get().hydrateFromLiveHost(hid, { attemptId, relayUrl: usedRelayUrl });
+        },
+        onDisconnected: (reason, intentional) => {
+          if (attemptId !== connectAttemptSeq) return;
+          const targetId = pairedHostId;
+          if (!targetId) {
+            if (!intentional) {
+              params.onError?.(reason || '配对连接已断开');
+            }
+            return;
+          }
+          set((s) => ({
+            connectedHostId: s.connectedHostId === targetId ? null : s.connectedHostId,
+            pendingUiRequests: [],
+            hosts: s.hosts.map((h) =>
+              h.id === targetId ? { ...h, status: 'offline', shortStatus: reason || '连接已断开' } : h
+            )
+          }));
+        },
+        onEvent: (msg) => {
+          if (attemptId !== connectAttemptSeq) return;
+          get().handleLiveHostEvent(msg);
+        },
+        onError: (msg) => {
+          if (attemptId !== connectAttemptSeq) return;
+          const targetId = pairedHostId;
+          if (!targetId) {
+            params.onError?.(msg || '连接中继失败，请检查网络后重试');
+            return;
+          }
+          set((s) => ({
+            connectedHostId: s.connectedHostId === targetId ? null : s.connectedHostId,
+            pendingUiRequests: [],
+            hosts: s.hosts.map((h) =>
+              h.id === targetId ? { ...h, status: 'offline', shortStatus: msg } : h
+            )
+          }));
+          get().showToast(msg);
+        }
+      }
+    });
+  },
+
   respondExtensionUi: async (requestId, response) => {
     const req = get().pendingUiRequests.find((r) => r.requestId === requestId);
     if (!req) return;
@@ -1171,6 +1313,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             cancelled?: boolean;
             sessionId?: string;
             oldSessionId?: string;
+            workspaceId?: string;
             text?: string;
           }>({
             method: 'sessions.fork',
@@ -1218,7 +1361,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 const listedNew = listedSessions.find((x) => x.id === newSid);
                 const forkedItem: ChatItem = existingById.get(newSid) ?? {
                   id: newSid,
-                  wsId: listedNew?.workspaceId || sourceChat?.wsId || h.workspaces[0]?.id || '',
+                  wsId: listedNew?.workspaceId || res?.workspaceId || sourceChat?.wsId || h.workspaces[0]?.id || '',
                   group: '今天',
                   title: listedNew?.title || `${sourceChat?.title || '分叉对话'} (分支)`,
                   status: 'idle',
@@ -1349,11 +1492,102 @@ export const useAppStore = create<AppState>((set, get) => ({
           }));
 
           // Replay any early host events that arrived for realSessionId before sessions.create returned
-          const buffered = earlySessionEvents.get(realSessionId);
-          if (buffered && buffered.length > 0) {
+          const bucket = earlySessionEvents.get(realSessionId);
+          if (bucket) {
             earlySessionEvents.delete(realSessionId);
-            for (const evMsg of buffered) {
+            for (const evMsg of bucket.events) {
               get().handleLiveHostEvent(evMsg);
+            }
+            if (bucket.overflowed) {
+              const applyTerminalFallback = () => {
+                if (!bucket.lastTerminalEvent) return;
+                const curHost = get().hosts.find((h) => h.id === host.id);
+                const curChatItem = curHost?.chats.find((c) => c.id === realSessionId);
+                if (curChatItem && curChatItem.status === 'running') {
+                  get().handleLiveHostEvent(bucket.lastTerminalEvent);
+                }
+              };
+
+              if (liveTransport.isConnected) {
+                const queuedLive: SessionEventMessage[] = [];
+                resyncingSessions.set(realSessionId, queuedLive);
+                const syncParams =
+                  bucket.maxBufferedSeq > 0
+                    ? { sessionId: realSessionId, lastSeq: bucket.maxBufferedSeq }
+                    : { sessionId: realSessionId };
+                void liveTransport
+                  .rpc<{
+                    mode?: string;
+                    events?: Array<{ seq: number; event: Record<string, unknown> }>;
+                    entries?: Array<Record<string, unknown>>;
+                    maxSeq?: number;
+                    running?: boolean;
+                  }>({
+                    method: 'sessions.get',
+                    params: syncParams
+                  })
+                  .then((syncRes) => {
+                    resyncingSessions.delete(realSessionId);
+                    if (syncRes?.mode === 'delta' && Array.isArray(syncRes.events)) {
+                      for (const item of syncRes.events) {
+                        get().handleLiveHostEvent({
+                          type: 'session_event',
+                          sessionId: realSessionId,
+                          seq: item.seq,
+                          event: item.event
+                        });
+                      }
+                      applyTerminalFallback();
+                    } else if (syncRes?.mode === 'snapshot' && Array.isArray(syncRes.entries)) {
+                      const { turns, compactionCount } = parseSessionEntries(syncRes.entries);
+                      const maxSeq = typeof syncRes.maxSeq === 'number' ? syncRes.maxSeq : 0;
+                      set((cur) => ({
+                        hosts: cur.hosts.map((h) =>
+                          h.id !== host.id
+                            ? h
+                            : {
+                                ...h,
+                                chats: h.chats.map((c) => {
+                                  if (c.id !== realSessionId) return c;
+                                  const nextStatus =
+                                    syncRes.running === true
+                                      ? 'running'
+                                      : syncRes.running === false || bucket.lastTerminalEvent
+                                        ? 'idle'
+                                        : c.status;
+                                  return {
+                                    ...c,
+                                    loaded: true,
+                                    status: nextStatus,
+                                    ...(turns.length > 0 ? { turns, compactionCount } : {}),
+                                    ...(maxSeq > 0
+                                      ? { lastEventSeq: Math.max(c.lastEventSeq ?? 0, maxSeq) }
+                                      : {})
+                                  };
+                                })
+                              }
+                        )
+                      }));
+                      if (turns.length === 0) {
+                        applyTerminalFallback();
+                      }
+                    } else {
+                      applyTerminalFallback();
+                    }
+                    for (const liveEv of queuedLive) {
+                      get().handleLiveHostEvent(liveEv);
+                    }
+                  })
+                  .catch(() => {
+                    resyncingSessions.delete(realSessionId);
+                    applyTerminalFallback();
+                    for (const liveEv of queuedLive) {
+                      get().handleLiveHostEvent(liveEv);
+                    }
+                  });
+              } else {
+                applyTerminalFallback();
+              }
             }
           }
 
@@ -1625,6 +1859,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const removeLocalChat = () => {
       pendingCreateControls.delete(chatId);
       earlySessionEvents.delete(chatId);
+      resyncingSessions.delete(chatId);
       set((cur) => ({
         activeChatId: cur.activeChatId === chatId ? null : cur.activeChatId,
         hosts: cur.hosts.map((h) =>
@@ -1657,7 +1892,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         alreadyGone?: boolean;
       }>({ method: 'sessions.delete', params: { sessionId: chatId } });
 
-      if (res?.status === 'deleted' || res?.deleted === true) {
+      if (res?.ok !== false && (res?.status === 'deleted' || res?.deleted === true)) {
         removeLocalChat();
         get().showToast('已永久删除对话');
         if (get().settingsOpen && get().settingsPage === 'data') {
@@ -1666,7 +1901,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return true;
       }
 
-      if (res?.status === 'not_found' || res?.alreadyGone === true) {
+      if (res?.ok === true && res?.status === 'not_found' && res?.alreadyGone === true) {
         removeLocalChat();
         get().showToast('会话文件已不存在，已从列表移除');
         if (get().settingsOpen && get().settingsPage === 'data') {
@@ -1720,6 +1955,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     let succeeded = draftIds.length;
     let alreadyGone = 0;
     let failed = 0;
+    let haltedOnReadError = false;
 
     if (persistedIds.length > 0 && (!liveTransport.isConnected || s.connectedHostId !== hostId)) {
       if (draftIds.length > 0) {
@@ -1734,31 +1970,32 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { succeeded, alreadyGone, failed: persistedIds.length };
     }
 
-    const results = await Promise.allSettled(
-      persistedIds.map(async (id) => {
+    // Run persisted deletes sequentially so directory-level read errors halt batch cleanup immediately
+    for (let i = 0; i < persistedIds.length; i++) {
+      const id = persistedIds[i]!;
+      try {
         const res = await liveTransport.rpc<{
           ok?: boolean;
           deleted?: boolean;
           status?: string;
           alreadyGone?: boolean;
         }>({ method: 'sessions.delete', params: { sessionId: id } });
-        return { id, res };
-      })
-    );
-
-    for (const item of results) {
-      if (item.status === 'fulfilled') {
-        const { id, res } = item.value;
-        if (res?.status === 'deleted' || res?.deleted === true) {
+        if (res?.ok !== false && (res?.status === 'deleted' || res?.deleted === true)) {
           removedIds.add(id);
           succeeded += 1;
-        } else if (res?.status === 'not_found' || res?.alreadyGone === true) {
+        } else if (res?.ok === true && res?.status === 'not_found' && res?.alreadyGone === true) {
           removedIds.add(id);
           alreadyGone += 1;
         } else {
           failed += 1;
         }
-      } else {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/SESSION_READ_ERROR|不可读/i.test(msg)) {
+          haltedOnReadError = true;
+          failed += persistedIds.length - i;
+          break;
+        }
         failed += 1;
       }
     }
@@ -1767,6 +2004,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       for (const id of removedIds) {
         pendingCreateControls.delete(id);
         earlySessionEvents.delete(id);
+        resyncingSessions.delete(id);
       }
       set((cur) => ({
         activeChatId: cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
@@ -1781,7 +2019,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const doneCount = succeeded + alreadyGone;
-    if (failed === 0) {
+    if (haltedOnReadError) {
+      get().showToast(`会话目录存在读取异常，已中止批量清理并保留 ${failed} 个会话（请检查权限后重试）`);
+    } else if (failed === 0) {
       if (alreadyGone > 0 && succeeded > 0) {
         get().showToast(`已删除 ${succeeded} 个归档对话，另有 ${alreadyGone} 个文件已不存在已清理`);
       } else if (alreadyGone > 0) {
@@ -2386,6 +2626,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       let resumedChatId: string | null = null;
       earlySessionEvents.clear();
+      resyncingSessions.clear();
       pendingCreateControls.clear();
       set((s) => {
         const others = s.hosts.filter((h) => h.id !== liveHost.id);
@@ -2488,6 +2729,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const ev = msg.event;
     const evType = String(ev.type || '');
     const sessionId = msg.sessionId;
+    const evSeq = typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? msg.seq : 0;
     const connectedId = get().connectedHostId;
     if (!connectedId) return;
 
@@ -2498,13 +2740,28 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Buffer early events for sessions whose sessions.create RPC has not yet returned
     const connectedHost = get().hosts.find((h) => h.id === connectedId);
-    const hasExactChat = Boolean(connectedHost?.chats.some((c) => c.id === sessionId));
-    if (!hasExactChat) {
+    const exactChat = connectedHost?.chats.find((c) => c.id === sessionId);
+    if (!exactChat) {
       if (evType !== 'session_deleted') {
         bufferEarlySessionEvent(msg);
       }
       return;
     }
+
+    // If an overflow resync is in flight for this session, queue live events so ordering stays contiguous
+    if (evType !== 'session_deleted' && resyncingSessions.has(sessionId)) {
+      const q = resyncingSessions.get(sessionId)!;
+      if (q.length < MAX_EARLY_EVENTS_PER_SESSION) {
+        q.push(msg);
+      }
+      return;
+    }
+
+    // Deduplicate sequenced events already applied to this chat
+    if (evSeq > 0 && typeof exactChat.lastEventSeq === 'number' && evSeq <= exactChat.lastEventSeq) {
+      return;
+    }
+    const seqPatch = evSeq > 0 ? { lastEventSeq: Math.max(exactChat.lastEventSeq ?? 0, evSeq) } : {};
 
     if (evType === 'session_renamed' && typeof ev.title === 'string' && ev.title.trim()) {
       const nextTitle = ev.title.trim();
@@ -2514,7 +2771,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? h
             : {
                 ...h,
-                chats: h.chats.map((c) => (c.id === sessionId ? { ...c, title: nextTitle } : c))
+                chats: h.chats.map((c) => (c.id === sessionId ? { ...c, ...seqPatch, title: nextTitle } : c))
               }
         )
       }));
@@ -2531,7 +2788,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? h
             : {
                 ...h,
-                chats: h.chats.map((c) => (c.id === sessionId ? { ...c, pinned, archived } : c))
+                chats: h.chats.map((c) => (c.id === sessionId ? { ...c, ...seqPatch, pinned, archived } : c))
               }
         )
       }));
@@ -2540,6 +2797,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (evType === 'session_deleted') {
       earlySessionEvents.delete(sessionId);
+      resyncingSessions.delete(sessionId);
       set((s) => ({
         activeChatId: s.activeChatId === sessionId ? null : s.activeChatId,
         hosts: s.hosts.map((h) =>
@@ -2561,9 +2819,13 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...h,
           chats: h.chats.map((c) => {
             if (c.id !== sessionId) return c;
+            if (evSeq > 0 && typeof c.lastEventSeq === 'number' && evSeq <= c.lastEventSeq) {
+              return c;
+            }
+            const nextSeqPatch = evSeq > 0 ? { lastEventSeq: Math.max(c.lastEventSeq ?? 0, evSeq) } : {};
             const turns = c.turns.length > 0 ? [...c.turns] : [];
             const last = turns[turns.length - 1];
-            if (!last) return c;
+            if (!last) return evSeq > 0 ? { ...c, ...nextSeqPatch } : c;
 
             if (evType === 'message_update') {
               const ame = ev.assistantMessageEvent as { type?: string; delta?: string } | undefined;
@@ -2574,7 +2836,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   steps: last.steps.map((st) => ({ ...st, running: false })),
                   reply: `${last.reply}${ame.delta}`
                 };
-                return { ...c, id: sessionId, turns };
+                return { ...c, ...nextSeqPatch, id: sessionId, turns };
               }
               if (ame?.type === 'thinking_delta' && typeof ame.delta === 'string') {
                 turns[turns.length - 1] = {
@@ -2582,7 +2844,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   firstTokenAt: last.firstTokenAt ?? Date.now(),
                   thinking: `${last.thinking || ''}${ame.delta}`
                 };
-                return { ...c, id: sessionId, turns };
+                return { ...c, ...nextSeqPatch, id: sessionId, turns };
               }
             }
 
@@ -2593,7 +2855,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 steps: last.steps.map((st) => ({ ...st, running: false })),
                 reply: `${last.reply}${ev.delta}`
               };
-              return { ...c, id: sessionId, turns };
+              return { ...c, ...nextSeqPatch, id: sessionId, turns };
             }
 
             if (evType === 'tool_execution_start') {
@@ -2602,7 +2864,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               const toolCallId = typeof rawCallId === 'string' && rawCallId.trim() ? rawCallId.trim() : undefined;
               const summary = summarizeToolArgs(toolName, ev.args ?? ev.arguments ?? ev.input);
               if (toolCallId && last.steps.some((st) => st.toolCallId === toolCallId)) {
-                return c;
+                return evSeq > 0 ? { ...c, ...nextSeqPatch } : c;
               }
               turns[turns.length - 1] = {
                 ...last,
@@ -2619,7 +2881,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   }
                 ]
               };
-              return { ...c, id: sessionId, turns };
+              return { ...c, ...nextSeqPatch, id: sessionId, turns };
             }
 
             if (evType === 'tool_execution_end') {
@@ -2645,7 +2907,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               if (idx >= 0) {
                 const prev = nextSteps[idx]!;
                 if (prev.resultApplied) {
-                  return c;
+                  return evSeq > 0 ? { ...c, ...nextSeqPatch } : c;
                 }
                 nextSteps[idx] = {
                   ...prev,
@@ -2659,7 +2921,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 };
               }
               turns[turns.length - 1] = { ...last, steps: nextSteps };
-              return { ...c, id: sessionId, turns };
+              return { ...c, ...nextSeqPatch, id: sessionId, turns };
             }
 
             if (evType === 'agent_error') {
@@ -2670,7 +2932,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 reply: last.reply ? `${last.reply}\n\n> **错误**：\`${errText}\`` : `> **宿主机 Pi 错误**\n>\n> \`${errText}\``,
                 stats: '执行出错'
               };
-              return { ...c, id: sessionId, status: 'idle', queuedMsg: null, turns };
+              return { ...c, ...nextSeqPatch, id: sessionId, status: 'idle', queuedMsg: null, turns };
             }
 
             if (evType === 'agent_end' || evType === 'agent_settled') {
@@ -2705,14 +2967,14 @@ export const useAppStore = create<AppState>((set, get) => ({
                 ...(durationMs ? { durationMs } : {}),
                 ...(tps ? { tps } : {})
               };
-              return { ...c, id: sessionId, status: 'idle', queuedMsg: null, turns };
+              return { ...c, ...nextSeqPatch, id: sessionId, status: 'idle', queuedMsg: null, turns };
             }
 
             if (evType === 'auto_compaction_end' && !ev.aborted) {
-              return { ...c, id: sessionId, compactionCount: (c.compactionCount ?? 0) + 1 };
+              return { ...c, ...nextSeqPatch, id: sessionId, compactionCount: (c.compactionCount ?? 0) + 1 };
             }
 
-            return c;
+            return evSeq > 0 ? { ...c, ...nextSeqPatch } : c;
           })
         };
       })

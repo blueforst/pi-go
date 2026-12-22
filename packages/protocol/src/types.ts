@@ -79,7 +79,7 @@ export type RelayServerToClientMessage =
   | { type: 'host_presence'; hostId: string; online: boolean }
   | { type: 'relay_signal'; connId: string; payload: HandshakeAckMessage | { type: 'pair_approved' } | { type: 'pair_rejected'; reason?: string } }
   | { type: 'relay_error'; connId?: string; code: string; message: string }
-  | { type: 'peer_disconnected'; connId: string };
+  | { type: 'peer_disconnected'; connId: string; reason?: 'host_offline' | 'revoked' | 'host_replaced' };
 
 /**
  * Binary relay envelope wrapping an E2EE wire frame for multiplexing over one Host WS:

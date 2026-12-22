@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X } from '@phosphor-icons/react';
-import { liveTransport, platformBridge, useAppStore } from '../store/useAppStore';
+import { liveTransport, useAppStore } from '../store/useAppStore';
 
 export function Sheets() {
   const {
@@ -15,8 +15,7 @@ export function Sheets() {
     setRightView,
     setDetailTab,
     addWorkspaceToActiveHost,
-    hydrateFromLiveHost,
-    handleLiveHostEvent,
+    pairHostWithShortCode,
     clearPrefillPairCode,
     respondExtensionUi
   } = useAppStore();
@@ -329,30 +328,22 @@ export function Sheets() {
       setPairError(null);
       setPairBusy(true);
       try {
-        const identity = await platformBridge.getOrCreateIdentity();
         const usedRelayUrl = relayUrl.trim().replace(/\/+$/, '');
-        await liveTransport.pairViaShortCode({
+        await pairHostWithShortCode({
           relayUrl: usedRelayUrl,
           code: pairCode,
-          identity,
-          deviceName: platformBridge.deviceName,
-          platform: platformBridge.kind,
-          callbacks: {
-            onSasReady: (sas) => {
-              setPairBusy(false);
-              setPairSas(sas);
-            },
-            onConnected: (hostId) => {
-              setPairBusy(false);
-              close();
-              void hydrateFromLiveHost(hostId, { relayUrl: usedRelayUrl });
-            },
-            onEvent: (msg) => handleLiveHostEvent(msg),
-            onError: (msg) => {
-              setPairBusy(false);
-              setPairSas(null);
-              setPairError(msg || '连接中继失败，请检查网络后重试');
-            }
+          onSasReady: (sas) => {
+            setPairBusy(false);
+            setPairSas(sas);
+          },
+          onPaired: () => {
+            setPairBusy(false);
+            close();
+          },
+          onError: (msg) => {
+            setPairBusy(false);
+            setPairSas(null);
+            setPairError(msg || '连接中继失败，请检查网络后重试');
           }
         });
       } catch (err) {

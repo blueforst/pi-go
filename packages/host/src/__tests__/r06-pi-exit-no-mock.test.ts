@@ -5,27 +5,10 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { SessionPool } from '../session-pool.js';
+import { findRealPiBinary } from './helpers/find-pi.js';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function findRealPiBinary(): string | null {
-  const candidates = [
-    process.env.PI_BIN,
-    '/home/antigravity/.local/pi-cli/node_modules/.bin/pi',
-    '/usr/local/bin/pi',
-    '/usr/bin/pi'
-  ].filter((c): c is string => Boolean(c));
-  for (const c of candidates) {
-    try {
-      fs.accessSync(c, fs.constants.X_OK);
-      return c;
-    } catch {
-      // keep trying
-    }
-  }
-  return null;
 }
 
 function writeSeedSession(root: string, id: string, cwd: string): string {

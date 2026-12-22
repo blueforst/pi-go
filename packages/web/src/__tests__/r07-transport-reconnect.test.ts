@@ -123,6 +123,46 @@ class FakeRelaySocket {
       });
       host.channels.set(connId, channel);
       queueMicrotask(() => this.emitJson({ type: 'relay_signal', connId, payload: ack }));
+    } else if (msg.type === 'client_pair_lookup') {
+      const connId = String(msg.connId);
+      const firstHost = [...FakeRelaySocket.hosts.values()].find((h) => h.online);
+      if (!firstHost) {
+        queueMicrotask(() =>
+          this.emitJson({ type: 'relay_error', connId, code: 'HOST_UNAVAILABLE', message: '目标宿主机当前离线' })
+        );
+        return;
+      }
+      this.routes.set(connId, firstHost.identity.id);
+      const { ack, channel } = acceptClientHello({
+        hello: msg.hello as HandshakeInitMessage,
+        hostIdentity: firstHost.identity,
+        pairingPending: true
+      });
+      firstHost.channels.set(connId, channel);
+      queueMicrotask(() => {
+        this.emitJson({ type: 'relay_signal', connId, payload: ack });
+        queueMicrotask(() => {
+          this.emitJson({ type: 'relay_signal', connId, payload: { type: 'pair_approved' } });
+        });
+      });
+    }
+  }
+
+  static revokeHostClients(hostId: string): void {
+    const host = FakeRelaySocket.hosts.get(hostId);
+    if (!host) return;
+    for (const sock of FakeRelaySocket.instances) {
+      if (sock.readyState !== FakeRelaySocket.OPEN) continue;
+      for (const [connId, hid] of [...sock.routes.entries()]) {
+        if (hid === hostId) {
+          sock.routes.delete(connId);
+          host.channels.delete(connId);
+          sock.emitJson({ type: 'peer_disconnected', connId, reason: 'revoked' });
+        }
+      }
+      if (sock.watchedHostIds.has(hostId)) {
+        sock.emitJson({ type: 'host_presence', hostId, online: false });
+      }
     }
   }
 
@@ -140,7 +180,7 @@ class FakeRelaySocket {
           if (hid === hostId) {
             sock.routes.delete(connId);
             host.channels.delete(connId);
-            sock.emitJson({ type: 'peer_disconnected', connId });
+            sock.emitJson({ type: 'peer_disconnected', connId, reason: 'host_offline' });
           }
         }
       }
@@ -364,5 +404,121 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     await expect(transport.rpc({ method: 'workspaces.list' })).rejects.toThrow(/超时|timeout/i);
     expect(transport.pendingCount).toBe(0);
     transport.disconnect();
+  });
+
+  it('first-time pairViaShortCode enters trusted lifecycle: recovers on Host restart without reload and produces exactly one active connection', async () => {
+    const hostIdObj = generateIdentityKeyPair();
+    const clientIdObj = generateIdentityKeyPair();
+    FakeRelaySocket.hosts.set(hostIdObj.id, {
+      identity: hostIdObj,
+      online: true,
+      channels: new Map(),
+      rpcHandler: (req) => {
+        if (req.method === 'workspaces.list') {
+          return { ok: true, data: { workspaces: [{ id: 'w1', name: 'repo', path: '/repo' }] } };
+        }
+        return { ok: true, data: { hostId: hostIdObj.id } };
+      }
+    });
+
+    const transport = new PiGoTransport();
+    const connectedIds: string[] = [];
+    const disconnects: Array<{ reason: string; intentional: boolean }> = [];
+    const sasCodes: string[] = [];
+
+    await transport.pairViaShortCode({
+      relayUrl: 'ws://relay.test',
+      code: 'ABCD-2345',
+      identity: clientIdObj,
+      deviceName: 'Web Client',
+      platform: 'web',
+      callbacks: {
+        onSasReady: (sas) => sasCodes.push(sas),
+        onConnected: (hid) => connectedIds.push(hid),
+        onDisconnected: (reason, intentional) => disconnects.push({ reason, intentional })
+      }
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sasCodes).toHaveLength(1);
+    expect(connectedIds).toEqual([hostIdObj.id]);
+    expect(transport.isConnected).toBe(true);
+    expect(transport.state).toBe('ready');
+    // Presence subscription must NOT trigger a redundant duplicate connect_host after initial pairing
+    expect(FakeRelaySocket.instances).toHaveLength(1);
+    expect(FakeRelaySocket.instances[0]!.connectHostCalls).toHaveLength(0);
+
+    // Host restarts (goes offline then comes back online) WITHOUT page reload
+    FakeRelaySocket.setHostOnline(hostIdObj.id, false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(transport.isConnected).toBe(false);
+    expect(transport.state).toBe('connecting');
+    expect(disconnects).toHaveLength(1);
+    expect(disconnects[0]?.intentional).toBe(false);
+
+    FakeRelaySocket.setHostOnline(hostIdObj.id, true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(transport.isConnected).toBe(true);
+    expect(transport.state).toBe('ready');
+    expect(connectedIds).toEqual([hostIdObj.id, hostIdObj.id]);
+    // Exactly one reconnect handshake and one active route
+    expect(FakeRelaySocket.instances[0]!.connectHostCalls).toHaveLength(1);
+    expect(FakeRelaySocket.instances[0]!.routes.size).toBe(1);
+
+    const wsRes = await transport.rpc<{ workspaces: unknown[] }>({ method: 'workspaces.list' });
+    expect(wsRes.workspaces).toHaveLength(1);
+
+    // Intentional disconnect marks intentional=true and stays disconnected even if host presence toggles
+    transport.disconnect('User logged out');
+    expect(transport.state).toBe('disconnected');
+    expect(disconnects[disconnects.length - 1]).toEqual({ reason: 'User logged out', intentional: true });
+    FakeRelaySocket.setHostOnline(hostIdObj.id, true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(transport.isConnected).toBe(false);
+    expect(transport.state).toBe('disconnected');
+  });
+
+  it('distinguishes device revocation from temporary offline: closes socket and does not auto-reconnect after revocation', async () => {
+    const hostIdObj = generateIdentityKeyPair();
+    const clientIdObj = generateIdentityKeyPair();
+    FakeRelaySocket.hosts.set(hostIdObj.id, {
+      identity: hostIdObj,
+      online: true,
+      channels: new Map(),
+      rpcHandler: () => ({ ok: true, data: {} })
+    });
+
+    const transport = new PiGoTransport();
+    const errors: string[] = [];
+    const disconnects: Array<{ reason: string; intentional: boolean }> = [];
+
+    await transport.pairViaShortCode({
+      relayUrl: 'ws://relay.test',
+      code: 'WXYZ-9876',
+      identity: clientIdObj,
+      deviceName: 'Revoked Device',
+      platform: 'web',
+      callbacks: {
+        onDisconnected: (reason, intentional) => disconnects.push({ reason, intentional }),
+        onError: (m) => errors.push(m)
+      }
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(transport.isConnected).toBe(true);
+
+    // Host revokes this device
+    FakeRelaySocket.revokeHostClients(hostIdObj.id);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(transport.isConnected).toBe(false);
+    expect(transport.state).toBe('disconnected');
+    expect(disconnects.some((d) => !d.intentional && /吊销/.test(d.reason))).toBe(true);
+    expect(errors.some((e) => /吊销/.test(e))).toBe(true);
+
+    // Even if host later comes online, revoked client must NOT reconnect
+    FakeRelaySocket.setHostOnline(hostIdObj.id, true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(transport.isConnected).toBe(false);
+    expect(transport.state).toBe('disconnected');
   });
 });

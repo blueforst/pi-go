@@ -134,4 +134,102 @@ describe('R04 (Host): safe session deletion distinguishes deleted, not_found, io
       event: { type: 'session_deleted' }
     });
   });
+
+  it('refuses to delete a single unreadable pinned JSONL file, keeping file, metadata, and zero broadcasts', async () => {
+    const { store, indexer, ws, broadcasts, dispatch } = setupHost();
+    const file = indexer.createSessionFile('sess-unreadable-one', ws.path);
+    store.setSessionMeta('sess-unreadable-one', { pinned: true });
+
+    fs.chmodSync(file, 0o000);
+    cleanups.push(() => {
+      try {
+        fs.chmodSync(file, 0o644);
+      } catch {
+        // ignore
+      }
+    });
+
+    const lookup = indexer.resolveSessionFile('sess-unreadable-one');
+    expect(lookup.status).toBe('unreadable');
+
+    await expect(
+      dispatch({ id: 'd-unr-1', method: 'sessions.delete', params: { sessionId: 'sess-unreadable-one' } })
+    ).rejects.toThrow(/SESSION_READ_ERROR|不可读/i);
+
+    expect(fs.existsSync(file)).toBe(true);
+    expect(store.getSessionMetaMap()['sess-unreadable-one']?.pinned).toBe(true);
+    expect(broadcasts).toHaveLength(0);
+  });
+
+  it('refuses to delete when two same-ID files exist and one is unreadable, keeping both files and metadata intact', async () => {
+    const { store, indexer, sessDir, wsDir, broadcasts, dispatch } = setupHost();
+    const d1 = path.join(sessDir, 'readable');
+    const d2 = path.join(sessDir, 'locked');
+    fs.mkdirSync(d1, { recursive: true });
+    fs.mkdirSync(d2, { recursive: true });
+
+    const fReadable = path.join(d1, '2026-01-01_copy1.jsonl');
+    const fLocked = path.join(d2, '2026-01-02_copy2.jsonl');
+    const header = JSON.stringify({
+      type: 'session',
+      version: 3,
+      id: 'sess-half-locked',
+      cwd: wsDir,
+      timestamp: new Date().toISOString()
+    });
+    fs.writeFileSync(fReadable, header + '\n');
+    fs.writeFileSync(fLocked, header + '\n');
+    store.setSessionMeta('sess-half-locked', { pinned: true });
+
+    fs.chmodSync(fLocked, 0o000);
+    cleanups.push(() => {
+      try {
+        fs.chmodSync(fLocked, 0o644);
+      } catch {
+        // ignore
+      }
+    });
+
+    const lookup = indexer.resolveSessionFile('sess-half-locked');
+    expect(lookup.status).toBe('unreadable');
+
+    await expect(
+      dispatch({ id: 'd-unr-2', method: 'sessions.delete', params: { sessionId: 'sess-half-locked' } })
+    ).rejects.toThrow(/SESSION_READ_ERROR|不可读/i);
+
+    expect(fs.existsSync(fReadable)).toBe(true);
+    expect(fs.existsSync(fLocked)).toBe(true);
+    expect(store.getSessionMetaMap()['sess-half-locked']?.pinned).toBe(true);
+    expect(broadcasts).toHaveLength(0);
+  });
+
+  it('refuses to claim not_found or delete metadata when a subdirectory under sessionsRoot is unreadable', async () => {
+    const { store, indexer, sessDir, wsDir, broadcasts, dispatch } = setupHost();
+    const lockedDir = path.join(sessDir, 'no-access');
+    fs.mkdirSync(lockedDir, { recursive: true });
+    const hiddenFile = path.join(lockedDir, 'hidden.jsonl');
+    fs.writeFileSync(
+      hiddenFile,
+      JSON.stringify({ type: 'session', version: 3, id: 'sess-in-locked-dir', cwd: wsDir }) + '\n'
+    );
+    store.setSessionMeta('sess-in-locked-dir', { pinned: true });
+
+    fs.chmodSync(lockedDir, 0o000);
+    cleanups.push(() => {
+      try {
+        fs.chmodSync(lockedDir, 0o755);
+      } catch {
+        // ignore
+      }
+    });
+
+    expect(indexer.resolveSessionFile('sess-in-locked-dir').status).toBe('unreadable');
+
+    await expect(
+      dispatch({ id: 'd-unr-3', method: 'sessions.delete', params: { sessionId: 'sess-in-locked-dir' } })
+    ).rejects.toThrow(/SESSION_READ_ERROR|不可读/i);
+
+    expect(store.getSessionMetaMap()['sess-in-locked-dir']?.pinned).toBe(true);
+    expect(broadcasts).toHaveLength(0);
+  });
 });

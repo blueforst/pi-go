@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { SessionPool } from '../session-pool.js';
+import { findRealPiBinary } from './helpers/find-pi.js';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -139,40 +140,42 @@ describe('R01: session file resolution, resume vs create, and duplicate ID confl
     expect(indexer.listSessions([], new Set())).toHaveLength(0);
   });
 
-  it('real Pi offline get_state keeps original timestamped file path and messageCount', async () => {
-    const piBin = path.join(os.homedir(), '.local/pi-cli/node_modules/.bin/pi');
-    if (!fs.existsSync(piBin)) return;
+  const realPi = findRealPiBinary();
+  it.skipIf(!realPi)(
+    'real Pi offline get_state keeps original timestamped file path and messageCount',
+    async () => {
+      const agentDir = makeTempDir('pigo-r01-real-agent-');
+      const sessionsDir = path.join(agentDir, 'sessions');
+      const wsDir = makeTempDir('pigo-r01-real-ws-');
+      cleanups.push(() => {
+        fs.rmSync(agentDir, { recursive: true, force: true });
+        fs.rmSync(wsDir, { recursive: true, force: true });
+      });
 
-    const agentDir = makeTempDir('pigo-r01-real-agent-');
-    const sessionsDir = path.join(agentDir, 'sessions');
-    const wsDir = makeTempDir('pigo-r01-real-ws-');
-    cleanups.push(() => {
-      fs.rmSync(agentDir, { recursive: true, force: true });
-      fs.rmSync(wsDir, { recursive: true, force: true });
-    });
+      const id = randomUUID();
+      const origFile = path.resolve(sessionsDir, 'existing', `2026-01-01_${id}.jsonl`);
+      writePiSessionFile(origFile, id, wsDir, 'offline history check');
 
-    const id = randomUUID();
-    const origFile = path.resolve(sessionsDir, 'existing', `2026-01-01_${id}.jsonl`);
-    writePiSessionFile(origFile, id, wsDir, 'offline history check');
+      const indexer = new ReadOnlySessionIndexer(sessionsDir);
+      const pool = new SessionPool({
+        indexer,
+        piCommand: realPi!,
+        agentDir,
+        forceMock: false,
+        onEvent() {}
+      });
+      cleanups.push(() => pool.stopAll());
 
-    const indexer = new ReadOnlySessionIndexer(sessionsDir);
-    const pool = new SessionPool({
-      indexer,
-      piCommand: piBin,
-      agentDir,
-      forceMock: false,
-      onEvent() {}
-    });
-    cleanups.push(() => pool.stopAll());
-
-    const state = (await pool.sendRpc(id, wsDir, { type: 'get_state' })) as {
-      sessionId?: string;
-      sessionFile?: string;
-      messageCount?: number;
-    };
-    expect(state.sessionId).toBe(id);
-    expect(path.resolve(state.sessionFile || '')).toBe(origFile);
-    expect(state.messageCount).toBe(1);
-    expect(indexer.listSessions([], new Set()).filter((s) => s.id === id)).toHaveLength(1);
-  }, 20_000);
+      const state = (await pool.sendRpc(id, wsDir, { type: 'get_state' })) as {
+        sessionId?: string;
+        sessionFile?: string;
+        messageCount?: number;
+      };
+      expect(state.sessionId).toBe(id);
+      expect(path.resolve(state.sessionFile || '')).toBe(origFile);
+      expect(state.messageCount).toBe(1);
+      expect(indexer.listSessions([], new Set()).filter((s) => s.id === id)).toHaveLength(1);
+    },
+    20_000
+  );
 });
