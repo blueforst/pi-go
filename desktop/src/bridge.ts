@@ -1,5 +1,7 @@
 import type { IdentityKeyPair } from '@pi-go/protocol';
 
+export const DEFAULT_LOCAL_HOST_PORT = 7788;
+
 export interface LocalHostStatus {
   running: boolean;
   managedByDesktop: boolean;
@@ -14,7 +16,7 @@ export interface DesktopNativeBridge {
   readonly deviceName: string;
   getOrCreateIdentity?: () => Promise<IdentityKeyPair>;
   pickLocalDirectory: () => Promise<string | null>;
-  startLocalHost: (relayUrl?: string) => Promise<LocalHostStatus>;
+  startLocalHost: (relayUrl?: string, port?: number) => Promise<LocalHostStatus>;
   stopLocalHost: () => Promise<LocalHostStatus>;
   localHostStatus: () => Promise<LocalHostStatus>;
 }
@@ -32,8 +34,11 @@ export function createDesktopBridge(invoke: TauriInvoke, deviceName = 'Pi-Go Des
     async pickLocalDirectory(): Promise<string | null> {
       return invoke<string | null>('pick_local_directory');
     },
-    async startLocalHost(relayUrl?: string): Promise<LocalHostStatus> {
-      return invoke<LocalHostStatus>('start_local_host', { relayUrl: relayUrl ?? null });
+    async startLocalHost(relayUrl?: string, port?: number): Promise<LocalHostStatus> {
+      return invoke<LocalHostStatus>('start_local_host', {
+        relayUrl: relayUrl ?? null,
+        ...(typeof port === 'number' ? { port } : {})
+      });
     },
     async stopLocalHost(): Promise<LocalHostStatus> {
       return invoke<LocalHostStatus>('stop_local_host');
