@@ -19,6 +19,20 @@ import {
 import { EventRingBuffer, type BufferedSessionEvent, type ReplayResult } from './ring-buffer.js';
 
 export type SessionEventListener = (sessionId: string, buffered: BufferedSessionEvent) => void;
+export type ExtensionUiDialogKind = 'select' | 'confirm' | 'input' | 'editor';
+export interface ExtensionUiDialogRequest {
+  sessionId: string;
+  requestId: string;
+  kind: ExtensionUiDialogKind;
+  payload: Record<string, unknown>;
+}
+
+const DIALOG_UI_METHODS = new Set<string>(['select', 'confirm', 'input', 'editor']);
+
+interface PendingUiEntry {
+  kind: ExtensionUiDialogKind;
+  timeoutTimer?: ReturnType<typeof setTimeout>;
+}
 
 interface WorkerEntry {
   sessionId: string;
@@ -34,6 +48,7 @@ interface WorkerEntry {
   lastMagicStatusLine?: string;
   lastCtxStatusNotify?: { text: string; level?: 'info' | 'warning' | 'error'; receivedAt: number };
   pendingRpc: Map<string, { resolve: (data: unknown) => void; reject: (err: Error) => void }>;
+  pendingUiRequests: Map<string, PendingUiEntry>;
   rpcSeq: number;
 }
 
@@ -44,6 +59,8 @@ export class SessionPool {
   private readonly piCommand: string;
   private readonly indexer: ReadOnlySessionIndexer;
   private readonly onEvent: SessionEventListener;
+  private readonly onUiRequest?: (req: ExtensionUiDialogRequest) => void;
+  private readonly onUiRequestResolved?: (info: { sessionId: string; requestId: string }) => void;
   private readonly forceMock: boolean;
   private readonly agentDir?: string;
 
@@ -53,6 +70,8 @@ export class SessionPool {
     agentDir?: string;
     indexer: ReadOnlySessionIndexer;
     onEvent: SessionEventListener;
+    onUiRequest?: (req: ExtensionUiDialogRequest) => void;
+    onUiRequestResolved?: (info: { sessionId: string; requestId: string }) => void;
     forceMock?: boolean;
   }) {
     this.maxWorkers = opts.maxWorkers ?? 4;
@@ -60,6 +79,8 @@ export class SessionPool {
     this.agentDir = opts.agentDir;
     this.indexer = opts.indexer;
     this.onEvent = opts.onEvent;
+    this.onUiRequest = opts.onUiRequest;
+    this.onUiRequestResolved = opts.onUiRequestResolved;
     this.forceMock = opts.forceMock ?? process.env.PIGO_MOCK_PI === '1';
   }
 
@@ -226,6 +247,14 @@ export class SessionPool {
     for (const p of pending) {
       p.reject(err);
     }
+    if (worker.pendingUiRequests.size > 0) {
+      const uiEntries = [...worker.pendingUiRequests.entries()];
+      worker.pendingUiRequests.clear();
+      for (const [requestId, entry] of uiEntries) {
+        if (entry.timeoutTimer) clearTimeout(entry.timeoutTimer);
+        this.onUiRequestResolved?.({ sessionId: worker.sessionId, requestId });
+      }
+    }
     if (opts?.emitError || (opts?.emitError === undefined && wasRunning)) {
       this.emitEvent(worker, { type: 'agent_error', error: errDetail });
     }
@@ -289,6 +318,7 @@ export class SessionPool {
       splitter: new LineSplitter0x0A(),
       lastActiveAt: Date.now(),
       pendingRpc: new Map(),
+      pendingUiRequests: new Map(),
       rpcSeq: 1
     };
 
@@ -373,6 +403,29 @@ export class SessionPool {
     if (parsed.type === 'agent_end' || parsed.type === 'agent_settled') worker.running = false;
     if (parsed.type === 'extension_ui_request') {
       const method = String(parsed.method || '');
+      const requestId = typeof parsed.id === 'string' ? parsed.id : '';
+      if (DIALOG_UI_METHODS.has(method) && requestId) {
+        const kind = method as ExtensionUiDialogKind;
+        const prev = worker.pendingUiRequests.get(requestId);
+        if (prev?.timeoutTimer) clearTimeout(prev.timeoutTimer);
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+        if (typeof parsed.timeout === 'number' && parsed.timeout > 0) {
+          timeoutTimer = setTimeout(() => {
+            if (worker.pendingUiRequests.delete(requestId)) {
+              this.onUiRequestResolved?.({ sessionId: worker.sessionId, requestId });
+            }
+          }, parsed.timeout);
+        }
+        worker.pendingUiRequests.set(requestId, { kind, timeoutTimer });
+        this.onUiRequest?.({
+          sessionId: worker.sessionId,
+          requestId,
+          kind,
+          payload: parsed
+        });
+        return;
+      }
+
       if (method === 'setStatus' && String(parsed.statusKey || '') === 'magic-context') {
         if (typeof parsed.statusText === 'string' && parsed.statusText.trim()) {
           worker.lastMagicStatusLine = parsed.statusText.trim();
@@ -391,6 +444,58 @@ export class SessionPool {
       }
     }
     this.emitEvent(worker, parsed);
+  }
+
+  /**
+   * One-shot extension UI dialog response: preserves original Pi requestId, formats fields by dialog kind
+   * (confirmed / value / cancelled), never enters pendingRpc, and settles at most once across all clients.
+   */
+  respondExtensionUi(
+    sessionId: string,
+    requestId: string,
+    response: { value?: unknown; confirmed?: boolean; cancelled?: boolean }
+  ): { handled: boolean; alreadyResolved?: boolean; payload?: Record<string, unknown> } {
+    const worker = this.workers.get(sessionId);
+    if (!worker || worker.terminated) {
+      throw new Error(`UI_REQUEST_WORKER_GONE: 会话进程未运行，无法回复扩展对话框 (${sessionId})`);
+    }
+    const entry = worker.pendingUiRequests.get(requestId);
+    if (!entry) {
+      return { handled: false, alreadyResolved: true };
+    }
+    worker.pendingUiRequests.delete(requestId);
+    if (entry.timeoutTimer) {
+      clearTimeout(entry.timeoutTimer);
+    }
+
+    let wire: Record<string, unknown>;
+    if (response.cancelled) {
+      wire = { type: 'extension_ui_response', id: requestId, cancelled: true };
+    } else if (entry.kind === 'confirm') {
+      wire = {
+        type: 'extension_ui_response',
+        id: requestId,
+        confirmed: Boolean(response.confirmed ?? response.value)
+      };
+    } else {
+      wire = {
+        type: 'extension_ui_response',
+        id: requestId,
+        value: response.value !== undefined && response.value !== null ? String(response.value) : ''
+      };
+    }
+
+    if (!this.forceMock) {
+      const proc = worker.proc;
+      if (!proc || proc.exitCode !== null || proc.killed) {
+        this.onUiRequestResolved?.({ sessionId, requestId });
+        throw new Error(`PI_PROCESS_UNAVAILABLE: Pi 进程已退出，无法写入扩展对话框回复 (${sessionId})`);
+      }
+      proc.stdin.write(JSON.stringify(wire) + '\n');
+    }
+
+    this.onUiRequestResolved?.({ sessionId, requestId });
+    return { handled: true, payload: wire };
   }
 
   async queryCtxStatus(

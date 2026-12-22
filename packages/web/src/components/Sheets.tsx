@@ -9,6 +9,7 @@ export function Sheets() {
     relayUrl,
     prefillPairCode,
     motionLevel,
+    pendingUiRequests,
     setActiveSheet,
     setRightOpen,
     setRightView,
@@ -16,7 +17,8 @@ export function Sheets() {
     addWorkspaceToActiveHost,
     hydrateFromLiveHost,
     handleLiveHostEvent,
-    clearPrefillPairCode
+    clearPrefillPairCode,
+    respondExtensionUi
   } = useAppStore();
 
   const [pairCode, setPairCode] = useState('');
@@ -28,6 +30,17 @@ export function Sheets() {
   const [mmdZoom, setMmdZoom] = useState(1.1);
   const [renderedSheet, setRenderedSheet] = useState(activeSheet);
   const [closing, setClosing] = useState(false);
+  const [extDraft, setExtDraft] = useState('');
+
+  const activeExtReq = pendingUiRequests[0] ?? null;
+  useEffect(() => {
+    if (!activeExtReq) return;
+    if (activeExtReq.kind === 'editor') {
+      setExtDraft(typeof activeExtReq.payload.prefill === 'string' ? activeExtReq.payload.prefill : '');
+    } else if (activeExtReq.kind === 'input') {
+      setExtDraft('');
+    }
+  }, [activeExtReq?.requestId]);
 
   useEffect(() => {
     if (activeSheet) {
@@ -75,16 +88,20 @@ export function Sheets() {
   }, [pairBusy]);
 
   useEffect(() => {
-    if (!activeSheet) return;
+    if (!activeSheet && !activeExtReq) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (activeExtReq && !activeSheet) {
+          void respondExtensionUi(activeExtReq.requestId, { cancelled: true });
+          return;
+        }
         setPairSas(null);
         setActiveSheet(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSheet, setActiveSheet]);
+  }, [activeSheet, setActiveSheet, activeExtReq?.requestId, respondExtensionUi]);
 
   useEffect(() => {
     if (activeSheet !== 'picker' || !liveTransport.isConnected) return;
@@ -99,6 +116,139 @@ export function Sheets() {
       })
       .catch(() => setRemoteDirs([]));
   }, [activeSheet, pickerPath]);
+
+  if (!renderedSheet && activeExtReq) {
+    const title = typeof activeExtReq.payload.title === 'string' ? activeExtReq.payload.title : '扩展请求';
+    const message = typeof activeExtReq.payload.message === 'string' ? activeExtReq.payload.message : '';
+    const options = Array.isArray(activeExtReq.payload.options)
+      ? activeExtReq.payload.options.map((x) => String(x))
+      : [];
+    const placeholder =
+      typeof activeExtReq.payload.placeholder === 'string' ? activeExtReq.payload.placeholder : '请输入…';
+
+    return (
+      <div
+        className="dsh-modal-backdrop absolute inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-3"
+        style={{ background: 'rgba(16, 22, 36, 0.34)', backdropFilter: 'blur(4px)' }}
+      >
+        <div className="dsh-modal-sheet dsh-composer rounded-t-[20px] sm:rounded-[20px] w-full max-w-md p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[14px] font-semibold truncate">{title}</span>
+            <button
+              type="button"
+              onClick={() => void respondExtensionUi(activeExtReq.requestId, { cancelled: true })}
+              className="w-7 h-7 rounded-full flex items-center justify-center pressable"
+              style={{ background: 'var(--dsh-pill-bg)' }}
+              aria-label="取消"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          {message && <div className="text-[12.5px] dsh-text-sec whitespace-pre-wrap">{message}</div>}
+
+          {activeExtReq.kind === 'select' && (
+            <div className="space-y-1.5 max-h-60 overflow-y-auto quiet-scroll">
+              {options.map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { value: opt })}
+                  className="w-full text-left px-3 py-2 rounded-xl text-[13px] hover:bg-[var(--dsh-pill-bg)] border pressable"
+                  style={{ borderColor: 'var(--dsh-border)' }}
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activeExtReq.kind === 'confirm' && (
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void respondExtensionUi(activeExtReq.requestId, { confirmed: false })}
+                className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec pressable"
+                style={{ background: 'var(--dsh-pill-bg)' }}
+              >
+                拒绝
+              </button>
+              <button
+                type="button"
+                onClick={() => void respondExtensionUi(activeExtReq.requestId, { confirmed: true })}
+                className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold pressable"
+              >
+                确认
+              </button>
+            </div>
+          )}
+
+          {activeExtReq.kind === 'input' && (
+            <div className="space-y-2.5">
+              <input
+                value={extDraft}
+                onChange={(e) => setExtDraft(e.target.value)}
+                placeholder={placeholder}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void respondExtensionUi(activeExtReq.requestId, { value: extDraft });
+                  }
+                }}
+                className="w-full rounded-xl px-3 py-2 text-[13px] focus:outline-none"
+                style={{ background: 'var(--dsh-pill-bg)' }}
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { cancelled: true })}
+                  className="px-3 py-1.5 rounded-full text-xs dsh-text-sec pressable"
+                  style={{ background: 'var(--dsh-pill-bg)' }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { value: extDraft })}
+                  className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold pressable"
+                >
+                  提交
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeExtReq.kind === 'editor' && (
+            <div className="space-y-2.5">
+              <textarea
+                value={extDraft}
+                onChange={(e) => setExtDraft(e.target.value)}
+                rows={6}
+                className="w-full rounded-xl px-3 py-2 text-[12.5px] font-mono focus:outline-none resize-y"
+                style={{ background: 'var(--dsh-pill-bg)' }}
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { cancelled: true })}
+                  className="px-3 py-1.5 rounded-full text-xs dsh-text-sec pressable"
+                  style={{ background: 'var(--dsh-pill-bg)' }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { value: extDraft })}
+                  className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold pressable"
+                >
+                  提交
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (!renderedSheet) return null;
 

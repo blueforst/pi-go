@@ -458,7 +458,11 @@ export type ClientRpcRequest =
   | { id: string; method: 'devices.revoke'; params: { deviceId: string } }
   | { id: string; method: 'pair.startWindow'; params?: { ttlSec?: number } }
   | { id: string; method: 'pair.decide'; params: { pendingId: string; approve: boolean } }
-  | { id: string; method: 'extensionUi.respond'; params: { sessionId: string; requestId: string; value: unknown; cancelled?: boolean } };
+  | {
+      id: string;
+      method: 'extensionUi.respond';
+      params: { sessionId: string; requestId: string; value?: unknown; confirmed?: boolean; cancelled?: boolean };
+    };
 
 export type HostRpcMessage =
   | { type: 'rpc_response'; id: string; ok: true; data: unknown }

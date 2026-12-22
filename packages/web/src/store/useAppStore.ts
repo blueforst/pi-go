@@ -534,10 +534,20 @@ export interface AppState {
   activeSheet: null | 'features' | 'pair' | 'picker' | 'mermaid';
   mermaidModalSvg: string;
   toastText: string | null;
+  pendingUiRequests: Array<{
+    sessionId: string;
+    requestId: string;
+    kind: 'select' | 'confirm' | 'input' | 'editor';
+    payload: Record<string, unknown>;
+  }>;
 
   // Actions
   bootstrapConnection: () => Promise<void>;
   connectSavedHost: (hostId: string) => Promise<void>;
+  respondExtensionUi: (
+    requestId: string,
+    response: { value?: unknown; confirmed?: boolean; cancelled?: boolean }
+  ) => Promise<void>;
   showToast: (msg: string) => void;
   setThemePref: (pref: 'light' | 'dark' | 'system') => void;
   setPreset: (preset: string) => void;
@@ -698,6 +708,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeSheet: null,
   mermaidModalSvg: '',
   toastText: null,
+  pendingUiRequests: [],
 
   bootstrapConnection: async () => {
     // 1. Handle one-click pair link hash `#pair=<base64url>`
@@ -755,6 +766,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const relay = target.relayUrl || get().relayUrl;
     set((s) => ({
       connectedHostId: null,
+      pendingUiRequests: [],
       hosts: s.hosts.map((h) =>
         h.id === hostId ? { ...h, status: 'connecting', shortStatus: '正在通过 Relay 重连…' } : h
       )
@@ -784,6 +796,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (attemptId !== connectAttemptSeq) return;
           set((s) => ({
             connectedHostId: !online && s.connectedHostId === hid ? null : s.connectedHostId,
+            ...(!online && s.connectedHostId === hid ? { pendingUiRequests: [] } : {}),
             hosts: s.hosts.map((h) => {
               if (h.id !== hid) return h;
               if (!online) return { ...h, status: 'offline', shortStatus: '已离线' };
@@ -802,6 +815,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (attemptId !== connectAttemptSeq) return;
           set((s) => ({
             connectedHostId: s.connectedHostId === hostId ? null : s.connectedHostId,
+            pendingUiRequests: [],
             hosts: s.hosts.map((h) =>
               h.id === hostId ? { ...h, status: 'offline', shortStatus: reason || '连接已断开' } : h
             )
@@ -815,6 +829,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (attemptId !== connectAttemptSeq) return;
           set((s) => ({
             connectedHostId: s.connectedHostId === hostId ? null : s.connectedHostId,
+            pendingUiRequests: [],
             hosts: s.hosts.map((h) =>
               h.id === hostId ? { ...h, status: 'offline', shortStatus: msg } : h
             )
@@ -823,6 +838,32 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
     });
+  },
+
+  respondExtensionUi: async (requestId, response) => {
+    const req = get().pendingUiRequests.find((r) => r.requestId === requestId);
+    if (!req) return;
+    set((s) => ({
+      pendingUiRequests: s.pendingUiRequests.filter((r) => r.requestId !== requestId)
+    }));
+    if (!liveTransport.isConnected) {
+      get().showToast('连接已断开，扩展请求已取消');
+      return;
+    }
+    try {
+      await liveTransport.rpc({
+        method: 'extensionUi.respond',
+        params: {
+          sessionId: req.sessionId,
+          requestId: req.requestId,
+          ...(response.value !== undefined ? { value: response.value } : {}),
+          ...(response.confirmed !== undefined ? { confirmed: response.confirmed } : {}),
+          cancelled: Boolean(response.cancelled)
+        }
+      });
+    } catch (err) {
+      get().showToast(`扩展回复失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   },
 
   showToast(msg) {
@@ -2315,6 +2356,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           connectedHostId: liveHost.id,
           activeHostId: liveHost.id,
           activeChatId: resumedChatId,
+          pendingUiRequests: [],
           blankWsId: workspaces[0]?.id ?? '',
           hosts: [liveHost, ...others],
           providers,
@@ -2372,6 +2414,29 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   handleLiveHostEvent: (msg) => {
+    if (msg.type === 'extension_ui_request') {
+      set((s) => {
+        if (s.pendingUiRequests.some((r) => r.requestId === msg.requestId)) return s;
+        return {
+          pendingUiRequests: [
+            ...s.pendingUiRequests,
+            {
+              sessionId: msg.sessionId,
+              requestId: msg.requestId,
+              kind: msg.kind,
+              payload: msg.payload
+            }
+          ]
+        };
+      });
+      return;
+    }
+    if (msg.type === 'ui_request_resolved') {
+      set((s) => ({
+        pendingUiRequests: s.pendingUiRequests.filter((r) => r.requestId !== msg.requestId)
+      }));
+      return;
+    }
     if (msg.type !== 'session_event') return;
     const ev = msg.event;
     const evType = String(ev.type || '');

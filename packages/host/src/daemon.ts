@@ -113,6 +113,22 @@ export class PiGoHostDaemon {
           seq: buffered.seq,
           event: buffered.event
         });
+      },
+      onUiRequest: (req) => {
+        this.broadcastToPeers({
+          type: 'extension_ui_request',
+          sessionId: req.sessionId,
+          requestId: req.requestId,
+          kind: req.kind,
+          payload: req.payload
+        });
+      },
+      onUiRequestResolved: (info) => {
+        this.broadcastToPeers({
+          type: 'ui_request_resolved',
+          sessionId: info.sessionId,
+          requestId: info.requestId
+        });
       }
     });
 
@@ -1096,19 +1112,11 @@ export class PiGoHostDaemon {
         return updateMagicContextConfig(req.params, this.piConfig.agentDir);
 
       case 'extensionUi.respond': {
-        const cwd = this.resolveSessionCwd(req.params.sessionId);
-        const res = await this.pool.sendRpc(req.params.sessionId, cwd, {
-          type: 'extension_ui_response',
-          id: req.params.requestId,
+        return this.pool.respondExtensionUi(req.params.sessionId, req.params.requestId, {
           value: req.params.value,
+          confirmed: req.params.confirmed,
           cancelled: Boolean(req.params.cancelled)
         });
-        this.broadcastToPeers({
-          type: 'ui_request_resolved',
-          sessionId: req.params.sessionId,
-          requestId: req.params.requestId
-        });
-        return res;
       }
     }
   }
