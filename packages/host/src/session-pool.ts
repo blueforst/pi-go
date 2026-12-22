@@ -75,6 +75,10 @@ export class SessionPool {
     return this.workers.has(sessionId);
   }
 
+  get activeWorkerCount(): number {
+    return this.workers.size;
+  }
+
   replay(sessionId: string, lastSeq: number): ReplayResult {
     const w = this.workers.get(sessionId);
     if (!w) return { mode: 'snapshot', minSeq: 1, maxSeq: 0 };
@@ -142,15 +146,23 @@ export class SessionPool {
     return out;
   }
 
-  private evictIdleIfFull(): void {
-    if (this.workers.size < this.maxWorkers) return;
-    let oldestIdle: WorkerEntry | null = null;
-    for (const w of this.workers.values()) {
-      if (!w.running && (!oldestIdle || w.lastActiveAt < oldestIdle.lastActiveAt)) {
-        oldestIdle = w;
+  private isWorkerBusy(w: WorkerEntry): boolean {
+    return w.running || w.pendingRpc.size > 0;
+  }
+
+  private ensureCapacityOrThrow(): void {
+    while (this.workers.size >= this.maxWorkers) {
+      let oldestIdle: WorkerEntry | null = null;
+      for (const w of this.workers.values()) {
+        if (!this.isWorkerBusy(w) && (!oldestIdle || w.lastActiveAt < oldestIdle.lastActiveAt)) {
+          oldestIdle = w;
+        }
       }
-    }
-    if (oldestIdle) {
+      if (!oldestIdle) {
+        throw new Error(
+          `WORKER_POOL_BUSY: 当前并发会话已达上限 (${this.maxWorkers}) 且均处于忙碌状态，请等待已有任务完成或中止后再试`
+        );
+      }
       this.stopWorkerGracefully(oldestIdle.sessionId);
     }
   }
@@ -227,6 +239,9 @@ export class SessionPool {
       throw new Error(`PI_UNAVAILABLE: 未找到 Pi 可执行文件 "${this.piCommand}"，请先安装或检查 PATH 配置`);
     }
 
+    // Check capacity BEFORE creating any session file or spawning a new Pi process
+    this.ensureCapacityOrThrow();
+
     let sessionFile: string;
     let effectiveCwd = path.resolve(cwd);
     if (create) {
@@ -248,7 +263,6 @@ export class SessionPool {
       }
     }
 
-    this.evictIdleIfFull();
     const worker: WorkerEntry = {
       sessionId,
       cwd: effectiveCwd,
