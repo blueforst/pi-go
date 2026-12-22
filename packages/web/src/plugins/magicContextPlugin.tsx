@@ -78,7 +78,7 @@ export async function fetchCtxStatus(
     .rpc<CtxStatusResult>({
       method: 'sessions.ctxStatus',
       params: {
-        ...(sessionId ? { sessionId } : {}),
+        ...(sessionId && !sessionId.startsWith('pending-') ? { sessionId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         refresh
       }

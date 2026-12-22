@@ -73,6 +73,7 @@ export interface ChatItem {
   unread: boolean;
   model: string;
   loaded?: boolean;
+  createFailed?: boolean;
   pinned?: boolean;
   archived?: boolean;
   updatedAt?: string;
@@ -80,6 +81,40 @@ export interface ChatItem {
   compactionCount?: number;
   turns: ChatTurn[];
   queuedMsg: string | null;
+}
+
+type SessionEventMessage = Extract<HostRpcMessage, { type: 'session_event' }>;
+
+let pendingCreateSeq = 0;
+const MAX_EARLY_EVENT_SESSIONS = 32;
+const MAX_EARLY_EVENTS_PER_SESSION = 200;
+const earlySessionEvents = new Map<string, SessionEventMessage[]>();
+
+interface PendingCreateControl {
+  queuedPrompts: Array<{ text: string; streamingBehavior: 'steer' | 'followUp' }>;
+  abortRequested?: boolean;
+}
+const pendingCreateControls = new Map<string, PendingCreateControl>();
+
+function isPendingChatId(id?: string | null): boolean {
+  return Boolean(id && id.startsWith('pending-'));
+}
+
+function bufferEarlySessionEvent(msg: SessionEventMessage): void {
+  const sid = msg.sessionId;
+  if (!sid || isPendingChatId(sid)) return;
+  let bucket = earlySessionEvents.get(sid);
+  if (!bucket) {
+    if (earlySessionEvents.size >= MAX_EARLY_EVENT_SESSIONS) {
+      const oldestKey = earlySessionEvents.keys().next().value;
+      if (oldestKey) earlySessionEvents.delete(oldestKey);
+    }
+    bucket = [];
+    earlySessionEvents.set(sid, bucket);
+  }
+  if (bucket.length < MAX_EARLY_EVENTS_PER_SESSION) {
+    bucket.push(msg);
+  }
 }
 
 export interface WorkspaceItem {
@@ -902,7 +937,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       )
     });
 
-    if (!activeChatId || !liveTransport.isConnected || s.connectedHostId !== s.activeHostId) return;
+    if (!activeChatId || isPendingChatId(activeChatId) || !liveTransport.isConnected || s.connectedHostId !== s.activeHostId) return;
     const host = s.hosts.find((h) => h.id === s.activeHostId);
     const chat = host?.chats.find((c) => c.id === activeChatId);
     if (!chat || chat.loaded) return;
@@ -977,6 +1012,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         return;
       }
       if (cmd === '/compact' && s.activeChatId) {
+        if (isPendingChatId(s.activeChatId)) {
+          s.showToast('新对话正在创建中，请稍候再执行压缩');
+          return;
+        }
         const targetSessionId = s.activeChatId;
         void liveTransport
           .rpc({ method: 'sessions.compact', params: { sessionId: targetSessionId } })
@@ -999,6 +1038,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         return;
       }
       if (cmd === '/fork' && s.activeChatId) {
+        if (isPendingChatId(s.activeChatId)) {
+          s.showToast('新对话正在创建中，请稍候再分叉');
+          return;
+        }
         void liveTransport
           .rpc({ method: 'sessions.fork', params: { sessionId: s.activeChatId } })
           .then(() => s.showToast('已分叉当前会话'))
@@ -1010,8 +1053,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         return;
       }
       if (cmd && cmd.startsWith('/ctx-')) {
-        if (!s.activeChatId) {
-          s.showToast('请先打开一个对话再执行 Magic Context 命令');
+        if (!s.activeChatId || isPendingChatId(s.activeChatId)) {
+          s.showToast(isPendingChatId(s.activeChatId) ? '新对话正在创建中，请稍候再执行指令' : '请先打开一个对话再执行 Magic Context 命令');
           return;
         }
         void liveTransport
@@ -1032,11 +1075,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       ? `${modelObj.short} · ${THINKING_LABELS[s.activeThinking] || s.activeThinking}`
       : 'Pi 默认模型';
 
-    if (!curChat) {
-      const wsId = s.blankWsId || host.workspaces[0]?.id || '';
-      const tempId = `pending-${Date.now().toString(36)}`;
+    if (!curChat || (isPendingChatId(curChat.id) && curChat.createFailed)) {
+      const retryTempId = curChat && isPendingChatId(curChat.id) && curChat.createFailed ? curChat.id : null;
+      const wsId = (curChat?.wsId || s.blankWsId || host.workspaces[0]?.id || '').trim();
+      const tempId = retryTempId || `pending-${++pendingCreateSeq}-${Date.now().toString(36)}`;
       const turn: ChatTurn = {
-        id: `t-${Date.now().toString(36)}`,
+        id: `t-${Date.now().toString(36)}-${pendingCreateSeq}`,
         userText: text,
         steps: [],
         reply: '',
@@ -1053,12 +1097,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         unread: false,
         model: modelLabel,
         loaded: true,
+        createFailed: false,
         turns: [turn],
         queuedMsg: null
       };
+      pendingCreateControls.set(tempId, { queuedPrompts: [] });
       set({
         activeChatId: tempId,
-        hosts: s.hosts.map((h) => (h.id === host.id ? { ...h, chats: [optimistic, ...h.chats] } : h))
+        hosts: s.hosts.map((h) =>
+          h.id !== host.id
+            ? h
+            : {
+                ...h,
+                chats: retryTempId
+                  ? h.chats.map((c) => (c.id === retryTempId ? optimistic : c))
+                  : [optimistic, ...h.chats]
+              }
+        )
       });
 
       void liveTransport
@@ -1072,19 +1127,54 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         })
         .then((res) => {
+          const realSessionId = res.sessionId;
           set((cur) => ({
-            activeChatId: cur.activeChatId === tempId ? res.sessionId : cur.activeChatId,
+            activeChatId: cur.activeChatId === tempId ? realSessionId : cur.activeChatId,
             hosts: cur.hosts.map((h) =>
               h.id !== host.id
                 ? h
                 : {
                     ...h,
-                    chats: h.chats.map((c) => (c.id === tempId ? { ...c, id: res.sessionId } : c))
+                    chats: h.chats.map((c) =>
+                      c.id === tempId ? { ...c, id: realSessionId, createFailed: false } : c
+                    )
                   }
             )
           }));
+
+          // Replay any early host events that arrived for realSessionId before sessions.create returned
+          const buffered = earlySessionEvents.get(realSessionId);
+          if (buffered && buffered.length > 0) {
+            earlySessionEvents.delete(realSessionId);
+            for (const evMsg of buffered) {
+              get().handleLiveHostEvent(evMsg);
+            }
+          }
+
+          // Drain queued prompts or deferred abort requested while creation was still pending
+          const ctrl = pendingCreateControls.get(tempId);
+          pendingCreateControls.delete(tempId);
+          if (ctrl && liveTransport.isConnected) {
+            if (ctrl.abortRequested) {
+              void liveTransport
+                .rpc({ method: 'sessions.abort', params: { sessionId: realSessionId } })
+                .catch(() => {});
+            } else {
+              for (const qp of ctrl.queuedPrompts) {
+                void liveTransport
+                  .rpc({
+                    method: 'sessions.prompt',
+                    params: { sessionId: realSessionId, text: qp.text, streamingBehavior: qp.streamingBehavior }
+                  })
+                  .catch((err) =>
+                    get().showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`)
+                  );
+              }
+            }
+          }
         })
         .catch((err) => {
+          pendingCreateControls.delete(tempId);
           const msg = err instanceof Error ? err.message : String(err);
           set((cur) => ({
             hosts: cur.hosts.map((h) =>
@@ -1098,14 +1188,16 @@ export const useAppStore = create<AppState>((set, get) => ({
                       return {
                         ...c,
                         status: 'idle',
+                        createFailed: true,
+                        queuedMsg: null,
                         turns: last
                           ? [
                               ...c.turns.slice(0, -1),
                               {
                                 ...last,
                                 steps: last.steps.map((st) => ({ ...st, running: false })),
-                                reply: `> **宿主机 Pi 执行失败**\n>\n> \`${msg}\`\n\n请检查「设置 → 模型与供应商」中是否已为当前模型配置有效 API Key。`,
-                                stats: '执行失败'
+                                reply: `> **宿主机 Pi 执行失败**\n>\n> \`${msg}\`\n\n请检查工作区和模型配置后重新发送。`,
+                                stats: '创建失败（可重试）'
                               }
                             ]
                           : c.turns
@@ -1116,6 +1208,25 @@ export const useAppStore = create<AppState>((set, get) => ({
           }));
           get().showToast(`宿主机 RPC 失败：${msg}`);
         });
+      return;
+    }
+
+    if (isPendingChatId(curChat.id)) {
+      const behavior: 'steer' | 'followUp' = s.steerMode === 'queue' ? 'followUp' : 'steer';
+      let ctrl = pendingCreateControls.get(curChat.id);
+      if (!ctrl) {
+        ctrl = { queuedPrompts: [] };
+        pendingCreateControls.set(curChat.id, ctrl);
+      }
+      ctrl.queuedPrompts.push({ text, streamingBehavior: behavior });
+      set({
+        hosts: s.hosts.map((h) =>
+          h.id !== host.id
+            ? h
+            : { ...h, chats: h.chats.map((c) => (c.id === curChat.id ? { ...c, queuedMsg: text } : c)) }
+        )
+      });
+      s.showToast('新对话创建中，消息已暂存并在就绪后发送');
       return;
     }
 
@@ -1202,7 +1313,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   abortActiveChat: () => {
     const s = get();
     if (liveTransport.isConnected && s.activeChatId) {
-      void liveTransport.rpc({ method: 'sessions.abort', params: { sessionId: s.activeChatId } }).catch(() => {});
+      if (isPendingChatId(s.activeChatId)) {
+        const ctrl = pendingCreateControls.get(s.activeChatId) ?? { queuedPrompts: [] };
+        ctrl.abortRequested = true;
+        ctrl.queuedPrompts = [];
+        pendingCreateControls.set(s.activeChatId, ctrl);
+      } else {
+        void liveTransport.rpc({ method: 'sessions.abort', params: { sessionId: s.activeChatId } }).catch(() => {});
+      }
     }
     set({
       hosts: s.hosts.map((h) =>
@@ -1210,7 +1328,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? h
           : {
               ...h,
-              chats: h.chats.map((c) => (c.id === s.activeChatId ? { ...c, status: 'idle' } : c))
+              chats: h.chats.map((c) => (c.id === s.activeChatId ? { ...c, status: 'idle', queuedMsg: null } : c))
             }
       )
     });
@@ -1407,7 +1525,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           : { ...h, chats: h.chats.map((c) => (c.id === s.activeChatId ? { ...c, model: label } : c)) }
       )
     });
-    if (liveTransport.isConnected && s.activeChatId) {
+    if (liveTransport.isConnected && s.activeChatId && !isPendingChatId(s.activeChatId)) {
       const [providerId, ...rest] = modelKey.split('/');
       void liveTransport
         .rpc({
@@ -1886,6 +2004,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         mcCfg?.installed || (cmdRes.commands || []).some((c) => c.name === '/ctx-status')
       );
 
+      earlySessionEvents.clear();
+      pendingCreateControls.clear();
       set((s) => {
         const others = s.hosts.filter((h) => h.id !== liveHost.id);
         const nextEnabledPlugins =
@@ -1936,6 +2056,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
+    // Buffer early events for sessions whose sessions.create RPC has not yet returned
+    const connectedHost = get().hosts.find((h) => h.id === connectedId);
+    const hasExactChat = Boolean(connectedHost?.chats.some((c) => c.id === sessionId));
+    if (!hasExactChat) {
+      if (evType !== 'session_deleted') {
+        bufferEarlySessionEvent(msg);
+      }
+      return;
+    }
+
     if (evType === 'session_renamed' && typeof ev.title === 'string' && ev.title.trim()) {
       const nextTitle = ev.title.trim();
       set((s) => ({
@@ -1944,9 +2074,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? h
             : {
                 ...h,
-                chats: h.chats.map((c) =>
-                  c.id === sessionId || c.id.startsWith('pending-') ? { ...c, id: sessionId, title: nextTitle } : c
-                )
+                chats: h.chats.map((c) => (c.id === sessionId ? { ...c, title: nextTitle } : c))
               }
         )
       }));
@@ -1971,6 +2099,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (evType === 'session_deleted') {
+      earlySessionEvents.delete(sessionId);
       set((s) => ({
         activeChatId: s.activeChatId === sessionId ? null : s.activeChatId,
         hosts: s.hosts.map((h) =>
@@ -1991,7 +2120,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return {
           ...h,
           chats: h.chats.map((c) => {
-            if (c.id !== sessionId && !c.id.startsWith('pending-')) return c;
+            if (c.id !== sessionId) return c;
             const turns = c.turns.length > 0 ? [...c.turns] : [];
             const last = turns[turns.length - 1];
             if (!last) return c;

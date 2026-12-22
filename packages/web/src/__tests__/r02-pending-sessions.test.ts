@@ -1,0 +1,246 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
+
+let liveTransport!: typeof LiveTransportType;
+let useAppStore!: typeof UseAppStoreType;
+
+beforeAll(async () => {
+  if (typeof globalThis.localStorage === 'undefined') {
+    const bag = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => bag.get(k) ?? null,
+        setItem: (k: string, v: string) => bag.set(k, String(v)),
+        removeItem: (k: string) => bag.delete(k)
+      }
+    });
+  }
+  const mod = await import('../store/useAppStore');
+  liveTransport = mod.liveTransport;
+  useAppStore = mod.useAppStore;
+});
+
+function deferred<T>() {
+  let resolve!: (val: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('R02: pending session isolation, unique binding, and no pending-* RPCs', () => {
+  const rpcCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+  let rpcSpy: { mockRestore(): void } | null = null;
+  let connectedSpy: { mockRestore(): void } | null = null;
+
+  beforeEach(() => {
+    rpcCalls.length = 0;
+    connectedSpy = vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
+    useAppStore.setState({
+      hosts: [
+        {
+          id: 'h1',
+          name: 'Test Host',
+          status: 'online',
+          shortStatus: '在线',
+          detail: 'linux · 1 个工作区',
+          workspaces: [{ id: 'ws-1', name: 'repo', path: '/workspace', branch: 'main', files: [] }],
+          chats: []
+        }
+      ],
+      activeHostId: 'h1',
+      connectedHostId: 'h1',
+      activeChatId: null,
+      blankWsId: 'ws-1',
+      providers: [
+        {
+          id: 'p1',
+          name: 'Prov 1',
+          custom: false,
+          api: 'openai-completions',
+          baseUrl: 'https://example.com',
+          authType: 'apikey',
+          authLabel: 'API Key',
+          headers: [],
+          models: [{ id: 'm1', name: 'Model 1', pinned: true, thinkingLevels: ['low', 'high'] }]
+        }
+      ],
+      activeModelKey: 'p1/m1',
+      activeThinking: 'high',
+      steerMode: 'queue',
+      showToast: () => {}
+    });
+  });
+
+  afterEach(() => {
+    rpcSpy?.mockRestore();
+    connectedSpy?.mockRestore();
+    rpcSpy = null;
+    connectedSpy = null;
+  });
+
+  it('does not overwrite pending-* chats when another session C emits text or rename events', () => {
+    const mk = (id: string) => ({
+      id,
+      wsId: 'ws-1',
+      group: '今天',
+      title: `title-${id}`,
+      status: 'running' as const,
+      unread: false,
+      model: 'Pi',
+      loaded: true,
+      turns: [{ id: `t-${id}`, userText: 'hi', steps: [], reply: '', stats: '', changedFiles: [] }],
+      queuedMsg: null
+    });
+    const ids = ['pending-a', 'pending-b', 'C'];
+    useAppStore.setState((s) => ({
+      activeChatId: 'pending-a',
+      hosts: s.hosts.map((h) => ({ ...h, chats: ids.map(mk) }))
+    }));
+
+    useAppStore.getState().handleLiveHostEvent({
+      type: 'session_event',
+      sessionId: 'C',
+      seq: 1,
+      event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'ok' } }
+    });
+    useAppStore.getState().handleLiveHostEvent({
+      type: 'session_event',
+      sessionId: 'C',
+      seq: 2,
+      event: { type: 'session_renamed', title: 'Renamed C' }
+    });
+
+    const chats = useAppStore.getState().hosts[0]!.chats;
+    expect(chats.map((c) => c.id)).toEqual(ids);
+    expect(chats[0]!.turns[0]!.reply).toBe('');
+    expect(chats[1]!.turns[0]!.reply).toBe('');
+    expect(chats[2]!.turns[0]!.reply).toBe('ok');
+    expect(chats[0]!.title).toBe('title-pending-a');
+    expect(chats[1]!.title).toBe('title-pending-b');
+    expect(chats[2]!.title).toBe('Renamed C');
+    expect(useAppStore.getState().activeChatId).toBe('pending-a');
+  });
+
+  it('interleaved creates A and B bind uniquely out-of-order with early events and never emit pending-* RPCs', async () => {
+    const createA = deferred<{ sessionId: string }>();
+    const createB = deferred<{ sessionId: string }>();
+    let createCallIdx = 0;
+
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation((req: { method: string; params?: Record<string, unknown> }) => {
+      rpcCalls.push(req);
+      if (req.method === 'sessions.create') {
+        createCallIdx += 1;
+        return (createCallIdx === 1 ? createA.promise : createB.promise) as Promise<never>;
+      }
+      return Promise.resolve({ ok: true }) as Promise<never>;
+    });
+
+    // Existing session C
+    useAppStore.setState((s) => ({
+      hosts: s.hosts.map((h) => ({
+        ...h,
+        chats: [
+          {
+            id: 'C',
+            wsId: 'ws-1',
+            group: '今天',
+            title: 'Old C',
+            status: 'running',
+            unread: false,
+            model: 'Pi',
+            loaded: true,
+            turns: [{ id: 'tc', userText: 'prompt C', steps: [], reply: '', stats: '', changedFiles: [] }],
+            queuedMsg: null
+          }
+        ]
+      }))
+    }));
+
+    // Create A
+    useAppStore.getState().sendMessageOrCommand('first prompt A');
+    const pendingAId = useAppStore.getState().activeChatId!;
+    expect(pendingAId.startsWith('pending-')).toBe(true);
+
+    // Try follow-up prompt, /compact, /fork, selectModel while pending-A is in flight -> must NEVER send pending-*
+    useAppStore.getState().sendMessageOrCommand('follow up for A');
+    useAppStore.getState().sendMessageOrCommand('/compact');
+    useAppStore.getState().sendMessageOrCommand('/fork');
+    useAppStore.getState().selectModel('p1/m1', 'low');
+
+    // Start creating B while A is still pending
+    useAppStore.getState().selectChat(null);
+    useAppStore.getState().sendMessageOrCommand('first prompt B');
+    const pendingBId = useAppStore.getState().activeChatId!;
+    expect(pendingBId.startsWith('pending-')).toBe(true);
+    expect(pendingBId).not.toBe(pendingAId);
+
+    // Events for C arrive first
+    useAppStore.getState().handleLiveHostEvent({
+      type: 'session_event',
+      sessionId: 'C',
+      seq: 1,
+      event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'reply-C' } }
+    });
+    useAppStore.getState().handleLiveHostEvent({
+      type: 'session_event',
+      sessionId: 'C',
+      seq: 2,
+      event: { type: 'session_renamed', title: 'Title C' }
+    });
+
+    // Early events for sess-B arrive BEFORE createB resolves
+    useAppStore.getState().handleLiveHostEvent({
+      type: 'session_event',
+      sessionId: 'sess-B',
+      seq: 1,
+      event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'early-B' } }
+    });
+    useAppStore.getState().handleLiveHostEvent({
+      type: 'session_event',
+      sessionId: 'sess-B',
+      seq: 2,
+      event: { type: 'session_renamed', title: 'Title B' }
+    });
+
+    // Resolve B BEFORE A (activeChatId is currently pendingBId)
+    createB.resolve({ sessionId: 'sess-B' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(useAppStore.getState().activeChatId).toBe('sess-B');
+
+    // Now resolve A
+    createA.resolve({ sessionId: 'sess-A' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Verify all 3 chats have unique IDs, correct titles, and correct texts
+    const chats = useAppStore.getState().hosts[0]!.chats;
+    const byId = new Map(chats.map((c) => [c.id, c]));
+    expect(byId.size).toBe(3);
+    expect(byId.get('C')?.title).toBe('Title C');
+    expect(byId.get('C')?.turns[0]?.reply).toBe('reply-C');
+    expect(byId.get('sess-B')?.title).toBe('Title B');
+    expect(byId.get('sess-B')?.turns[0]?.reply).toBe('early-B');
+    expect(byId.get('sess-A')?.turns[0]?.userText).toBe('first prompt A');
+    expect(byId.get('sess-A')?.turns[0]?.reply).toBe('');
+    expect(useAppStore.getState().activeChatId).toBe('sess-B');
+
+    // Assert NO RPC ever sent a pending-* sessionId over the wire
+    const badCalls = rpcCalls.filter((c) => {
+      const sid = c.params?.sessionId;
+      return typeof sid === 'string' && sid.startsWith('pending-');
+    });
+    expect(badCalls).toEqual([]);
+
+    // Assert queued follow-up for A WAS flushed to real sess-A
+    const followUpCall = rpcCalls.find(
+      (c) => c.method === 'sessions.prompt' && c.params?.sessionId === 'sess-A' && c.params?.text === 'follow up for A'
+    );
+    expect(followUpCall).toBeTruthy();
+  });
+});
