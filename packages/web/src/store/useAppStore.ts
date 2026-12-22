@@ -572,7 +572,7 @@ export interface AppState {
   setRelayUrl: (url: string) => void;
   clearPrefillPairCode: () => void;
   // Chat interactions
-  sendMessageOrCommand: (text: string) => void;
+  sendMessageOrCommand: (text: string) => boolean;
   abortActiveChat: () => void;
   renameActiveChat: (title: string) => void;
   renameChat: (chatId: string, title: string) => void;
@@ -982,13 +982,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   sendMessageOrCommand: (rawText) => {
     const text = rawText.trim();
-    if (!text) return;
+    if (!text) return false;
     const s = get();
 
     if (!liveTransport.isConnected || !s.connectedHostId || s.activeHostId !== s.connectedHostId) {
       s.showToast('请先配对并连接到宿主机');
       set({ activeSheet: 'pair' });
-      return;
+      return false;
     }
 
     // 3-way slash dispatch (§5.5)
@@ -997,24 +997,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       const arg = rest.join(' ').trim();
       if (cmd === '/new') {
         set({ activeChatId: null, settingsOpen: false });
-        return;
+        return true;
       }
       if (cmd === '/tree') {
         set({ rightOpen: true, rightView: 'detail', detailTab: 'tree' });
-        return;
+        return true;
       }
       if (cmd === '/abort') {
         s.abortActiveChat();
-        return;
+        return true;
       }
       if (cmd === '/name' && arg) {
         s.renameActiveChat(arg);
-        return;
+        return true;
       }
       if (cmd === '/compact' && s.activeChatId) {
         if (isPendingChatId(s.activeChatId)) {
           s.showToast('新对话正在创建中，请稍候再执行压缩');
-          return;
+          return false;
         }
         const targetSessionId = s.activeChatId;
         void liveTransport
@@ -1035,38 +1035,38 @@ export const useAppStore = create<AppState>((set, get) => ({
             s.showToast('已完成上下文压缩');
           })
           .catch((err) => s.showToast(`压缩失败：${err instanceof Error ? err.message : String(err)}`));
-        return;
+        return true;
       }
       if (cmd === '/fork' && s.activeChatId) {
         if (isPendingChatId(s.activeChatId)) {
           s.showToast('新对话正在创建中，请稍候再分叉');
-          return;
+          return false;
         }
         void liveTransport
           .rpc({ method: 'sessions.fork', params: { sessionId: s.activeChatId } })
           .then(() => s.showToast('已分叉当前会话'))
           .catch((err) => s.showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`));
-        return;
+        return true;
       }
       if (cmd === '/ctx-status') {
         set({ rightOpen: true, rightView: 'detail', detailTab: 'context' });
-        return;
+        return true;
       }
       if (cmd && cmd.startsWith('/ctx-')) {
         if (!s.activeChatId || isPendingChatId(s.activeChatId)) {
           s.showToast(isPendingChatId(s.activeChatId) ? '新对话正在创建中，请稍候再执行指令' : '请先打开一个对话再执行 Magic Context 命令');
-          return;
+          return false;
         }
         void liveTransport
           .rpc({ method: 'sessions.prompt', params: { sessionId: s.activeChatId, text } })
           .then(() => s.showToast(`已执行 ${cmd}`))
           .catch((err) => s.showToast(`${cmd} 执行失败：${err instanceof Error ? err.message : String(err)}`));
-        return;
+        return true;
       }
     }
 
     const host = s.hosts.find((h) => h.id === s.activeHostId);
-    if (!host) return;
+    if (!host) return false;
     const curChat = host.chats.find((c) => c.id === s.activeChatId);
     const modelObj = s.providers
       .flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, short: m.shortName || m.name })))
@@ -1077,7 +1077,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (!curChat || (isPendingChatId(curChat.id) && curChat.createFailed)) {
       const retryTempId = curChat && isPendingChatId(curChat.id) && curChat.createFailed ? curChat.id : null;
-      const wsId = (curChat?.wsId || s.blankWsId || host.workspaces[0]?.id || '').trim();
+      const explicitWsId = (curChat?.wsId || s.blankWsId || '').trim();
+      const matchedWs = explicitWsId
+        ? host.workspaces.find((w) => w.id === explicitWsId)
+        : host.workspaces[0];
+      if (!matchedWs) {
+        s.showToast('请先选择或添加有效的工作区目录');
+        set({ activeSheet: 'picker' });
+        return false;
+      }
+      const wsId = matchedWs.id;
       const tempId = retryTempId || `pending-${++pendingCreateSeq}-${Date.now().toString(36)}`;
       const turn: ChatTurn = {
         id: `t-${Date.now().toString(36)}-${pendingCreateSeq}`,
@@ -1208,7 +1217,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           }));
           get().showToast(`宿主机 RPC 失败：${msg}`);
         });
-      return;
+      return true;
     }
 
     if (isPendingChatId(curChat.id)) {
@@ -1227,7 +1236,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         )
       });
       s.showToast('新对话创建中，消息已暂存并在就绪后发送');
-      return;
+      return true;
     }
 
     if (curChat.status === 'running') {
@@ -1249,7 +1258,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           params: { sessionId: curChat.id, text, streamingBehavior: s.steerMode === 'queue' ? 'followUp' : 'steer' }
         })
         .catch((err) => get().showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`));
-      return;
+      return true;
     }
 
     const nextTurn: ChatTurn = {
@@ -1308,6 +1317,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
         get().showToast(`发送失败：${msg}`);
       });
+    return true;
   },
 
   abortActiveChat: () => {

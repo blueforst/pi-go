@@ -228,8 +228,10 @@ export function ChatPane({
       return;
     }
     pinnedToBottomRef.current = true;
-    sendMessageOrCommand(text);
-    setInputText('');
+    const accepted = sendMessageOrCommand(text);
+    if (accepted !== false) {
+      setInputText('');
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

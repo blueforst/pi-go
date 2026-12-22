@@ -22,7 +22,7 @@ import {
   type PairingLinkPayload,
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
-import { ReadOnlySessionIndexer } from './jsonl-indexer.js';
+import { ReadOnlySessionIndexer, SessionConflictError, SessionNotFoundError } from './jsonl-indexer.js';
 import { getMagicContextConfig, updateMagicContextConfig } from './magic-context.js';
 import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
 import { SessionPool } from './session-pool.js';
@@ -737,16 +737,26 @@ export class PiGoHostDaemon {
 
       case 'sessions.ctxStatus': {
         const sid = req.params?.sessionId;
-        const ws = req.params?.workspaceId
-          ? this.store.listWorkspaces().find((w) => w.id === req.params?.workspaceId)
-          : undefined;
-        const cwd = sid ? this.resolveSessionCwd(sid) : ws?.path || this.store.listWorkspaces()[0]?.path || os.homedir();
+        let cwd: string;
+        if (sid) {
+          cwd = this.resolveSessionCwd(sid);
+        } else if (req.params?.workspaceId) {
+          cwd = this.resolveWorkspaceDirForCreate(req.params.workspaceId);
+        } else {
+          const firstWs = this.store.listWorkspaces().find((w) => {
+            try {
+              return fs.statSync(path.resolve(w.path)).isDirectory();
+            } catch {
+              return false;
+            }
+          });
+          cwd = firstWs ? path.resolve(firstWs.path) : os.homedir();
+        }
         return this.pool.queryCtxStatus(sid, cwd, { refresh: req.params?.refresh });
       }
 
       case 'sessions.create': {
-        const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
-        const cwd = ws?.path || os.homedir();
+        const cwd = this.resolveWorkspaceDirForCreate(req.params.workspaceId);
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
         this.pool.ensureWorker(sessionId, cwd, { create: true });
         if (req.params.model && req.params.model.includes('/')) {
@@ -777,7 +787,9 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.abort': {
-        const cwd = this.resolveSessionCwd(req.params.sessionId);
+        const cwd = this.resolveSessionCwd(req.params.sessionId, {
+          requireExistingDir: !this.pool.hasWorker(req.params.sessionId)
+        });
         return this.pool.sendRpc(req.params.sessionId, cwd, { type: 'abort' });
       }
 
@@ -789,7 +801,7 @@ export class PiGoHostDaemon {
       case 'sessions.rename': {
         const title = String(req.params.title || '').trim();
         if (!title) throw new Error('Session title cannot be empty');
-        const cwd = this.resolveSessionCwd(req.params.sessionId);
+        const cwd = this.resolveSessionCwd(req.params.sessionId, { requireExistingDir: false });
         let res: unknown = { ok: true };
         if (this.pool.hasWorker(req.params.sessionId)) {
           res = await this.pool
@@ -973,11 +985,52 @@ export class PiGoHostDaemon {
     }
   }
 
-  private resolveSessionCwd(sessionId: string): string {
-    const entries = this.indexer.readSessionEntries(sessionId);
-    const header = entries.find((e) => e.type === 'session');
-    if (header?.cwd) return header.cwd;
-    return this.store.listWorkspaces()[0]?.path || os.homedir();
+  private assertDirectoryExists(dirPath: string, code: string, label: string): string {
+    const resolved = path.resolve(dirPath);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(resolved);
+    } catch {
+      throw new Error(`${code}: ${label}目录已不存在 (${resolved})`);
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`${code}: ${label}路径不是有效目录 (${resolved})`);
+    }
+    return resolved;
+  }
+
+  private resolveWorkspaceDirForCreate(workspaceId?: string): string {
+    const id = String(workspaceId ?? '').trim();
+    if (!id) {
+      throw new Error('WORKSPACE_REQUIRED: 未指定工作区，请先选择或添加有效的工作区目录');
+    }
+    const ws = this.store.listWorkspaces().find((w) => w.id === id);
+    if (!ws) {
+      throw new Error(`WORKSPACE_NOT_FOUND: 工作区不存在或已被移除 (${id})`);
+    }
+    return this.assertDirectoryExists(ws.path, 'WORKSPACE_DIR_MISSING', `工作区 "${ws.name}"`);
+  }
+
+  private resolveSessionCwd(sessionId: string, opts: { requireExistingDir?: boolean } = {}): string {
+    const requireExistingDir = opts.requireExistingDir ?? true;
+    const lookup = this.indexer.resolveSessionFile(sessionId);
+    if (lookup.status === 'conflict') {
+      throw new SessionConflictError(
+        sessionId,
+        lookup.matches.map((m) => m.filePath)
+      );
+    }
+    if (lookup.status === 'not_found') {
+      throw new SessionNotFoundError(sessionId);
+    }
+    const cwd = lookup.match.cwd?.trim();
+    if (!cwd) {
+      throw new Error(`SESSION_CWD_MISSING: 会话缺少工作目录记录 (${sessionId})`);
+    }
+    if (requireExistingDir) {
+      return this.assertDirectoryExists(cwd, 'SESSION_DIR_MISSING', `会话 "${sessionId}" 对应的工作`);
+    }
+    return path.resolve(cwd);
   }
 
   private measureHostDiskUsage(): HostDiskUsageResult {
