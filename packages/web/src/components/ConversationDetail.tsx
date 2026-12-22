@@ -6,14 +6,12 @@ import {
   Check,
   Copy,
   FileCode,
-  FileText,
   FolderSimple,
   Gauge,
   GitBranch,
   GitCommit,
   GitDiff,
   MagnifyingGlass,
-  PencilSimpleLine,
   Plus,
   Sparkle,
   TerminalWindow,
@@ -28,7 +26,7 @@ import type {
   WorkspaceGitChangesResult
 } from '@pi-go/protocol';
 import { tokenizeCode } from '../lib/markdown';
-import { liveTransport, type ChatItem, type ChatStep, type HostItem, type WorkspaceItem, useAppStore } from '../store/useAppStore';
+import { liveTransport, type ChatItem, type HostItem, type WorkspaceItem, useAppStore } from '../store/useAppStore';
 
 function fmtBytes(bytes?: number): string {
   if (bytes === undefined) return '';
@@ -166,7 +164,6 @@ export function ConversationDetail({
   const { providers, activeModelKey, sendMessageOrCommand, showToast, openSettings } = useAppStore();
 
   // Trajectory state
-  const [stepFilter, setStepFilter] = useState<'all' | 'read' | 'edit' | 'run'>('all');
   const [openStepKey, setOpenStepKey] = useState<string | null>(null);
   const [turnOpenMap, setTurnOpenMap] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -371,26 +368,17 @@ export function ConversationDetail({
     return model ? { providerId: pId, modelId: mId, name: model.shortName || model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens } : null;
   }, [activeModelKey, providers]);
 
-  const filterStep = useCallback(
-    (s: ChatStep) => {
-      if (stepFilter === 'all') return true;
-      if (stepFilter === 'run') return s.kind === 'run' || s.kind === 'think';
-      return s.kind === stepFilter;
-    },
-    [stepFilter]
-  );
-
   const trajectoryTurns = useMemo(() => {
     const turns = chat?.turns ?? [];
     return turns
       .map((turn, tIdx) => ({
         turn,
         turnNumber: tIdx + 1,
-        matched: turn.steps.map((st, sIdx) => ({ st, sIdx })).filter(({ st }) => filterStep(st))
+        steps: turn.steps.map((st, sIdx) => ({ st, sIdx }))
       }))
-      .filter((item) => item.matched.length > 0)
+      .filter((item) => item.steps.length > 0)
       .reverse();
-  }, [chat?.turns, filterStep]);
+  }, [chat?.turns]);
 
   const latestTrajectoryTurnId = trajectoryTurns[0]?.turn.id ?? null;
 
@@ -402,79 +390,32 @@ export function ConversationDetail({
   if (tab === 'trajectory') {
     const turns = chat?.turns ?? [];
     const allSteps = turns.flatMap((t) => t.steps);
-    const counts = {
-      all: allSteps.length,
-      read: allSteps.filter((s) => s.kind === 'read').length,
-      edit: allSteps.filter((s) => s.kind === 'edit').length,
-      run: allSteps.filter((s) => s.kind === 'run' || s.kind === 'think').length
-    };
     const runningCount = allSteps.filter((s) => s.running).length;
-
-    const kindMeta = (k: ChatStep['kind']) => {
-      if (k === 'read') return { label: '读取', icon: <FileText size={13} /> };
-      if (k === 'edit') return { label: '编辑', icon: <PencilSimpleLine size={13} /> };
-      return { label: '执行', icon: <TerminalWindow size={13} /> };
-    };
 
     return (
       <div className="space-y-3">
-        {/* Quiet header + calm accent filter pills */}
-        <div className="space-y-2">
-          <div className="px-1.5 flex items-center justify-between text-[11.5px]">
-            <span className="font-medium dsh-text-sec">工具执行轨迹</span>
-            <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
-              {runningCount > 0 && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
-              <span>{runningCount > 0 ? `${runningCount} 项运行中` : `共 ${allSteps.length} 步`}</span>
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-1 px-0.5">
-            {([
-              ['all', '全部', counts.all],
-              ['read', '读取', counts.read],
-              ['edit', '编辑', counts.edit],
-              ['run', '命令', counts.run]
-            ] as const).map(([id, label, cnt]) => {
-              const active = stepFilter === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setStepFilter(id)}
-                  className="h-[26px] px-2.5 rounded-full text-[11.5px] font-medium pressable tabular transition-colors inline-flex items-center gap-1"
-                  style={{
-                    background: active ? 'var(--dsh-active-row)' : 'transparent',
-                    color: active ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)',
-                    border: active
-                      ? '1px solid color-mix(in srgb, var(--dsh-accent) 22%, transparent)'
-                      : '1px solid transparent'
-                  }}
-                >
-                  <span>{label}</span>
-                  {cnt > 0 && <span className="text-[10.5px] opacity-80">{cnt}</span>}
-                </button>
-              );
-            })}
-          </div>
+        {/* Quiet header */}
+        <div className="px-1.5 flex items-center justify-between text-[11.5px]">
+          <span className="font-medium dsh-text-sec">工具执行轨迹</span>
+          <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
+            {runningCount > 0 && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
+            <span>{runningCount > 0 ? `${runningCount} 项运行中` : `共 ${allSteps.length} 步`}</span>
+          </span>
         </div>
 
         {allSteps.length === 0 ? (
           <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center space-y-1">
             <div className="text-xs font-medium">暂无工具调用记录</div>
             <div className="text-[11.5px] dsh-text-ter leading-relaxed">
-              当 Pi 调用读文件、编辑代码或终端命令时，每一步的参数与输出会实时记录在这里。
+              当 Pi 调用工具时，每一步的参数与输出会实时记录在这里。
             </div>
           </div>
-        ) : trajectoryTurns.length === 0 ? (
-          <div className="dsh-glass-card rounded-[14px] px-4 py-4 text-center space-y-1">
-            <div className="text-xs font-medium">当前筛选下暂无步骤</div>
-            <div className="text-[11.5px] dsh-text-ter">可切换到「全部」查看本会话的完整轨迹。</div>
-          </div>
         ) : (
-          trajectoryTurns.map(({ turn, turnNumber, matched }) => {
+          trajectoryTurns.map(({ turn, turnNumber, steps }) => {
             const isLatest = turn.id === latestTrajectoryTurnId;
             const isTurnOpen = turnOpenMap[turn.id] ?? isLatest;
-            const hasRunning = matched.some(({ st }) => st.running);
-            const hasError = matched.some(({ st }) => st.isError);
+            const hasRunning = steps.some(({ st }) => st.running);
+            const hasError = steps.some(({ st }) => st.isError);
             return (
               <div key={turn.id} className="dsh-glass-card rounded-[14px] overflow-hidden">
                 <button
@@ -491,17 +432,17 @@ export function ConversationDetail({
                   <span className="dsh-text-ter shrink-0 tabular inline-flex items-center gap-1.5">
                     {hasRunning && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
                     {!hasRunning && hasError && <WarningCircle size={12} style={{ color: 'var(--dsh-err)' }} />}
-                    <span>{matched.length} 步</span>
+                    <span>{steps.length} 步</span>
                     <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${isTurnOpen ? 'rotate-90' : ''}`} />
                   </span>
                 </button>
                 <div className="dsh-collapse" data-open={isTurnOpen ? 'true' : 'false'}>
                   <div className="dsh-collapse-inner">
                     <div className="divide-y divide-[var(--dsh-hairline)]">
-                      {matched.map(({ st, sIdx }) => {
+                      {steps.map(({ st, sIdx }) => {
                         const key = `${turn.id}:${sIdx}`;
                         const open = openStepKey === key;
-                        const meta = kindMeta(st.kind);
+                        const hasMeta = Boolean(st.toolName || st.running || st.durationMs !== undefined || st.isError);
                         return (
                           <div key={key}>
                             <button
@@ -519,15 +460,24 @@ export function ConversationDetail({
                                     color: st.isError ? 'var(--dsh-err)' : 'var(--dsh-text-secondary)'
                                   }}
                                 >
-                                  {st.isError ? <WarningCircle size={13} /> : meta.icon}
+                                  {st.isError ? <WarningCircle size={13} /> : <TerminalWindow size={13} />}
                                 </span>
                                 <div className="min-w-0 flex-1">
                                   <div className="text-xs font-mono truncate">{st.text}</div>
-                                  <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5">
-                                    <span>{meta.label}</span>
-                                    {st.durationMs !== undefined && <span className="tabular">· {st.durationMs}ms</span>}
-                                    {st.isError && <span style={{ color: 'var(--dsh-err)' }}>· 失败</span>}
-                                  </div>
+                                  {hasMeta && (
+                                    <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5">
+                                      {st.toolName && <span className="font-mono">{st.toolName}</span>}
+                                      {st.running && <span>{st.toolName ? '· 运行中' : '运行中'}</span>}
+                                      {!st.running && st.durationMs !== undefined && (
+                                        <span className="tabular">{st.toolName ? `· ${st.durationMs}ms` : `${st.durationMs}ms`}</span>
+                                      )}
+                                      {st.isError && (
+                                        <span style={{ color: 'var(--dsh-err)' }}>
+                                          {st.toolName || st.running || st.durationMs !== undefined ? '· 失败' : '失败'}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
