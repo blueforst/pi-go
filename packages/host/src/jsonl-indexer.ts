@@ -72,6 +72,12 @@ export type SessionFileLookupResult =
   | { status: 'not_found' }
   | { status: 'conflict'; matches: ResolvedSessionFile[] };
 
+export type DeleteSessionFileResult =
+  | { status: 'deleted'; filePath: string }
+  | { status: 'not_found' }
+  | { status: 'conflict'; paths: string[] }
+  | { status: 'io_error'; filePath: string; error: string };
+
 export class SessionConflictError extends Error {
   readonly code = 'SESSION_ID_CONFLICT' as const;
   readonly sessionId: string;
@@ -269,18 +275,48 @@ export class ReadOnlySessionIndexer {
     return res.status === 'found' ? res.match.filePath : null;
   }
 
-  deleteSessionFile(sessionId: string): boolean {
-    const match = this.findSessionFile(sessionId);
-    if (!match) return false;
+  deleteSessionFileDetailed(sessionId: string): DeleteSessionFileResult {
+    const res = this.resolveSessionFile(sessionId);
+    if (res.status === 'conflict') {
+      return {
+        status: 'conflict',
+        paths: res.matches.map((m) => m.filePath)
+      };
+    }
+    if (res.status === 'not_found') {
+      return { status: 'not_found' };
+    }
     const rootResolved = path.resolve(this.sessionsRoot);
-    const targetResolved = path.resolve(match);
-    if (!targetResolved.startsWith(rootResolved + path.sep)) return false;
+    const targetResolved = path.resolve(res.match.filePath);
+    if (!targetResolved.startsWith(rootResolved + path.sep)) {
+      return {
+        status: 'io_error',
+        filePath: targetResolved,
+        error: `Refused to delete path outside sessionsRoot (${targetResolved})`
+      };
+    }
     try {
       fs.unlinkSync(targetResolved);
-      return true;
-    } catch {
-      return false;
+      return { status: 'deleted', filePath: targetResolved };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        return { status: 'not_found' };
+      }
+      return {
+        status: 'io_error',
+        filePath: targetResolved,
+        error: err instanceof Error ? err.message : String(err)
+      };
     }
+  }
+
+  deleteSessionFile(sessionId: string): boolean {
+    const result = this.deleteSessionFileDetailed(sessionId);
+    if (result.status === 'conflict') {
+      throw new SessionConflictError(sessionId, result.paths);
+    }
+    return result.status === 'deleted';
   }
 
   appendSessionName(sessionId: string, title: string, _cwd?: string): boolean {

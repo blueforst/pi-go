@@ -578,9 +578,9 @@ export interface AppState {
   renameChat: (chatId: string, title: string) => void;
   togglePinChat: (chatId: string) => void;
   setArchiveChat: (chatId: string, archived: boolean) => void;
-  deleteChat: (chatId: string) => void;
+  deleteChat: (chatId: string) => Promise<boolean>;
   restoreAllArchivedChats: () => void;
-  deleteAllArchivedChats: () => void;
+  deleteAllArchivedChats: () => Promise<{ succeeded: number; alreadyGone: number; failed: number }>;
   fetchDiskUsage: () => Promise<HostDiskUsageResult | null>;
   // Provider/Model actions
   selectModel: (modelKey: string, thinking?: string) => void;
@@ -1419,30 +1419,71 @@ export const useAppStore = create<AppState>((set, get) => ({
     s.showToast(archived ? '已归档对话，可在「设置 → 数据管理」复原' : '已复原对话');
   },
 
-  deleteChat: (chatId) => {
+  deleteChat: async (chatId) => {
     const s = get();
-    if (liveTransport.isConnected && !chatId.startsWith('pending-')) {
-      void liveTransport
-        .rpc({ method: 'sessions.delete', params: { sessionId: chatId } })
-        .then(() => {
-          if (get().settingsOpen && get().settingsPage === 'data') {
-            void get().fetchDiskUsage();
-          }
-        })
-        .catch(() => {});
+    const hostId = s.activeHostId;
+    const isDraft = isPendingChatId(chatId);
+
+    const removeLocalChat = () => {
+      pendingCreateControls.delete(chatId);
+      earlySessionEvents.delete(chatId);
+      set((cur) => ({
+        activeChatId: cur.activeChatId === chatId ? null : cur.activeChatId,
+        hosts: cur.hosts.map((h) =>
+          h.id !== hostId
+            ? h
+            : {
+                ...h,
+                chats: h.chats.filter((c) => c.id !== chatId)
+              }
+        )
+      }));
+    };
+
+    if (isDraft) {
+      removeLocalChat();
+      get().showToast('已丢弃未保存的草稿');
+      return true;
     }
-    set({
-      activeChatId: s.activeChatId === chatId ? null : s.activeChatId,
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : {
-              ...h,
-              chats: h.chats.filter((c) => c.id !== chatId)
-            }
-      )
-    });
-    s.showToast('已永久删除对话');
+
+    if (!liveTransport.isConnected || s.connectedHostId !== hostId) {
+      s.showToast('当前未连接宿主机，无法删除已保存会话');
+      return false;
+    }
+
+    try {
+      const res = await liveTransport.rpc<{
+        ok?: boolean;
+        deleted?: boolean;
+        status?: string;
+        alreadyGone?: boolean;
+      }>({ method: 'sessions.delete', params: { sessionId: chatId } });
+
+      if (res?.status === 'deleted' || res?.deleted === true) {
+        removeLocalChat();
+        get().showToast('已永久删除对话');
+        if (get().settingsOpen && get().settingsPage === 'data') {
+          void get().fetchDiskUsage();
+        }
+        return true;
+      }
+
+      if (res?.status === 'not_found' || res?.alreadyGone === true) {
+        removeLocalChat();
+        get().showToast('会话文件已不存在，已从列表移除');
+        if (get().settingsOpen && get().settingsPage === 'data') {
+          void get().fetchDiskUsage();
+        }
+        return true;
+      }
+
+      get().showToast('删除失败：宿主机未能确认删除会话文件，已保留记录');
+      return false;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`删除失败：${msg}`);
+      return false;
+    }
   },
 
   restoreAllArchivedChats: () => {
@@ -1467,32 +1508,96 @@ export const useAppStore = create<AppState>((set, get) => ({
     s.showToast(`已复原 ${archivedIds.length} 个归档对话`);
   },
 
-  deleteAllArchivedChats: () => {
+  deleteAllArchivedChats: async () => {
     const s = get();
-    const host = s.hosts.find((h) => h.id === s.activeHostId);
+    const hostId = s.activeHostId;
+    const host = s.hosts.find((h) => h.id === hostId);
     const archivedIds = (host?.chats ?? []).filter((c) => c.archived).map((c) => c.id);
-    if (archivedIds.length === 0) return;
-    if (liveTransport.isConnected) {
-      void Promise.all(
-        archivedIds
-          .filter((id) => !id.startsWith('pending-'))
-          .map((id) => liveTransport.rpc({ method: 'sessions.delete', params: { sessionId: id } }).catch(() => {}))
-      ).then(() => {
-        if (get().settingsOpen && get().settingsPage === 'data') {
-          void get().fetchDiskUsage();
-        }
-      });
+    if (archivedIds.length === 0) return { succeeded: 0, alreadyGone: 0, failed: 0 };
+
+    const draftIds = archivedIds.filter((id) => isPendingChatId(id));
+    const persistedIds = archivedIds.filter((id) => !isPendingChatId(id));
+
+    const removedIds = new Set<string>(draftIds);
+    let succeeded = draftIds.length;
+    let alreadyGone = 0;
+    let failed = 0;
+
+    if (persistedIds.length > 0 && (!liveTransport.isConnected || s.connectedHostId !== hostId)) {
+      if (draftIds.length > 0) {
+        set((cur) => ({
+          activeChatId: cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
+          hosts: cur.hosts.map((h) =>
+            h.id !== hostId ? h : { ...h, chats: h.chats.filter((c) => !removedIds.has(c.id)) }
+          )
+        }));
+      }
+      get().showToast('当前未连接宿主机，无法删除已保存的归档会话');
+      return { succeeded, alreadyGone, failed: persistedIds.length };
     }
-    const idSet = new Set(archivedIds);
-    set({
-      activeChatId: s.activeChatId && idSet.has(s.activeChatId) ? null : s.activeChatId,
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : { ...h, chats: h.chats.filter((c) => !c.archived) }
-      )
-    });
-    s.showToast(`已清空 ${archivedIds.length} 个归档对话`);
+
+    const results = await Promise.allSettled(
+      persistedIds.map(async (id) => {
+        const res = await liveTransport.rpc<{
+          ok?: boolean;
+          deleted?: boolean;
+          status?: string;
+          alreadyGone?: boolean;
+        }>({ method: 'sessions.delete', params: { sessionId: id } });
+        return { id, res };
+      })
+    );
+
+    for (const item of results) {
+      if (item.status === 'fulfilled') {
+        const { id, res } = item.value;
+        if (res?.status === 'deleted' || res?.deleted === true) {
+          removedIds.add(id);
+          succeeded += 1;
+        } else if (res?.status === 'not_found' || res?.alreadyGone === true) {
+          removedIds.add(id);
+          alreadyGone += 1;
+        } else {
+          failed += 1;
+        }
+      } else {
+        failed += 1;
+      }
+    }
+
+    if (removedIds.size > 0) {
+      for (const id of removedIds) {
+        pendingCreateControls.delete(id);
+        earlySessionEvents.delete(id);
+      }
+      set((cur) => ({
+        activeChatId: cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
+        hosts: cur.hosts.map((h) =>
+          h.id !== hostId ? h : { ...h, chats: h.chats.filter((c) => !removedIds.has(c.id)) }
+        )
+      }));
+    }
+
+    if (get().settingsOpen && get().settingsPage === 'data') {
+      void get().fetchDiskUsage();
+    }
+
+    const doneCount = succeeded + alreadyGone;
+    if (failed === 0) {
+      if (alreadyGone > 0 && succeeded > 0) {
+        get().showToast(`已删除 ${succeeded} 个归档对话，另有 ${alreadyGone} 个文件已不存在已清理`);
+      } else if (alreadyGone > 0) {
+        get().showToast(`${alreadyGone} 个归档会话文件已不存在，已清理列表`);
+      } else {
+        get().showToast(`已清空 ${succeeded} 个归档对话`);
+      }
+    } else if (doneCount > 0) {
+      get().showToast(`已清理 ${doneCount} 个归档对话，${failed} 个删除失败已保留（可重试）`);
+    } else {
+      get().showToast(`清空归档失败：${failed} 个会话未能删除，已保留记录`);
+    }
+
+    return { succeeded, alreadyGone, failed };
   },
 
   fetchDiskUsage: async () => {

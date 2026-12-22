@@ -844,16 +844,45 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.delete': {
-        this.pool.stopWorkerGracefully(req.params.sessionId);
-        const deletedFile = this.indexer.deleteSessionFile(req.params.sessionId);
-        this.store.deleteSessionMeta(req.params.sessionId);
+        const sid = req.params.sessionId;
+        const preLookup = this.indexer.resolveSessionFile(sid);
+        if (preLookup.status === 'conflict') {
+          throw new SessionConflictError(
+            sid,
+            preLookup.matches.map((m) => m.filePath)
+          );
+        }
+        if (preLookup.status === 'found') {
+          this.pool.stopWorkerGracefully(sid);
+        }
+        const delResult = this.indexer.deleteSessionFileDetailed(sid);
+        if (delResult.status === 'conflict') {
+          throw new SessionConflictError(sid, delResult.paths);
+        }
+        if (delResult.status === 'io_error') {
+          throw new Error(`SESSION_DELETE_FAILED: 无法删除会话文件 (${delResult.error})`);
+        }
+        if (delResult.status === 'not_found') {
+          const hadMeta = Boolean(this.store.getSessionMetaMap()[sid]);
+          if (hadMeta) {
+            this.store.deleteSessionMeta(sid);
+            this.broadcastToPeers({
+              type: 'session_event',
+              sessionId: sid,
+              seq: 0,
+              event: { type: 'session_deleted' }
+            });
+          }
+          return { ok: true, deleted: false, status: 'not_found', alreadyGone: true };
+        }
+        this.store.deleteSessionMeta(sid);
         this.broadcastToPeers({
           type: 'session_event',
-          sessionId: req.params.sessionId,
+          sessionId: sid,
           seq: 0,
           event: { type: 'session_deleted' }
         });
-        return { ok: true, deleted: deletedFile };
+        return { ok: true, deleted: true, status: 'deleted' };
       }
 
       case 'host.diskUsage':
