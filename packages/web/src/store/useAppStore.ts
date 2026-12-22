@@ -174,7 +174,7 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandInfo[] = [
   { name: '/model', description: '切换模型与思考深度（已勾选模型）', source: 'builtin' },
   { name: '/compact', description: '压缩当前对话上下文', source: 'builtin' },
   { name: '/tree', description: '在右侧打开对话分支树', source: 'builtin' },
-  { name: '/fork', description: '从当前节点分叉出新对话', source: 'builtin' },
+  { name: '/fork', description: '从指定或最近一条用户消息分叉出新对话', source: 'builtin', usage: '/fork [entryId]' },
   { name: '/name', description: '重命名当前对话', source: 'builtin', usage: '/name <新标题>' },
   { name: '/abort', description: '中止当前正在运行的生成', source: 'builtin' }
 ];
@@ -1074,10 +1074,87 @@ export const useAppStore = create<AppState>((set, get) => ({
           s.showToast('新对话正在创建中，请稍候再分叉');
           return false;
         }
+        const sourceHostId = s.activeHostId;
+        const oldSessionId = s.activeChatId;
+        const sourceChat = s.hosts.find((h) => h.id === sourceHostId)?.chats.find((c) => c.id === oldSessionId);
         void liveTransport
-          .rpc({ method: 'sessions.fork', params: { sessionId: s.activeChatId } })
-          .then(() => s.showToast('已分叉当前会话'))
-          .catch((err) => s.showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`));
+          .rpc<{
+            ok?: boolean;
+            cancelled?: boolean;
+            sessionId?: string;
+            oldSessionId?: string;
+            text?: string;
+          }>({
+            method: 'sessions.fork',
+            params: { sessionId: oldSessionId, ...(arg ? { entryId: arg } : {}) }
+          })
+          .then(async (res) => {
+            if (res?.cancelled) {
+              get().showToast('分叉操作已取消');
+              return;
+            }
+            const newSid = res?.sessionId;
+            if (!newSid || newSid === oldSessionId) {
+              get().showToast('已分叉当前会话');
+              return;
+            }
+
+            // Refresh session list so the forked session appears alongside the original
+            let listedSessions: Array<{
+              id: string;
+              workspaceId: string;
+              title: string;
+              updatedAt?: string;
+              running?: boolean;
+              pinned?: boolean;
+              archived?: boolean;
+              sizeBytes?: number;
+            }> = [];
+            try {
+              const listRes = await liveTransport.rpc<{ sessions: typeof listedSessions }>({
+                method: 'sessions.list',
+                params: {}
+              });
+              listedSessions = listRes.sessions || [];
+            } catch {
+              // fallback to synthesizing entry below
+            }
+
+            set((cur) => ({
+              ...(typeof res?.text === 'string' && res.text.trim()
+                ? { pendingDraftRestore: { text: res.text, seq: Date.now() } }
+                : {}),
+              hosts: cur.hosts.map((h) => {
+                if (h.id !== sourceHostId) return h;
+                const existingById = new Map(h.chats.map((c) => [c.id, c]));
+                const listedNew = listedSessions.find((x) => x.id === newSid);
+                const forkedItem: ChatItem = existingById.get(newSid) ?? {
+                  id: newSid,
+                  wsId: listedNew?.workspaceId || sourceChat?.wsId || h.workspaces[0]?.id || '',
+                  group: '今天',
+                  title: listedNew?.title || `${sourceChat?.title || '分叉对话'} (分支)`,
+                  status: 'idle',
+                  unread: false,
+                  model: sourceChat?.model || 'Pi RPC',
+                  loaded: false,
+                  pinned: Boolean(listedNew?.pinned),
+                  archived: Boolean(listedNew?.archived),
+                  updatedAt: listedNew?.updatedAt || new Date().toISOString(),
+                  sizeBytes: listedNew?.sizeBytes,
+                  turns: [],
+                  queuedMsg: null
+                };
+                const nextChats = existingById.has(newSid)
+                  ? h.chats.map((c) => (c.id === newSid ? forkedItem : c))
+                  : [forkedItem, ...h.chats];
+                return { ...h, chats: nextChats };
+              })
+            }));
+
+            get().selectChat(newSid);
+            get().showToast('已分叉并切换到新对话');
+          })
+          .catch((err) => get().showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`));
         return true;
       }
       if (cmd === '/ctx-status') {

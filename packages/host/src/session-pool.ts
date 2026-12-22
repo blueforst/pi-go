@@ -79,6 +79,20 @@ export class SessionPool {
     return this.workers.size;
   }
 
+  rebindWorkerSession(oldSessionId: string, newSessionId: string, newSessionFile?: string): boolean {
+    const worker = this.workers.get(oldSessionId);
+    if (!worker || !newSessionId || newSessionId === oldSessionId) return false;
+    this.workers.delete(oldSessionId);
+    worker.sessionId = newSessionId;
+    if (newSessionFile && newSessionFile.trim()) {
+      worker.sessionFile = path.resolve(newSessionFile);
+    }
+    worker.ring = new EventRingBuffer(2000);
+    worker.lastActiveAt = Date.now();
+    this.workers.set(newSessionId, worker);
+    return true;
+  }
+
   replay(sessionId: string, lastSeq: number): ReplayResult {
     const w = this.workers.get(sessionId);
     if (!w) return { mode: 'snapshot', minSeq: 1, maxSeq: 0 };

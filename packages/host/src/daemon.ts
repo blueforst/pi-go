@@ -913,11 +913,67 @@ export class PiGoHostDaemon {
         return this.measureHostDiskUsage();
 
       case 'sessions.fork': {
-        const cwd = this.resolveSessionCwd(req.params.sessionId);
-        return this.pool.sendRpc(req.params.sessionId, cwd, {
+        const oldSid = req.params.sessionId;
+        const cwd = this.resolveSessionCwd(oldSid);
+        let entryId = typeof req.params.entryId === 'string' ? req.params.entryId.trim() : '';
+
+        if (!entryId) {
+          const fmRes = (await this.pool.sendRpc(oldSid, cwd, { type: 'get_fork_messages' })) as
+            | { messages?: Array<{ entryId?: string; text?: string }> }
+            | undefined;
+          const msgs = Array.isArray(fmRes?.messages) ? fmRes.messages : [];
+          const latest = [...msgs].reverse().find((m) => typeof m?.entryId === 'string' && m.entryId.trim());
+          if (!latest?.entryId) {
+            throw new Error('FORK_NO_MESSAGES: 当前会话没有可供分叉的历史消息');
+          }
+          entryId = latest.entryId.trim();
+        }
+
+        const forkRes = (await this.pool.sendRpc(oldSid, cwd, {
           type: 'fork',
-          ...(req.params.entryId ? { entryId: req.params.entryId } : {})
-        });
+          entryId
+        })) as { text?: string; cancelled?: boolean } | undefined;
+
+        if (forkRes?.cancelled) {
+          return {
+            ok: true,
+            cancelled: true,
+            sessionId: oldSid,
+            oldSessionId: oldSid,
+            entryId,
+            text: forkRes.text
+          };
+        }
+
+        let newSessionId = oldSid;
+        let newSessionFile: string | undefined;
+        try {
+          const st = (await this.pool.sendRpc(oldSid, cwd, { type: 'get_state' })) as
+            | { sessionId?: string; sessionFile?: string }
+            | undefined;
+          if (typeof st?.sessionId === 'string' && st.sessionId.trim()) {
+            newSessionId = st.sessionId.trim();
+          }
+          if (typeof st?.sessionFile === 'string' && st.sessionFile.trim()) {
+            newSessionFile = st.sessionFile.trim();
+          }
+        } catch {
+          // keep fallback if get_state unavailable
+        }
+
+        if (newSessionId !== oldSid) {
+          this.pool.rebindWorkerSession(oldSid, newSessionId, newSessionFile);
+        }
+
+        return {
+          ok: true,
+          cancelled: false,
+          sessionId: newSessionId,
+          oldSessionId: oldSid,
+          sessionFile: newSessionFile,
+          entryId,
+          text: forkRes?.text
+        };
       }
 
       case 'sessions.setModel': {
