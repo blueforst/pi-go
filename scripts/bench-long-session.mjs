@@ -1,0 +1,108 @@
+// Run after pnpm build. No model, network, or user sessions involved.
+import { mkdtempSync, openSync, closeSync, writeSync, rmSync, statSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ReadOnlySessionIndexer, SessionPool } from '../packages/host/dist/index.js';
+import assert from 'node:assert/strict';
+
+const root = mkdtempSync(join(tmpdir(), 'pi-long-'));
+const indexer = new ReadOnlySessionIndexer(root);
+const turns = Number(process.argv[2] || 2500);
+const id = 'bench';
+const timings = {};
+function time(name, fn) {
+  const start = performance.now();
+  const result = fn();
+  timings[name] = +(performance.now() - start).toFixed(2);
+  return result;
+}
+try {
+  assert(Number.isInteger(turns) && turns >= 240);
+  const file = join(root, id + '.jsonl');
+  const fd = openSync(file, 'w');
+  try {
+    const write = (entry) => writeSync(fd, JSON.stringify(entry) + '\n');
+    write({ type: 'session', id, cwd: root, version: 3 });
+    const dump = 'x'.repeat(32 * 1024);
+    for (let i = 1; i <= turns; i++) {
+      write({ type: 'message', id: 'u' + i, message: { role: 'user', content: 'prompt ' + i } });
+      write({
+        type: 'message',
+        id: 't' + i,
+        parentId: 'u' + i,
+        message: { role: 'toolResult', content: [{ type: 'text', text: dump }] }
+      });
+      write({
+        type: 'message',
+        id: 'a' + i,
+        parentId: 't' + i,
+        message: { role: 'assistant', content: 'answer ' + i, usage: { input: 100, output: 30 } }
+      });
+    }
+  } finally {
+    closeSync(fd);
+  }
+  const mib = +(statSync(file).size / 2 ** 20).toFixed(1);
+  const list = () => indexer.listSessions([], new Set());
+  assert.equal(time('list', list)[0].messageCount, turns * 3);
+  const get = (beforeEntryIndex) =>
+    indexer.readSessionPage(id, { tailTurns: 40, beforeEntryIndex, compactToolResults: true });
+  let page = time('tail', () => get());
+  assert.equal(page.entries.at(-1).id, 'a' + turns);
+  time('older5', () => {
+    for (let i = 1; i <= 5; i++) {
+      page = get(page.startEntryIndex);
+      assert.equal(page.entries.at(-1).id, 'a' + (turns - 40 * i));
+    }
+  });
+  const tree = time('tree', () => indexer.buildSessionTree(id));
+  assert.equal(tree.usage.totalTokens, turns * 130);
+  appendFileSync(
+    file,
+    JSON.stringify({ type: 'message', id: 'new', message: { role: 'user', content: 'new' } }) + '\n'
+  );
+  time('appendAndRead', () => {
+    assert.equal(list()[0].messageCount, turns * 3 + 1);
+    assert.equal(get().totalTurns, turns + 1);
+  });
+
+  // The Pi RPC message_update contains the growing message twice, alongside the delta.
+  let eventBytes = 0;
+  const pool = new SessionPool({
+    indexer,
+    forceMock: true,
+    onEvent: (_, e) => {
+      eventBytes += Buffer.byteLength(JSON.stringify(e.event));
+    }
+  });
+  const worker = pool.ensureWorker(id, root);
+  const delta = '0123456789abcdef';
+  time('stream', () => {
+    for (let i = 1; i <= 2000; i++) {
+      const message = { role: 'assistant', content: [{ type: 'text', text: delta.repeat(i) }] };
+      pool.handleWorkerLine(
+        worker,
+        JSON.stringify({
+          type: 'message_update',
+          message,
+          assistantMessageEvent: { type: 'text_delta', delta, contentIndex: 0, partial: message }
+        })
+      );
+    }
+  });
+  const replay = pool.replay(id, 0);
+  assert.equal(replay.mode, 'delta');
+  assert.equal(replay.events.map((e) => e.event.assistantMessageEvent.delta).join(''), delta.repeat(2000));
+  pool.stopAll();
+  console.log(
+    JSON.stringify({
+      turns,
+      mib,
+      ms: timings,
+      eventBytes,
+      peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024)
+    })
+  );
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

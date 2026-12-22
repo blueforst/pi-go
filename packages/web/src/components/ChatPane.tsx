@@ -1,3 +1,4 @@
+import { selectHostInfo, selectActiveChat } from '../store/sessionSelectors';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowCounterClockwise,
@@ -32,6 +33,7 @@ import {
   type ChatStep,
   type ChatTurn
 } from '../store/useAppStore';
+import { createTurnObserver } from './turnVisibility';
 import { AssistantMarkdown } from './AssistantMarkdown';
 
 const STEP_LABELS: Record<ChatStep['kind'], string> = {
@@ -52,6 +54,7 @@ function renderStepIcon(kind: ChatStep['kind']) {
 }
 
 interface ChatTurnRowProps {
+  observe: ReturnType<typeof createTurnObserver>;
   chatId: string;
   turn: ChatTurn;
   turnRunning: boolean;
@@ -64,6 +67,7 @@ interface ChatTurnRowProps {
 }
 
 const ChatTurnRow = memo(function ChatTurnRow({
+  observe,
   chatId,
   turn,
   turnRunning,
@@ -74,6 +78,16 @@ const ChatTurnRow = memo(function ChatTurnRow({
   onOpenUsage,
   onSendCommand
 }: ChatTurnRowProps) {
+  const row = useRef<HTMLDivElement>(null);
+  const [hiddenHeight, setHiddenHeight] = useState<number | null>(null);
+  useEffect(() => {
+    if (turnRunning || !row.current) {
+      setHiddenHeight(null);
+      return;
+    }
+    return observe(row.current, setHiddenHeight);
+  }, [observe, turnRunning]);
+
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [thinkingMounted, setThinkingMounted] = useState(false);
   const [traceOverride, setTraceOverride] = useState<boolean | null>(null);
@@ -99,8 +113,11 @@ const ChatTurnRow = memo(function ChatTurnRow({
     return { totalAdd: add, totalDel: del };
   }, [turn.changedFiles]);
 
+  if (!turnRunning && hiddenHeight !== null) {
+    return <div ref={row} aria-hidden="true" style={{ height: hiddenHeight }} />;
+  }
   return (
-    <div className="space-y-2 min-w-0 dsh-turn-enter">
+    <div ref={row} className="space-y-2 min-w-0 dsh-turn-enter">
       {turn.userText && (
         <div className="flex justify-end">
           <div className="dsh-user-bubble rounded-[16px] rounded-br-[5px] px-3 py-1.5 text-[14px] max-w-[85%] sm:max-w-[78%] leading-[1.55] whitespace-pre-wrap break-words select-text">
@@ -344,6 +361,24 @@ const ChatTurnRow = memo(function ChatTurnRow({
   );
 });
 
+// A text delta replaces only the final turn. Avoid constructing a new
+// React element per loaded history row on every frame of a long response.
+type RowOptions = Omit<ChatTurnRowProps, 'turn' | 'turnRunning'>;
+const CompletedTurns = memo(function CompletedTurns({ turns, options }: {
+  turns: ChatTurn[];
+  options: RowOptions;
+}) {
+  return turns.slice(0, -1).map(turn => (
+    <ChatTurnRow key={turn.id} {...options} turn={turn} turnRunning={false} />
+  ));
+}, (prev, next) => {
+  if (prev.options !== next.options || prev.turns.length !== next.turns.length) return false;
+  for (let i = 0; i < prev.turns.length - 1; i++) {
+    if (prev.turns[i] !== next.turns[i]) return false;
+  }
+  return true;
+});
+
 export function ChatPane({
   plan,
   onToggleLeft,
@@ -354,10 +389,7 @@ export function ChatPane({
   onToggleRight: () => void;
 }) {
   const {
-    hosts,
     connectedHostId,
-    activeHostId,
-    activeChatId,
     blankWsId,
     hostCommands,
     providers,
@@ -380,10 +412,7 @@ export function ChatPane({
     showToast
   } = useAppStore(
     useShallow((s) => ({
-      hosts: s.hosts,
       connectedHostId: s.connectedHostId,
-      activeHostId: s.activeHostId,
-      activeChatId: s.activeChatId,
       blankWsId: s.blankWsId,
       hostCommands: s.hostCommands,
       providers: s.providers,
@@ -407,9 +436,9 @@ export function ChatPane({
     }))
   );
 
-  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
+  const host = useAppStore(useShallow(selectHostInfo));
   const isLiveConnected = Boolean(host && connectedHostId === host.id);
-  const chat = host?.chats.find((c) => c.id === activeChatId) ?? null;
+  const chat = useAppStore(selectActiveChat);
   const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;
 
   const [inputText, setInputText] = useState('');
@@ -419,6 +448,7 @@ export function ChatPane({
   const [renderWindow, setRenderWindow] = useState(INITIAL_RENDER_WINDOW);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const observe = useMemo(createTurnObserver, []);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
@@ -732,6 +762,12 @@ export function ChatPane({
     setDetailTab('usage');
   }, [setDetailTab, setRightOpen, setRightView]);
 
+  const rowOptions = useMemo<RowOptions>(() => ({
+    observe, chatId: chat?.id ?? '', foldCompletedSteps, replyFontClass,
+    onOpenChanges: openChangesTab, onOpenTree: openTreeTab, onOpenUsage: openUsageTab,
+    onSendCommand: sendMessageOrCommand
+  }), [observe, chat?.id, foldCompletedSteps, replyFontClass, openChangesTab, openTreeTab, openUsageTab, sendMessageOrCommand]);
+
   const isMultiLine = inputText.includes('\n') || inputText.length > 48;
 
   return (
@@ -894,6 +930,7 @@ export function ChatPane({
       {/* Main Scrollable Stream */}
       <div
         ref={scrollRef}
+        data-chat-scroll
         onScroll={handleStreamScroll}
         className="flex-1 overflow-y-auto overflow-x-hidden quiet-scroll px-3 sm:px-5 pt-14 pb-24"
         onClick={() => modelPopOpen && setModelPopOpen(false)}
@@ -1045,23 +1082,8 @@ export function ChatPane({
               </div>
             )}
 
-            {visibleTurns.map((turn, turnIdx) => {
-              const isLastTurn = turnIdx === visibleTurns.length - 1;
-              return (
-                <ChatTurnRow
-                  key={turn.id}
-                  chatId={chat.id}
-                  turn={turn}
-                  turnRunning={isRunning && isLastTurn}
-                  foldCompletedSteps={foldCompletedSteps}
-                  replyFontClass={replyFontClass}
-                  onOpenChanges={openChangesTab}
-                  onOpenTree={openTreeTab}
-                  onOpenUsage={openUsageTab}
-                  onSendCommand={sendMessageOrCommand}
-                />
-              );
-            })}
+            <CompletedTurns turns={visibleTurns} options={rowOptions} />
+            {lastTurn && <ChatTurnRow key={lastTurn.id} {...rowOptions} turn={lastTurn} turnRunning={isRunning} />}
 
             {/* Queued Follow-up Strip */}
             {chat.queuedMsg && (

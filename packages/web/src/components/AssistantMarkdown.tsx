@@ -27,10 +27,13 @@ function renderInline(text: string): React.ReactNode[] {
   });
 }
 
-const CodeBlockView = memo(function CodeBlockView({ lang, content }: { lang: string; content: string }) {
+const CodeBlockView = memo(function CodeBlockView({ lang, content, incomplete }: { lang: string; content: string; incomplete: boolean }) {
   const [wrap, setWrap] = useState(false);
   const [copied, setCopied] = useState(false);
-  const tokens = useMemo(() => tokenizeCode(content, lang), [content, lang]);
+  // Do not re-tokenize an unfinished fence for every incoming token. A
+  // single very large paste can otherwise create tens of thousands of spans.
+  const tokens = useMemo(() => incomplete || content.length > 32_768 ? null : tokenizeCode(content, lang),
+    [content, lang, incomplete]);
 
   const onCopy = () => {
     void navigator.clipboard?.writeText(content).catch(() => {});
@@ -58,7 +61,7 @@ const CodeBlockView = memo(function CodeBlockView({ lang, content }: { lang: str
       </div>
       <pre className="dsh-code-pre">
         <code>
-          {tokens.map((t, i) =>
+          {tokens === null ? content : tokens.map((t, i) =>
             t.kind === 'plain' ? (
               <React.Fragment key={i}>{t.text}</React.Fragment>
             ) : (
@@ -192,7 +195,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
           if (block.lang.toLowerCase() === 'mermaid') {
             return <MermaidBlockView key={idx} content={block.content} unclosed={block.unclosed} />;
           }
-          return <CodeBlockView key={idx} lang={block.lang} content={block.content} />;
+          return <CodeBlockView key={idx} lang={block.lang} content={block.content} incomplete={streaming && !!block.unclosed} />;
         }
         if (block.type === 'heading') {
           return block.level === 3 ? (

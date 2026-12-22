@@ -1,0 +1,126 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LineSplitter0x0A, ReadOnlySessionIndexer } from '../jsonl-indexer.js';
+import { EventRingBuffer } from '../ring-buffer.js';
+import { SessionPool } from '../session-pool.js';
+
+describe('Long session resource bounds', () => {
+  let dir: string;
+  let file: string;
+  let indexer: ReadOnlySessionIndexer;
+  const user = (id: string) =>
+    JSON.stringify({ type: 'message', id, message: { role: 'user', content: id } });
+  const header = JSON.stringify({ type: 'session', id: 's' });
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pigo-index-'));
+    file = path.join(dir, 's.jsonl');
+    indexer = new ReadOnlySessionIndexer(dir);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('keeps byte offsets and raw cursors across malformed lines, large UTF-8, CRLF and incomplete appends', () => {
+    const big = '好\u2028\u2029'.repeat(60000);
+    const status = JSON.stringify({ type: 'custom', customType: 'ctx-status', data: { text: 'ok' } });
+    const lines = [
+      header,
+      user('a'),
+      'bad',
+      user(big),
+      status,
+      user('compaction').replace('"role":', '"role" :  ')
+    ];
+    fs.writeFileSync(file, lines.join('\r\n\r\n'));
+    const tail = indexer.readSessionPage('s', { tailTurns: 1 });
+    expect(tail).toMatchObject({ totalEntries: 6, totalTurns: 3, startEntryIndex: 5, totalCompactions: 0 });
+    expect(tail.entries.map((e) => e.id)).toEqual(['compaction']);
+    const prev = indexer.readSessionPage('s', { tailTurns: 1, beforeEntryIndex: tail.startEntryIndex });
+    expect(prev.entries[0]?.id === big).toBe(true);
+    expect(prev.startEntryIndex).toBe(3);
+    expect(indexer.readSessionPage('s', { tailTurns: 1, beforeEntryIndex: 4 }).entries).toHaveLength(1);
+    expect(indexer.readSessionPage('s', { beforeEntryIndex: 0 }).entries).toEqual([]);
+    expect(indexer.readLatestCtxStatus('s')).toMatchObject({ count: 5, entry: { text: 'ok' } });
+    fs.appendFileSync(file, '\n{"type":"compac');
+    expect(indexer.readSessionPage('s', { tailTurns: 1 }).totalCompactions).toBe(0);
+    fs.appendFileSync(file, 'tion"}\n' + user('new') + '\n');
+    expect(indexer.readSessionPage('s', { tailTurns: 1 })).toMatchObject({
+      totalCompactions: 1,
+      totalTurns: 4,
+      startEntryIndex: 7
+    });
+    fs.writeFileSync(file, header + '\n' + user('reset') + '\n');
+    expect(indexer.readSessionPage('s', { tailTurns: 1 })).toMatchObject({
+      totalTurns: 1,
+      startEntryIndex: 0
+    });
+    expect(indexer.readLatestCtxStatus('s').entry).toBeNull();
+  });
+
+  it('reads only the requested range on a warm index and reuses the existing prefix on append', () => {
+    const data = JSON.stringify({
+      type: 'message',
+      message: { role: 'toolResult', content: 'x'.repeat(2 ** 20) }
+    });
+    fs.writeFileSync(file, [header, user('a'), data, user('b'), user('c'), ''].join('\n'));
+    indexer.listSessions([], new Set());
+    const reads = vi.spyOn(fs, 'readSync');
+    const fullReads = vi.spyOn(fs, 'readFileSync');
+    const tail = indexer.readSessionPage('s', { tailTurns: 1 });
+    const older = indexer.readSessionPage('s', { tailTurns: 1, beforeEntryIndex: tail.startEntryIndex });
+    expect(older.entries.map((e) => e.id)).toEqual(['b']);
+    fs.appendFileSync(file, user('d') + '\n');
+    expect(indexer.readSessionPage('s', { tailTurns: 1 }).entries.map((e) => e.id)).toEqual(['d']);
+    expect(indexer.readLatestCtxStatus('s').count).toBe(6);
+    expect(fullReads.mock.calls.some(([f]) => f === file)).toBe(false);
+    expect(reads.mock.results.reduce((n, r) => n + Number(r.value), 0)).toBeLessThan(128 * 1024);
+  });
+
+  it('handles split codepoints, multiple lines per chunk and a final unterminated line', () => {
+    const splitter = new LineSplitter0x0A();
+    const input = Buffer.from('a\r\n\n好\u2028b\r\nc');
+    const result = Array.from(input).flatMap((b) => splitter.push(Buffer.of(b)));
+    expect([...result, ...splitter.flush()]).toEqual(['a', '好\u2028b', 'c']);
+    expect(splitter.push(Buffer.from('1\n2\r\n'))).toEqual(['1', '2']);
+  });
+
+  it('bounds replay bytes, keeps a contiguous suffix and falls back on a gap', () => {
+    const event = { text: '好' };
+    const cost = Buffer.byteLength(JSON.stringify(event));
+    const ring = new EventRingBuffer(64, 0, 'stream', cost * 2);
+    for (let i = 0; i < 100; i++) ring.push(event);
+    expect(ring.minSeq).toBe(99);
+    expect(ring.replaySince(97).mode).toBe('snapshot');
+    expect(ring.replaySince(98)).toMatchObject({ mode: 'delta', events: [{ seq: 99 }, { seq: 100 }] });
+    expect(ring.push({ text: 'x'.repeat(1024) }).seq).toBe(101);
+    expect(ring.replaySince(100).mode).toBe('snapshot');
+    ring.push(event);
+    expect(ring.replaySince(101)).toMatchObject({ mode: 'delta', events: [{ seq: 102 }] });
+  });
+
+  it('keeps delta payloads, stream ordering and final messages without retaining duplicate partials', () => {
+    const events: unknown[] = [];
+    const pool = new SessionPool({ indexer, forceMock: true, onEvent: (_, e) => events.push(e.event) });
+    const worker = pool.ensureWorker('s', dir, { create: true });
+    const feed = (event: unknown) =>
+      (pool as unknown as { handleWorkerLine(w: unknown, s: string): void }).handleWorkerLine(
+        worker,
+        JSON.stringify(event)
+      );
+    const message = { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(80000) }] };
+    for (const type of ['text_delta', 'thinking_delta', 'toolcall_delta']) {
+      const update = { type, delta: '好', contentIndex: 1 };
+      feed({ type: 'message_update', message, assistantMessageEvent: { ...update, partial: message } });
+      expect(events.at(-1)).toEqual({ type: 'message_update', assistantMessageEvent: update });
+    }
+    feed({ type: 'message_end', message });
+    expect(events.at(-1)).toEqual({ type: 'message_end', message });
+    const replay = pool.replay('s', 0);
+    expect(replay.mode === 'delta' && replay.events.map((e) => e.event)).toEqual(events);
+    pool.stopAll();
+  });
+});

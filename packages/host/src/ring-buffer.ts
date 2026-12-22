@@ -17,13 +17,16 @@ export class EventRingBuffer {
   readonly capacity: number;
   readonly streamId?: string;
   private readonly ring: Array<BufferedSessionEvent | undefined>;
+  private readonly byteSizes: Uint32Array;
+  private bytes = 0;
   private head = 0;
   private size = 0;
   private seq: number;
 
-  constructor(capacity = 4000, initialSeq = 0, streamId?: string) {
+  constructor(capacity = 4000, initialSeq = 0, streamId?: string, private readonly maxBytes = 8 * 1024 * 1024) {
     this.capacity = Math.max(16, capacity);
     this.ring = new Array<BufferedSessionEvent | undefined>(this.capacity);
+    this.byteSizes = new Uint32Array(this.capacity);
     this.seq = Math.max(0, Math.floor(initialSeq));
     this.streamId = streamId;
   }
@@ -36,7 +39,7 @@ export class EventRingBuffer {
     return this.size > 0 ? this.ring[this.head]!.seq : this.seq + 1;
   }
 
-  push(event: Record<string, unknown>): BufferedSessionEvent {
+  push(event: Record<string, unknown>, bytes = Buffer.byteLength(JSON.stringify(event))): BufferedSessionEvent {
     this.seq += 1;
     const entry: BufferedSessionEvent = {
       seq: this.seq,
@@ -44,12 +47,21 @@ export class EventRingBuffer {
       timestamp: Date.now(),
       event
     };
-    if (this.size < this.capacity) {
-      this.ring[(this.head + this.size) % this.capacity] = entry;
-      this.size += 1;
-    } else {
-      this.ring[this.head] = entry;
+    // Count alone cannot bound a stream of large tool outputs. Always retain
+    // a contiguous suffix, so a gap forces the normal snapshot fallback.
+    while (this.size && (this.size === this.capacity || this.bytes + bytes > this.maxBytes)) {
+      this.bytes -= this.byteSizes[this.head]!;
+      this.ring[this.head] = undefined;
       this.head = (this.head + 1) % this.capacity;
+      this.size--;
+    }
+    // Oversize events still reach live clients, without pinning them for replay.
+    if (bytes <= this.maxBytes) {
+      const tail = (this.head + this.size) % this.capacity;
+      this.ring[tail] = entry;
+      this.byteSizes[tail] = bytes;
+      this.bytes += bytes;
+      this.size++;
     }
     return entry;
   }

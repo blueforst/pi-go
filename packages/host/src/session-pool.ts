@@ -13,7 +13,6 @@ import {
 } from './jsonl-indexer.js';
 import {
   buildCtxStatusResult,
-  extractLatestCtxStatusEntry,
   isMagicContextInstalled,
   MAGIC_CONTEXT_COMMANDS,
   readMagicContextFromDb
@@ -579,12 +578,12 @@ export class SessionPool {
   private emitEvent(
     worker: WorkerEntry,
     event: Record<string, unknown>,
-    opts?: { allowTerminated?: boolean }
+    opts?: { allowTerminated?: boolean; bytes?: number }
   ): void {
     if (!opts?.allowTerminated && (worker.terminated || this.workers.get(worker.sessionId) !== worker)) {
       return;
     }
-    const buffered = worker.ring.push(event);
+    const buffered = worker.ring.push(event, opts?.bytes);
     this.recordSessionSeq(worker.sessionId, buffered.seq);
     worker.lastActiveAt = Date.now();
     this.onEvent(worker.sessionId, buffered);
@@ -668,7 +667,20 @@ export class SessionPool {
         }
       }
     }
-    this.emitEvent(worker, parsed);
+    // Pi sends two copies of the entire growing assistant message with each
+    // incremental delta. The UI and replay consume the delta itself. Keep the
+    // final message, lifecycle events, tool IDs and all other fields intact.
+    if (parsed.type === 'message_update') {
+      const update = parsed.assistantMessageEvent as Record<string, unknown> | undefined;
+      if (update && typeof update.delta === 'string' &&
+          (update.type === 'text_delta' || update.type === 'thinking_delta' || update.type === 'toolcall_delta')) {
+        delete parsed.message;
+        delete update.partial;
+        this.emitEvent(worker, parsed);
+        return;
+      }
+    }
+    this.emitEvent(worker, parsed, { bytes: Buffer.byteLength(line) });
   }
 
   /**
@@ -751,13 +763,7 @@ export class SessionPool {
       });
     }
 
-    const readLatest = () => {
-      const entries = this.indexer.readSessionEntries(sessionId);
-      return {
-        count: entries.length,
-        entry: extractLatestCtxStatusEntry(entries as unknown as Array<Record<string, unknown>>)
-      };
-    };
+    const readLatest = () => this.indexer.readLatestCtxStatus(sessionId);
 
     const before = readLatest();
 

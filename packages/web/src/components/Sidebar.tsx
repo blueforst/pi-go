@@ -1,3 +1,4 @@
+import { createSidebarSelector } from '../store/sessionSelectors';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -83,22 +84,7 @@ export function Sidebar({
     }))
   );
 
-  // Subscribe only to sidebar-visible host/session metadata so high-frequency streaming deltas never re-render Sidebar
-  const sidebarMetaKey = useAppStore((s) => {
-    const q = s.sidebarSearch.trim();
-    return s.hosts
-      .map(
-        (h) =>
-          `${h.id}|${h.name}|${h.detail}|${h.status}|${h.workspaces.map((w) => `${w.id}:${w.name}`).join(',')}|${h.chats
-            .map(
-              (c) =>
-                `${c.id}:${c.wsId}:${c.group}:${c.title}:${c.status}:${c.unread ? 1 : 0}:${c.pinned ? 1 : 0}:${c.archived ? 1 : 0}${q ? `:${c.turns.length}` : ''}`
-            )
-            .join(';')}`
-      )
-      .join('||');
-  });
-  const hosts = useMemo(() => useAppStore.getState().hosts, [sidebarMetaKey]);
+  const hosts = useAppStore(useMemo(createSidebarSelector, []));
 
   const [hostPopoverOpen, setHostPopoverOpen] = useState(false);
   const [menuState, setMenuState] = useState<SessionMenuState | null>(null);

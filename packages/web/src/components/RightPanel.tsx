@@ -1,3 +1,4 @@
+import { selectHostInfo, createInspectorSelector } from '../store/sessionSelectors';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -27,8 +28,6 @@ const BUILTIN_TABS = [
 
 export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   const {
-    hosts,
-    activeHostId,
     activeChatId,
     blankWsId,
     providers,
@@ -56,8 +55,6 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     sendMessageOrCommand
   } = useAppStore(
     useShallow((s) => ({
-      hosts: s.hosts,
-      activeHostId: s.activeHostId,
       activeChatId: s.activeChatId,
       blankWsId: s.blankWsId,
       providers: s.providers,
@@ -96,13 +93,14 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   // Re-render automatically whenever a plugin registers/unregisters custom overview widgets or tabs
   const pluginVersion = useSyncExternalStore(pluginRegistry.subscribe, pluginRegistry.getVersion);
 
-  const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
-  const chat = host?.chats.find((c) => c.id === activeChatId) ?? null;
+  const host = useAppStore(useShallow(selectHostInfo));
+  const selectInspectorChat = useMemo(createInspectorSelector, []);
+  const chat = useAppStore(plan.effectiveRightOpen ? selectInspectorChat : () => null);
   const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;
-  const allSteps = chat ? chat.turns.flatMap((t) => t.steps) : [];
-  const allChanged = chat ? chat.turns.flatMap((t) => t.changedFiles) : [];
+  const allSteps = useMemo(() => chat?.turns.flatMap((t) => t.steps) ?? [], [chat]);
+  const allChanged = useMemo(() => chat?.turns.flatMap((t) => t.changedFiles) ?? [], [chat]);
 
-  const isChatRunning = chat?.status === 'running';
+  const isChatRunning = chat?.status === 'running' && rightView === 'overview';
   useEffect(() => {
     if (!isChatRunning) return;
     setNowTs(Date.now());

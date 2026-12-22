@@ -158,7 +158,7 @@ export function ConversationDetail({
   workspace
 }: {
   tab: string;
-  host: HostItem | null;
+  host: Omit<HostItem, 'chats'> | null;
   chat: ChatItem | null;
   workspace: WorkspaceItem | null;
 }) {
@@ -331,22 +331,19 @@ export function ConversationDetail({
     [isConnected, workspace, showToast]
   );
 
-  // Load Session Usage
-  const loadSessionTree = useCallback(async () => {
-    if (!isConnected || !chat || chat.id.startsWith('pending-')) {
+  const sessionId = chat?.id;
+  const needsTree = tab === 'context' || tab === 'usage';
+  useEffect(() => {
+    if (!needsTree || !isConnected || !sessionId || sessionId.startsWith('pending-')) {
       setTreeData(null);
       return;
     }
-    try {
-      const res = await liveTransport.rpc<SessionTreeResult>({
-        method: 'sessions.tree',
-        params: { sessionId: chat.id }
-      });
-      setTreeData(res);
-    } catch {
-      setTreeData(null);
-    }
-  }, [isConnected, chat]);
+    let cancelled = false;
+    void liveTransport.rpc<SessionTreeResult>({ method: 'sessions.tree', params: { sessionId } })
+      .then((data) => { if (!cancelled) setTreeData(data); })
+      .catch(() => { if (!cancelled) setTreeData(null); });
+    return () => { cancelled = true; };
+  }, [needsTree, isConnected, sessionId, chatStatus, chat?.compactionCount]);
 
   useEffect(() => {
     if (tab === 'changes') void loadGitChanges();
@@ -363,10 +360,6 @@ export function ConversationDetail({
     if (tab === 'tree') void loadGitBranches();
   }, [tab, loadGitBranches, workspace?.id, chatStatus]);
 
-  useEffect(() => {
-    if (tab === 'context' || tab === 'usage') void loadSessionTree();
-  }, [tab, loadSessionTree, chatStatus, chatTurnCount]);
-
   const activeModelMeta = useMemo(() => {
     if (!activeModelKey || !activeModelKey.includes('/')) return null;
     const idx = activeModelKey.indexOf('/');
@@ -378,6 +371,7 @@ export function ConversationDetail({
   }, [activeModelKey, providers]);
 
   const trajectoryTurns = useMemo(() => {
+    if (tab !== 'trajectory') return [];
     const turns = chat?.turns ?? [];
     return turns
       .map((turn, tIdx) => ({
@@ -387,7 +381,7 @@ export function ConversationDetail({
       }))
       .filter((item) => item.steps.length > 0)
       .reverse();
-  }, [chat?.turns]);
+  }, [tab, chat?.turns]);
 
   const latestTrajectoryTurnId = trajectoryTurns[0]?.turn.id ?? null;
 
