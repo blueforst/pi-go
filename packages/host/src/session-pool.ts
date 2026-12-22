@@ -26,6 +26,7 @@ interface WorkerEntry {
   sessionFile: string;
   proc: ChildProcessWithoutNullStreams | null;
   mockMode: boolean;
+  terminated: boolean;
   running: boolean;
   ring: EventRingBuffer;
   splitter: LineSplitter0x0A;
@@ -180,15 +181,50 @@ export class SessionPool {
     return false;
   }
 
+  private failAndRemoveWorker(
+    worker: WorkerEntry,
+    errDetail: string,
+    opts?: { emitError?: boolean }
+  ): void {
+    if (worker.terminated) return;
+    worker.terminated = true;
+    worker.proc = null;
+    const wasRunning = worker.running;
+    worker.running = false;
+    if (this.workers.get(worker.sessionId) === worker) {
+      this.workers.delete(worker.sessionId);
+    }
+    const err = new Error(errDetail);
+    const pending = [...worker.pendingRpc.values()];
+    worker.pendingRpc.clear();
+    for (const p of pending) {
+      p.reject(err);
+    }
+    if (opts?.emitError || (opts?.emitError === undefined && wasRunning)) {
+      this.emitEvent(worker, { type: 'agent_error', error: errDetail });
+    }
+  }
+
   ensureWorker(sessionId: string, cwd: string, opts?: { create?: boolean }): WorkerEntry {
     const create = Boolean(opts?.create);
     const existing = this.workers.get(sessionId);
     if (existing) {
-      if (create) {
-        throw new Error(`会话已存在（${sessionId}）`);
+      const deadReal =
+        !existing.mockMode &&
+        (existing.terminated || !existing.proc || existing.proc.exitCode !== null || existing.proc.killed);
+      if (deadReal) {
+        this.failAndRemoveWorker(existing, 'PI_PROCESS_EXITED: Pi 进程已退出', { emitError: false });
+      } else {
+        if (create) {
+          throw new Error(`会话已存在（${sessionId}）`);
+        }
+        existing.lastActiveAt = Date.now();
+        return existing;
       }
-      existing.lastActiveAt = Date.now();
-      return existing;
+    }
+
+    if (!this.forceMock && !this.isCommandAvailable(this.piCommand)) {
+      throw new Error(`PI_UNAVAILABLE: 未找到 Pi 可执行文件 "${this.piCommand}"，请先安装或检查 PATH 配置`);
     }
 
     let sessionFile: string;
@@ -213,13 +249,13 @@ export class SessionPool {
     }
 
     this.evictIdleIfFull();
-    const hasBinary = !this.forceMock && this.isCommandAvailable(this.piCommand);
     const worker: WorkerEntry = {
       sessionId,
       cwd: effectiveCwd,
       sessionFile,
       proc: null,
-      mockMode: !hasBinary,
+      mockMode: this.forceMock,
+      terminated: false,
       running: false,
       ring: new EventRingBuffer(2000),
       splitter: new LineSplitter0x0A(),
@@ -228,10 +264,11 @@ export class SessionPool {
       rpcSeq: 1
     };
 
-    if (hasBinary) {
+    if (!this.forceMock) {
+      let proc: ChildProcessWithoutNullStreams;
       try {
         // Magic Context guardrail §4.4: inherit MAGIC_CONTEXT_STORAGE_DIR and do NOT force auto_compaction
-        const proc = spawn(this.piCommand, ['--mode', 'rpc', '--session', sessionFile], {
+        proc = spawn(this.piCommand, ['--mode', 'rpc', '--session', sessionFile], {
           cwd: effectiveCwd,
           env: {
             ...process.env,
@@ -239,42 +276,39 @@ export class SessionPool {
           },
           stdio: ['pipe', 'pipe', 'pipe']
         });
-        worker.proc = proc;
-
-        let stderrBuf = '';
-        proc.stderr.on('data', (chunk: Buffer) => {
-          stderrBuf = `${stderrBuf}${chunk.toString('utf8')}`.slice(-2000);
-        });
-        proc.stdin.on('error', () => {
-          worker.proc = null;
-          worker.mockMode = true;
-        });
-        proc.stdout.on('data', (chunk: Buffer) => {
-          for (const line of worker.splitter.push(chunk)) {
-            this.handleWorkerLine(worker, line);
-          }
-        });
-        proc.on('error', () => {
-          // Graceful fallback to mock mode if `pi` binary fails to launch
-          worker.proc = null;
-          worker.mockMode = true;
-        });
-        proc.on('exit', (code) => {
-          worker.proc = null;
-          const wasRunning = worker.running;
-          worker.running = false;
-          const errDetail = stderrBuf.trim() || `Pi RPC process exited (code ${code ?? 'unknown'})`;
-          for (const [, p] of worker.pendingRpc) {
-            p.reject(new Error(errDetail));
-          }
-          worker.pendingRpc.clear();
-          if (wasRunning || (code && code !== 0)) {
-            this.emitEvent(worker, { type: 'agent_error', error: errDetail });
-          }
-        });
-      } catch {
-        worker.mockMode = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`PI_SPAWN_FAILED: 启动 Pi 进程失败 (${msg})`);
       }
+
+      worker.proc = proc;
+
+      let stderrBuf = '';
+      proc.stderr.on('data', (chunk: Buffer) => {
+        stderrBuf = `${stderrBuf}${chunk.toString('utf8')}`.slice(-2000);
+      });
+      proc.stdin.on('error', (err) => {
+        this.failAndRemoveWorker(worker, `PI_PIPE_ERROR: Pi 标准输入管道断开 (${err.message})`, { emitError: true });
+      });
+      proc.stdout.on('data', (chunk: Buffer) => {
+        if (worker.terminated) return;
+        for (const line of worker.splitter.push(chunk)) {
+          this.handleWorkerLine(worker, line);
+        }
+      });
+      proc.on('error', (err) => {
+        this.failAndRemoveWorker(worker, `PI_SPAWN_FAILED: Pi 进程启动或运行出错 (${err.message})`, {
+          emitError: true
+        });
+      });
+      proc.on('exit', (code, signal) => {
+        const wasRunning = worker.running;
+        const errDetail =
+          stderrBuf.trim() || `PI_PROCESS_EXITED: Pi RPC 进程已退出 (code=${code ?? 'unknown'}, signal=${signal ?? 'none'})`;
+        this.failAndRemoveWorker(worker, errDetail, {
+          emitError: wasRunning || Boolean(code && code !== 0)
+        });
+      });
     }
 
     this.workers.set(sessionId, worker);
@@ -438,18 +472,28 @@ export class SessionPool {
     opts?: { create?: boolean }
   ): Promise<unknown> {
     const worker = this.ensureWorker(sessionId, cwd, opts);
-    if (worker.mockMode || !worker.proc) {
+    if (this.forceMock && worker.mockMode) {
       return this.handleMockRpc(worker, payload);
+    }
+
+    const proc = worker.proc;
+    if (!proc || worker.terminated || proc.exitCode !== null || proc.killed) {
+      this.failAndRemoveWorker(worker, 'PI_PROCESS_UNAVAILABLE: Pi 进程未运行或已退出', { emitError: false });
+      throw new Error('PI_PROCESS_UNAVAILABLE: Pi 进程未运行或已退出');
     }
 
     const id = `rpc-${worker.rpcSeq++}`;
     return new Promise((resolve, reject) => {
       worker.pendingRpc.set(id, { resolve, reject });
       const raw = JSON.stringify({ ...payload, id }) + '\n';
-      worker.proc!.stdin.write(raw, (err) => {
+      proc.stdin.write(raw, (err) => {
         if (err) {
-          worker.pendingRpc.delete(id);
-          reject(err);
+          this.failAndRemoveWorker(worker, `PI_PIPE_ERROR: 写入 Pi 管道失败 (${err.message})`, { emitError: true });
+          const pending = worker.pendingRpc.get(id);
+          if (pending) {
+            worker.pendingRpc.delete(id);
+            pending.reject(new Error(`PI_PIPE_ERROR: 写入 Pi 管道失败 (${err.message})`));
+          }
         }
       });
     });
@@ -557,11 +601,12 @@ export class SessionPool {
   stopWorkerGracefully(sessionId: string): void {
     const worker = this.workers.get(sessionId);
     if (!worker) return;
-    this.workers.delete(sessionId);
-    if (worker.proc) {
+    const proc = worker.proc;
+    this.failAndRemoveWorker(worker, 'PI_WORKER_STOPPED: Pi 会话进程已被主动停止', { emitError: false });
+    if (proc) {
       try {
-        worker.proc.stdin.end();
-        worker.proc.kill('SIGTERM');
+        proc.stdin.end();
+        proc.kill('SIGTERM');
       } catch {
         // ignore already-exited process
       }
