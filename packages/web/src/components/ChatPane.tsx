@@ -92,6 +92,8 @@ export function ChatPane({
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
   const modelPopRef = useRef<HTMLDivElement>(null);
+  const slashListRef = useRef<HTMLDivElement>(null);
+  const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const activeSheet = useAppStore((s) => s.activeSheet);
   const pendingDraftRestore = useAppStore((s) => s.pendingDraftRestore);
   const clearPendingDraftRestore = useAppStore((s) => s.clearPendingDraftRestore);
@@ -168,6 +170,30 @@ export function ChatPane({
   const lastSlashMatchesRef = useRef(slashMatches);
   if (slashMatches.length > 0) lastSlashMatchesRef.current = slashMatches;
   const slashDisplayMatches = slashMatches.length > 0 ? slashMatches : lastSlashMatchesRef.current;
+
+  // Keep selected slash command visible inside popover when navigating with ArrowUp/ArrowDown
+  useEffect(() => {
+    if (slashMatches.length === 0) return;
+    if (slashIdx >= slashMatches.length) {
+      setSlashIdx(0);
+      return;
+    }
+    const container = slashListRef.current;
+    const item = slashItemRefs.current[slashIdx];
+    if (!container || !item) return;
+    if (slashIdx === 0) {
+      container.scrollTop = 0;
+      return;
+    }
+    const pad = 6;
+    const itemTop = item.offsetTop;
+    const itemBottom = itemTop + item.offsetHeight;
+    if (itemTop - pad < container.scrollTop) {
+      container.scrollTop = Math.max(0, itemTop - pad);
+    } else if (itemBottom + pad > container.scrollTop + container.clientHeight) {
+      container.scrollTop = itemBottom + pad - container.clientHeight;
+    }
+  }, [slashIdx, slashMatches.length]);
 
   const isRunning = chat?.status === 'running';
   const showStop = Boolean(isRunning && !inputText.trim());
@@ -882,6 +908,7 @@ export function ChatPane({
           )}
 
           <div
+            ref={slashListRef}
             aria-hidden={slashMatches.length === 0}
             data-open={slashMatches.length > 0 ? 'true' : 'false'}
             className="dsh-popover dsh-popover-bottom absolute inset-x-0 bottom-full mb-1.5 dsh-composer rounded-[16px] p-1.5 space-y-0.5 max-h-60 overflow-y-auto quiet-scroll"
@@ -893,6 +920,9 @@ export function ChatPane({
             {slashDisplayMatches.map((cmd, idx) => (
               <button
                 key={cmd.name}
+                ref={(el) => {
+                  slashItemRefs.current[idx] = el;
+                }}
                 type="button"
                 onClick={() => {
                   if (cmd.name === '/name') setInputText('/name ');
