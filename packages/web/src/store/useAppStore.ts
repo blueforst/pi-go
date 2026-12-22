@@ -637,7 +637,7 @@ export interface AppState {
     executeThresholdPct?: number;
   }) => Promise<MagicContextConfigResult | null>;
   addWorkspaceToActiveHost: (name: string, dirPath: string) => void;
-  hydrateFromLiveHost: (hostId: string, attemptId?: number) => Promise<void>;
+  hydrateFromLiveHost: (hostId: string, opts?: { attemptId?: number; relayUrl?: string }) => Promise<void>;
   handleLiveHostEvent: (msg: HostRpcMessage) => void;
 }
 
@@ -796,7 +796,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
         onConnected: (hid) => {
           if (attemptId !== connectAttemptSeq) return;
-          void get().hydrateFromLiveHost(hid, attemptId);
+          void get().hydrateFromLiveHost(hid, { attemptId, relayUrl: relay });
         },
         onDisconnected: (reason) => {
           if (attemptId !== connectAttemptSeq) return;
@@ -2100,7 +2100,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       .catch((err) => get().showToast(`添加工作区失败：${err instanceof Error ? err.message : String(err)}`));
   },
 
-  hydrateFromLiveHost: async (hostId, attemptId) => {
+  hydrateFromLiveHost: async (hostId, opts) => {
+    const attemptId = opts?.attemptId;
+    const requestedRelayUrl = (opts?.relayUrl || liveTransport.activeRelayUrl || '').trim().replace(/\/+$/, '');
     try {
       const [info, wsRes, provRes, devRes, sessRes, cmdRes, mcCfg] = await Promise.all([
         liveTransport.rpc<{
@@ -2147,6 +2149,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         return;
       }
 
+      const resolvedHostId = info.hostId || hostId;
+      const existingHost = get().hosts.find((h) => h.id === resolvedHostId || h.id === hostId);
+      const savedEntry = loadSavedHosts().find((h) => h.hostId === resolvedHostId || h.hostId === hostId);
+      const effectiveRelayUrl = (
+        requestedRelayUrl ||
+        existingHost?.relayUrl ||
+        savedEntry?.relayUrl ||
+        get().relayUrl
+      )
+        .trim()
+        .replace(/\/+$/, '');
+
       const workspaces: WorkspaceItem[] = (wsRes.workspaces || []).map((w) => ({
         id: w.id,
         name: w.name,
@@ -2185,10 +2199,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
 
       const liveHost: HostItem = {
-        id: info.hostId || hostId,
+        id: resolvedHostId,
         name: info.hostName || hostId,
         hostSignPub: info.hostSignPub,
-        relayUrl: get().relayUrl,
+        relayUrl: effectiveRelayUrl,
         status: 'online',
         shortStatus: '在线',
         detail: `${info.platform || 'linux'} · ${workspaces.length} 个工作区`,
@@ -2242,7 +2256,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         hostId: liveHost.id,
         hostName: liveHost.name,
         hostSignPub: info.hostSignPub,
-        relayUrl: get().relayUrl
+        relayUrl: effectiveRelayUrl
       });
 
       // On reconnect to the same host, refresh active chat via sessions.get to catch up missed events

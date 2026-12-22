@@ -180,8 +180,9 @@ export function Sheets() {
       setPairBusy(true);
       try {
         const identity = await platformBridge.getOrCreateIdentity();
+        const usedRelayUrl = relayUrl.trim().replace(/\/+$/, '');
         await liveTransport.pairViaShortCode({
-          relayUrl,
+          relayUrl: usedRelayUrl,
           code: pairCode,
           identity,
           deviceName: platformBridge.deviceName,
@@ -194,7 +195,7 @@ export function Sheets() {
             onConnected: (hostId) => {
               setPairBusy(false);
               close();
-              void hydrateFromLiveHost(hostId);
+              void hydrateFromLiveHost(hostId, { relayUrl: usedRelayUrl });
             },
             onEvent: (msg) => handleLiveHostEvent(msg),
             onError: (msg) => {

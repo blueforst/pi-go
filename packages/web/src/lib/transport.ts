@@ -61,6 +61,7 @@ export class PiGoTransport {
   private generation = 0;
   private connState: TransportState = 'disconnected';
   private activeTargetHostId: string | null = null;
+  private currentRelayUrl = '';
   private handshakeInFlight = false;
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly defaultRpcTimeoutMs: number;
@@ -86,6 +87,10 @@ export class PiGoTransport {
 
   get targetHostId(): string | null {
     return this.activeTargetHostId;
+  }
+
+  get activeRelayUrl(): string {
+    return this.currentRelayUrl;
   }
 
   private setState(next: TransportState, callbacks?: TransportCallbacks): void {
@@ -120,6 +125,7 @@ export class PiGoTransport {
     this.channel = null;
     this.connId = '';
     this.activeTargetHostId = null;
+    this.currentRelayUrl = '';
     this.handshakeInFlight = false;
     this.connState = 'disconnected';
     if (prevWs) {
@@ -170,6 +176,7 @@ export class PiGoTransport {
     const myGen = ++this.generation;
     this.viaRelay = true;
     this.activeTargetHostId = null;
+    this.currentRelayUrl = params.relayUrl.trim().replace(/\/+$/, '');
     this.setState('connecting', params.callbacks);
 
     const wsBase = params.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
@@ -301,6 +308,7 @@ export class PiGoTransport {
     const myGen = ++this.generation;
     this.viaRelay = true;
     this.activeTargetHostId = params.hostId;
+    this.currentRelayUrl = params.relayUrl.trim().replace(/\/+$/, '');
     this.setState('connecting', params.callbacks);
 
     const wsBase = params.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
