@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { CtxStatusResult, SlashCommandInfo } from '@pi-go/protocol';
-import { LineSplitter0x0A, ReadOnlySessionIndexer } from './jsonl-indexer.js';
+import {
+  LineSplitter0x0A,
+  ReadOnlySessionIndexer,
+  SessionConflictError,
+  SessionNotFoundError
+} from './jsonl-indexer.js';
 import {
   buildCtxStatusResult,
   extractLatestCtxStatusEntry,
@@ -175,18 +180,43 @@ export class SessionPool {
     return false;
   }
 
-  ensureWorker(sessionId: string, cwd: string): WorkerEntry {
+  ensureWorker(sessionId: string, cwd: string, opts?: { create?: boolean }): WorkerEntry {
+    const create = Boolean(opts?.create);
     const existing = this.workers.get(sessionId);
     if (existing) {
+      if (create) {
+        throw new Error(`会话已存在（${sessionId}）`);
+      }
       existing.lastActiveAt = Date.now();
       return existing;
     }
+
+    let sessionFile: string;
+    let effectiveCwd = path.resolve(cwd);
+    if (create) {
+      sessionFile = this.indexer.createSessionFile(sessionId, effectiveCwd);
+    } else {
+      const lookup = this.indexer.resolveSessionFile(sessionId);
+      if (lookup.status === 'conflict') {
+        throw new SessionConflictError(
+          sessionId,
+          lookup.matches.map((m) => m.filePath)
+        );
+      }
+      if (lookup.status === 'not_found') {
+        throw new SessionNotFoundError(sessionId);
+      }
+      sessionFile = lookup.match.filePath;
+      if (lookup.match.cwd && fs.existsSync(lookup.match.cwd)) {
+        effectiveCwd = path.resolve(lookup.match.cwd);
+      }
+    }
+
     this.evictIdleIfFull();
-    const sessionFile = this.indexer.ensureSessionFile(sessionId, cwd);
     const hasBinary = !this.forceMock && this.isCommandAvailable(this.piCommand);
     const worker: WorkerEntry = {
       sessionId,
-      cwd,
+      cwd: effectiveCwd,
       sessionFile,
       proc: null,
       mockMode: !hasBinary,
@@ -202,7 +232,7 @@ export class SessionPool {
       try {
         // Magic Context guardrail §4.4: inherit MAGIC_CONTEXT_STORAGE_DIR and do NOT force auto_compaction
         const proc = spawn(this.piCommand, ['--mode', 'rpc', '--session', sessionFile], {
-          cwd,
+          cwd: effectiveCwd,
           env: {
             ...process.env,
             ...(this.agentDir ? { PI_CODING_AGENT_DIR: this.agentDir } : {})
@@ -401,8 +431,13 @@ export class SessionPool {
     });
   }
 
-  async sendRpc(sessionId: string, cwd: string, payload: Record<string, unknown>): Promise<unknown> {
-    const worker = this.ensureWorker(sessionId, cwd);
+  async sendRpc(
+    sessionId: string,
+    cwd: string,
+    payload: Record<string, unknown>,
+    opts?: { create?: boolean }
+  ): Promise<unknown> {
+    const worker = this.ensureWorker(sessionId, cwd, opts);
     if (worker.mockMode || !worker.proc) {
       return this.handleMockRpc(worker, payload);
     }

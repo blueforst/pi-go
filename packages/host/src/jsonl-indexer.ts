@@ -60,6 +60,44 @@ export interface ParsedSessionEntry {
   [key: string]: unknown;
 }
 
+export interface ResolvedSessionFile {
+  filePath: string;
+  id: string;
+  cwd?: string;
+  hasHeaderId: boolean;
+}
+
+export type SessionFileLookupResult =
+  | { status: 'found'; match: ResolvedSessionFile }
+  | { status: 'not_found' }
+  | { status: 'conflict'; matches: ResolvedSessionFile[] };
+
+export class SessionConflictError extends Error {
+  readonly code = 'SESSION_ID_CONFLICT' as const;
+  readonly sessionId: string;
+  readonly files: string[];
+
+  constructor(sessionId: string, files: string[]) {
+    super(
+      `会话 ID 冲突（SESSION_ID_CONFLICT）：发现 ${files.length} 份同 ID (${sessionId}) 的会话文件，已阻止写入并保留原文件`
+    );
+    this.name = 'SessionConflictError';
+    this.sessionId = sessionId;
+    this.files = files;
+  }
+}
+
+export class SessionNotFoundError extends Error {
+  readonly code = 'SESSION_NOT_FOUND' as const;
+  readonly sessionId: string;
+
+  constructor(sessionId: string) {
+    super(`会话不存在（SESSION_NOT_FOUND）：${sessionId}`);
+    this.name = 'SessionNotFoundError';
+    this.sessionId = sessionId;
+  }
+}
+
 function extractTextFromContent(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -165,23 +203,70 @@ export class ReadOnlySessionIndexer {
     return summaries;
   }
 
-  findSessionFile(sessionId: string): string | null {
+  resolveSessionFile(sessionId: string): SessionFileLookupResult {
     const files: string[] = [];
     this.collectJsonlFiles(this.sessionsRoot, files);
-    const byName = files.find((f) => path.basename(f, '.jsonl') === sessionId);
-    if (byName) return byName;
+    const seen = new Set<string>();
+    const matches: ResolvedSessionFile[] = [];
+
     for (const f of files) {
+      const absPath = path.resolve(f);
+      if (seen.has(absPath)) continue;
+      seen.add(absPath);
+
+      const base = path.basename(absPath, '.jsonl');
+      let headerId: string | undefined;
+      let headerCwd: string | undefined;
+      let isSubagent = false;
+
       try {
-        const lines = splitJsonlBuffer0x0A(fs.readFileSync(f));
-        for (const line of lines.slice(0, 5)) {
-          const entry = JSON.parse(line) as ParsedSessionEntry;
-          if (entry.type === 'session' && entry.id === sessionId) return f;
+        const lines = splitJsonlBuffer0x0A(fs.readFileSync(absPath));
+        for (const line of lines.slice(0, 8)) {
+          let entry: ParsedSessionEntry;
+          try {
+            entry = JSON.parse(line) as ParsedSessionEntry;
+          } catch {
+            continue;
+          }
+          if (entry.type === 'session') {
+            if (typeof entry.id === 'string' && entry.id) headerId = entry.id;
+            if (typeof entry.cwd === 'string' && entry.cwd) headerCwd = entry.cwd;
+            if (entry.isSubagent) isSubagent = true;
+            break;
+          }
         }
       } catch {
         // ignore unreadable files
+        continue;
+      }
+
+      if (isSubagent) continue;
+      const isMatch = headerId ? headerId === sessionId : base === sessionId;
+      if (isMatch) {
+        matches.push({
+          filePath: absPath,
+          id: headerId || base,
+          cwd: headerCwd,
+          hasHeaderId: Boolean(headerId)
+        });
       }
     }
-    return null;
+
+    if (matches.length === 0) return { status: 'not_found' };
+    if (matches.length === 1) return { status: 'found', match: matches[0]! };
+    matches.sort((a, b) => a.filePath.localeCompare(b.filePath));
+    return { status: 'conflict', matches };
+  }
+
+  findSessionFile(sessionId: string): string | null {
+    const res = this.resolveSessionFile(sessionId);
+    if (res.status === 'conflict') {
+      throw new SessionConflictError(
+        sessionId,
+        res.matches.map((m) => m.filePath)
+      );
+    }
+    return res.status === 'found' ? res.match.filePath : null;
   }
 
   deleteSessionFile(sessionId: string): boolean {
@@ -198,8 +283,11 @@ export class ReadOnlySessionIndexer {
     }
   }
 
-  appendSessionName(sessionId: string, title: string, cwd: string): boolean {
-    const match = this.findSessionFile(sessionId) || this.ensureSessionFile(sessionId, cwd);
+  appendSessionName(sessionId: string, title: string, _cwd?: string): boolean {
+    const match = this.findSessionFile(sessionId);
+    if (!match) {
+      throw new SessionNotFoundError(sessionId);
+    }
     try {
       const line = JSON.stringify({
         type: 'session_info',
@@ -417,20 +505,35 @@ export class ReadOnlySessionIndexer {
     };
   }
 
-  ensureSessionFile(sessionId: string, cwd: string): string {
-    const safeDir = path.join(this.sessionsRoot, cwd.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(-48) || 'default');
-    fs.mkdirSync(safeDir, { recursive: true });
-    const filePath = path.join(safeDir, `${sessionId}.jsonl`);
-    if (!fs.existsSync(filePath)) {
-      const header = JSON.stringify({
-        type: 'session',
-        version: 3,
-        id: sessionId,
-        timestamp: new Date().toISOString(),
-        cwd
-      });
-      fs.writeFileSync(filePath, header + '\n', 'utf8');
+  createSessionFile(sessionId: string, cwd: string): string {
+    const lookup = this.resolveSessionFile(sessionId);
+    if (lookup.status === 'conflict') {
+      throw new SessionConflictError(
+        sessionId,
+        lookup.matches.map((m) => m.filePath)
+      );
     }
+    if (lookup.status === 'found') {
+      throw new Error(`会话已存在（${sessionId}）：${lookup.match.filePath}`);
+    }
+    const resolvedCwd = path.resolve(cwd);
+    const safeDir = path.join(this.sessionsRoot, resolvedCwd.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(-48) || 'default');
+    fs.mkdirSync(safeDir, { recursive: true });
+    const filePath = path.resolve(safeDir, `${sessionId}.jsonl`);
+    const header = JSON.stringify({
+      type: 'session',
+      version: 3,
+      id: sessionId,
+      timestamp: new Date().toISOString(),
+      cwd: resolvedCwd
+    });
+    fs.writeFileSync(filePath, header + '\n', 'utf8');
     return filePath;
+  }
+
+  ensureSessionFile(sessionId: string, cwd: string): string {
+    const existing = this.findSessionFile(sessionId);
+    if (existing) return existing;
+    return this.createSessionFile(sessionId, cwd);
   }
 }

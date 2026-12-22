@@ -748,6 +748,7 @@ export class PiGoHostDaemon {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
         const cwd = ws?.path || os.homedir();
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
+        this.pool.ensureWorker(sessionId, cwd, { create: true });
         if (req.params.model && req.params.model.includes('/')) {
           const [provider, ...rest] = req.params.model.split('/');
           const modelId = rest.join('/');
@@ -956,13 +957,7 @@ export class PiGoHostDaemon {
       await this.pool.sendRpc(sessionId, cwd, { type: 'set_session_name', name: title }).catch(() => {
         // Fallback: append Pi-standard session_info entry directly so reload preserves title
         try {
-          const sessFile = this.indexer.ensureSessionFile(sessionId, cwd);
-          const line = JSON.stringify({
-            type: 'session_info',
-            timestamp: new Date().toISOString(),
-            name: title
-          });
-          fs.appendFileSync(sessFile, line + '\n', 'utf8');
+          this.indexer.appendSessionName(sessionId, title, cwd);
         } catch {
           // ignore
         }
