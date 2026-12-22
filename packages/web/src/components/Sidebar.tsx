@@ -63,6 +63,8 @@ export function Sidebar({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const hostPopoverRef = useRef<HTMLDivElement>(null);
+  const hostTriggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
@@ -76,6 +78,34 @@ export function Sidebar({
     lastDockedWidthRef.current = Math.max(LAYOUT_LIMITS.leftMin, plan.leftWidth);
   }
   const dockedMinWidth = leftIsDocked ? `${lastDockedWidthRef.current}px` : undefined;
+
+  // Close host switcher popover on Escape or outside pointerdown
+  useEffect(() => {
+    if (!hostPopoverOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHostPopoverOpen(false);
+    };
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (
+        hostPopoverRef.current &&
+        !hostPopoverRef.current.contains(target) &&
+        (!hostTriggerRef.current || !hostTriggerRef.current.contains(target))
+      ) {
+        setHostPopoverOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+    };
+  }, [hostPopoverOpen]);
+
+  useEffect(() => {
+    if (!leftDockedVisible && !leftOpenOverlay) setHostPopoverOpen(false);
+  }, [leftDockedVisible, leftOpenOverlay]);
 
   // Close session context menu on Escape or outside pointerdown
   useEffect(() => {
@@ -450,6 +480,7 @@ export function Sidebar({
         {/* 5. Bottom Identity & Utility Bar (DSH Go DesktopSidebar._Foot) */}
         <div className="px-2.5 py-2 relative shrink-0">
           <div
+            ref={hostPopoverRef}
             aria-hidden={!hostPopoverOpen}
             data-open={hostPopoverOpen ? 'true' : 'false'}
             className="dsh-popover dsh-popover-bottom-left absolute left-2.5 right-2.5 bottom-14 dsh-composer rounded-[14px] p-1.5 space-y-0.5 z-40"
@@ -497,8 +528,10 @@ export function Sidebar({
 
           <div className="flex items-center gap-1">
             <button
+              ref={hostTriggerRef}
               type="button"
               onClick={() => (host ? setHostPopoverOpen((v) => !v) : setActiveSheet('pair'))}
+              aria-expanded={hostPopoverOpen}
               className="dsh-key-btn flex-1 min-w-0 h-10 px-2 flex items-center gap-2 text-left"
             >
               <span
