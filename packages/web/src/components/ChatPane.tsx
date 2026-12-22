@@ -93,6 +93,14 @@ export function ChatPane({
   const pinnedToBottomRef = useRef(true);
   const modelPopRef = useRef<HTMLDivElement>(null);
   const activeSheet = useAppStore((s) => s.activeSheet);
+  const pendingDraftRestore = useAppStore((s) => s.pendingDraftRestore);
+  const clearPendingDraftRestore = useAppStore((s) => s.clearPendingDraftRestore);
+
+  useEffect(() => {
+    if (!pendingDraftRestore) return;
+    setInputText((cur) => (cur.trim() ? cur : pendingDraftRestore.text));
+    clearPendingDraftRestore();
+  }, [pendingDraftRestore, clearPendingDraftRestore]);
 
   // Model popover: Escape / outside click / any sheet opening closes it
   useEffect(() => {

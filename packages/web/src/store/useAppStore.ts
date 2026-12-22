@@ -572,6 +572,8 @@ export interface AppState {
   setRelayUrl: (url: string) => void;
   clearPrefillPairCode: () => void;
   // Chat interactions
+  pendingDraftRestore: { text: string; seq: number } | null;
+  clearPendingDraftRestore: () => void;
   sendMessageOrCommand: (text: string) => boolean;
   abortActiveChat: () => void;
   renameActiveChat: (title: string) => void;
@@ -583,7 +585,7 @@ export interface AppState {
   deleteAllArchivedChats: () => Promise<{ succeeded: number; alreadyGone: number; failed: number }>;
   fetchDiskUsage: () => Promise<HostDiskUsageResult | null>;
   // Provider/Model actions
-  selectModel: (modelKey: string, thinking?: string) => void;
+  selectModel: (modelKey: string, thinking?: string) => Promise<boolean>;
   togglePinModel: (providerId: string, modelId: string) => void;
   setDefaultModel: (modelKey: string) => void;
   setTitleSummaryModel: (modelKey: string) => Promise<void>;
@@ -675,6 +677,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   groupByWorkspace: false,
   steerMode: 'queue',
   hostCommands: [],
+  pendingDraftRestore: null,
+  clearPendingDraftRestore: () => set({ pendingDraftRestore: null }),
 
   providers: [],
   activeModelKey: '',
@@ -1186,6 +1190,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           pendingCreateControls.delete(tempId);
           const msg = err instanceof Error ? err.message : String(err);
           set((cur) => ({
+            pendingDraftRestore: { text, seq: Date.now() },
             hosts: cur.hosts.map((h) =>
               h.id !== host.id
                 ? h
@@ -1613,12 +1618,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  selectModel: (modelKey, thinking) => {
+  selectModel: async (modelKey, thinking) => {
     const s = get();
+    const formatModelLabel = (key: string, level: string) => {
+      const entry = get()
+        .providers.flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, m })))
+        .find((x) => x.key === key);
+      if (!entry) return level && level !== 'off' ? `${key} · ${THINKING_LABELS[level] || level}` : key;
+      const lvls = entry.m.thinkingLevels ?? ['off'];
+      const showT = lvls.length > 1 || lvls[0] !== 'off';
+      return showT
+        ? `${entry.m.shortName || entry.m.name} · ${THINKING_LABELS[level] || level}`
+        : entry.m.shortName || entry.m.name;
+    };
+
     const found = s.providers
       .flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, m })))
       .find((x) => x.key === modelKey);
-    if (!found) return;
+    if (!found) return false;
     const levels = found.m.thinkingLevels ?? ['off'];
     const nextT =
       thinking && levels.includes(thinking)
@@ -1626,28 +1643,65 @@ export const useAppStore = create<AppState>((set, get) => ({
         : levels.includes(s.activeThinking)
           ? s.activeThinking
           : levels[levels.length - 1] ?? 'off';
-    const hasT = levels.length > 1 || levels[0] !== 'off';
-    const label = hasT
-      ? `${found.m.shortName || found.m.name} · ${THINKING_LABELS[nextT] || nextT}`
-      : found.m.shortName || found.m.name;
 
-    set({
-      activeModelKey: modelKey,
-      activeThinking: nextT,
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : { ...h, chats: h.chats.map((c) => (c.id === s.activeChatId ? { ...c, model: label } : c)) }
-      )
-    });
-    if (liveTransport.isConnected && s.activeChatId && !isPendingChatId(s.activeChatId)) {
-      const [providerId, ...rest] = modelKey.split('/');
-      void liveTransport
-        .rpc({
-          method: 'sessions.setModel',
-          params: { sessionId: s.activeChatId, providerId: providerId!, modelId: rest.join('/'), thinkingLevel: nextT }
-        })
-        .catch(() => {});
+    const targetHostId = s.activeHostId;
+    const targetChatId = s.activeChatId;
+
+    // Draft / blank / offline chat: update local preference directly
+    if (!liveTransport.isConnected || s.connectedHostId !== targetHostId || !targetChatId || isPendingChatId(targetChatId)) {
+      const label = formatModelLabel(modelKey, nextT);
+      set((cur) => ({
+        activeModelKey: modelKey,
+        activeThinking: nextT,
+        hosts: cur.hosts.map((h) =>
+          h.id !== targetHostId
+            ? h
+            : { ...h, chats: h.chats.map((c) => (c.id === targetChatId ? { ...c, model: label } : c)) }
+        )
+      }));
+      return true;
+    }
+
+    const [providerId, ...rest] = modelKey.split('/');
+    const prevThinking = s.activeThinking;
+
+    try {
+      const res = await liveTransport.rpc<{
+        ok?: boolean;
+        partial?: boolean;
+        modelApplied?: boolean;
+        thinkingApplied?: boolean;
+        model?: string;
+        thinkingLevel?: string;
+        warning?: string;
+      }>({
+        method: 'sessions.setModel',
+        params: { sessionId: targetChatId, providerId: providerId!, modelId: rest.join('/'), thinkingLevel: nextT }
+      });
+
+      const appliedModel = res?.model || modelKey;
+      const appliedThinking = res?.thinkingLevel ?? (res?.partial ? prevThinking : nextT);
+      const appliedLabel = formatModelLabel(appliedModel, appliedThinking);
+
+      set((cur) => ({
+        activeModelKey: cur.activeChatId === targetChatId ? appliedModel : cur.activeModelKey,
+        activeThinking: cur.activeChatId === targetChatId ? appliedThinking : cur.activeThinking,
+        hosts: cur.hosts.map((h) =>
+          h.id !== targetHostId
+            ? h
+            : { ...h, chats: h.chats.map((c) => (c.id === targetChatId ? { ...c, model: appliedLabel } : c)) }
+        )
+      }));
+
+      if (res?.partial) {
+        get().showToast(res.warning || '模型已切换，但推理等级设置失败，已保留实际生效配置');
+        return false;
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`切换模型失败：${msg}`);
+      return false;
     }
   },
 

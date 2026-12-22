@@ -757,18 +757,42 @@ export class PiGoHostDaemon {
 
       case 'sessions.create': {
         const cwd = this.resolveWorkspaceDirForCreate(req.params.workspaceId);
+        const rawModel = typeof req.params.model === 'string' ? req.params.model.trim() : '';
+        const rawThinking = typeof req.params.thinkingLevel === 'string' ? req.params.thinkingLevel.trim() : '';
+        if (rawModel && !rawModel.includes('/')) {
+          throw new Error(`MODEL_CONFIG_INVALID: 模型格式无效 (${rawModel})，应为 provider/modelId`);
+        }
+
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
         this.pool.ensureWorker(sessionId, cwd, { create: true });
-        if (req.params.model && req.params.model.includes('/')) {
-          const [provider, ...rest] = req.params.model.split('/');
+
+        const cleanupFailedCreate = () => {
+          this.pool.stopWorkerGracefully(sessionId);
+          this.indexer.deleteSessionFileDetailed(sessionId);
+        };
+
+        if (rawModel) {
+          const [provider, ...rest] = rawModel.split('/');
           const modelId = rest.join('/');
-          await this.pool.sendRpc(sessionId, cwd, { type: 'set_model', provider, modelId }).catch(() => {});
+          try {
+            await this.pool.sendRpc(sessionId, cwd, { type: 'set_model', provider, modelId });
+          } catch (err) {
+            cleanupFailedCreate();
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new Error(`MODEL_SET_FAILED: 无法切换到指定模型 ${rawModel} (${msg})`);
+          }
         }
-        if (req.params.thinkingLevel) {
-          await this.pool
-            .sendRpc(sessionId, cwd, { type: 'set_thinking_level', level: req.params.thinkingLevel })
-            .catch(() => {});
+
+        if (rawThinking) {
+          try {
+            await this.pool.sendRpc(sessionId, cwd, { type: 'set_thinking_level', level: rawThinking });
+          } catch (err) {
+            cleanupFailedCreate();
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new Error(`THINKING_LEVEL_SET_FAILED: 无法设置推理等级 ${rawThinking} (${msg})`);
+          }
         }
+
         const res = await this.pool.sendRpc(sessionId, cwd, {
           type: 'prompt',
           message: req.params.prompt
@@ -897,19 +921,64 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.setModel': {
-        const cwd = this.resolveSessionCwd(req.params.sessionId);
-        await this.pool.sendRpc(req.params.sessionId, cwd, {
-          type: 'set_model',
-          provider: req.params.providerId,
-          modelId: req.params.modelId
-        });
-        if (req.params.thinkingLevel) {
-          await this.pool.sendRpc(req.params.sessionId, cwd, {
-            type: 'set_thinking_level',
-            level: req.params.thinkingLevel
+        const sid = req.params.sessionId;
+        const cwd = this.resolveSessionCwd(sid);
+        const requestedModel = `${req.params.providerId}/${req.params.modelId}`;
+        try {
+          await this.pool.sendRpc(sid, cwd, {
+            type: 'set_model',
+            provider: req.params.providerId,
+            modelId: req.params.modelId
           });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(`MODEL_SET_FAILED: 无法切换到模型 ${requestedModel} (${msg})`);
         }
-        return { ok: true };
+
+        const queryEffective = async (): Promise<{ model?: string; thinkingLevel?: string }> => {
+          try {
+            const st = (await this.pool.sendRpc(sid, cwd, { type: 'get_state' })) as
+              | { model?: { provider?: string; id?: string }; thinkingLevel?: string }
+              | undefined;
+            const actualModel =
+              st?.model?.provider && st?.model?.id ? `${st.model.provider}/${st.model.id}` : undefined;
+            const actualThinking = typeof st?.thinkingLevel === 'string' ? st.thinkingLevel : undefined;
+            return { model: actualModel, thinkingLevel: actualThinking };
+          } catch {
+            return {};
+          }
+        };
+
+        if (req.params.thinkingLevel) {
+          try {
+            await this.pool.sendRpc(sid, cwd, {
+              type: 'set_thinking_level',
+              level: req.params.thinkingLevel
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const eff = await queryEffective();
+            return {
+              ok: true,
+              partial: true,
+              modelApplied: true,
+              thinkingApplied: false,
+              model: eff.model ?? requestedModel,
+              thinkingLevel: eff.thinkingLevel,
+              warning: `模型已切换为 ${eff.model ?? requestedModel}，但推理等级 ${req.params.thinkingLevel} 设置失败（${msg}）`
+            };
+          }
+        }
+
+        const eff = await queryEffective();
+        return {
+          ok: true,
+          partial: false,
+          modelApplied: true,
+          thinkingApplied: true,
+          model: eff.model ?? requestedModel,
+          thinkingLevel: eff.thinkingLevel ?? req.params.thinkingLevel
+        };
       }
 
       case 'commands.list': {

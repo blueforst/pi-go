@@ -1,0 +1,161 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
+
+let liveTransport!: typeof LiveTransportType;
+let useAppStore!: typeof UseAppStoreType;
+
+beforeAll(async () => {
+  if (typeof globalThis.localStorage === 'undefined') {
+    const bag = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => bag.get(k) ?? null,
+        setItem: (k: string, v: string) => bag.set(k, String(v)),
+        removeItem: (k: string) => bag.delete(k)
+      }
+    });
+  }
+  const mod = await import('../store/useAppStore');
+  liveTransport = mod.liveTransport;
+  useAppStore = mod.useAppStore;
+});
+
+describe('R05 (Web): selectModel awaits host verification, handles partial success, and create failure restores draft', () => {
+  let rpcSpy: { mockRestore(): void } | null = null;
+  let connectedSpy: { mockRestore(): void } | null = null;
+  let toasts: string[] = [];
+
+  beforeEach(() => {
+    toasts = [];
+    connectedSpy = vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
+    useAppStore.setState({
+      providers: [
+        {
+          id: 'anthropic',
+          name: 'Anthropic',
+          custom: false,
+          authType: 'apikey',
+          authLabel: 'API Key',
+          api: 'anthropic-messages',
+          baseUrl: '',
+          headers: [],
+          models: [
+            {
+              id: 'claude-sonnet-4',
+              name: 'Claude Sonnet 4',
+              shortName: 'Sonnet 4',
+              contextWindow: 200000,
+              reasoning: true,
+              thinkingLevels: ['off', 'medium', 'high'],
+              vision: true,
+              pinned: true
+            }
+          ]
+        },
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          custom: false,
+          authType: 'apikey',
+          authLabel: 'API Key',
+          api: 'openai-responses',
+          baseUrl: '',
+          headers: [],
+          models: [
+            {
+              id: 'gpt-5',
+              name: 'GPT-5',
+              shortName: 'GPT-5',
+              contextWindow: 256000,
+              reasoning: true,
+              thinkingLevels: ['off', 'medium', 'max'],
+              vision: true,
+              pinned: true
+            }
+          ]
+        }
+      ],
+      activeModelKey: 'anthropic/claude-sonnet-4',
+      activeThinking: 'medium',
+      hosts: [
+        {
+          id: 'h1',
+          name: 'Host 1',
+          status: 'online',
+          shortStatus: '在线',
+          detail: 'linux · 1 个工作区',
+          workspaces: [{ id: 'ws-1', name: 'repo', path: '/tmp/repo', branch: 'main', files: [] }],
+          chats: [
+            {
+              id: 'sess-1',
+              wsId: 'ws-1',
+              group: '今天',
+              title: 'Existing Chat',
+              status: 'idle',
+              unread: false,
+              model: 'Sonnet 4 · 中',
+              loaded: true,
+              turns: [{ id: 't1', userText: 'hi', steps: [], reply: 'ok', stats: '', changedFiles: [] }],
+              queuedMsg: null
+            }
+          ]
+        }
+      ],
+      activeHostId: 'h1',
+      connectedHostId: 'h1',
+      activeChatId: 'sess-1',
+      showToast: (msg: string) => {
+        toasts.push(msg);
+      }
+    });
+  });
+
+  afterEach(() => {
+    rpcSpy?.mockRestore();
+    connectedSpy?.mockRestore();
+    rpcSpy = null;
+    connectedSpy = null;
+  });
+
+  it('keeps previous model label and activeModelKey when sessions.setModel fails on host', async () => {
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockRejectedValueOnce(new Error('MODEL_SET_FAILED: bad key'));
+
+    const ok = await useAppStore.getState().selectModel('openai/gpt-5', 'max');
+    expect(ok).toBe(false);
+    expect(useAppStore.getState().activeModelKey).toBe('anthropic/claude-sonnet-4');
+    expect(useAppStore.getState().activeThinking).toBe('medium');
+    expect(useAppStore.getState().hosts[0]!.chats[0]!.model).toBe('Sonnet 4 · 中');
+    expect(toasts.some((t) => /切换模型失败|bad key/.test(t))).toBe(true);
+  });
+
+  it('updates UI to host-confirmed effective model and thinking level on partial success', async () => {
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockResolvedValueOnce({
+      ok: true,
+      partial: true,
+      modelApplied: true,
+      thinkingApplied: false,
+      model: 'openai/gpt-5',
+      thinkingLevel: 'medium',
+      warning: '模型已切换，但推理等级 max 设置失败，当前保持为 medium'
+    } as never);
+
+    const ok = await useAppStore.getState().selectModel('openai/gpt-5', 'max');
+    expect(ok).toBe(false);
+    expect(useAppStore.getState().activeModelKey).toBe('openai/gpt-5');
+    expect(useAppStore.getState().activeThinking).toBe('medium');
+    expect(useAppStore.getState().hosts[0]!.chats[0]!.model).toBe('GPT-5 · 中');
+    expect(toasts.some((t) => /推理等级/.test(t))).toBe(true);
+  });
+
+  it('restores failed prompt draft when sessions.create fails due to model setup error', async () => {
+    useAppStore.setState({ activeChatId: null, blankWsId: 'ws-1' });
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockRejectedValueOnce(new Error('MODEL_SET_FAILED: provider down'));
+
+    useAppStore.getState().sendMessageOrCommand('important user prompt to preserve');
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(useAppStore.getState().pendingDraftRestore?.text).toBe('important user prompt to preserve');
+    expect(toasts.some((t) => /provider down|失败/.test(t))).toBe(true);
+  });
+});
