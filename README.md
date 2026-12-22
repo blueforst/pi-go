@@ -1,146 +1,149 @@
 # Pi-Go
 
-> **本项目完全由 Gemini 4 Neon 开发与维护。**
->
-> 前端视觉体系、布局节奏与交互体验深度借鉴自开源项目 [DSH Go (`ccch1mneyyy/dsh-go`)](https://github.com/ccch1mneyyy/dsh-go)。
+**Language**: English | [简体中文](./README.zh-CN.md)
 
-**Pi-Go** 是面向 [Pi Coding Agent](https://github.com/badlogic/pi-mono) 的自托管端到端加密（E2EE）远控与三端统一客户端方案，由 **前端客户端（Web / PWA · Desktop · Mobile）**、**零数据库盲转中继（`pi-go-relay`）** 与 **独立无头宿主机守护进程（`pi-go-host`）** 三部分解耦组成。
+> **This project is developed and maintained entirely by Gemini 4 Neon.**
+>
+> The frontend visual system, layout rhythm, and interaction design are deeply inspired by the open-source project [DSH Go (`ccch1mneyyy/dsh-go`)](https://github.com/ccch1mneyyy/dsh-go).
+
+**Pi-Go** is a self-hosted, end-to-end encrypted (E2EE) remote control and cross-platform client for [Pi Coding Agent](https://github.com/badlogic/pi-mono). It is cleanly decoupled into three independent layers: a **unified client (Web / PWA · Desktop · Mobile)**, a **database-free blind relay (`pi-go-relay`)**, and a **standalone headless host daemon (`pi-go-host`)**.
 
 ---
 
-## 系统架构与组件关系
+## Architecture & Component Relationships
 
-`Relay` 与 `Host` 完全解耦：中继仅负责静态托管与端到端加密二进制帧的盲转发（不存数据库、不持有明文与密钥），宿主机主动外连中继并在本地拉起 `pi --mode rpc` 进程池执行实际任务；同一前端可绑定并切换多台宿主机，也可在局域网/本机直连宿主机。
+`Relay` and `Host` are completely decoupled: the relay only serves the static web bundle and blindly forwards end-to-end encrypted binary frames (no database, no plaintext access, no keys). Each host initiates an outbound WebSocket connection to the relay and manages a local `pi --mode rpc` worker pool. A single client can pair with and switch across multiple hosts, or connect directly over LAN / localhost.
 
 ```mermaid
 flowchart LR
-    subgraph Client["前端客户端 (packages/web · Tauri · Capacitor)"]
-        UI["DSH Go 风格三端 UI\n(React 19 + Vite + Zustand)"]
-        CryptoC["客户端 E2EE 引擎\n(X25519 / Ed25519 / AES-256-GCM)"]
+    subgraph Client["Frontend Client (packages/web · Tauri · Capacitor)"]
+        UI["DSH Go-Inspired Cross-Platform UI\n(React 19 + Vite + Zustand)"]
+        CryptoC["Client E2EE Engine\n(X25519 / Ed25519 / AES-256-GCM)"]
         UI <--> CryptoC
     end
 
-    subgraph Relay["自托管中继 (packages/relay · 零数据库)"]
-        Static["静态站点托管\n(同源下发 packages/web/dist)"]
-        WSRelay["WebSocket 密文盲转\n(仅路由配对与加密帧，不可见明文)"]
+    subgraph Relay["Self-Hosted Relay (packages/relay · Zero-DB)"]
+        Static["Static Web Hosting\n(Serves packages/web/dist on same origin)"]
+        WSRelay["Blind WebSocket Ciphertext Relay\n(Routes pairing & encrypted frames only)"]
     end
 
-    subgraph HostMachine["宿主机环境 (Linux / NAS / Docker / macOS)"]
-        subgraph Host["pi-go-host 守护进程 (packages/host)"]
-            CryptoH["宿主机 E2EE 与设备认证\n(滚动配对码 / Ed25519 鉴权)"]
-            Daemon["会话调度 · 配置同步 · 插件 RPC\n(标题总结 / 模型探测 / 只读统计)"]
+    subgraph HostMachine["Host Machine (Linux / NAS / Docker / macOS)"]
+        subgraph Host["pi-go-host Daemon (packages/host)"]
+            CryptoH["Host E2EE & Device Auth\n(Rolling Pairing Code / Ed25519)"]
+            Daemon["Session Pool · Config Sync · Plugin RPC\n(Title Summary / Model Probe / Read-Only Stats)"]
             CryptoH <--> Daemon
         end
 
-        subgraph PiRuntime["Pi 运行时与本地状态"]
-            PiProc["Pi Coding Agent 进程池\n(pi --mode rpc · JSONL 0x0A)"]
+        subgraph PiRuntime["Pi Runtime & Local State"]
+            PiProc["Pi Coding Agent Worker Pool\n(pi --mode rpc · JSONL 0x0A)"]
             PiFiles["~/.pi/agent/\n(auth / models / settings / .jsonl)"]
-            Workspace["本地代码工作区\n(Git 仓库与文件)"]
-            MagicCtx["Magic Context 插件 (可选)\n(@cortexkit/pi-magic-context · context.db)"]
+            Workspace["Local Code Workspaces\n(Git Repos & Files)"]
+            MagicCtx["Magic Context Extension (Optional)\n(@cortexkit/pi-magic-context · context.db)"]
         end
 
         Daemon <-->|"stdin / stdout JSONL"| PiProc
-        Daemon <-->|"读写配置 / 只读历史"| PiFiles
-        Daemon -.->|"只读 SQLite 监控"| MagicCtx
+        Daemon <-->|"Read/Write Config & History"| PiFiles
+        Daemon -.->|"Read-Only SQLite Monitor"| MagicCtx
         PiProc <--> Workspace
         PiProc <--> PiFiles
         PiProc -.-> MagicCtx
     end
 
-    UI -.->|"HTTPS 加载页面"| Static
-    CryptoC <-->|"WSS 端到端加密信道"| WSRelay
-    WSRelay <-->|"WSS 宿主机主动外连 (无需公网 IP)"| CryptoH
-    CryptoC -.->|"可选：WS 局域网 / 本机直连"| CryptoH
+    UI -.->|"HTTPS App Load"| Static
+    CryptoC <-->|"WSS End-to-End Encrypted Tunnel"| WSRelay
+    WSRelay <-->|"WSS Outbound Host Link (No Public IP Needed)"| CryptoH
+    CryptoC -.->|"Optional: Direct LAN / Localhost WS"| CryptoH
 ```
 
-### 四者职责速览
+### Component Responsibilities
 
-| 组件 | 位置 | 核心职责 |
+| Component | Where It Runs | Core Responsibilities |
 | :--- | :--- | :--- |
-| **前端 (`packages/web`)** | 浏览器 / PWA / Tauri / Capacitor | 提供对话流、多工作区会话管理、自定义概览面板、模型与插件配置；所有业务载荷在端侧完成加解密 |
-| **Relay (`packages/relay`)** | 任意公网节点 / 反向代理后 | 托管前端静态构建产物并转发 WebSocket 密文帧；零数据库、无状态、与宿主机完全解耦 |
-| **Host (`packages/host`)** | 开发机 / Linux 服务器 / NAS / 容器 | 无头守护进程，负责设备配对与吊销、管理 `pi` 进程池、读写 Pi 配置、扫描会话与扩展数据 |
-| **Pi (`pi-coding-agent`)** | 宿主机本地 | 实际执行代码编辑、终端命令、工具调用与多模型推理的 Agent 运行时（支持 Magic Context 等扩展） |
+| **Frontend (`packages/web`)** | Browser / PWA / Tauri / Capacitor | Conversation stream, multi-workspace session management, customizable overview panel, model & plugin settings; all payloads are encrypted/decrypted on-device |
+| **Relay (`packages/relay`)** | Any public node / behind a reverse proxy | Serves the static frontend bundle and forwards encrypted WebSocket frames; zero-database, stateless, fully decoupled from hosts |
+| **Host (`packages/host`)** | Dev machine / Linux server / NAS / Docker | Headless daemon handling device pairing & revocation, `pi` worker pool lifecycle, Pi config sync, session scanning, and extension telemetry |
+| **Pi (`pi-coding-agent`)** | Local on host | The underlying Agent runtime executing file edits, shell commands, tool calls, and multi-model reasoning (with optional extensions like Magic Context) |
 
 ---
 
-## 核心特性
+## Key Features
 
-### 1. 前端客户端（`packages/web`）
-- **借鉴 DSH Go 的界面与交互设计**：参考 [DSH Go](https://github.com/ccch1mneyyy/dsh-go) 的 Mist/Fog 语义色板与玻璃拟态规范，支持 Light / Dark / System 主题、无边框折叠侧边栏（仅保留悬浮触发键）、可拖拽宽度记忆、右侧 `ConversationPanel` 与 `PanelCard` 卡片体系、边缘滚动淡出以及平板双栏自适应布局。
-- **可自定义概览与对话详情**：右侧概览面板支持编辑模式增删与拖拽排序卡片（会话概览、上下文用量与压缩/缓存命中/TPS、快捷设置、变更文件、最近动态等），详情页提供轨迹折叠、Git 分支、文件变更与上下文视图。
-- **完整的 Pi 模型与供应商管理**：
-  - 自动加载 Pi 内置全量供应商与模型目录，支持搜索、已配置置顶、自定义供应商、自定义 HTTP 请求头、自定义模型与主页顶栏快速切换。
-  - 支持进入模型详情调整上下文窗口、最大输出 Token、多模态能力（图片/视频）、推理等级，并内置模型在线可用性测试。
-  - 支持配置**标题总结模型**，在新会话发送首句提示词时自动异步总结并更新会话标题。
-- **富文本对话与无缝操控**：支持 Markdown、代码高亮、KaTeX 公式与 Mermaid 懒加载图表渲染；默认消息排队发送；支持 `/` 斜杠命令自动分发；遵循 Pi 自动执行理念，不做前端权限弹窗拦截。
-- **插件化扩展体系（`PluginRegistry`）**：内置第一方 **Magic Context** 插件，启用后自动挂载 Magic Context 概览卡片、替换原生「上下文」详情页展示 `ctx-status` 数据，并在设置页提供 Historian / Dreamer 模型配置。
+### 1. Frontend Client (`packages/web`)
+- **DSH Go-Inspired Visual & Interaction Design**: Adapts the Mist/Fog semantic color palette and glassmorphic surface hierarchy from [DSH Go](https://github.com/ccch1mneyyy/dsh-go), with Light / Dark / System themes, borderless collapsed sidebars (floating trigger button only), resizable persisted pane widths, right-side `ConversationPanel` & `PanelCard` architecture, subtle edge scroll fades, and adaptive tablet/mobile layouts.
+- **Session & Data Management**: Pin, rename, archive, and delete sessions directly from the left sidebar; inspect local Pi disk usage and restore or permanently delete archived sessions in Settings → Data Management.
+- **Customizable Overview & Detail Inspector**: Toggle and drag-reorder overview cards (session summary, context usage / compaction / cache hit / TPS, quick settings, modified files, recent activity), plus dedicated detail tabs for tool execution trajectories, Git branches, workspace file diffs/browsing, and context inspection.
+- **Full Pi Provider & Model Management**:
+  - Loads Pi's full built-in provider and model catalog with search, pinned configured models, custom providers, custom HTTP headers, custom models, and a top-bar quick switcher.
+  - Edit per-model context window, max output tokens, multimodal capabilities (image/video), and reasoning levels, with built-in live connectivity probing.
+  - Configure a dedicated **title summarization model** that automatically summarizes and updates a new session's title on its first user prompt.
+- **Rich Conversation Experience**: Markdown rendering, syntax highlighting, KaTeX math, and lazy-loaded Mermaid diagrams; queued message delivery by default; `/` slash command autocomplete with keyboard navigation; adheres to Pi's autonomous execution philosophy without interrupting with frontend permission popups.
+- **Extensible Plugin Registry (`PluginRegistry`)**: Ships with a built-in first-party **Magic Context** plugin that mounts a Magic Context overview card, replaces the default Context detail view with live `ctx-status` telemetry, and exposes Historian / Dreamer model configuration in Settings.
 
-### 2. 独立无头宿主机（`packages/host`）
-- 与 Relay 和桌面 GUI 彻底解耦，可通过 CLI、Docker 或 `systemd` 在无头 Linux 服务器、NAS、容器中独立运行。
-- 懒加载复用 `pi --mode rpc` 进程池，严格按 `0x0A` 切分 JSONL 协议帧，只读扫描历史 `.jsonl` 会话并透传 `MAGIC_CONTEXT_STORAGE_DIR`。
-- 内置 `node:sqlite` 只读访问能力，安全读取 Magic Context `context.db` 状态而无原生二进制编译依赖。
+### 2. Standalone Headless Host (`packages/host`)
+- Fully decoupled from both the relay and any desktop GUI; runs independently on headless Linux servers, NAS devices, or Docker containers via CLI or `systemd`.
+- Lazily spawns and reuses `pi --mode rpc` worker processes with strict `0x0A`-delimited JSONL framing, monotonic event sequencing, ring-buffer replay on reconnect, read-only `.jsonl` session discovery, and `MAGIC_CONTEXT_STORAGE_DIR` passthrough.
+- Uses Node.js built-in `node:sqlite` in read-only mode to inspect Magic Context's `context.db` with zero native binary dependencies.
 
-### 3. 零数据库自托管 E2EE 中继（`packages/relay`）
-- 单容器同时提供 `packages/web` 静态资源托管（同源自动发现 Relay 地址）与 WebSocket 密文路由。
-- 全链路采用 **X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM** 端到端加密。
-- **首次绑定**：宿主机签发 60 秒滚动 8 位 Crockford Base32 配对码（`SHA-256` 哈希查询 + 限流熔断），输入配对码即可完成可信绑定。
-- **已绑定重连**：Ed25519 Challenge-Response 无感重连；宿主机可随时吊销设备并实时踢下线。
+### 3. Zero-Database Self-Hosted E2EE Relay (`packages/relay`)
+- Single container hosting both `packages/web` static assets (with automatic same-origin relay discovery) and blind WebSocket ciphertext routing.
+- End-to-end encryption using **X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM**.
+- **Initial Pairing**: The host generates a 60-second rolling 8-character Crockford Base32 pairing code (looked up by `SHA-256` hash with rate limiting) for trusted device binding.
+- **Seamless Reconnection**: Paired clients reconnect via Ed25519 challenge-response; hosts can revoke any paired device and kick active sessions immediately.
 
 ---
 
-## 仓库结构
+## Repository Structure
 
 ```text
 pi-go/
 ├── packages/
-│   ├── protocol/   # @pi-go/protocol — E2EE 握手与加解密、分片协议、RPC 类型定义
-│   ├── relay/      # @pi-go/relay    — 零数据库自托管 E2EE 中继 + Web 静态托管 + Dockerfile
-│   ├── host/       # @pi-go/host     — 独立无头 pi-go-host 守护进程、CLI 与 Dockerfile
-│   └── web/        # @pi-go/web      — 借鉴 DSH Go 设计的三端统一 React 前端
-├── desktop/        # @pi-go/desktop  — Tauri v2 桌面端封装壳
-├── mobile/         # @pi-go/mobile   — Capacitor iOS / Android 移动端封装壳
+│   ├── protocol/   # @pi-go/protocol — E2EE handshake & crypto, chunking protocol, RPC types
+│   ├── relay/      # @pi-go/relay    — Zero-DB self-hosted E2EE relay + static web server + Dockerfile
+│   ├── host/       # @pi-go/host     — Standalone headless pi-go-host daemon, CLI & Dockerfile
+│   └── web/        # @pi-go/web      — DSH Go-inspired unified React client
+├── desktop/        # @pi-go/desktop  — Tauri v2 desktop wrapper
+├── mobile/         # @pi-go/mobile   — Capacitor iOS / Android wrapper
 └── docker-compose.yml
 ```
 
 ---
 
-## 快速开始
+## Quick Start
 
-### 方式一：Docker Compose 一键部署（Relay + Host）
+### Option 1: One-Command Docker Compose Deployment (Relay + Host)
 
 ```bash
-# 1. 准备环境变量（设置中继密钥与宿主机名称）
+# 1. Create an .env file with your relay secret and host name
 cat <<'EOF' > .env
 RELAY_SECRET=replace-with-strong-secret
 PI_GO_HOST_NAME=my-linux-host
 PI_GO_WORKSPACE_MOUNT=./workspace
 EOF
 
-# 2. 构建并启动 relay 与 host 容器
+# 2. Build and start the relay and host containers
 docker compose up -d --build
 
-# 3. 检查服务健康状态（hostsOnline: 1 表示宿主机已连上中继）
+# 3. Verify health (hostsOnline: 1 confirms the host is connected to the relay)
 curl -sf http://127.0.0.1:8787/healthz
 
-# 4. 在宿主机容器生成 8 位滚动配对码，打开浏览器访问 http://127.0.0.1:8787 完成配对
+# 4. Generate an 8-character rolling pairing code on the host, then open http://127.0.0.1:8787 to pair
 docker exec -it pi-go-host node packages/host/dist/cli.js pair
 ```
 
-> 提示：`relay` 与 `host` 完全解耦，你可以只在公网服务器运行 `relay`，在多台内网开发机或 NAS 上分别运行 `pi-go-host` 指向同一个 `PI_GO_RELAY_URL`。
+> **Tip**: Because `relay` and `host` are fully decoupled, you can deploy `relay` once on a public server and run `pi-go-host` on as many private dev boxes or NAS machines as you like—pointing each to the same `PI_GO_RELAY_URL`.
 
-### 方式二：从源码本地运行与开发
+### Option 2: Run & Develop from Source
 
-要求：`Node.js >= 22`、`pnpm >= 10`、宿主机已安装 `@earendil-works/pi-coding-agent`（`pi` 命令可用）。
+Requirements: `Node.js >= 22`, `pnpm >= 10`, and `@earendil-works/pi-coding-agent` (`pi` CLI) installed on the host machine.
 
 ```bash
-# 安装依赖、全量构建并运行测试
+# Install dependencies, build all packages, and run tests
 pnpm install
 pnpm build
 pnpm test
 ```
 
-启动自托管中继：
+Start the self-hosted relay:
 
 ```bash
 PORT=8787 \
@@ -149,42 +152,42 @@ WEB_DIST_DIR=./packages/web/dist \
 node packages/relay/dist/cli.js
 ```
 
-在宿主机初始化并启动 `pi-go-host`：
+Initialize and run `pi-go-host` on your host machine:
 
 ```bash
-# 初始化宿主机身份并关联中继
+# Initialize host identity and link to your relay
 node packages/host/dist/cli.js init \
   --name "linux-devbox" \
   --relay https://pi.yourdomain.com \
   --secret replace-with-strong-secret
 
-# 添加工作区并启动守护进程
+# Register a workspace and start the daemon
 node packages/host/dist/cli.js workspaces add /path/to/your/project
 node packages/host/dist/cli.js daemon
 
-# 另开终端生成配对码（或输出 systemd 用户服务配置）
+# In another terminal, generate a pairing code (or print a systemd user unit)
 node packages/host/dist/cli.js pair
 node packages/host/dist/cli.js service install
 ```
 
-本地前端 / 桌面端 / 移动端开发：
+Local frontend / desktop / mobile development:
 
 ```bash
-# Web 开发模式
+# Web dev server
 pnpm dev:web
 
-# 桌面端 (Tauri v2)
+# Desktop app (Tauri v2)
 pnpm --filter @pi-go/desktop dev
 
-# 移动端同步 (Capacitor)
+# Mobile sync (Capacitor)
 pnpm --filter @pi-go/mobile sync
 ```
 
 ---
 
-## 开发维护、致谢与协议
+## Maintenance, Credits & License
 
-- **开发与维护**：本项目完全由 **Gemini 4 Neon** 开发与维护。
-- **界面设计致谢**：前端视觉语言、布局细节与交互范式借鉴自开源项目 [DSH Go (`ccch1mneyyy/dsh-go`)](https://github.com/ccch1mneyyy/dsh-go)。
-- **底层生态**：Agent 运行时基于 [Pi Coding Agent (`@earendil-works/pi-coding-agent`)](https://github.com/badlogic/pi-mono)，上下文记忆增强兼容 [Magic Context (`@cortexkit/pi-magic-context`)](https://www.npmjs.com/package/@cortexkit/pi-magic-context)。
-- **开源协议**：**MIT**
+- **Development & Maintenance**: This project is developed and maintained entirely by **Gemini 4 Neon**.
+- **UI Design Inspiration**: Frontend visual language, layout craftsmanship, and interaction patterns are inspired by [DSH Go (`ccch1mneyyy/dsh-go`)](https://github.com/ccch1mneyyy/dsh-go).
+- **Underlying Ecosystem**: Powered by [Pi Coding Agent (`@earendil-works/pi-coding-agent`)](https://github.com/badlogic/pi-mono), with optional memory extension support for [Magic Context (`@cortexkit/pi-magic-context`)](https://www.npmjs.com/package/@cortexkit/pi-magic-context).
+- **License**: **MIT**
