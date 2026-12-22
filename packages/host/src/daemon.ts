@@ -116,6 +116,7 @@ export class PiGoHostDaemon {
           type: 'session_event',
           sessionId,
           seq: buffered.seq,
+          ...(buffered.streamId ? { streamId: buffered.streamId } : {}),
           event: buffered.event
         });
       },
@@ -748,17 +749,30 @@ export class PiGoHostDaemon {
 
       case 'sessions.get': {
         const running = this.pool.getRunningSessionIds().has(req.params.sessionId);
+        const activeInfo = this.pool.getActiveWorkerInfo(req.params.sessionId);
         const replay =
           typeof req.params.lastSeq === 'number'
-            ? this.pool.replay(req.params.sessionId, req.params.lastSeq)
-            : { mode: 'snapshot' as const, minSeq: 1, maxSeq: 0 };
+            ? this.pool.replay(req.params.sessionId, req.params.lastSeq, req.params.streamId)
+            : {
+                mode: 'snapshot' as const,
+                minSeq: 1,
+                maxSeq: activeInfo ? this.pool.replay(req.params.sessionId, Number.MAX_SAFE_INTEGER).maxSeq : 0,
+                ...(activeInfo?.streamId ? { streamId: activeInfo.streamId } : {})
+              };
         if (replay.mode === 'delta') {
-          return { mode: 'delta', events: replay.events, maxSeq: replay.maxSeq, running };
+          return {
+            mode: 'delta',
+            events: replay.events,
+            maxSeq: replay.maxSeq,
+            ...(replay.streamId ? { streamId: replay.streamId } : {}),
+            running
+          };
         }
         return {
           mode: 'snapshot',
           entries: this.indexer.readSessionEntries(req.params.sessionId),
           maxSeq: replay.maxSeq,
+          ...(replay.streamId ? { streamId: replay.streamId } : {}),
           running
         };
       }
@@ -913,7 +927,7 @@ export class PiGoHostDaemon {
         }
         const hadLiveWorker = Boolean(this.pool.getActiveWorkerInfo(sid));
         if (preLookup.status === 'found' || hadLiveWorker) {
-          this.pool.stopWorkerGracefully(sid);
+          this.pool.stopWorkerGracefully(sid, { discardUnmaterialized: true });
         }
         const delResult = this.indexer.deleteSessionFileDetailed(sid);
         if (delResult.status === 'conflict') {
@@ -1152,6 +1166,12 @@ export class PiGoHostDaemon {
 
       case 'plugins.magicContext.updateConfig':
         return updateMagicContextConfig(req.params, this.piConfig.agentDir);
+
+      case 'extensionUi.list': {
+        return {
+          requests: this.pool.listPendingUiRequests(req.params?.sessionId)
+        };
+      }
 
       case 'extensionUi.respond': {
         return this.pool.respondExtensionUi(req.params.sessionId, req.params.requestId, {

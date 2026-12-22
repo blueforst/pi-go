@@ -67,7 +67,14 @@ export class HostStore {
     this.sessionMetaPath = path.join(this.configDir, 'session-meta.json');
   }
 
-  loadOrCreateConfig(overrides?: Partial<Pick<HostConfig, 'hostName' | 'relayUrl' | 'relaySecret' | 'listenPort' | 'listenHost' | 'piCommand'>>): HostConfig {
+  loadOrCreateConfig(
+    overrides?: Partial<
+      Pick<
+        HostConfig,
+        'hostName' | 'relayUrl' | 'relaySecret' | 'listenPort' | 'listenHost' | 'piCommand' | 'maxConcurrentWorkers'
+      >
+    >
+  ): HostConfig {
     const existing = readJson<HostConfig | null>(this.configPath, null);
     if (existing && existing.identity?.publicKey && existing.identity?.privateKey) {
       if (overrides) {
@@ -85,7 +92,7 @@ export class HostStore {
       listenHost: overrides?.listenHost || '127.0.0.1',
       listenPort: overrides?.listenPort ?? 7788,
       ipcSecret: bytesToBase64Url(randomBytes(24)),
-      maxConcurrentWorkers: 4,
+      maxConcurrentWorkers: overrides?.maxConcurrentWorkers ?? 4,
       piCommand: overrides?.piCommand || 'pi'
     };
     writeJsonAtomic(this.configPath, created, 0o600);

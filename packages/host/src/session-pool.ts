@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,14 +33,20 @@ const DIALOG_UI_METHODS = new Set<string>(['select', 'confirm', 'input', 'editor
 
 interface PendingUiEntry {
   kind: ExtensionUiDialogKind;
+  payload: Record<string, unknown>;
+  createdAt: number;
   timeoutTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface WorkerEntry {
   sessionId: string;
+  streamId: string;
   cwd: string;
   sessionFile: string;
+  parentSessionFile?: string;
+  unmaterializedFork?: boolean;
   title?: string;
+  explicitTitle?: boolean;
   createdAt: string;
   proc: ChildProcessWithoutNullStreams | null;
   mockMode: boolean;
@@ -57,6 +64,7 @@ interface WorkerEntry {
 
 export interface ActiveWorkerInfo {
   sessionId: string;
+  streamId: string;
   cwd: string;
   sessionFile: string;
   title?: string;
@@ -67,6 +75,9 @@ export interface ActiveWorkerInfo {
 
 export class SessionPool {
   private readonly workers = new Map<string, WorkerEntry>();
+  private readonly sessionMaxSeq = new Map<string, number>();
+  private readonly poolBootId = randomBytes(4).toString('hex');
+  private streamSeq = 0;
   private readonly commandCache = new Map<string, SlashCommandInfo[]>();
   private readonly maxWorkers: number;
   private readonly piCommand: string;
@@ -97,6 +108,27 @@ export class SessionPool {
     this.forceMock = opts.forceMock ?? process.env.PIGO_MOCK_PI === '1';
   }
 
+  private nextStreamId(): string {
+    this.streamSeq += 1;
+    return `w-${this.poolBootId}-${this.streamSeq}`;
+  }
+
+  private getSessionSeqFloor(sessionId: string): number {
+    return this.sessionMaxSeq.get(sessionId) ?? 0;
+  }
+
+  private recordSessionSeq(sessionId: string, seq: number): void {
+    if (seq <= 0) return;
+    const prev = this.sessionMaxSeq.get(sessionId) ?? 0;
+    if (seq > prev) {
+      if (!this.sessionMaxSeq.has(sessionId) && this.sessionMaxSeq.size >= 4096) {
+        const oldest = this.sessionMaxSeq.keys().next().value;
+        if (oldest) this.sessionMaxSeq.delete(oldest);
+      }
+      this.sessionMaxSeq.set(sessionId, seq);
+    }
+  }
+
   getRunningSessionIds(): Set<string> {
     const out = new Set<string>();
     for (const [id, w] of this.workers) {
@@ -117,6 +149,7 @@ export class SessionPool {
     }
     return {
       sessionId: w.sessionId,
+      streamId: w.streamId,
       cwd: w.cwd,
       sessionFile: w.sessionFile,
       title: w.title,
@@ -130,8 +163,34 @@ export class SessionPool {
     const w = this.workers.get(sessionId);
     if (w && title.trim()) {
       w.title = title.trim();
+      w.explicitTitle = true;
       w.lastActiveAt = Date.now();
     }
+  }
+
+  listPendingUiRequests(sessionId?: string): ExtensionUiDialogRequest[] {
+    const items: Array<ExtensionUiDialogRequest & { createdAt: number }> = [];
+    for (const w of this.workers.values()) {
+      if (w.terminated) continue;
+      if (!w.mockMode && (!w.proc || w.proc.exitCode !== null || w.proc.killed)) continue;
+      if (sessionId && w.sessionId !== sessionId) continue;
+      for (const [requestId, entry] of w.pendingUiRequests.entries()) {
+        items.push({
+          sessionId: w.sessionId,
+          requestId,
+          kind: entry.kind,
+          payload: entry.payload,
+          createdAt: entry.createdAt
+        });
+      }
+    }
+    items.sort((a, b) => a.createdAt - b.createdAt);
+    return items.map(({ sessionId: sid, requestId, kind, payload }) => ({
+      sessionId: sid,
+      requestId,
+      kind,
+      payload
+    }));
   }
 
   listLiveWorkerSessions(workspaces: WorkspaceRecord[]): SessionSummary[] {
@@ -167,24 +226,38 @@ export class SessionPool {
   ): boolean {
     const worker = this.workers.get(oldSessionId);
     if (!worker || !newSessionId || newSessionId === oldSessionId) return false;
+    this.recordSessionSeq(oldSessionId, worker.ring.maxSeq);
+    const oldSessionFile = worker.sessionFile;
     this.workers.delete(oldSessionId);
     worker.sessionId = newSessionId;
+    worker.parentSessionFile = oldSessionFile;
     if (newSessionFile && newSessionFile.trim()) {
       worker.sessionFile = path.resolve(newSessionFile);
+    } else {
+      worker.sessionFile = '';
     }
+    worker.unmaterializedFork = !worker.sessionFile || !fs.existsSync(worker.sessionFile);
     if (opts?.title?.trim()) {
       worker.title = opts.title.trim();
+      worker.explicitTitle = false;
     }
     worker.createdAt = new Date().toISOString();
-    worker.ring = new EventRingBuffer(2000);
+    worker.streamId = this.nextStreamId();
+    worker.ring = new EventRingBuffer(2000, this.getSessionSeqFloor(newSessionId), worker.streamId);
     worker.lastActiveAt = Date.now();
     this.workers.set(newSessionId, worker);
     return true;
   }
 
-  replay(sessionId: string, lastSeq: number): ReplayResult {
+  replay(sessionId: string, lastSeq: number, expectedStreamId?: string): ReplayResult {
     const w = this.workers.get(sessionId);
-    if (!w) return { mode: 'snapshot', minSeq: 1, maxSeq: 0 };
+    if (!w) {
+      const floor = this.getSessionSeqFloor(sessionId);
+      return { mode: 'snapshot', minSeq: floor + 1, maxSeq: floor };
+    }
+    if (expectedStreamId && w.streamId !== expectedStreamId) {
+      return { mode: 'snapshot', minSeq: w.ring.minSeq, maxSeq: w.ring.maxSeq, streamId: w.streamId };
+    }
     return w.ring.replaySince(lastSeq);
   }
 
@@ -296,18 +369,74 @@ export class SessionPool {
     return false;
   }
 
+  private materializeUnmaterializedForkIfNeeded(worker: WorkerEntry): void {
+    if (!worker.unmaterializedFork) return;
+    worker.unmaterializedFork = false;
+    try {
+      const rootResolved = path.resolve(this.indexer.sessionsRoot);
+      const headerObj: Record<string, unknown> = {
+        type: 'session',
+        version: 3,
+        id: worker.sessionId,
+        timestamp: worker.createdAt || new Date().toISOString(),
+        cwd: path.resolve(worker.cwd),
+        ...(worker.parentSessionFile ? { parentSession: worker.parentSessionFile } : {})
+      };
+      const lines = [JSON.stringify(headerObj)];
+      if (worker.explicitTitle && worker.title?.trim()) {
+        lines.push(
+          JSON.stringify({
+            type: 'session_info',
+            timestamp: new Date().toISOString(),
+            name: worker.title.trim()
+          })
+        );
+      }
+
+      const candidate = worker.sessionFile ? path.resolve(worker.sessionFile) : '';
+      if (candidate && candidate.startsWith(rootResolved + path.sep)) {
+        if (fs.existsSync(candidate)) return;
+        fs.mkdirSync(path.dirname(candidate), { recursive: true });
+        try {
+          fs.writeFileSync(candidate, lines.join('\n') + '\n', { encoding: 'utf8', flag: 'wx' });
+          return;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException | null)?.code === 'EEXIST') return;
+        }
+      }
+
+      // Fallback when Pi did not provide a sessionFile path inside sessionsRoot
+      const existing = this.indexer.resolveSessionFile(worker.sessionId);
+      if (existing.status === 'not_found') {
+        const created = this.indexer.createSessionFile(worker.sessionId, worker.cwd);
+        if (worker.explicitTitle && worker.title?.trim()) {
+          this.indexer.appendSessionName(worker.sessionId, worker.title.trim(), worker.cwd);
+        }
+        worker.sessionFile = created;
+      }
+    } catch {
+      // best-effort persistence on eviction/exit
+    }
+  }
+
   private failAndRemoveWorker(
     worker: WorkerEntry,
     errDetail: string,
-    opts?: { emitError?: boolean }
+    opts?: { emitError?: boolean; discardUnmaterialized?: boolean }
   ): void {
     if (worker.terminated) return;
     worker.terminated = true;
     worker.proc = null;
     const wasRunning = worker.running;
     worker.running = false;
+    this.recordSessionSeq(worker.sessionId, worker.ring.maxSeq);
     if (this.workers.get(worker.sessionId) === worker) {
       this.workers.delete(worker.sessionId);
+    }
+    if (!opts?.discardUnmaterialized) {
+      this.materializeUnmaterializedForkIfNeeded(worker);
+    } else {
+      worker.unmaterializedFork = false;
     }
     const err = new Error(errDetail);
     const pending = [...worker.pendingRpc.values()];
@@ -324,7 +453,7 @@ export class SessionPool {
       }
     }
     if (opts?.emitError || (opts?.emitError === undefined && wasRunning)) {
-      this.emitEvent(worker, { type: 'agent_error', error: errDetail });
+      this.emitEvent(worker, { type: 'agent_error', error: errDetail }, { allowTerminated: true });
     }
   }
 
@@ -377,8 +506,10 @@ export class SessionPool {
       }
     }
 
+    const streamId = this.nextStreamId();
     const worker: WorkerEntry = {
       sessionId,
+      streamId,
       cwd: effectiveCwd,
       sessionFile,
       createdAt: new Date().toISOString(),
@@ -386,7 +517,7 @@ export class SessionPool {
       mockMode: this.forceMock,
       terminated: false,
       running: false,
-      ring: new EventRingBuffer(2000),
+      ring: new EventRingBuffer(2000, this.getSessionSeqFloor(sessionId), streamId),
       splitter: new LineSplitter0x0A(),
       lastActiveAt: Date.now(),
       pendingRpc: new Map(),
@@ -445,13 +576,24 @@ export class SessionPool {
     return worker;
   }
 
-  private emitEvent(worker: WorkerEntry, event: Record<string, unknown>): void {
+  private emitEvent(
+    worker: WorkerEntry,
+    event: Record<string, unknown>,
+    opts?: { allowTerminated?: boolean }
+  ): void {
+    if (!opts?.allowTerminated && (worker.terminated || this.workers.get(worker.sessionId) !== worker)) {
+      return;
+    }
     const buffered = worker.ring.push(event);
+    this.recordSessionSeq(worker.sessionId, buffered.seq);
     worker.lastActiveAt = Date.now();
     this.onEvent(worker.sessionId, buffered);
   }
 
   private handleWorkerLine(worker: WorkerEntry, line: string): void {
+    if (worker.terminated || this.workers.get(worker.sessionId) !== worker) {
+      return;
+    }
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(line) as Record<string, unknown>;
@@ -472,7 +614,12 @@ export class SessionPool {
     }
 
     if (parsed.type === 'agent_start') worker.running = true;
-    if (parsed.type === 'agent_end' || parsed.type === 'agent_settled') worker.running = false;
+    if (parsed.type === 'agent_end' || parsed.type === 'agent_settled') {
+      worker.running = false;
+      if (worker.unmaterializedFork && worker.sessionFile && fs.existsSync(worker.sessionFile)) {
+        worker.unmaterializedFork = false;
+      }
+    }
     if (parsed.type === 'extension_ui_request') {
       const method = String(parsed.method || '');
       const requestId = typeof parsed.id === 'string' ? parsed.id : '';
@@ -488,7 +635,12 @@ export class SessionPool {
             }
           }, parsed.timeout);
         }
-        worker.pendingUiRequests.set(requestId, { kind, timeoutTimer });
+        worker.pendingUiRequests.set(requestId, {
+          kind,
+          payload: parsed,
+          createdAt: Date.now(),
+          timeoutTimer
+        });
         worker.lastActiveAt = Date.now();
         this.onUiRequest?.({
           sessionId: worker.sessionId,
@@ -805,11 +957,14 @@ export class SessionPool {
   }
 
   /** Graceful shutdown: stdin EOF + SIGTERM (never violent SIGKILL) */
-  stopWorkerGracefully(sessionId: string): void {
+  stopWorkerGracefully(sessionId: string, opts?: { discardUnmaterialized?: boolean }): void {
     const worker = this.workers.get(sessionId);
     if (!worker) return;
     const proc = worker.proc;
-    this.failAndRemoveWorker(worker, 'PI_WORKER_STOPPED: Pi 会话进程已被主动停止', { emitError: false });
+    this.failAndRemoveWorker(worker, 'PI_WORKER_STOPPED: Pi 会话进程已被主动停止', {
+      emitError: false,
+      discardUnmaterialized: opts?.discardUnmaterialized
+    });
     if (proc) {
       try {
         proc.stdin.end();

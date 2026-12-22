@@ -356,4 +356,161 @@ describe('R02: pending session isolation, unique binding, and no pending-* RPCs'
     expect(chat?.status).toBe('idle');
     expect(chat?.lastEventSeq).toBe(4);
   });
+
+  it('C1: applies turn 3 text, tool steps, and agent_end after worker respawn (new streamId resets seq=1) while rejecting late events from superseded streamId', async () => {
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ disposition: 'started' } as never);
+
+    // Seed session A with 2 completed turns from stream w-1 (lastEventSeq = 6)
+    useAppStore.setState((s) => ({
+      activeChatId: 'sess-A',
+      hosts: s.hosts.map((h) => ({
+        ...h,
+        chats: [
+          {
+            id: 'sess-A',
+            wsId: 'ws-1',
+            group: '今天',
+            title: 'Session A',
+            status: 'idle',
+            unread: false,
+            model: 'Pi',
+            loaded: true,
+            lastEventSeq: 6,
+            lastEventStreamId: 'w-boot-1',
+            turns: [
+              { id: 't1', userText: 'q1', steps: [], reply: 'answer-1', stats: '', changedFiles: [] },
+              { id: 't2', userText: 'q2', steps: [], reply: 'answer-2', stats: '', changedFiles: [] }
+            ],
+            queuedMsg: null
+          }
+        ]
+      }))
+    }));
+
+    // Send turn 3 on already-loaded session A
+    useAppStore.getState().sendMessageOrCommand('q3 after eviction');
+
+    // Simulate respawned worker emitting new streamId starting at seq=1
+    const emit = (streamId: string, seq: number, event: Record<string, unknown>) =>
+      useAppStore.getState().handleLiveHostEvent({
+        type: 'session_event',
+        sessionId: 'sess-A',
+        streamId,
+        seq,
+        event
+      });
+
+    emit('w-boot-5', 1, { type: 'agent_start' });
+    emit('w-boot-5', 2, { type: 'tool_execution_start', toolCallId: 'tc-1', toolName: 'read', args: { path: 'a.txt' } });
+    emit('w-boot-5', 3, { type: 'tool_execution_end', toolCallId: 'tc-1', toolName: 'read', result: 'ok' });
+    emit('w-boot-5', 4, { type: 'message_delta', delta: 'reply-turn-3' });
+    // Duplicate of same (streamId, seq) must be ignored
+    emit('w-boot-5', 4, { type: 'message_delta', delta: 'reply-turn-3' });
+    // Late event arriving from old superseded stream w-boot-1 (even with higher seq 99!) must be ignored
+    emit('w-boot-1', 99, { type: 'message_delta', delta: 'STALE_GHOST' });
+    emit('w-boot-5', 5, { type: 'agent_end' });
+
+    const chat = useAppStore.getState().hosts[0]!.chats.find((c) => c.id === 'sess-A')!;
+    expect(chat.status).toBe('idle');
+    expect(chat.turns).toHaveLength(3);
+    expect(chat.turns[0]?.reply).toBe('answer-1');
+    expect(chat.turns[1]?.reply).toBe('answer-2');
+    expect(chat.turns[2]?.reply).toBe('reply-turn-3');
+    expect(chat.turns[2]?.steps).toHaveLength(1);
+    expect(chat.turns[2]?.steps[0]?.running).toBe(false);
+    expect(chat.lastEventStreamId).toBe('w-boot-5');
+    expect(chat.lastEventSeq).toBe(5);
+  });
+
+  it.each([199, 203])(
+    'C2: recovers full reply and idle state when %i extra deltas + agent_end arrive during delayed sessions.get resync (secondary overflow)',
+    async (extraDeltas) => {
+      const createDef = deferred<{ sessionId: string }>();
+      const firstGetDef = deferred<Record<string, unknown>>();
+      const sessionId = `sess-c2-${extraDeltas}`;
+
+      // Build full event stream: 201 early deltas + extraDeltas during resync + 1 agent_end
+      const totalDeltas = 201 + extraDeltas;
+      const allEvents: Array<{ seq: number; event: Record<string, unknown> }> = [];
+      let expectedReply = '';
+      for (let i = 1; i <= totalDeltas; i++) {
+        const ch = 'x';
+        expectedReply += ch;
+        allEvents.push({
+          seq: i,
+          event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: ch } }
+        });
+      }
+      allEvents.push({ seq: totalDeltas + 1, event: { type: 'agent_end' } });
+
+      let getCallCount = 0;
+      rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation((req: { method: string; params?: Record<string, unknown> }) => {
+        if (req.method === 'sessions.create') {
+          return createDef.promise as Promise<never>;
+        }
+        if (req.method === 'sessions.get') {
+          getCallCount += 1;
+          if (getCallCount === 1) {
+            return firstGetDef.promise as Promise<never>;
+          }
+          const lastSeq = typeof req.params?.lastSeq === 'number' ? req.params.lastSeq : 0;
+          return Promise.resolve({
+            mode: 'delta',
+            events: allEvents.filter((e) => e.seq > lastSeq),
+            maxSeq: totalDeltas + 1,
+            running: false
+          }) as Promise<never>;
+        }
+        return Promise.resolve({ ok: true }) as Promise<never>;
+      });
+
+      useAppStore.getState().sendMessageOrCommand(`c2 prompt ${extraDeltas}`);
+
+      // Emit first 201 deltas before sessions.create resolves -> triggers overflow resync (sessions.get #1)
+      for (let i = 0; i < 201; i++) {
+        const item = allEvents[i]!;
+        useAppStore.getState().handleLiveHostEvent({
+          type: 'session_event',
+          sessionId,
+          seq: item.seq,
+          event: item.event
+        });
+      }
+
+      createDef.resolve({ sessionId });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(getCallCount).toBe(1);
+
+      // While sessions.get #1 is still in flight, deliver extraDeltas + agent_end (202..totalDeltas+1)
+      for (let i = 201; i < allEvents.length; i++) {
+        const item = allEvents[i]!;
+        useAppStore.getState().handleLiveHostEvent({
+          type: 'session_event',
+          sessionId,
+          seq: item.seq,
+          event: item.event
+        });
+      }
+
+      // Now deliver delayed sessions.get #1 capped at seq=201!
+      firstGetDef.resolve({
+        mode: 'delta',
+        events: [allEvents[200]!],
+        maxSeq: 201,
+        running: true
+      });
+      await new Promise((r) => setTimeout(r, 30));
+
+      const chat = useAppStore.getState().hosts[0]!.chats.find((c) => c.id === sessionId)!;
+      expect(chat.status).toBe('idle');
+      expect(chat.turns[0]?.reply.length).toBe(totalDeltas);
+      expect(chat.turns[0]?.reply).toBe(expectedReply);
+      // Secondary overflow (203 > 200) triggers follow-up sessions.get #2; 199 fits cleanly without extra call
+      if (extraDeltas === 203) {
+        expect(getCallCount).toBe(2);
+      } else {
+        expect(getCallCount).toBe(1);
+      }
+    }
+  );
 });

@@ -164,4 +164,85 @@ process.stdin.on('data', (chunk) => {
       .map((b) => b.requestId);
     expect(resolvedIds).toEqual(['q-select', 'q-confirm', 'q-input', 'q-editor']);
   });
+
+  it('E1: extensionUi.list exposes full active pending dialogs across reconnects and excludes answered/deleted ones', async () => {
+    const cfgDir = makeTempDir('pigo-e1-cfg-');
+    const agentDir = makeTempDir('pigo-e1-agent-');
+    const sessDir = path.join(agentDir, 'sessions');
+    const wsDir = makeTempDir('pigo-e1-ws-');
+    fs.mkdirSync(sessDir, { recursive: true });
+    cleanups.push(() => {
+      fs.rmSync(cfgDir, { recursive: true, force: true });
+      fs.rmSync(agentDir, { recursive: true, force: true });
+      fs.rmSync(wsDir, { recursive: true, force: true });
+    });
+
+    const store = new HostStore(cfgDir);
+    store.loadOrCreateConfig({ maxConcurrentWorkers: 1 });
+    const ws = store.addWorkspace(wsDir, 'repo');
+    const indexer = new ReadOnlySessionIndexer(sessDir);
+    indexer.createSessionFile('sess-e1', ws.path);
+
+    const daemon = new PiGoHostDaemon({
+      store,
+      piConfig: new PiConfigManager(agentDir),
+      indexer,
+      forceMockPi: true
+    });
+    cleanups.push(() => void daemon.stop());
+
+    const dispatch = (req: Record<string, unknown>) =>
+      (daemon as unknown as { dispatchRpc: (r: Record<string, unknown>) => Promise<unknown> }).dispatchRpc(req);
+
+    const w = daemon.pool.ensureWorker('sess-e1', ws.path);
+    (daemon.pool as unknown as { handleWorkerLine: (worker: unknown, line: string) => void }).handleWorkerLine(
+      w,
+      JSON.stringify({
+        type: 'extension_ui_request',
+        id: 'confirm-no-timeout',
+        method: 'confirm',
+        title: 'Deploy?',
+        message: 'Confirm action'
+      })
+    );
+
+    // Reconnecting client fetches extensionUi.list -> gets full dialog payload
+    const listed = (await dispatch({ id: 'l1', method: 'extensionUi.list', params: {} })) as {
+      requests: Array<{ sessionId: string; requestId: string; kind: string; payload: Record<string, unknown> }>;
+    };
+    expect(listed.requests).toHaveLength(1);
+    expect(listed.requests[0]).toMatchObject({
+      sessionId: 'sess-e1',
+      requestId: 'confirm-no-timeout',
+      kind: 'confirm',
+      payload: { title: 'Deploy?', message: 'Confirm action' }
+    });
+
+    // Pool capacity=1 is still protected while waiting
+    await expect(
+      dispatch({ id: 'c2', method: 'sessions.create', params: { workspaceId: ws.id, prompt: 'blocked' } })
+    ).rejects.toThrow(/WORKER_POOL_BUSY/i);
+
+    // Answering via extensionUi.respond settles once, removes from extensionUi.list, and frees capacity
+    await expect(
+      dispatch({
+        id: 'r1',
+        method: 'extensionUi.respond',
+        params: { sessionId: 'sess-e1', requestId: 'confirm-no-timeout', confirmed: true }
+      })
+    ).resolves.toMatchObject({ handled: true });
+
+    const listedAfter = (await dispatch({ id: 'l2', method: 'extensionUi.list', params: {} })) as {
+      requests: unknown[];
+    };
+    expect(listedAfter.requests).toHaveLength(0);
+
+    // Now creating a second session succeeds!
+    const created2 = (await dispatch({
+      id: 'c3',
+      method: 'sessions.create',
+      params: { workspaceId: ws.id, prompt: 'now allowed' }
+    })) as { sessionId: string };
+    expect(created2.sessionId).toBeTruthy();
+  });
 });

@@ -315,4 +315,114 @@ describe('R10 (Host): sessions.fork resolves entryId via get_fork_messages, hand
     },
     15000
   );
+
+  it.skipIf(!realPi)(
+    'B1 (real Pi CLI, maxWorkers=1): evicting an unmaterialized first-turn fork persists its v3 header so list, reopen, and follow-up prompt all succeed',
+    async () => {
+      const cfgDir = makeTempDir('pigo-b1-cfg-');
+      const agentDir = makeTempDir('pigo-b1-agent-');
+      const sessDir = path.join(agentDir, 'sessions');
+      const wsDir = makeTempDir('pigo-b1-ws-');
+      fs.mkdirSync(sessDir, { recursive: true });
+      cleanups.push(() => {
+        fs.rmSync(cfgDir, { recursive: true, force: true });
+        fs.rmSync(agentDir, { recursive: true, force: true });
+        fs.rmSync(wsDir, { recursive: true, force: true });
+      });
+
+      const store = new HostStore(cfgDir);
+      store.loadOrCreateConfig({ piCommand: realPi!, maxConcurrentWorkers: 1 });
+      const ws = store.addWorkspace(wsDir, 'repo');
+      const indexer = new ReadOnlySessionIndexer(sessDir);
+      const daemon = new PiGoHostDaemon({
+        store,
+        piConfig: new PiConfigManager(agentDir),
+        indexer,
+        forceMockPi: false
+      });
+      cleanups.push(() => void daemon.stop());
+      const dispatch = (req: Record<string, unknown>) =>
+        (daemon as unknown as { dispatchRpc: (r: Record<string, unknown>) => Promise<unknown> }).dispatchRpc(req);
+
+      const oldId = randomUUID();
+      const dir = path.join(sessDir, 'real');
+      fs.mkdirSync(dir, { recursive: true });
+      const oldFile = path.join(dir, `2026-01-01_${oldId}.jsonl`);
+      const originalRaw =
+        [
+          JSON.stringify({ type: 'session', version: 3, id: oldId, cwd: ws.path, timestamp: '2026-01-01T00:00:00.000Z' }),
+          JSON.stringify({
+            type: 'message',
+            id: 'u1',
+            parentId: null,
+            timestamp: '2026-01-01T00:00:01.000Z',
+            message: { role: 'user', content: 'only user prompt' }
+          }),
+          JSON.stringify({
+            type: 'message',
+            id: 'a1',
+            parentId: 'u1',
+            timestamp: '2026-01-01T00:00:02.000Z',
+            message: { role: 'assistant', content: 'only assistant answer' }
+          })
+        ].join('\n') + '\n';
+      fs.writeFileSync(oldFile, originalRaw, 'utf8');
+
+      // 1. Fork from 1st user message -> Pi returns new sessionId with unmaterialized file
+      const forkRes = (await dispatch({
+        id: 'b1-fork',
+        method: 'sessions.fork',
+        params: { sessionId: oldId }
+      })) as { ok: boolean; sessionId: string; sessionFile?: string };
+      expect(forkRes.ok).toBe(true);
+      const forkId = forkRes.sessionId;
+      expect(forkId).not.toBe(oldId);
+      expect(forkRes.sessionFile && fs.existsSync(forkRes.sessionFile)).toBe(false);
+
+      // 2. Trigger pool capacity eviction (maxWorkers=1) by opening original session oldId before prompting forkId
+      const origState = (await daemon.pool.sendRpc(oldId, ws.path, { type: 'get_state' })) as { sessionId?: string };
+      expect(origState.sessionId).toBe(oldId);
+      expect(daemon.pool.hasWorker(forkId)).toBe(false);
+
+      // 3. Eviction persisted the unmaterialized fork header on disk -> forkId MUST still appear in sessions.list!
+      expect(forkRes.sessionFile && fs.existsSync(forkRes.sessionFile)).toBe(true);
+      const listAfterEvict = (await dispatch({ id: 'b1-list', method: 'sessions.list', params: {} })) as {
+        sessions: Array<{ id: string; workspaceId: string }>;
+      };
+      expect(listAfterEvict.sessions.some((s) => s.id === forkId && s.workspaceId === ws.id)).toBe(true);
+      expect(listAfterEvict.sessions.some((s) => s.id === oldId)).toBe(true);
+
+      // 4. Returning to forkId reopens real Pi on the persisted fork file cleanly (messageCount === 0, same sessionId)
+      const reopenedState = (await daemon.pool.sendRpc(forkId, ws.path, { type: 'get_state' })) as {
+        sessionId?: string;
+        messageCount?: number;
+      };
+      expect(reopenedState.sessionId).toBe(forkId);
+      expect(reopenedState.messageCount).toBe(0);
+
+      // 5. Follow-up sessions.prompt on forkId reaches sendRpc with trusted workspace path (never SESSION_NOT_FOUND)
+      const origSendRpc = daemon.pool.sendRpc.bind(daemon.pool);
+      const promptIntercepted: Array<{ sid: string; cwd: string }> = [];
+      vi.spyOn(daemon.pool, 'sendRpc').mockImplementation(async (sid, cwd, cmd, opts) => {
+        if (cmd.type === 'prompt') {
+          promptIntercepted.push({ sid, cwd });
+          return { disposition: 'started' };
+        }
+        return origSendRpc(sid, cwd, cmd, opts);
+      });
+      await expect(
+        dispatch({ id: 'b1-prompt', method: 'sessions.prompt', params: { sessionId: forkId, text: 'branch msg 1' } })
+      ).resolves.toMatchObject({ disposition: 'started' });
+      expect(promptIntercepted).toHaveLength(1);
+      expect(promptIntercepted[0]?.sid).toBe(forkId);
+      expect(path.resolve(promptIntercepted[0]!.cwd)).toBe(path.resolve(ws.path));
+
+      // 6. R03 unknown session rejection and original history remain intact
+      await expect(
+        dispatch({ id: 'b1-unknown', method: 'sessions.prompt', params: { sessionId: 'sess-never', text: 'nope' } })
+      ).rejects.toThrow(/SESSION_NOT_FOUND|不存在/i);
+      expect(fs.readFileSync(oldFile, 'utf8').startsWith(originalRaw)).toBe(true);
+    },
+    20_000
+  );
 });

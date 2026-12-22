@@ -404,7 +404,7 @@ export type ClientRpcRequest =
   | { id: string; method: 'directoryPicker.list'; params: { path?: string } }
   | { id: string; method: 'directoryPicker.createDirectory'; params: { parentPath: string; name: string } }
   | { id: string; method: 'sessions.list'; params?: { workspaceId?: string } }
-  | { id: string; method: 'sessions.get'; params: { sessionId: string; lastSeq?: number } }
+  | { id: string; method: 'sessions.get'; params: { sessionId: string; lastSeq?: number; streamId?: string } }
   | { id: string; method: 'sessions.tree'; params: { sessionId: string } }
   | { id: string; method: 'sessions.ctxStatus'; params?: { sessionId?: string; workspaceId?: string; refresh?: boolean } }
   | { id: string; method: 'plugins.magicContext.getConfig' }
@@ -458,6 +458,7 @@ export type ClientRpcRequest =
   | { id: string; method: 'devices.revoke'; params: { deviceId: string } }
   | { id: string; method: 'pair.startWindow'; params?: { ttlSec?: number } }
   | { id: string; method: 'pair.decide'; params: { pendingId: string; approve: boolean } }
+  | { id: string; method: 'extensionUi.list'; params?: { sessionId?: string } }
   | {
       id: string;
       method: 'extensionUi.respond';
@@ -467,7 +468,7 @@ export type ClientRpcRequest =
 export type HostRpcMessage =
   | { type: 'rpc_response'; id: string; ok: true; data: unknown }
   | { type: 'rpc_response'; id: string; ok: false; error: string }
-  | { type: 'session_event'; sessionId: string; seq: number; event: Record<string, unknown> }
+  | { type: 'session_event'; sessionId: string; seq: number; streamId?: string; event: Record<string, unknown> }
   | { type: 'extension_ui_request'; sessionId: string; requestId: string; kind: 'select' | 'confirm' | 'input' | 'editor'; payload: Record<string, unknown> }
   | { type: 'ui_request_resolved'; sessionId: string; requestId: string }
   | { type: 'pair_request_incoming'; pendingId: string; deviceName: string; platform: string; clientIp: string; sasCode: string }

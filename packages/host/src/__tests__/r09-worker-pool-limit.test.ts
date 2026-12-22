@@ -136,4 +136,59 @@ describe('R09: SessionPool enforces maxWorkers concurrency limit and treats pend
     expect(w4.sessionId).toBe('sess-ui-4');
     expect(pool.hasWorker('sess-ui-3')).toBe(false);
   });
+
+  it.each([4, 1])(
+    'C1: keeps per-session seq strictly monotonic and rotates streamId after pool eviction (maxWorkers=%i)',
+    async (maxWorkers) => {
+      const root = makeTempDir(`pigo-c1-cap${maxWorkers}-`);
+      const ws = makeTempDir(`pigo-c1-ws${maxWorkers}-`);
+      cleanups.push(() => {
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(ws, { recursive: true, force: true });
+      });
+
+      const emittedA: Array<{ seq: number; streamId?: string; type: unknown }> = [];
+      const indexer = new ReadOnlySessionIndexer(root);
+      const pool = new SessionPool({
+        maxWorkers,
+        indexer,
+        forceMock: true,
+        onEvent: (sid, buf) => {
+          if (sid === 'sess-A') {
+            emittedA.push({ seq: buf.seq, streamId: buf.streamId, type: buf.event.type });
+          }
+        }
+      });
+      cleanups.push(() => pool.stopAll());
+
+      // Turn 1 & Turn 2 on session A -> emits seq 1..6
+      pool.ensureWorker('sess-A', ws, { create: true });
+      await pool.sendRpc('sess-A', ws, { type: 'prompt', message: 'turn 1' });
+      await pool.sendRpc('sess-A', ws, { type: 'prompt', message: 'turn 2' });
+      expect(emittedA.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+      const oldStreamId = emittedA[0]!.streamId;
+      expect(oldStreamId).toBeTruthy();
+
+      // Create `maxWorkers` other sessions so A is evicted from the pool
+      for (let i = 1; i <= maxWorkers; i++) {
+        const other = `sess-other-${i}`;
+        pool.ensureWorker(other, ws, { create: true });
+        await pool.sendRpc(other, ws, { type: 'prompt', message: `other ${i}` });
+      }
+      expect(pool.hasWorker('sess-A')).toBe(false);
+
+      // Return to A and send Turn 3 -> seq MUST continue strictly above 6 with a brand-new streamId!
+      await pool.sendRpc('sess-A', ws, { type: 'prompt', message: 'turn 3' });
+      const turn3Events = emittedA.slice(6);
+      expect(turn3Events.map((e) => e.seq)).toEqual([7, 8, 9]);
+      expect(turn3Events.map((e) => e.type)).toEqual(['agent_start', 'message_delta', 'agent_end']);
+      expect(turn3Events[0]!.streamId).toBeTruthy();
+      expect(turn3Events[0]!.streamId).not.toBe(oldStreamId);
+
+      // Replay asking for old streamId forces snapshot instead of mixing streams
+      const staleReplay = pool.replay('sess-A', 6, oldStreamId);
+      expect(staleReplay.mode).toBe('snapshot');
+      expect(staleReplay.streamId).toBe(turn3Events[0]!.streamId);
+    }
+  );
 });

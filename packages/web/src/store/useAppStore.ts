@@ -82,25 +82,54 @@ export interface ChatItem {
   sizeBytes?: number;
   compactionCount?: number;
   lastEventSeq?: number;
+  lastEventStreamId?: string;
+  seenStreamIds?: string[];
   turns: ChatTurn[];
   queuedMsg: string | null;
 }
 
 type SessionEventMessage = Extract<HostRpcMessage, { type: 'session_event' }>;
+type ExtensionUiRequestItem = {
+  sessionId: string;
+  requestId: string;
+  kind: 'select' | 'confirm' | 'input' | 'editor';
+  payload: Record<string, unknown>;
+};
 
 interface EarlySessionEventBucket {
   events: SessionEventMessage[];
   overflowed: boolean;
   maxBufferedSeq: number;
   maxSeenSeq: number;
+  streamId?: string;
+  lastTerminalEvent?: SessionEventMessage;
+}
+
+interface ResyncSessionState {
+  events: SessionEventMessage[];
+  overflowed: boolean;
+  maxObservedSeq: number;
+  streamId?: string;
   lastTerminalEvent?: SessionEventMessage;
 }
 
 let pendingCreateSeq = 0;
 const MAX_EARLY_EVENT_SESSIONS = 32;
 const MAX_EARLY_EVENTS_PER_SESSION = 200;
+const MAX_SEEN_STREAM_IDS = 16;
+const MAX_RESYNC_ATTEMPTS = 4;
 const earlySessionEvents = new Map<string, EarlySessionEventBucket>();
-const resyncingSessions = new Map<string, SessionEventMessage[]>();
+const resyncingSessions = new Map<string, ResyncSessionState>();
+
+// Tracks live extension UI add/resolve races while hydrateFromLiveHost is in flight
+let activeUiHydrateTracker: {
+  added: Map<string, ExtensionUiRequestItem>;
+  resolved: Set<string>;
+} | null = null;
+
+function uiRequestKey(sessionId: string, requestId: string): string {
+  return `${sessionId}::${requestId}`;
+}
 
 interface PendingCreateControl {
   queuedPrompts: Array<{ text: string; streamingBehavior: 'steer' | 'followUp' }>;
@@ -117,6 +146,66 @@ function isTerminalSessionEvent(ev: Record<string, unknown>): boolean {
   return t === 'agent_end' || t === 'agent_settled' || t === 'agent_error';
 }
 
+function evaluateStreamSeq(
+  chat: Pick<ChatItem, 'lastEventSeq' | 'lastEventStreamId' | 'seenStreamIds'>,
+  evSeq: number,
+  evStreamId?: string
+):
+  | { accept: false }
+  | {
+      accept: true;
+      patch: Partial<Pick<ChatItem, 'lastEventSeq' | 'lastEventStreamId' | 'seenStreamIds'>>;
+    } {
+  const cleanStreamId = typeof evStreamId === 'string' && evStreamId.trim() ? evStreamId.trim() : undefined;
+  const curStreamId = chat.lastEventStreamId;
+  const seen = chat.seenStreamIds ?? [];
+
+  if (cleanStreamId) {
+    // Reject late events from an already-superseded worker stream instance
+    if (seen.includes(cleanStreamId)) {
+      return { accept: false };
+    }
+    if (!curStreamId) {
+      if (evSeq > 0 && typeof chat.lastEventSeq === 'number' && evSeq <= chat.lastEventSeq) {
+        // First time seeing a streamId after unstreamed events -> accept new stream if seq restarted,
+        // otherwise keep monotonic check? If chat had no streamId, adopt this stream cleanly.
+        return {
+          accept: true,
+          patch: { lastEventStreamId: cleanStreamId, lastEventSeq: evSeq }
+        };
+      }
+      return {
+        accept: true,
+        patch: {
+          lastEventStreamId: cleanStreamId,
+          ...(evSeq > 0 ? { lastEventSeq: Math.max(chat.lastEventSeq ?? 0, evSeq) } : {})
+        }
+      };
+    }
+    if (cleanStreamId !== curStreamId) {
+      // New worker stream instance (e.g. respawned after pool eviction or Host restart)
+      const nextSeen = [...seen, curStreamId].slice(-MAX_SEEN_STREAM_IDS);
+      return {
+        accept: true,
+        patch: {
+          lastEventStreamId: cleanStreamId,
+          seenStreamIds: nextSeen,
+          lastEventSeq: evSeq > 0 ? evSeq : 0
+        }
+      };
+    }
+  }
+
+  // Same stream (or legacy unstreamed events): deduplicate strictly by seq > 0
+  if (evSeq > 0 && typeof chat.lastEventSeq === 'number' && evSeq <= chat.lastEventSeq) {
+    return { accept: false };
+  }
+  return {
+    accept: true,
+    patch: evSeq > 0 ? { lastEventSeq: Math.max(chat.lastEventSeq ?? 0, evSeq) } : {}
+  };
+}
+
 function bufferEarlySessionEvent(msg: SessionEventMessage): void {
   const sid = msg.sessionId;
   if (!sid || isPendingChatId(sid)) return;
@@ -130,11 +219,23 @@ function bufferEarlySessionEvent(msg: SessionEventMessage): void {
       events: [],
       overflowed: false,
       maxBufferedSeq: 0,
-      maxSeenSeq: 0
+      maxSeenSeq: 0,
+      ...(msg.streamId ? { streamId: msg.streamId } : {})
     };
     earlySessionEvents.set(sid, bucket);
   }
   const seq = typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? msg.seq : 0;
+  if (msg.streamId && bucket.streamId && msg.streamId !== bucket.streamId) {
+    // Newer stream arrived while still pending -> reset bucket for the newer stream
+    bucket.events = [];
+    bucket.overflowed = false;
+    bucket.maxBufferedSeq = 0;
+    bucket.maxSeenSeq = 0;
+    bucket.lastTerminalEvent = undefined;
+    bucket.streamId = msg.streamId;
+  } else if (msg.streamId && !bucket.streamId) {
+    bucket.streamId = msg.streamId;
+  }
   if (seq > 0) {
     if (seq <= bucket.maxSeenSeq) return;
     bucket.maxSeenSeq = seq;
@@ -1179,7 +1280,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeHostId,
       activeChatId: h.chats[0]?.id ?? null,
       blankWsId: h.workspaces[0]?.id ?? '',
-      leftOpenOverlay: false
+      leftOpenOverlay: false,
+      ...(s.activeHostId !== activeHostId ? { pendingUiRequests: [] } : {})
     });
     if (s.connectedHostId !== activeHostId) {
       void s.connectSavedHost(activeHostId);
@@ -1205,7 +1307,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!chat || chat.loaded) return;
 
     void liveTransport
-      .rpc<{ mode: string; entries?: Array<Record<string, unknown>> }>({
+      .rpc<{
+        mode: string;
+        entries?: Array<Record<string, unknown>>;
+        maxSeq?: number;
+        streamId?: string;
+        running?: boolean;
+      }>({
         method: 'sessions.get',
         params: { sessionId: activeChatId }
       })
@@ -1218,7 +1326,20 @@ export const useAppStore = create<AppState>((set, get) => ({
               ? h
               : {
                   ...h,
-                  chats: h.chats.map((c) => (c.id === activeChatId ? { ...c, loaded: true, turns, compactionCount } : c))
+                  chats: h.chats.map((c) => {
+                    if (c.id !== activeChatId) return c;
+                    const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
+                    const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
+                    return {
+                      ...c,
+                      loaded: true,
+                      turns,
+                      compactionCount,
+                      ...(res.running === true ? { status: 'running' as const } : res.running === false ? { status: 'idle' as const } : {}),
+                      ...(streamId ? { lastEventStreamId: streamId } : {}),
+                      ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
+                    };
+                  })
                 }
           )
         }));
@@ -1499,28 +1620,55 @@ export const useAppStore = create<AppState>((set, get) => ({
               get().handleLiveHostEvent(evMsg);
             }
             if (bucket.overflowed) {
-              const applyTerminalFallback = () => {
-                if (!bucket.lastTerminalEvent) return;
-                const curHost = get().hosts.find((h) => h.id === host.id);
-                const curChatItem = curHost?.chats.find((c) => c.id === realSessionId);
+              const getCurChat = () =>
+                get()
+                  .hosts.find((h) => h.id === host.id)
+                  ?.chats.find((c) => c.id === realSessionId);
+
+              const applyTerminalFallback = (terminalEv?: SessionEventMessage) => {
+                if (!terminalEv) return;
+                const curChatItem = getCurChat();
                 if (curChatItem && curChatItem.status === 'running') {
-                  get().handleLiveHostEvent(bucket.lastTerminalEvent);
+                  get().handleLiveHostEvent(terminalEv);
                 }
               };
 
-              if (liveTransport.isConnected) {
-                const queuedLive: SessionEventMessage[] = [];
-                resyncingSessions.set(realSessionId, queuedLive);
-                const syncParams =
-                  bucket.maxBufferedSeq > 0
-                    ? { sessionId: realSessionId, lastSeq: bucket.maxBufferedSeq }
-                    : { sessionId: realSessionId };
+              const runSessionResync = (opts: {
+                fromSeq: number;
+                expectedStreamId?: string;
+                fallbackTerminal?: SessionEventMessage;
+                attempt: number;
+                forceSnapshot?: boolean;
+              }): void => {
+                if (!liveTransport.isConnected) {
+                  applyTerminalFallback(opts.fallbackTerminal);
+                  return;
+                }
+                const resyncState: ResyncSessionState = {
+                  events: [],
+                  overflowed: false,
+                  maxObservedSeq: 0,
+                  ...(opts.expectedStreamId ? { streamId: opts.expectedStreamId } : {})
+                };
+                resyncingSessions.set(realSessionId, resyncState);
+
+                const syncParams: { sessionId: string; lastSeq?: number; streamId?: string } = {
+                  sessionId: realSessionId
+                };
+                if (!opts.forceSnapshot && opts.fromSeq > 0) {
+                  syncParams.lastSeq = opts.fromSeq;
+                  if (opts.expectedStreamId) {
+                    syncParams.streamId = opts.expectedStreamId;
+                  }
+                }
+
                 void liveTransport
                   .rpc<{
                     mode?: string;
-                    events?: Array<{ seq: number; event: Record<string, unknown> }>;
+                    events?: Array<{ seq: number; streamId?: string; event: Record<string, unknown> }>;
                     entries?: Array<Record<string, unknown>>;
                     maxSeq?: number;
+                    streamId?: string;
                     running?: boolean;
                   }>({
                     method: 'sessions.get',
@@ -1528,66 +1676,129 @@ export const useAppStore = create<AppState>((set, get) => ({
                   })
                   .then((syncRes) => {
                     resyncingSessions.delete(realSessionId);
-                    if (syncRes?.mode === 'delta' && Array.isArray(syncRes.events)) {
-                      for (const item of syncRes.events) {
-                        get().handleLiveHostEvent({
-                          type: 'session_event',
-                          sessionId: realSessionId,
-                          seq: item.seq,
-                          event: item.event
-                        });
+                    const chatBeforeApply = getCurChat();
+                    const resStreamId =
+                      typeof syncRes?.streamId === 'string' && syncRes.streamId.trim()
+                        ? syncRes.streamId.trim()
+                        : undefined;
+                    const isStaleReplay = Boolean(
+                      resStreamId && chatBeforeApply?.seenStreamIds?.includes(resStreamId)
+                    );
+
+                    const combinedTerminal = resyncState.lastTerminalEvent ?? opts.fallbackTerminal;
+
+                    if (!isStaleReplay) {
+                      if (syncRes?.mode === 'delta' && Array.isArray(syncRes.events)) {
+                        for (const item of syncRes.events) {
+                          get().handleLiveHostEvent({
+                            type: 'session_event',
+                            sessionId: realSessionId,
+                            seq: item.seq,
+                            ...(item.streamId || resStreamId
+                              ? { streamId: item.streamId || resStreamId }
+                              : {}),
+                            event: item.event
+                          });
+                        }
+                      } else if (syncRes?.mode === 'snapshot' && Array.isArray(syncRes.entries)) {
+                        const { turns, compactionCount } = parseSessionEntries(syncRes.entries);
+                        const maxSeq = typeof syncRes.maxSeq === 'number' ? syncRes.maxSeq : 0;
+                        set((cur) => ({
+                          hosts: cur.hosts.map((h) =>
+                            h.id !== host.id
+                              ? h
+                              : {
+                                  ...h,
+                                  chats: h.chats.map((c) => {
+                                    if (c.id !== realSessionId) return c;
+                                    const nextStatus =
+                                      syncRes.running === true
+                                        ? 'running'
+                                        : syncRes.running === false || combinedTerminal
+                                          ? 'idle'
+                                          : c.status;
+                                    const streamCheck = resStreamId
+                                      ? evaluateStreamSeq(c, maxSeq, resStreamId)
+                                      : { accept: true as const, patch: maxSeq > 0 ? { lastEventSeq: Math.max(c.lastEventSeq ?? 0, maxSeq) } : {} };
+                                    return {
+                                      ...c,
+                                      loaded: true,
+                                      status: nextStatus,
+                                      ...(turns.length > 0 ? { turns, compactionCount } : {}),
+                                      ...(streamCheck.accept ? streamCheck.patch : {})
+                                    };
+                                  })
+                                }
+                          )
+                        }));
                       }
-                      applyTerminalFallback();
-                    } else if (syncRes?.mode === 'snapshot' && Array.isArray(syncRes.entries)) {
-                      const { turns, compactionCount } = parseSessionEntries(syncRes.entries);
-                      const maxSeq = typeof syncRes.maxSeq === 'number' ? syncRes.maxSeq : 0;
-                      set((cur) => ({
-                        hosts: cur.hosts.map((h) =>
-                          h.id !== host.id
-                            ? h
-                            : {
-                                ...h,
-                                chats: h.chats.map((c) => {
-                                  if (c.id !== realSessionId) return c;
-                                  const nextStatus =
-                                    syncRes.running === true
-                                      ? 'running'
-                                      : syncRes.running === false || bucket.lastTerminalEvent
-                                        ? 'idle'
-                                        : c.status;
-                                  return {
-                                    ...c,
-                                    loaded: true,
-                                    status: nextStatus,
-                                    ...(turns.length > 0 ? { turns, compactionCount } : {}),
-                                    ...(maxSeq > 0
-                                      ? { lastEventSeq: Math.max(c.lastEventSeq ?? 0, maxSeq) }
-                                      : {})
-                                  };
-                                })
-                              }
-                        )
-                      }));
-                      if (turns.length === 0) {
-                        applyTerminalFallback();
+                    }
+
+                    const chatAfterSync = getCurChat();
+                    const curSeqAfterSync = chatAfterSync?.lastEventSeq ?? 0;
+                    const curStreamAfterSync = chatAfterSync?.lastEventStreamId;
+
+                    // Keep only queued events that belong to the current/newer stream and follow curSeqAfterSync
+                    const remainingQueued = resyncState.events.filter((ev) => {
+                      if (ev.streamId && chatAfterSync?.seenStreamIds?.includes(ev.streamId)) return false;
+                      if (ev.streamId && curStreamAfterSync && ev.streamId !== curStreamAfterSync) return true;
+                      return ev.seq === 0 || ev.seq > curSeqAfterSync;
+                    });
+                    const firstQueuedPositiveSeq = remainingQueued.find((ev) => ev.seq > 0)?.seq ?? 0;
+                    const hasLeadingGap =
+                      firstQueuedPositiveSeq > 0 &&
+                      curSeqAfterSync > 0 &&
+                      firstQueuedPositiveSeq > curSeqAfterSync + 1 &&
+                      (!remainingQueued[0]?.streamId || remainingQueued[0]?.streamId === curStreamAfterSync);
+
+                    if (!hasLeadingGap) {
+                      for (const liveEv of remainingQueued) {
+                        get().handleLiveHostEvent(liveEv);
                       }
-                    } else {
-                      applyTerminalFallback();
                     }
-                    for (const liveEv of queuedLive) {
-                      get().handleLiveHostEvent(liveEv);
+
+                    const chatAfterDrain = getCurChat();
+                    const curSeqAfterDrain = chatAfterDrain?.lastEventSeq ?? 0;
+                    const curStreamAfterDrain = chatAfterDrain?.lastEventStreamId ?? resyncState.streamId;
+
+                    const hasTrailingGap =
+                      resyncState.overflowed &&
+                      (resyncState.maxObservedSeq === 0 || curSeqAfterDrain < resyncState.maxObservedSeq);
+
+                    if ((hasLeadingGap || hasTrailingGap) && opts.attempt < MAX_RESYNC_ATTEMPTS && liveTransport.isConnected) {
+                      const nextAttempt = opts.attempt + 1;
+                      runSessionResync({
+                        fromSeq: curSeqAfterDrain,
+                        expectedStreamId: curStreamAfterDrain,
+                        fallbackTerminal: combinedTerminal,
+                        attempt: nextAttempt,
+                        forceSnapshot: nextAttempt >= MAX_RESYNC_ATTEMPTS
+                      });
+                      return;
                     }
+
+                    if (hasLeadingGap) {
+                      for (const liveEv of remainingQueued) {
+                        get().handleLiveHostEvent(liveEv);
+                      }
+                    }
+                    applyTerminalFallback(combinedTerminal);
                   })
                   .catch(() => {
                     resyncingSessions.delete(realSessionId);
-                    applyTerminalFallback();
-                    for (const liveEv of queuedLive) {
+                    for (const liveEv of resyncState.events) {
                       get().handleLiveHostEvent(liveEv);
                     }
+                    applyTerminalFallback(resyncState.lastTerminalEvent ?? opts.fallbackTerminal);
                   });
-              } else {
-                applyTerminalFallback();
-              }
+              };
+
+              runSessionResync({
+                fromSeq: bucket.maxBufferedSeq,
+                expectedStreamId: bucket.streamId,
+                fallbackTerminal: bucket.lastTerminalEvent,
+                attempt: 1
+              });
             }
           }
 
@@ -1862,6 +2073,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       resyncingSessions.delete(chatId);
       set((cur) => ({
         activeChatId: cur.activeChatId === chatId ? null : cur.activeChatId,
+        pendingUiRequests: cur.pendingUiRequests.filter((r) => r.sessionId !== chatId),
         hosts: cur.hosts.map((h) =>
           h.id !== hostId
             ? h
@@ -2008,6 +2220,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       set((cur) => ({
         activeChatId: cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
+        pendingUiRequests: cur.pendingUiRequests.filter((r) => !removedIds.has(r.sessionId)),
         hosts: cur.hosts.map((h) =>
           h.id !== hostId ? h : { ...h, chats: h.chats.filter((c) => !removedIds.has(c.id)) }
         )
@@ -2508,8 +2721,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   hydrateFromLiveHost: async (hostId, opts) => {
     const attemptId = opts?.attemptId;
     const requestedRelayUrl = (opts?.relayUrl || liveTransport.activeRelayUrl || '').trim().replace(/\/+$/, '');
+    const uiTracker = {
+      added: new Map<string, ExtensionUiRequestItem>(),
+      resolved: new Set<string>()
+    };
+    activeUiHydrateTracker = uiTracker;
     try {
-      const [info, wsRes, provRes, devRes, sessRes, cmdRes, mcCfg] = await Promise.all([
+      const [info, wsRes, provRes, devRes, sessRes, cmdRes, mcCfg, uiRes] = await Promise.all([
         liveTransport.rpc<{
           hostId: string;
           hostName: string;
@@ -2547,8 +2765,15 @@ export const useAppStore = create<AppState>((set, get) => ({
           .catch(() => ({ commands: [] })),
         liveTransport
           .rpc<MagicContextConfigResult>({ method: 'plugins.magicContext.getConfig' })
-          .catch(() => null)
+          .catch(() => null),
+        liveTransport
+          .rpc<{ requests?: ExtensionUiRequestItem[] }>({ method: 'extensionUi.list', params: {} })
+          .catch(() => ({ requests: [] }))
       ]);
+
+      if (activeUiHydrateTracker === uiTracker) {
+        activeUiHydrateTracker = null;
+      }
 
       if (attemptId !== undefined && attemptId !== connectAttemptSeq) {
         return;
@@ -2603,6 +2828,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         queuedMsg: null
       }));
 
+      // Merge active pending extension UI requests from Host with any live arrivals during hydrate,
+      // excluding any resolved during hydrate or belonging to sessions no longer present on Host
+      const mergedUiMap = new Map<string, ExtensionUiRequestItem>();
+      for (const req of uiRes?.requests ?? []) {
+        if (!req?.sessionId || !req?.requestId) continue;
+        const k = uiRequestKey(req.sessionId, req.requestId);
+        if (uiTracker.resolved.has(k)) continue;
+        mergedUiMap.set(k, req);
+      }
+      for (const [k, req] of uiTracker.added.entries()) {
+        if (uiTracker.resolved.has(k)) continue;
+        if (!mergedUiMap.has(k)) {
+          mergedUiMap.set(k, req);
+        }
+      }
+      const restoredUiRequests = [...mergedUiMap.values()];
+
       const liveHost: HostItem = {
         id: resolvedHostId,
         name: info.hostName || hostId,
@@ -2644,7 +2886,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           connectedHostId: liveHost.id,
           activeHostId: liveHost.id,
           activeChatId: resumedChatId,
-          pendingUiRequests: [],
+          pendingUiRequests: restoredUiRequests,
           blankWsId: workspaces[0]?.id ?? '',
           hosts: [liveHost, ...others],
           providers,
@@ -2670,7 +2912,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (resumedChatId && liveTransport.isConnected) {
         const sid = resumedChatId;
         void liveTransport
-          .rpc<{ mode: string; entries?: Array<Record<string, unknown>> }>({
+          .rpc<{
+            mode: string;
+            entries?: Array<Record<string, unknown>>;
+            maxSeq?: number;
+            streamId?: string;
+            running?: boolean;
+          }>({
             method: 'sessions.get',
             params: { sessionId: sid }
           })
@@ -2678,13 +2926,31 @@ export const useAppStore = create<AppState>((set, get) => ({
             if (attemptId !== undefined && attemptId !== connectAttemptSeq) return;
             if (!res.entries) return;
             const { turns, compactionCount } = parseSessionEntries(res.entries);
+            const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
+            const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
             set((cur) => ({
               hosts: cur.hosts.map((h) =>
                 h.id !== liveHost.id
                   ? h
                   : {
                       ...h,
-                      chats: h.chats.map((c) => (c.id === sid ? { ...c, loaded: true, turns, compactionCount } : c))
+                      chats: h.chats.map((c) =>
+                        c.id === sid
+                          ? {
+                              ...c,
+                              loaded: true,
+                              turns,
+                              compactionCount,
+                              ...(res.running === true
+                                ? { status: 'running' as const }
+                                : res.running === false
+                                  ? { status: 'idle' as const }
+                                  : {}),
+                              ...(streamId ? { lastEventStreamId: streamId } : {}),
+                              ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
+                            }
+                          : c
+                      )
                     }
               )
             }));
@@ -2694,6 +2960,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       get().showToast(`已连接宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`);
     } catch (err) {
+      if (activeUiHydrateTracker === uiTracker) {
+        activeUiHydrateTracker = null;
+      }
       if (attemptId !== undefined && attemptId !== connectAttemptSeq) {
         return;
       }
@@ -2703,25 +2972,37 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleLiveHostEvent: (msg) => {
     if (msg.type === 'extension_ui_request') {
+      const item: ExtensionUiRequestItem = {
+        sessionId: msg.sessionId,
+        requestId: msg.requestId,
+        kind: msg.kind,
+        payload: msg.payload
+      };
+      const k = uiRequestKey(msg.sessionId, msg.requestId);
+      if (activeUiHydrateTracker) {
+        activeUiHydrateTracker.resolved.delete(k);
+        activeUiHydrateTracker.added.set(k, item);
+      }
       set((s) => {
-        if (s.pendingUiRequests.some((r) => r.requestId === msg.requestId)) return s;
+        if (s.pendingUiRequests.some((r) => r.sessionId === msg.sessionId && r.requestId === msg.requestId)) {
+          return s;
+        }
         return {
-          pendingUiRequests: [
-            ...s.pendingUiRequests,
-            {
-              sessionId: msg.sessionId,
-              requestId: msg.requestId,
-              kind: msg.kind,
-              payload: msg.payload
-            }
-          ]
+          pendingUiRequests: [...s.pendingUiRequests, item]
         };
       });
       return;
     }
     if (msg.type === 'ui_request_resolved') {
+      const k = uiRequestKey(msg.sessionId, msg.requestId);
+      if (activeUiHydrateTracker) {
+        activeUiHydrateTracker.added.delete(k);
+        activeUiHydrateTracker.resolved.add(k);
+      }
       set((s) => ({
-        pendingUiRequests: s.pendingUiRequests.filter((r) => r.requestId !== msg.requestId)
+        pendingUiRequests: s.pendingUiRequests.filter(
+          (r) => !(r.sessionId === msg.sessionId && r.requestId === msg.requestId)
+        )
       }));
       return;
     }
@@ -2730,6 +3011,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const evType = String(ev.type || '');
     const sessionId = msg.sessionId;
     const evSeq = typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? msg.seq : 0;
+    const evStreamId = typeof msg.streamId === 'string' && msg.streamId.trim() ? msg.streamId.trim() : undefined;
     const connectedId = get().connectedHostId;
     if (!connectedId) return;
 
@@ -2748,20 +3030,60 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    // If an overflow resync is in flight for this session, queue live events so ordering stays contiguous
+    // If an overflow resync is in flight for this session, queue live events with bounded secondary-overflow tracking
     if (evType !== 'session_deleted' && resyncingSessions.has(sessionId)) {
-      const q = resyncingSessions.get(sessionId)!;
-      if (q.length < MAX_EARLY_EVENTS_PER_SESSION) {
-        q.push(msg);
+      const st = resyncingSessions.get(sessionId)!;
+      if (evStreamId && exactChat.seenStreamIds?.includes(evStreamId)) {
+        return;
+      }
+      if (evStreamId && st.streamId && evStreamId !== st.streamId) {
+        st.events = [];
+        st.overflowed = false;
+        st.maxObservedSeq = 0;
+        st.lastTerminalEvent = undefined;
+        st.streamId = evStreamId;
+      } else if (evStreamId && !st.streamId) {
+        st.streamId = evStreamId;
+      }
+      if (evSeq > 0) {
+        if (evSeq <= st.maxObservedSeq) return;
+        st.maxObservedSeq = evSeq;
+      }
+      if (st.events.length < MAX_EARLY_EVENTS_PER_SESSION) {
+        st.events.push(msg);
+      } else {
+        st.overflowed = true;
+        if (isTerminalSessionEvent(ev)) {
+          st.lastTerminalEvent = msg;
+        }
       }
       return;
     }
 
-    // Deduplicate sequenced events already applied to this chat
-    if (evSeq > 0 && typeof exactChat.lastEventSeq === 'number' && evSeq <= exactChat.lastEventSeq) {
+    if (evType === 'session_deleted') {
+      earlySessionEvents.delete(sessionId);
+      resyncingSessions.delete(sessionId);
+      set((s) => ({
+        activeChatId: s.activeChatId === sessionId ? null : s.activeChatId,
+        pendingUiRequests: s.pendingUiRequests.filter((r) => r.sessionId !== sessionId),
+        hosts: s.hosts.map((h) =>
+          h.id !== connectedId
+            ? h
+            : {
+                ...h,
+                chats: h.chats.filter((c) => c.id !== sessionId)
+              }
+        )
+      }));
       return;
     }
-    const seqPatch = evSeq > 0 ? { lastEventSeq: Math.max(exactChat.lastEventSeq ?? 0, evSeq) } : {};
+
+    // Deduplicate sequenced events scoped to worker stream instance (C1)
+    const seqEval = evaluateStreamSeq(exactChat, evSeq, evStreamId);
+    if (!seqEval.accept) {
+      return;
+    }
+    const seqPatch = seqEval.patch;
 
     if (evType === 'session_renamed' && typeof ev.title === 'string' && ev.title.trim()) {
       const nextTitle = ev.title.trim();
@@ -2795,23 +3117,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    if (evType === 'session_deleted') {
-      earlySessionEvents.delete(sessionId);
-      resyncingSessions.delete(sessionId);
-      set((s) => ({
-        activeChatId: s.activeChatId === sessionId ? null : s.activeChatId,
-        hosts: s.hosts.map((h) =>
-          h.id !== connectedId
-            ? h
-            : {
-                ...h,
-                chats: h.chats.filter((c) => c.id !== sessionId)
-              }
-        )
-      }));
-      return;
-    }
-
     set((s) => ({
       hosts: s.hosts.map((h) => {
         if (h.id !== connectedId) return h;
@@ -2819,13 +3124,14 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...h,
           chats: h.chats.map((c) => {
             if (c.id !== sessionId) return c;
-            if (evSeq > 0 && typeof c.lastEventSeq === 'number' && evSeq <= c.lastEventSeq) {
+            const innerEval = evaluateStreamSeq(c, evSeq, evStreamId);
+            if (!innerEval.accept) {
               return c;
             }
-            const nextSeqPatch = evSeq > 0 ? { lastEventSeq: Math.max(c.lastEventSeq ?? 0, evSeq) } : {};
+            const nextSeqPatch = innerEval.patch;
             const turns = c.turns.length > 0 ? [...c.turns] : [];
             const last = turns[turns.length - 1];
-            if (!last) return evSeq > 0 ? { ...c, ...nextSeqPatch } : c;
+            if (!last) return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
 
             if (evType === 'message_update') {
               const ame = ev.assistantMessageEvent as { type?: string; delta?: string } | undefined;
@@ -2864,7 +3170,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               const toolCallId = typeof rawCallId === 'string' && rawCallId.trim() ? rawCallId.trim() : undefined;
               const summary = summarizeToolArgs(toolName, ev.args ?? ev.arguments ?? ev.input);
               if (toolCallId && last.steps.some((st) => st.toolCallId === toolCallId)) {
-                return evSeq > 0 ? { ...c, ...nextSeqPatch } : c;
+                return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
               }
               turns[turns.length - 1] = {
                 ...last,
@@ -2907,7 +3213,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               if (idx >= 0) {
                 const prev = nextSteps[idx]!;
                 if (prev.resultApplied) {
-                  return evSeq > 0 ? { ...c, ...nextSeqPatch } : c;
+                  return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
                 }
                 nextSteps[idx] = {
                   ...prev,
@@ -2974,7 +3280,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               return { ...c, ...nextSeqPatch, id: sessionId, compactionCount: (c.compactionCount ?? 0) + 1 };
             }
 
-            return evSeq > 0 ? { ...c, ...nextSeqPatch } : c;
+            return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
           })
         };
       })
