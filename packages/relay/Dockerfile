@@ -1,11 +1,14 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 RUN corepack enable
-COPY package.json pnpm-workspace.yaml tsconfig.base.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/protocol/package.json packages/protocol/
 COPY packages/relay/package.json packages/relay/
 COPY packages/web/package.json packages/web/
-RUN pnpm install --frozen-lockfile || pnpm install
+COPY packages/host/package.json packages/host/
+COPY desktop/package.json desktop/
+COPY mobile/package.json mobile/
+RUN pnpm install --frozen-lockfile
 COPY packages/protocol packages/protocol
 COPY packages/relay packages/relay
 COPY packages/web packages/web
