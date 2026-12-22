@@ -81,6 +81,10 @@ export interface ChatItem {
   updatedAt?: string;
   sizeBytes?: number;
   compactionCount?: number;
+  hasOlderTurns?: boolean;
+  oldestEntryIndex?: number;
+  loadingOlderTurns?: boolean;
+  totalTurns?: number;
   lastEventSeq?: number;
   lastEventStreamId?: string;
   seenStreamIds?: string[];
@@ -113,13 +117,27 @@ interface ResyncSessionState {
   lastTerminalEvent?: SessionEventMessage;
 }
 
+interface PendingStreamDelta {
+  hostId: string;
+  sessionId: string;
+  replyDelta: string;
+  thinkingDelta: string;
+  firstTokenAt: number;
+  maxSeq: number;
+  streamId?: string;
+}
+
 let pendingCreateSeq = 0;
 const MAX_EARLY_EVENT_SESSIONS = 32;
 const MAX_EARLY_EVENTS_PER_SESSION = 200;
 const MAX_SEEN_STREAM_IDS = 16;
 const MAX_RESYNC_ATTEMPTS = 4;
+export const DEFAULT_SESSION_TAIL_TURNS = 40;
 const earlySessionEvents = new Map<string, EarlySessionEventBucket>();
 const resyncingSessions = new Map<string, ResyncSessionState>();
+const pendingStreamDeltas = new Map<string, PendingStreamDelta>();
+let streamDeltaRafId: number | null = null;
+let streamDeltaTimerId: ReturnType<typeof setTimeout> | null = null;
 
 // Tracks live extension UI add/resolve races while hydrateFromLiveHost is in flight
 let activeUiHydrateTracker: {
@@ -502,7 +520,10 @@ function parseEntryTs(raw: unknown): number | undefined {
   return undefined;
 }
 
-function parseSessionEntries(entries: Array<Record<string, unknown>>): {
+function parseSessionEntries(
+  entries: Array<Record<string, unknown>>,
+  opts?: { idPrefix?: string }
+): {
   turns: ChatTurn[];
   compactionCount: number;
 } {
@@ -510,6 +531,18 @@ function parseSessionEntries(entries: Array<Record<string, unknown>>): {
   let current: ChatTurn | null = null;
   let seq = 1;
   let compactionCount = 0;
+  const prefix = opts?.idPrefix ? `${opts.idPrefix}-` : '';
+  const usedIds = new Set<string>();
+  const nextTurnId = (entryId: unknown): string => {
+    const raw = typeof entryId === 'string' && entryId.trim() ? `t-${entryId.trim()}` : `t-${prefix}${seq++}`;
+    if (!usedIds.has(raw)) {
+      usedIds.add(raw);
+      return raw;
+    }
+    const fallback = `${raw}-${seq++}`;
+    usedIds.add(fallback);
+    return fallback;
+  };
 
   for (const e of entries) {
     if (e.type === 'compaction') {
@@ -524,7 +557,7 @@ function parseSessionEntries(entries: Array<Record<string, unknown>>): {
     const { text, thinking } = extractTextContent(msg.content);
     if (role === 'user') {
       current = {
-        id: `t-${seq++}`,
+        id: nextTurnId(e.id),
         userText: text,
         steps: [],
         reply: '',
@@ -536,7 +569,7 @@ function parseSessionEntries(entries: Array<Record<string, unknown>>): {
     } else if (role === 'assistant') {
       if (!current) {
         current = {
-          id: `t-${seq++}`,
+          id: nextTurnId(e.id),
           userText: '',
           steps: [],
           reply: '',
@@ -762,6 +795,7 @@ export interface AppState {
   setSettingsPage: (page: SettingsPage, providerId?: string | null, modelId?: string | null) => void;
   selectHost: (hostId: string) => void;
   selectChat: (chatId: string | null) => void;
+  loadOlderTurns: (chatId: string) => Promise<void>;
   setBlankWsId: (wsId: string) => void;
   setSidebarFilter: (f: 'all' | 'running' | 'unread') => void;
   setSidebarSearch: (q: string) => void;
@@ -1310,16 +1344,30 @@ export const useAppStore = create<AppState>((set, get) => ({
       .rpc<{
         mode: string;
         entries?: Array<Record<string, unknown>>;
+        totalEntries?: number;
+        startEntryIndex?: number;
+        hasMore?: boolean;
+        totalTurns?: number;
+        totalCompactions?: number;
         maxSeq?: number;
         streamId?: string;
         running?: boolean;
       }>({
         method: 'sessions.get',
-        params: { sessionId: activeChatId }
+        params: {
+          sessionId: activeChatId,
+          tailTurns: DEFAULT_SESSION_TAIL_TURNS,
+          compactToolResults: true
+        }
       })
       .then((res) => {
         if (!res.entries) return;
-        const { turns, compactionCount } = parseSessionEntries(res.entries);
+        flushPendingStreamDeltas(activeChatId);
+        const startIdx = typeof res.startEntryIndex === 'number' ? res.startEntryIndex : 0;
+        const { turns, compactionCount } = parseSessionEntries(res.entries, { idPrefix: `p${startIdx}` });
+        const totalCompactions = typeof res.totalCompactions === 'number' ? res.totalCompactions : compactionCount;
+        const hasOlderTurns = Boolean(res.hasMore && startIdx > 0);
+        const totalTurns = typeof res.totalTurns === 'number' ? res.totalTurns : turns.length;
         set((cur) => ({
           hosts: cur.hosts.map((h) =>
             h.id !== cur.activeHostId
@@ -1334,7 +1382,11 @@ export const useAppStore = create<AppState>((set, get) => ({
                       ...c,
                       loaded: true,
                       turns,
-                      compactionCount,
+                      compactionCount: totalCompactions,
+                      hasOlderTurns,
+                      oldestEntryIndex: startIdx,
+                      loadingOlderTurns: false,
+                      totalTurns,
                       ...(res.running === true ? { status: 'running' as const } : res.running === false ? { status: 'idle' as const } : {}),
                       ...(streamId ? { lastEventStreamId: streamId } : {}),
                       ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
@@ -1345,6 +1397,84 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
       })
       .catch(() => {});
+  },
+
+  loadOlderTurns: async (chatId) => {
+    if (!chatId || isPendingChatId(chatId) || !liveTransport.isConnected) return;
+    const s = get();
+    const hostId = s.activeHostId;
+    const host = s.hosts.find((h) => h.id === hostId);
+    const chat = host?.chats.find((c) => c.id === chatId);
+    if (!chat || !chat.hasOlderTurns || chat.loadingOlderTurns) return;
+    const beforeEntryIndex = typeof chat.oldestEntryIndex === 'number' ? chat.oldestEntryIndex : 0;
+    if (beforeEntryIndex <= 0) return;
+
+    set((cur) => ({
+      hosts: cur.hosts.map((h) =>
+        h.id !== hostId
+          ? h
+          : {
+              ...h,
+              chats: h.chats.map((c) => (c.id === chatId ? { ...c, loadingOlderTurns: true } : c))
+            }
+      )
+    }));
+
+    try {
+      const res = await liveTransport.rpc<{
+        mode: string;
+        entries?: Array<Record<string, unknown>>;
+        startEntryIndex?: number;
+        hasMore?: boolean;
+        totalTurns?: number;
+        totalCompactions?: number;
+      }>({
+        method: 'sessions.get',
+        params: {
+          sessionId: chatId,
+          tailTurns: DEFAULT_SESSION_TAIL_TURNS,
+          beforeEntryIndex,
+          compactToolResults: true
+        }
+      });
+      const startIdx = typeof res.startEntryIndex === 'number' ? res.startEntryIndex : 0;
+      const olderEntries = Array.isArray(res.entries) ? res.entries : [];
+      const { turns: olderTurns } = parseSessionEntries(olderEntries, { idPrefix: `p${startIdx}` });
+      set((cur) => ({
+        hosts: cur.hosts.map((h) =>
+          h.id !== hostId
+            ? h
+            : {
+                ...h,
+                chats: h.chats.map((c) => {
+                  if (c.id !== chatId) return c;
+                  const existingIds = new Set(c.turns.map((t) => t.id));
+                  const dedupOlder = olderTurns.filter((t) => !existingIds.has(t.id));
+                  return {
+                    ...c,
+                    turns: [...dedupOlder, ...c.turns],
+                    hasOlderTurns: Boolean(res.hasMore && startIdx > 0),
+                    oldestEntryIndex: startIdx,
+                    loadingOlderTurns: false,
+                    ...(typeof res.totalTurns === 'number' ? { totalTurns: res.totalTurns } : {}),
+                    ...(typeof res.totalCompactions === 'number' ? { compactionCount: res.totalCompactions } : {})
+                  };
+                })
+              }
+        )
+      }));
+    } catch {
+      set((cur) => ({
+        hosts: cur.hosts.map((h) =>
+          h.id !== hostId
+            ? h
+            : {
+                ...h,
+                chats: h.chats.map((c) => (c.id === chatId ? { ...c, loadingOlderTurns: false } : c))
+              }
+        )
+      }));
+    }
   },
 
   setBlankWsId: (blankWsId) => set({ blankWsId }),
@@ -1652,8 +1782,16 @@ export const useAppStore = create<AppState>((set, get) => ({
                 };
                 resyncingSessions.set(realSessionId, resyncState);
 
-                const syncParams: { sessionId: string; lastSeq?: number; streamId?: string } = {
-                  sessionId: realSessionId
+                const syncParams: {
+                  sessionId: string;
+                  lastSeq?: number;
+                  streamId?: string;
+                  tailTurns?: number;
+                  compactToolResults?: boolean;
+                } = {
+                  sessionId: realSessionId,
+                  tailTurns: DEFAULT_SESSION_TAIL_TURNS,
+                  compactToolResults: true
                 };
                 if (!opts.forceSnapshot && opts.fromSeq > 0) {
                   syncParams.lastSeq = opts.fromSeq;
@@ -1667,6 +1805,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                     mode?: string;
                     events?: Array<{ seq: number; streamId?: string; event: Record<string, unknown> }>;
                     entries?: Array<Record<string, unknown>>;
+                    startEntryIndex?: number;
+                    hasMore?: boolean;
+                    totalTurns?: number;
+                    totalCompactions?: number;
                     maxSeq?: number;
                     streamId?: string;
                     running?: boolean;
@@ -1676,6 +1818,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   })
                   .then((syncRes) => {
                     resyncingSessions.delete(realSessionId);
+                    flushPendingStreamDeltas(realSessionId);
                     const chatBeforeApply = getCurChat();
                     const resStreamId =
                       typeof syncRes?.streamId === 'string' && syncRes.streamId.trim()
@@ -1701,7 +1844,12 @@ export const useAppStore = create<AppState>((set, get) => ({
                           });
                         }
                       } else if (syncRes?.mode === 'snapshot' && Array.isArray(syncRes.entries)) {
-                        const { turns, compactionCount } = parseSessionEntries(syncRes.entries);
+                        const startIdx = typeof syncRes.startEntryIndex === 'number' ? syncRes.startEntryIndex : 0;
+                        const { turns, compactionCount } = parseSessionEntries(syncRes.entries, { idPrefix: `p${startIdx}` });
+                        const totalCompactions =
+                          typeof syncRes.totalCompactions === 'number' ? syncRes.totalCompactions : compactionCount;
+                        const hasOlderTurns = Boolean(syncRes.hasMore && startIdx > 0);
+                        const totalTurns = typeof syncRes.totalTurns === 'number' ? syncRes.totalTurns : turns.length;
                         const maxSeq = typeof syncRes.maxSeq === 'number' ? syncRes.maxSeq : 0;
                         set((cur) => ({
                           hosts: cur.hosts.map((h) =>
@@ -1724,7 +1872,16 @@ export const useAppStore = create<AppState>((set, get) => ({
                                       ...c,
                                       loaded: true,
                                       status: nextStatus,
-                                      ...(turns.length > 0 ? { turns, compactionCount } : {}),
+                                      ...(turns.length > 0
+                                        ? {
+                                            turns,
+                                            compactionCount: totalCompactions,
+                                            hasOlderTurns,
+                                            oldestEntryIndex: startIdx,
+                                            loadingOlderTurns: false,
+                                            totalTurns
+                                          }
+                                        : {}),
                                       ...(streamCheck.accept ? streamCheck.patch : {})
                                     };
                                   })
@@ -2867,11 +3024,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
 
       let resumedChatId: string | null = null;
+      let resumedPrevChat: ChatItem | null = null;
       earlySessionEvents.clear();
       resyncingSessions.clear();
       pendingCreateControls.clear();
+      clearPendingStreamDeltas();
       set((s) => {
         const others = s.hosts.filter((h) => h.id !== liveHost.id);
+        const prevHost = s.hosts.find((h) => h.id === liveHost.id);
         const nextEnabledPlugins =
           hostHasMagicContext && !hasSavedPluginPref('magicContext')
             ? { ...s.enabledPlugins, magicContext: true }
@@ -2882,13 +3042,38 @@ export const useAppStore = create<AppState>((set, get) => ({
           !isPendingChatId(s.activeChatId) &&
           chats.some((c) => c.id === s.activeChatId && !c.archived);
         resumedChatId = canKeepActive ? s.activeChatId : null;
+        if (resumedChatId && prevHost) {
+          const prev = prevHost.chats.find((c) => c.id === resumedChatId);
+          if (prev?.loaded) {
+            resumedPrevChat = prev;
+          }
+        }
+        const mergedChats = resumedPrevChat
+          ? chats.map((c) =>
+              c.id === resumedPrevChat!.id
+                ? {
+                    ...c,
+                    loaded: true,
+                    turns: resumedPrevChat!.turns,
+                    compactionCount: resumedPrevChat!.compactionCount,
+                    hasOlderTurns: resumedPrevChat!.hasOlderTurns,
+                    oldestEntryIndex: resumedPrevChat!.oldestEntryIndex,
+                    totalTurns: resumedPrevChat!.totalTurns,
+                    lastEventSeq: resumedPrevChat!.lastEventSeq,
+                    lastEventStreamId: resumedPrevChat!.lastEventStreamId,
+                    seenStreamIds: resumedPrevChat!.seenStreamIds
+                  }
+                : c
+            )
+          : chats;
+        const mergedLiveHost: HostItem = { ...liveHost, chats: mergedChats };
         return {
           connectedHostId: liveHost.id,
           activeHostId: liveHost.id,
           activeChatId: resumedChatId,
           pendingUiRequests: restoredUiRequests,
           blankWsId: workspaces[0]?.id ?? '',
-          hosts: [liveHost, ...others],
+          hosts: [mergedLiveHost, ...others],
           providers,
           defaultModelKey: nextDefault,
           activeModelKey: nextDefault,
@@ -2908,26 +3093,90 @@ export const useAppStore = create<AppState>((set, get) => ({
         relayUrl: effectiveRelayUrl
       });
 
-      // On reconnect to the same host, refresh active chat via sessions.get to catch up missed events
+      // On reconnect to the same host, prefer fast delta replay via sessions.get with paginated snapshot fallback
       if (resumedChatId && liveTransport.isConnected) {
         const sid = resumedChatId;
+        const prev = resumedPrevChat as ChatItem | null;
+        const params: {
+          sessionId: string;
+          lastSeq?: number;
+          streamId?: string;
+          tailTurns: number;
+          compactToolResults: boolean;
+        } = {
+          sessionId: sid,
+          tailTurns: DEFAULT_SESSION_TAIL_TURNS,
+          compactToolResults: true
+        };
+        if (prev?.loaded && typeof prev.lastEventSeq === 'number' && prev.lastEventSeq > 0) {
+          params.lastSeq = prev.lastEventSeq;
+          if (prev.lastEventStreamId) {
+            params.streamId = prev.lastEventStreamId;
+          }
+        }
         void liveTransport
           .rpc<{
             mode: string;
+            events?: Array<{ seq: number; streamId?: string; event: Record<string, unknown> }>;
             entries?: Array<Record<string, unknown>>;
+            startEntryIndex?: number;
+            hasMore?: boolean;
+            totalTurns?: number;
+            totalCompactions?: number;
             maxSeq?: number;
             streamId?: string;
             running?: boolean;
           }>({
             method: 'sessions.get',
-            params: { sessionId: sid }
+            params
           })
           .then((res) => {
             if (attemptId !== undefined && attemptId !== connectAttemptSeq) return;
-            if (!res.entries) return;
-            const { turns, compactionCount } = parseSessionEntries(res.entries);
-            const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
+            flushPendingStreamDeltas(sid);
             const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
+            if (res.mode === 'delta' && Array.isArray(res.events)) {
+              for (const item of res.events) {
+                get().handleLiveHostEvent({
+                  type: 'session_event',
+                  sessionId: sid,
+                  seq: item.seq,
+                  ...(item.streamId || streamId ? { streamId: item.streamId || streamId } : {}),
+                  event: item.event
+                });
+              }
+              const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
+              set((cur) => ({
+                hosts: cur.hosts.map((h) =>
+                  h.id !== liveHost.id
+                    ? h
+                    : {
+                        ...h,
+                        chats: h.chats.map((c) =>
+                          c.id === sid
+                            ? {
+                                ...c,
+                                ...(res.running === true
+                                  ? { status: 'running' as const }
+                                  : res.running === false
+                                    ? { status: 'idle' as const }
+                                    : {}),
+                                ...(streamId ? { lastEventStreamId: streamId } : {}),
+                                ...(maxSeq !== undefined ? { lastEventSeq: Math.max(c.lastEventSeq ?? 0, maxSeq) } : {})
+                              }
+                            : c
+                        )
+                      }
+                )
+              }));
+              return;
+            }
+            if (!res.entries) return;
+            const startIdx = typeof res.startEntryIndex === 'number' ? res.startEntryIndex : 0;
+            const { turns, compactionCount } = parseSessionEntries(res.entries, { idPrefix: `p${startIdx}` });
+            const totalCompactions = typeof res.totalCompactions === 'number' ? res.totalCompactions : compactionCount;
+            const hasOlderTurns = Boolean(res.hasMore && startIdx > 0);
+            const totalTurns = typeof res.totalTurns === 'number' ? res.totalTurns : turns.length;
+            const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
             set((cur) => ({
               hosts: cur.hosts.map((h) =>
                 h.id !== liveHost.id
@@ -2940,7 +3189,11 @@ export const useAppStore = create<AppState>((set, get) => ({
                               ...c,
                               loaded: true,
                               turns,
-                              compactionCount,
+                              compactionCount: totalCompactions,
+                              hasOlderTurns,
+                              oldestEntryIndex: startIdx,
+                              loadingOlderTurns: false,
+                              totalTurns,
                               ...(res.running === true
                                 ? { status: 'running' as const }
                                 : res.running === false
@@ -3063,6 +3316,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (evType === 'session_deleted') {
       earlySessionEvents.delete(sessionId);
       resyncingSessions.delete(sessionId);
+      clearPendingStreamDeltas(sessionId);
       set((s) => ({
         activeChatId: s.activeChatId === sessionId ? null : s.activeChatId,
         pendingUiRequests: s.pendingUiRequests.filter((r) => r.sessionId !== sessionId),
@@ -3078,8 +3332,66 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
+    // Coalesce high-frequency streaming deltas into at most one Zustand commit per animation frame
+    let deltaKind: 'reply' | 'thinking' | null = null;
+    let deltaText = '';
+    if (evType === 'message_update') {
+      const ame = ev.assistantMessageEvent as { type?: string; delta?: string } | undefined;
+      if (ame?.type === 'text_delta' && typeof ame.delta === 'string') {
+        deltaKind = 'reply';
+        deltaText = ame.delta;
+      } else if (ame?.type === 'thinking_delta' && typeof ame.delta === 'string') {
+        deltaKind = 'thinking';
+        deltaText = ame.delta;
+      }
+    } else if (evType === 'message_delta' && typeof ev.delta === 'string') {
+      deltaKind = 'reply';
+      deltaText = ev.delta;
+    }
+
+    if (deltaKind && typeof requestAnimationFrame === 'function') {
+      const key = `${connectedId}::${sessionId}`;
+      let pending = pendingStreamDeltas.get(key);
+      if (pending && evStreamId && pending.streamId && evStreamId !== pending.streamId) {
+        flushPendingStreamDeltas(sessionId);
+        pending = undefined;
+      }
+      if (pending) {
+        if (evSeq > 0 && pending.maxSeq > 0 && evSeq <= pending.maxSeq) {
+          return;
+        }
+        if (deltaKind === 'reply') pending.replyDelta += deltaText;
+        else pending.thinkingDelta += deltaText;
+        if (evSeq > pending.maxSeq) pending.maxSeq = evSeq;
+        if (evStreamId && !pending.streamId) pending.streamId = evStreamId;
+      } else {
+        const seqEvalDelta = evaluateStreamSeq(exactChat, evSeq, evStreamId);
+        if (!seqEvalDelta.accept) {
+          return;
+        }
+        pendingStreamDeltas.set(key, {
+          hostId: connectedId,
+          sessionId,
+          replyDelta: deltaKind === 'reply' ? deltaText : '',
+          thinkingDelta: deltaKind === 'thinking' ? deltaText : '',
+          firstTokenAt: Date.now(),
+          maxSeq: evSeq,
+          streamId: evStreamId
+        });
+      }
+      scheduleStreamDeltaFlush();
+      return;
+    }
+
+    // Flush any buffered streaming deltas before applying non-delta events to preserve strict ordering
+    flushPendingStreamDeltas(sessionId);
+    const freshChat = get()
+      .hosts.find((h) => h.id === connectedId)
+      ?.chats.find((c) => c.id === sessionId);
+    if (!freshChat) return;
+
     // Deduplicate sequenced events scoped to worker stream instance (C1)
-    const seqEval = evaluateStreamSeq(exactChat, evSeq, evStreamId);
+    const seqEval = evaluateStreamSeq(freshChat, evSeq, evStreamId);
     if (!seqEval.accept) {
       return;
     }
@@ -3133,33 +3445,22 @@ export const useAppStore = create<AppState>((set, get) => ({
             const last = turns[turns.length - 1];
             if (!last) return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
 
-            if (evType === 'message_update') {
-              const ame = ev.assistantMessageEvent as { type?: string; delta?: string } | undefined;
-              if (ame?.type === 'text_delta' && typeof ame.delta === 'string') {
-                turns[turns.length - 1] = {
-                  ...last,
-                  firstTokenAt: last.firstTokenAt ?? Date.now(),
-                  steps: last.steps.map((st) => ({ ...st, running: false })),
-                  reply: `${last.reply}${ame.delta}`
-                };
-                return { ...c, ...nextSeqPatch, id: sessionId, turns };
-              }
-              if (ame?.type === 'thinking_delta' && typeof ame.delta === 'string') {
-                turns[turns.length - 1] = {
-                  ...last,
-                  firstTokenAt: last.firstTokenAt ?? Date.now(),
-                  thinking: `${last.thinking || ''}${ame.delta}`
-                };
-                return { ...c, ...nextSeqPatch, id: sessionId, turns };
-              }
-            }
-
-            if (evType === 'message_delta' && typeof ev.delta === 'string') {
+            if (deltaKind === 'reply') {
+              const hasRunningStep = last.steps.some((st) => st.running);
               turns[turns.length - 1] = {
                 ...last,
                 firstTokenAt: last.firstTokenAt ?? Date.now(),
-                steps: last.steps.map((st) => ({ ...st, running: false })),
-                reply: `${last.reply}${ev.delta}`
+                ...(hasRunningStep ? { steps: last.steps.map((st) => (st.running ? { ...st, running: false } : st)) } : {}),
+                reply: `${last.reply}${deltaText}`
+              };
+              return { ...c, ...nextSeqPatch, id: sessionId, turns };
+            }
+
+            if (deltaKind === 'thinking') {
+              turns[turns.length - 1] = {
+                ...last,
+                firstTokenAt: last.firstTokenAt ?? Date.now(),
+                thinking: `${last.thinking || ''}${deltaText}`
               };
               return { ...c, ...nextSeqPatch, id: sessionId, turns };
             }
@@ -3287,3 +3588,117 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
   }
 }));
+
+function cancelScheduledStreamDeltaFlush(): void {
+  if (streamDeltaRafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(streamDeltaRafId);
+    streamDeltaRafId = null;
+  }
+  if (streamDeltaTimerId !== null) {
+    clearTimeout(streamDeltaTimerId);
+    streamDeltaTimerId = null;
+  }
+}
+
+function clearPendingStreamDeltas(sessionId?: string): void {
+  if (!sessionId) {
+    pendingStreamDeltas.clear();
+    cancelScheduledStreamDeltaFlush();
+    return;
+  }
+  for (const [key, item] of pendingStreamDeltas) {
+    if (item.sessionId === sessionId) {
+      pendingStreamDeltas.delete(key);
+    }
+  }
+  if (pendingStreamDeltas.size === 0) {
+    cancelScheduledStreamDeltaFlush();
+  }
+}
+
+export function flushPendingStreamDeltas(sessionId?: string): void {
+  if (pendingStreamDeltas.size === 0) return;
+  const batch: PendingStreamDelta[] = [];
+  if (sessionId) {
+    for (const [key, item] of pendingStreamDeltas) {
+      if (item.sessionId === sessionId) {
+        batch.push(item);
+        pendingStreamDeltas.delete(key);
+      }
+    }
+  } else {
+    for (const item of pendingStreamDeltas.values()) {
+      batch.push(item);
+    }
+    pendingStreamDeltas.clear();
+  }
+  if (pendingStreamDeltas.size === 0) {
+    cancelScheduledStreamDeltaFlush();
+  }
+  if (batch.length === 0) return;
+
+  const byHost = new Map<string, Map<string, PendingStreamDelta>>();
+  for (const item of batch) {
+    let hostMap = byHost.get(item.hostId);
+    if (!hostMap) {
+      hostMap = new Map();
+      byHost.set(item.hostId, hostMap);
+    }
+    hostMap.set(item.sessionId, item);
+  }
+
+  useAppStore.setState((s) => ({
+    hosts: s.hosts.map((h) => {
+      const hostDeltas = byHost.get(h.id);
+      if (!hostDeltas) return h;
+      let hostChanged = false;
+      const nextChats = h.chats.map((c) => {
+        const d = hostDeltas.get(c.id);
+        if (!d) return c;
+        const innerEval = evaluateStreamSeq(c, d.maxSeq, d.streamId);
+        if (!innerEval.accept) return c;
+        const turns = c.turns.length > 0 ? [...c.turns] : [];
+        const last = turns[turns.length - 1];
+        if (!last) {
+          if (Object.keys(innerEval.patch).length === 0) return c;
+          hostChanged = true;
+          return { ...c, ...innerEval.patch };
+        }
+        const hasRunningStep = d.replyDelta.length > 0 && last.steps.some((st) => st.running);
+        turns[turns.length - 1] = {
+          ...last,
+          firstTokenAt: last.firstTokenAt ?? d.firstTokenAt,
+          ...(hasRunningStep ? { steps: last.steps.map((st) => (st.running ? { ...st, running: false } : st)) } : {}),
+          ...(d.replyDelta ? { reply: `${last.reply}${d.replyDelta}` } : {}),
+          ...(d.thinkingDelta ? { thinking: `${last.thinking || ''}${d.thinkingDelta}` } : {})
+        };
+        hostChanged = true;
+        return { ...c, ...innerEval.patch, turns };
+      });
+      return hostChanged ? { ...h, chats: nextChats } : h;
+    })
+  }));
+}
+
+function scheduleStreamDeltaFlush(): void {
+  if (streamDeltaRafId !== null || streamDeltaTimerId !== null) return;
+  if (typeof requestAnimationFrame === 'function') {
+    streamDeltaRafId = requestAnimationFrame(() => {
+      streamDeltaRafId = null;
+      if (streamDeltaTimerId !== null) {
+        clearTimeout(streamDeltaTimerId);
+        streamDeltaTimerId = null;
+      }
+      flushPendingStreamDeltas();
+    });
+  }
+  // Backup timer in case browser tab is backgrounded and pauses rAF
+  streamDeltaTimerId = setTimeout(() => {
+    streamDeltaTimerId = null;
+    if (streamDeltaRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(streamDeltaRafId);
+      streamDeltaRafId = null;
+    }
+    flushPendingStreamDeltas();
+  }, 32);
+}

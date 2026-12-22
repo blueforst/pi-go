@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   CaretDown,
@@ -15,6 +15,7 @@ import {
   Trash,
   X
 } from '@phosphor-icons/react';
+import { useShallow } from 'zustand/react/shallow';
 import { LAYOUT_LIMITS, type AdaptiveLayoutPlan } from '../lib/layout';
 import { useAppStore } from '../store/useAppStore';
 
@@ -33,7 +34,6 @@ export function Sidebar({
   onToggleLeft?: () => void;
 }) {
   const {
-    hosts,
     activeHostId,
     activeChatId,
     blankWsId,
@@ -56,7 +56,49 @@ export function Sidebar({
     closeSettings,
     setActiveSheet,
     setLeftOpenOverlay
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeHostId: s.activeHostId,
+      activeChatId: s.activeChatId,
+      blankWsId: s.blankWsId,
+      sidebarFilter: s.sidebarFilter,
+      sidebarSearch: s.sidebarSearch,
+      groupByWorkspace: s.groupByWorkspace,
+      leftOpenOverlay: s.leftOpenOverlay,
+      leftWidth: s.leftWidth,
+      settingsOpen: s.settingsOpen,
+      selectHost: s.selectHost,
+      selectChat: s.selectChat,
+      renameChat: s.renameChat,
+      togglePinChat: s.togglePinChat,
+      setArchiveChat: s.setArchiveChat,
+      deleteChat: s.deleteChat,
+      setSidebarFilter: s.setSidebarFilter,
+      setSidebarSearch: s.setSidebarSearch,
+      toggleGroupByWorkspace: s.toggleGroupByWorkspace,
+      openSettings: s.openSettings,
+      closeSettings: s.closeSettings,
+      setActiveSheet: s.setActiveSheet,
+      setLeftOpenOverlay: s.setLeftOpenOverlay
+    }))
+  );
+
+  // Subscribe only to sidebar-visible host/session metadata so high-frequency streaming deltas never re-render Sidebar
+  const sidebarMetaKey = useAppStore((s) => {
+    const q = s.sidebarSearch.trim();
+    return s.hosts
+      .map(
+        (h) =>
+          `${h.id}|${h.name}|${h.detail}|${h.status}|${h.workspaces.map((w) => `${w.id}:${w.name}`).join(',')}|${h.chats
+            .map(
+              (c) =>
+                `${c.id}:${c.wsId}:${c.group}:${c.title}:${c.status}:${c.unread ? 1 : 0}:${c.pinned ? 1 : 0}:${c.archived ? 1 : 0}${q ? `:${c.turns.length}` : ''}`
+            )
+            .join(';')}`
+      )
+      .join('||');
+  });
+  const hosts = useMemo(() => useAppStore.getState().hosts, [sidebarMetaKey]);
 
   const [hostPopoverOpen, setHostPopoverOpen] = useState(false);
   const [menuState, setMenuState] = useState<SessionMenuState | null>(null);
@@ -148,8 +190,12 @@ export function Sidebar({
   const visibleChats = allChats.filter((c) => {
     if (sidebarFilter === 'running' && c.status !== 'running') return false;
     if (sidebarFilter === 'unread' && !c.unread) return false;
-    const textPool = `${c.title} ${c.turns.map((t) => t.userText).join(' ')}`.toLowerCase();
-    if (q && !textPool.includes(q)) return false;
+    if (q) {
+      const titleHit = c.title.toLowerCase().includes(q);
+      if (!titleHit && !c.turns.some((t) => t.userText.toLowerCase().includes(q))) {
+        return false;
+      }
+    }
     return true;
   });
 

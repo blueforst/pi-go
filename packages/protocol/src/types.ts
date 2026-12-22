@@ -305,6 +305,8 @@ export interface SessionTreeResult {
   sessionId: string;
   nodes: SessionTreeNode[];
   usage: SessionUsageSummary;
+  totalNodes?: number;
+  truncated?: boolean;
 }
 
 export interface CtxCompartmentSummary {
@@ -404,7 +406,18 @@ export type ClientRpcRequest =
   | { id: string; method: 'directoryPicker.list'; params: { path?: string } }
   | { id: string; method: 'directoryPicker.createDirectory'; params: { parentPath: string; name: string } }
   | { id: string; method: 'sessions.list'; params?: { workspaceId?: string } }
-  | { id: string; method: 'sessions.get'; params: { sessionId: string; lastSeq?: number; streamId?: string } }
+  | {
+      id: string;
+      method: 'sessions.get';
+      params: {
+        sessionId: string;
+        lastSeq?: number;
+        streamId?: string;
+        tailTurns?: number;
+        beforeEntryIndex?: number;
+        compactToolResults?: boolean;
+      };
+    }
   | { id: string; method: 'sessions.tree'; params: { sessionId: string } }
   | { id: string; method: 'sessions.ctxStatus'; params?: { sessionId?: string; workspaceId?: string; refresh?: boolean } }
   | { id: string; method: 'plugins.magicContext.getConfig' }

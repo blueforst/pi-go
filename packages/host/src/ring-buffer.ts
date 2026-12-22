@@ -10,17 +10,20 @@ export type ReplayResult =
   | { mode: 'snapshot'; minSeq: number; maxSeq: number; streamId?: string };
 
 /**
- * Per-session Event Ring Buffer (default 2,000 events) for seamless reconnect
- * delta replay with automatic snapshot fallback when the reconnect gap overflows.
+ * Per-session O(1) Circular Event Ring Buffer (default 4,000 events) for seamless
+ * reconnect delta replay with automatic snapshot fallback when the gap overflows.
  */
 export class EventRingBuffer {
   readonly capacity: number;
   readonly streamId?: string;
-  private readonly items: BufferedSessionEvent[] = [];
+  private readonly ring: Array<BufferedSessionEvent | undefined>;
+  private head = 0;
+  private size = 0;
   private seq: number;
 
-  constructor(capacity = 2000, initialSeq = 0, streamId?: string) {
+  constructor(capacity = 4000, initialSeq = 0, streamId?: string) {
     this.capacity = Math.max(16, capacity);
+    this.ring = new Array<BufferedSessionEvent | undefined>(this.capacity);
     this.seq = Math.max(0, Math.floor(initialSeq));
     this.streamId = streamId;
   }
@@ -30,7 +33,7 @@ export class EventRingBuffer {
   }
 
   get minSeq(): number {
-    return this.items.length > 0 ? this.items[0]!.seq : this.seq + 1;
+    return this.size > 0 ? this.ring[this.head]!.seq : this.seq + 1;
   }
 
   push(event: Record<string, unknown>): BufferedSessionEvent {
@@ -41,9 +44,12 @@ export class EventRingBuffer {
       timestamp: Date.now(),
       event
     };
-    this.items.push(entry);
-    if (this.items.length > this.capacity) {
-      this.items.shift();
+    if (this.size < this.capacity) {
+      this.ring[(this.head + this.size) % this.capacity] = entry;
+      this.size += 1;
+    } else {
+      this.ring[this.head] = entry;
+      this.head = (this.head + 1) % this.capacity;
     }
     return entry;
   }
@@ -58,7 +64,7 @@ export class EventRingBuffer {
         ...(this.streamId ? { streamId: this.streamId } : {})
       };
     }
-    if (this.items.length === 0) {
+    if (this.size === 0) {
       return {
         mode: 'snapshot',
         minSeq: this.minSeq,
@@ -66,19 +72,27 @@ export class EventRingBuffer {
         ...(this.streamId ? { streamId: this.streamId } : {})
       };
     }
-    if (lastSeq < this.minSeq - 1) {
+    const min = this.minSeq;
+    if (lastSeq < min - 1) {
       return {
         mode: 'snapshot',
-        minSeq: this.minSeq,
+        minSeq: min,
         maxSeq: this.seq,
         ...(this.streamId ? { streamId: this.streamId } : {})
       };
     }
-    const events = this.items.filter((e) => e.seq > lastSeq);
+    const startOffset = Math.max(0, lastSeq - min + 1);
+    const events: BufferedSessionEvent[] = [];
+    for (let i = startOffset; i < this.size; i++) {
+      const item = this.ring[(this.head + i) % this.capacity];
+      if (item && item.seq > lastSeq) {
+        events.push(item);
+      }
+    }
     return {
       mode: 'delta',
       events,
-      minSeq: this.minSeq,
+      minSeq: min,
       maxSeq: this.seq,
       ...(this.streamId ? { streamId: this.streamId } : {})
     };

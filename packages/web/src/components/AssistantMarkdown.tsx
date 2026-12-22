@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { memo, useEffect, useId, useMemo, useState } from 'react';
 import { ArrowsOutSimple, Check, Copy, TextAlignLeft } from '@phosphor-icons/react';
 import { parseMarkdownBlocks, tokenizeCode } from '../lib/markdown';
 import { useAppStore } from '../store/useAppStore';
@@ -27,10 +27,10 @@ function renderInline(text: string): React.ReactNode[] {
   });
 }
 
-function CodeBlockView({ lang, content }: { lang: string; content: string }) {
+const CodeBlockView = memo(function CodeBlockView({ lang, content }: { lang: string; content: string }) {
   const [wrap, setWrap] = useState(false);
   const [copied, setCopied] = useState(false);
-  const tokens = tokenizeCode(content, lang);
+  const tokens = useMemo(() => tokenizeCode(content, lang), [content, lang]);
 
   const onCopy = () => {
     void navigator.clipboard?.writeText(content).catch(() => {});
@@ -71,9 +71,9 @@ function CodeBlockView({ lang, content }: { lang: string; content: string }) {
       </pre>
     </div>
   );
-}
+});
 
-function MermaidBlockView({ content, unclosed }: { content: string; unclosed?: boolean }) {
+const MermaidBlockView = memo(function MermaidBlockView({ content, unclosed }: { content: string; unclosed?: boolean }) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   const themePref = useAppStore((s) => s.themePref);
   const setActiveSheet = useAppStore((s) => s.setActiveSheet);
@@ -171,9 +171,9 @@ function MermaidBlockView({ content, unclosed }: { content: string; unclosed?: b
       )}
     </div>
   );
-}
+});
 
-export function AssistantMarkdown({
+export const AssistantMarkdown = memo(function AssistantMarkdown({
   text,
   streaming = false,
   fontSizeClass
@@ -182,7 +182,7 @@ export function AssistantMarkdown({
   streaming?: boolean;
   fontSizeClass: string;
 }) {
-  const blocks = parseMarkdownBlocks(text);
+  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   return (
     <div className={`dsh-prose ${fontSizeClass}`}>
       {blocks.map((block, idx) => {
@@ -279,4 +279,4 @@ export function AssistantMarkdown({
       })}
     </div>
   );
-}
+});

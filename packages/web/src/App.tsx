@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ChatPane } from './components/ChatPane';
 import { RightPanel } from './components/RightPanel';
 import { SettingsPane } from './components/SettingsPane';
@@ -39,7 +40,35 @@ export function App() {
     setResizing,
     showToast,
     bootstrapConnection
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      themePref: s.themePref,
+      accentSource: s.accentSource,
+      preset: s.preset,
+      customHue: s.customHue,
+      motionLevel: s.motionLevel,
+      leftPref: s.leftPref,
+      leftOpenOverlay: s.leftOpenOverlay,
+      rightOpen: s.rightOpen,
+      rightExpanded: s.rightExpanded,
+      leftWidth: s.leftWidth,
+      rightWidth: s.rightWidth,
+      resizingSide: s.resizingSide,
+      willCollapse: s.willCollapse,
+      settingsOpen: s.settingsOpen,
+      enabledPlugins: s.enabledPlugins,
+      toastText: s.toastText,
+      setLeftPref: s.setLeftPref,
+      setLeftOpenOverlay: s.setLeftOpenOverlay,
+      setRightOpen: s.setRightOpen,
+      setRightExpanded: s.setRightExpanded,
+      setLeftWidth: s.setLeftWidth,
+      setRightWidth: s.setRightWidth,
+      setResizing: s.setResizing,
+      showToast: s.showToast,
+      bootstrapConnection: s.bootstrapConnection
+    }))
+  );
 
   useEffect(() => {
     void bootstrapConnection();

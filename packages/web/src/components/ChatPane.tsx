@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowCounterClockwise,
   ArrowDown,
@@ -22,13 +22,15 @@ import {
   Stop,
   TerminalWindow
 } from '@phosphor-icons/react';
+import { useShallow } from 'zustand/react/shallow';
 import type { AdaptiveLayoutPlan } from '../lib/layout';
 import { pluginRegistry } from '../lib/plugins';
 import {
   BUILTIN_SLASH_COMMANDS,
   THINKING_LABELS,
   useAppStore,
-  type ChatStep
+  type ChatStep,
+  type ChatTurn
 } from '../store/useAppStore';
 import { AssistantMarkdown } from './AssistantMarkdown';
 
@@ -38,6 +40,309 @@ const STEP_LABELS: Record<ChatStep['kind'], string> = {
   run: '运行',
   think: '思考'
 };
+
+const INITIAL_RENDER_WINDOW = 60;
+const RENDER_WINDOW_STEP = 40;
+
+function renderStepIcon(kind: ChatStep['kind']) {
+  if (kind === 'read') return <FileText size={15} style={{ color: 'var(--dsh-accent)' }} />;
+  if (kind === 'edit') return <PencilSimple size={15} style={{ color: 'var(--dsh-warn)' }} />;
+  if (kind === 'run') return <TerminalWindow size={15} className="dsh-text-sec" />;
+  return <Lightbulb size={15} style={{ color: 'var(--dsh-brand-blue)' }} />;
+}
+
+interface ChatTurnRowProps {
+  chatId: string;
+  turn: ChatTurn;
+  turnRunning: boolean;
+  foldCompletedSteps: boolean;
+  replyFontClass: string;
+  onOpenChanges: () => void;
+  onOpenTree: () => void;
+  onOpenUsage: () => void;
+  onSendCommand: (text: string) => boolean | void;
+}
+
+const ChatTurnRow = memo(function ChatTurnRow({
+  chatId,
+  turn,
+  turnRunning,
+  foldCompletedSteps,
+  replyFontClass,
+  onOpenChanges,
+  onOpenTree,
+  onOpenUsage,
+  onSendCommand
+}: ChatTurnRowProps) {
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [thinkingMounted, setThinkingMounted] = useState(false);
+  const [traceOverride, setTraceOverride] = useState<boolean | null>(null);
+  const [traceMounted, setTraceMounted] = useState(() => turnRunning || !foldCompletedSteps);
+  const [openSteps, setOpenSteps] = useState<Record<number, boolean>>({});
+  const [mountedSteps, setMountedSteps] = useState<Record<number, boolean>>({});
+  const [copied, setCopied] = useState(false);
+
+  const traceOpen = traceOverride ?? !foldCompletedSteps;
+  const shouldShowTrace = turnRunning || traceOpen;
+  useEffect(() => {
+    if (shouldShowTrace && !traceMounted) setTraceMounted(true);
+  }, [shouldShowTrace, traceMounted]);
+
+  const hasProcessBlock = Boolean(turn.thinking || turn.steps.length > 0);
+  const { totalAdd, totalDel } = useMemo(() => {
+    let add = 0;
+    let del = 0;
+    for (const f of turn.changedFiles) {
+      add += parseInt(f.add.replace('+', ''), 10) || 0;
+      del += parseInt(f.del.replace('-', ''), 10) || 0;
+    }
+    return { totalAdd: add, totalDel: del };
+  }, [turn.changedFiles]);
+
+  return (
+    <div className="space-y-2 min-w-0 dsh-turn-enter">
+      {turn.userText && (
+        <div className="flex justify-end">
+          <div className="dsh-user-bubble rounded-[16px] rounded-br-[5px] px-3 py-1.5 text-[14px] max-w-[85%] sm:max-w-[78%] leading-[1.55] whitespace-pre-wrap break-words select-text">
+            {turn.userText}
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-1.5 min-w-0">
+        {hasProcessBlock && (
+          <div className="space-y-0.5 min-w-0">
+            {turn.thinking && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setThinkingMounted(true);
+                    setThinkingOpen((v) => !v);
+                  }}
+                  className="dsh-stream-row inline-flex items-center gap-1.5 text-left"
+                >
+                  <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                    <Lightbulb
+                      size={14}
+                      style={{ color: turnRunning ? 'var(--dsh-brand-blue)' : 'var(--dsh-text-tertiary)' }}
+                    />
+                  </span>
+                  <span className="text-[12.5px] dsh-text-sec font-medium">
+                    {turnRunning ? '思考中…' : `已思考${turn.thinkingDuration ? ` · ${turn.thinkingDuration}` : ''}`}
+                  </span>
+                  <CaretRight size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${thinkingOpen ? 'rotate-90' : ''}`} />
+                </button>
+                {thinkingMounted && (
+                  <div className="dsh-collapse" data-open={thinkingOpen ? 'true' : 'false'}>
+                    <div className="dsh-collapse-inner">
+                      <div className="dsh-stream-guide pt-0.5 pb-1.5">
+                        <div className="text-[12.5px] dsh-text-sec leading-relaxed select-text whitespace-pre-wrap break-words">
+                          {turn.thinking}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!turnRunning && turn.steps.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTraceMounted(true);
+                    setTraceOverride((cur) => !(cur ?? !foldCompletedSteps));
+                  }}
+                  className="dsh-stream-row inline-flex items-center gap-1.5 text-left"
+                >
+                  <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                    <CheckCircle size={14} style={{ color: 'var(--dsh-ok)' }} />
+                  </span>
+                  <span className="text-[12.5px] dsh-text-sec">已完成 · {turn.steps.length} 步</span>
+                  <CaretRight size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${traceOpen ? 'rotate-90' : ''}`} />
+                </button>
+              </div>
+            )}
+
+            {turn.steps.length > 0 && traceMounted && (
+              <div className="dsh-collapse" data-open={shouldShowTrace ? 'true' : 'false'}>
+                <div className="dsh-collapse-inner space-y-0.5">
+                  {turn.steps.map((st, idx) => {
+                    const key = `${chatId}:${turn.id}:${idx}`;
+                    const open = Boolean(openSteps[idx]);
+                    const detailMounted = Boolean(mountedSteps[idx]);
+                    return (
+                      <div key={key} className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMountedSteps((m) => (m[idx] ? m : { ...m, [idx]: true }));
+                            setOpenSteps((m) => ({ ...m, [idx]: !m[idx] }));
+                          }}
+                          className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <span className="w-5 h-5 flex items-center justify-center shrink-0">{renderStepIcon(st.kind)}</span>
+                            <span className="text-[12.5px] dsh-text-sec shrink-0">{STEP_LABELS[st.kind]}</span>
+                            <span className="text-[11.5px] dsh-text-ter font-mono truncate">{st.text}</span>
+                          </div>
+                          {st.running ? (
+                            <span className="quiet-arc shrink-0" />
+                          ) : st.diff ? (
+                            <span className="text-[11.5px] font-mono tabular shrink-0">
+                              <span style={{ color: 'var(--dsh-ok)' }}>{st.diff.split(' ')[0]}</span>{' '}
+                              <span style={{ color: 'var(--dsh-err)' }}>{st.diff.split(' ')[1]}</span>
+                            </span>
+                          ) : null}
+                        </button>
+                        {st.detail && detailMounted && (
+                          <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
+                            <div className="dsh-collapse-inner">
+                              <div className="dsh-stream-guide pt-0.5 pb-1.5">
+                                <pre
+                                  className="text-[11.5px] font-mono dsh-text-sec whitespace-pre-wrap break-all rounded-lg px-2.5 py-1.5 max-h-56 overflow-y-auto quiet-scroll select-text"
+                                  style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
+                                >
+                                  {st.detail}
+                                </pre>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {turnRunning && !turn.reply && !turn.thinking && turn.steps.length === 0 && (
+          <div className="flex items-center gap-1.5 py-0.5 text-[12.5px] dsh-text-ter">
+            <span className="quiet-arc" />
+            <span>思考中…</span>
+          </div>
+        )}
+
+        {turn.reply && (
+          <div className="min-w-0">
+            <AssistantMarkdown text={turn.reply} streaming={turnRunning} fontSizeClass={replyFontClass} />
+          </div>
+        )}
+
+        {turn.changedFiles.length > 0 && (
+          <div className="dsh-glass-card rounded-[14px] overflow-hidden mt-2">
+            <div className="px-3 pt-2.5 pb-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <GitDiff size={15} className="dsh-text-sec shrink-0" />
+                <span className="text-[12.5px] font-semibold truncate">改动了 {turn.changedFiles.length} 个文件</span>
+              </div>
+              {turn.changedFiles.length > 1 && (
+                <span className="text-[11.5px] font-mono tabular shrink-0">
+                  <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdd}</span>
+                  {totalDel > 0 && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">−{totalDel}</span>}
+                </span>
+              )}
+            </div>
+            <div className="pb-0.5">
+              {turn.changedFiles.map((f) => (
+                <button
+                  key={f.path}
+                  type="button"
+                  onClick={onOpenChanges}
+                  className="w-full h-8 px-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {f.created ? (
+                      <FilePlus size={14} style={{ color: 'var(--dsh-ok)' }} className="shrink-0" />
+                    ) : (
+                      <FileText size={14} className="dsh-text-ter shrink-0" />
+                    )}
+                    <span className="text-[12.5px] font-medium truncate shrink-0">{f.name}</span>
+                    {f.created && <span className="text-[10.5px] font-medium shrink-0" style={{ color: 'var(--dsh-ok)' }}>新建</span>}
+                    <span className="text-[11px] font-mono dsh-text-ter truncate">{f.dir}</span>
+                  </div>
+                  <span className="text-[11.5px] font-mono tabular shrink-0">
+                    <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>
+                    {f.del !== '-0' && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">{f.del.replace('-', '−')}</span>}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={onOpenChanges}
+              className="w-full h-8 px-3 dsh-hair-t flex items-center justify-between text-xs font-medium hover:bg-[var(--dsh-pill-bg)] transition-colors"
+              style={{ color: 'var(--dsh-accent)' }}
+            >
+              <span>查看改动</span>
+              <CaretRight size={13} />
+            </button>
+          </div>
+        )}
+
+        {!turnRunning && turn.reply && (
+          <div className="flex items-center justify-between gap-2 pt-0.5 -ml-1">
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(turn.reply).catch(() => {});
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1400);
+                }}
+                className="dsh-act-btn"
+                style={{ color: copied ? 'var(--dsh-ok)' : undefined }}
+                title="复制回答"
+              >
+                {copied ? <Check size={14} weight="bold" /> : <Copy size={14} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSendCommand('/fork')}
+                className="dsh-act-btn"
+                title="从这里分叉"
+              >
+                <GitFork size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (turn.userText) onSendCommand(turn.userText);
+                }}
+                className="dsh-act-btn"
+                title="重新回答"
+              >
+                <ArrowCounterClockwise size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={onOpenTree}
+                className="dsh-act-btn"
+                title="查看分支"
+              >
+                <DotsThree size={16} weight="bold" />
+              </button>
+            </div>
+            {turn.stats && (
+              <button
+                type="button"
+                onClick={onOpenUsage}
+                className="px-1.5 py-0.5 rounded-md text-[11px] dsh-text-ter tabular flex items-center gap-0.5 hover:bg-[var(--dsh-pill-bg)]"
+              >
+                <span className="truncate">{turn.stats}</span>
+                <CaretRight size={11} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 export function ChatPane({
   plan,
@@ -63,6 +368,7 @@ export function ChatPane({
     foldCompletedSteps,
     setBlankWsId,
     selectModel,
+    loadOlderTurns,
     sendMessageOrCommand,
     abortActiveChat,
     openSettings,
@@ -72,7 +378,34 @@ export function ChatPane({
     setDetailTab,
     setActiveSheet,
     showToast
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      hosts: s.hosts,
+      connectedHostId: s.connectedHostId,
+      activeHostId: s.activeHostId,
+      activeChatId: s.activeChatId,
+      blankWsId: s.blankWsId,
+      hostCommands: s.hostCommands,
+      providers: s.providers,
+      activeModelKey: s.activeModelKey,
+      activeThinking: s.activeThinking,
+      steerMode: s.steerMode,
+      chatFontSize: s.chatFontSize,
+      foldCompletedSteps: s.foldCompletedSteps,
+      setBlankWsId: s.setBlankWsId,
+      selectModel: s.selectModel,
+      loadOlderTurns: s.loadOlderTurns,
+      sendMessageOrCommand: s.sendMessageOrCommand,
+      abortActiveChat: s.abortActiveChat,
+      openSettings: s.openSettings,
+      setRightOpen: s.setRightOpen,
+      setRightView: s.setRightView,
+      setRightExpanded: s.setRightExpanded,
+      setDetailTab: s.setDetailTab,
+      setActiveSheet: s.setActiveSheet,
+      showToast: s.showToast
+    }))
+  );
 
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
   const isLiveConnected = Boolean(host && connectedHostId === host.id);
@@ -82,15 +415,14 @@ export function ChatPane({
   const [inputText, setInputText] = useState('');
   const [modelPopOpen, setModelPopOpen] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
-  const [thinkingOpenMap, setThinkingOpenMap] = useState<Record<string, boolean>>({});
-  const [traceOpenMap, setTraceOpenMap] = useState<Record<string, boolean>>({});
-  const [openStepKeys, setOpenStepKeys] = useState<Record<string, boolean>>({});
-  const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [renderWindow, setRenderWindow] = useState(INITIAL_RENDER_WINDOW);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number; firstTurnId: string } | null>(null);
   const modelPopRef = useRef<HTMLDivElement>(null);
   const slashListRef = useRef<HTMLDivElement>(null);
   const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -214,20 +546,81 @@ export function ChatPane({
     el.style.overflowY = el.scrollHeight > 160 ? 'auto' : 'hidden';
   }, [inputText]);
 
-  // Keep stream scrolled to bottom when pinned and new content arrives
-  const lastTurn = chat?.turns[chat.turns.length - 1];
-  const streamSignature = `${chat?.id ?? ''}:${chat?.turns.length ?? 0}:${lastTurn?.reply.length ?? 0}:${lastTurn?.thinking?.length ?? 0}:${lastTurn?.steps.length ?? 0}:${chat?.queuedMsg ?? ''}`;
+  const allTurns = chat?.turns ?? [];
+  const hiddenLocalTurns = Math.max(0, allTurns.length - renderWindow);
+  const visibleTurns = useMemo(
+    () => (hiddenLocalTurns > 0 ? allTurns.slice(hiddenLocalTurns) : allTurns),
+    [allTurns, hiddenLocalTurns]
+  );
+  const firstVisibleTurnId = visibleTurns[0]?.id ?? '';
+  const hasMoreAbove = hiddenLocalTurns > 0 || Boolean(chat?.hasOlderTurns);
+
+  const handleLoadOlder = useCallback(() => {
+    if (!chat) return;
+    const el = scrollRef.current;
+    if (el && firstVisibleTurnId) {
+      prependAnchorRef.current = {
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+        firstTurnId: firstVisibleTurnId
+      };
+    }
+    if (hiddenLocalTurns > 0) {
+      setRenderWindow((w) => w + RENDER_WINDOW_STEP);
+      return;
+    }
+    if (chat.hasOlderTurns && !chat.loadingOlderTurns) {
+      setRenderWindow((w) => w + RENDER_WINDOW_STEP);
+      void loadOlderTurns(chat.id);
+    }
+  }, [chat, firstVisibleTurnId, hiddenLocalTurns, loadOlderTurns]);
+
+  // Preserve viewport scroll anchor when older turns are prepended above
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current;
+    const el = scrollRef.current;
+    if (!anchor || !el) return;
+    if (firstVisibleTurnId && firstVisibleTurnId !== anchor.firstTurnId) {
+      const delta = el.scrollHeight - anchor.scrollHeight;
+      if (delta > 0) {
+        el.scrollTop = anchor.scrollTop + delta;
+      }
+      prependAnchorRef.current = null;
+    }
+  }, [firstVisibleTurnId, visibleTurns.length]);
+
+  // Keep stream scrolled to bottom (rAF-coalesced) when pinned and new content arrives
+  const lastTurn = allTurns[allTurns.length - 1];
+  const streamSignature = `${chat?.id ?? ''}:${lastTurn?.id ?? ''}:${lastTurn?.reply.length ?? 0}:${lastTurn?.thinking?.length ?? 0}:${lastTurn?.steps.length ?? 0}:${chat?.queuedMsg ?? ''}`;
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !chat) return;
-    if (pinnedToBottomRef.current) {
+    if (!el || !chat || !pinnedToBottomRef.current) return;
+    if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollRafRef.current);
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        if (scrollRef.current && pinnedToBottomRef.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+      });
+    } else {
       el.scrollTop = el.scrollHeight;
     }
-  }, [streamSignature, chat]);
+    return () => {
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, [streamSignature, chat?.id]);
 
   useEffect(() => {
     pinnedToBottomRef.current = true;
+    prependAnchorRef.current = null;
     setShowScrollBottom(false);
+    setRenderWindow(INITIAL_RENDER_WINDOW);
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [chat?.id]);
@@ -239,6 +632,9 @@ export function ChatPane({
     const isNearBottom = distanceFromBottom < 80;
     pinnedToBottomRef.current = isNearBottom;
     setShowScrollBottom(!isNearBottom && Boolean(chat));
+    if (el.scrollTop < 100 && hasMoreAbove && !chat?.loadingOlderTurns) {
+      handleLoadOlder();
+    }
   };
 
   const scrollToBottom = () => {
@@ -317,19 +713,24 @@ export function ChatPane({
     }
   };
 
-  const openChangesTab = () => {
+  const openChangesTab = useCallback(() => {
     setRightOpen(true);
     setRightView('detail');
     setDetailTab('changes');
     if (plan.tier !== 'phone') setRightExpanded(true);
-  };
+  }, [plan.tier, setDetailTab, setRightExpanded, setRightOpen, setRightView]);
 
-  const renderStepIcon = (kind: ChatStep['kind']) => {
-    if (kind === 'read') return <FileText size={15} style={{ color: 'var(--dsh-accent)' }} />;
-    if (kind === 'edit') return <PencilSimple size={15} style={{ color: 'var(--dsh-warn)' }} />;
-    if (kind === 'run') return <TerminalWindow size={15} className="dsh-text-sec" />;
-    return <Lightbulb size={15} style={{ color: 'var(--dsh-brand-blue)' }} />;
-  };
+  const openTreeTab = useCallback(() => {
+    setRightOpen(true);
+    setRightView('detail');
+    setDetailTab('tree');
+  }, [setDetailTab, setRightOpen, setRightView]);
+
+  const openUsageTab = useCallback(() => {
+    setRightOpen(true);
+    setRightView('detail');
+    setDetailTab('usage');
+  }, [setDetailTab, setRightOpen, setRightView]);
 
   const isMultiLine = inputText.includes('\n') || inputText.length > 48;
 
@@ -617,257 +1018,48 @@ export function ChatPane({
         ) : (
           /* Real Active Multi-Turn Conversation */
           <div key={chat.id} className="max-w-[740px] w-full mx-auto space-y-4 dsh-tab-enter">
-            {chat.turns.map((turn, turnIdx) => {
-              const isLastTurn = turnIdx === chat.turns.length - 1;
-              const turnRunning = isRunning && isLastTurn;
-              const thinkingOpen = Boolean(thinkingOpenMap[turn.id]);
-              const traceOpen = traceOpenMap[turn.id] ?? !foldCompletedSteps;
-              const hasProcessBlock = Boolean(turn.thinking || turn.steps.length > 0);
-              const totalAdd = turn.changedFiles.reduce((s, f) => s + (parseInt(f.add.replace('+', ''), 10) || 0), 0);
-              const totalDel = turn.changedFiles.reduce((s, f) => s + (parseInt(f.del.replace('-', ''), 10) || 0), 0);
-
-              return (
-                <div key={turn.id} className="space-y-2 min-w-0 dsh-turn-enter">
-                  {turn.userText && (
-                    <div className="flex justify-end">
-                      <div className="dsh-user-bubble rounded-[16px] rounded-br-[5px] px-3 py-1.5 text-[14px] max-w-[85%] sm:max-w-[78%] leading-[1.55] whitespace-pre-wrap break-words select-text">
-                        {turn.userText}
-                      </div>
-                    </div>
+            {(hasMoreAbove || chat.loadingOlderTurns) && (
+              <div className="flex justify-center pb-1">
+                <button
+                  type="button"
+                  disabled={Boolean(chat.loadingOlderTurns)}
+                  onClick={handleLoadOlder}
+                  className="h-7 px-3 rounded-full dsh-glass-pill text-[11.5px] font-medium dsh-text-sec inline-flex items-center gap-1.5 pressable disabled:opacity-60"
+                >
+                  {chat.loadingOlderTurns ? (
+                    <>
+                      <span className="quiet-arc" style={{ width: 11, height: 11 }} />
+                      <span>正在加载更早的对话…</span>
+                    </>
+                  ) : (
+                    <span>
+                      加载更早的对话
+                      {typeof chat.totalTurns === 'number' && chat.totalTurns > visibleTurns.length
+                        ? `（已显示最近 ${visibleTurns.length} / ${chat.totalTurns} 轮）`
+                        : hiddenLocalTurns > 0
+                          ? `（还有 ${hiddenLocalTurns} 轮）`
+                          : ''}
+                    </span>
                   )}
+                </button>
+              </div>
+            )}
 
-                  <div className="space-y-1.5 min-w-0">
-                    {hasProcessBlock && (
-                      <div className="space-y-0.5 min-w-0">
-                        {turn.thinking && (
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setThinkingOpenMap((m) => ({ ...m, [turn.id]: !m[turn.id] }))
-                              }
-                              className="dsh-stream-row inline-flex items-center gap-1.5 text-left"
-                            >
-                              <span className="w-5 h-5 flex items-center justify-center shrink-0">
-                                <Lightbulb
-                                  size={14}
-                                  style={{ color: turnRunning ? 'var(--dsh-brand-blue)' : 'var(--dsh-text-tertiary)' }}
-                                />
-                              </span>
-                              <span className="text-[12.5px] dsh-text-sec font-medium">
-                                {turnRunning ? '思考中…' : `已思考${turn.thinkingDuration ? ` · ${turn.thinkingDuration}` : ''}`}
-                              </span>
-                              <CaretRight size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${thinkingOpen ? 'rotate-90' : ''}`} />
-                            </button>
-                            <div className="dsh-collapse" data-open={thinkingOpen ? 'true' : 'false'}>
-                              <div className="dsh-collapse-inner">
-                                <div className="dsh-stream-guide pt-0.5 pb-1.5">
-                                  <div className="text-[12.5px] dsh-text-sec leading-relaxed select-text whitespace-pre-wrap break-words">
-                                    {turn.thinking}
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        )}
-
-                        {!turnRunning && turn.steps.length > 0 && (
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTraceOpenMap((m) => ({ ...m, [turn.id]: !(m[turn.id] ?? !foldCompletedSteps) }))
-                              }
-                              className="dsh-stream-row inline-flex items-center gap-1.5 text-left"
-                            >
-                              <span className="w-5 h-5 flex items-center justify-center shrink-0">
-                                <CheckCircle size={14} style={{ color: 'var(--dsh-ok)' }} />
-                              </span>
-                              <span className="text-[12.5px] dsh-text-sec">已完成 · {turn.steps.length} 步</span>
-                              <CaretRight size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${traceOpen ? 'rotate-90' : ''}`} />
-                            </button>
-                          </div>
-                        )}
-
-                        {turn.steps.length > 0 && (
-                          <div className="dsh-collapse" data-open={turnRunning || traceOpen ? 'true' : 'false'}>
-                            <div className="dsh-collapse-inner space-y-0.5">
-                              {turn.steps.map((st, idx) => {
-                                const key = `${chat.id}:${turn.id}:${idx}`;
-                                const open = Boolean(openStepKeys[key]);
-                                return (
-                                  <div key={key} className="min-w-0">
-                                    <button
-                                      type="button"
-                                      onClick={() => setOpenStepKeys((m) => ({ ...m, [key]: !m[key] }))}
-                                      className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
-                                    >
-                                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                        <span className="w-5 h-5 flex items-center justify-center shrink-0">{renderStepIcon(st.kind)}</span>
-                                        <span className="text-[12.5px] dsh-text-sec shrink-0">{STEP_LABELS[st.kind]}</span>
-                                        <span className="text-[11.5px] dsh-text-ter font-mono truncate">{st.text}</span>
-                                      </div>
-                                      {st.running ? (
-                                        <span className="quiet-arc shrink-0" />
-                                      ) : st.diff ? (
-                                        <span className="text-[11.5px] font-mono tabular shrink-0">
-                                          <span style={{ color: 'var(--dsh-ok)' }}>{st.diff.split(' ')[0]}</span>{' '}
-                                          <span style={{ color: 'var(--dsh-err)' }}>{st.diff.split(' ')[1]}</span>
-                                        </span>
-                                      ) : null}
-                                    </button>
-                                    {st.detail && (
-                                      <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
-                                        <div className="dsh-collapse-inner">
-                                          <div className="dsh-stream-guide pt-0.5 pb-1.5">
-                                            <pre
-                                              className="text-[11.5px] font-mono dsh-text-sec whitespace-pre-wrap break-all rounded-lg px-2.5 py-1.5 max-h-56 overflow-y-auto quiet-scroll select-text"
-                                              style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
-                                            >
-                                              {st.detail}
-                                            </pre>
-                                          </div>
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {turnRunning && !turn.reply && !turn.thinking && turn.steps.length === 0 && (
-                      <div className="flex items-center gap-1.5 py-0.5 text-[12.5px] dsh-text-ter">
-                        <span className="quiet-arc" />
-                        <span>思考中…</span>
-                      </div>
-                    )}
-
-                    {turn.reply && (
-                      <div className="min-w-0">
-                        <AssistantMarkdown text={turn.reply} streaming={turnRunning} fontSizeClass={replyFontClass} />
-                      </div>
-                    )}
-
-                    {turn.changedFiles.length > 0 && (
-                      <div className="dsh-glass-card rounded-[14px] overflow-hidden mt-2">
-                        <div className="px-3 pt-2.5 pb-1.5 flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <GitDiff size={15} className="dsh-text-sec shrink-0" />
-                            <span className="text-[12.5px] font-semibold truncate">改动了 {turn.changedFiles.length} 个文件</span>
-                          </div>
-                          {turn.changedFiles.length > 1 && (
-                            <span className="text-[11.5px] font-mono tabular shrink-0">
-                              <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdd}</span>
-                              {totalDel > 0 && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">−{totalDel}</span>}
-                            </span>
-                          )}
-                        </div>
-                        <div className="pb-0.5">
-                          {turn.changedFiles.map((f) => (
-                            <button
-                              key={f.path}
-                              type="button"
-                              onClick={openChangesTab}
-                              className="w-full h-8 px-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                            >
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                {f.created ? (
-                                  <FilePlus size={14} style={{ color: 'var(--dsh-ok)' }} className="shrink-0" />
-                                ) : (
-                                  <FileText size={14} className="dsh-text-ter shrink-0" />
-                                )}
-                                <span className="text-[12.5px] font-medium truncate shrink-0">{f.name}</span>
-                                {f.created && <span className="text-[10.5px] font-medium shrink-0" style={{ color: 'var(--dsh-ok)' }}>新建</span>}
-                                <span className="text-[11px] font-mono dsh-text-ter truncate">{f.dir}</span>
-                              </div>
-                              <span className="text-[11.5px] font-mono tabular shrink-0">
-                                <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>
-                                {f.del !== '-0' && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">{f.del.replace('-', '−')}</span>}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={openChangesTab}
-                          className="w-full h-8 px-3 dsh-hair-t flex items-center justify-between text-xs font-medium hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                          style={{ color: 'var(--dsh-accent)' }}
-                        >
-                          <span>查看改动</span>
-                          <CaretRight size={13} />
-                        </button>
-                      </div>
-                    )}
-
-                    {!turnRunning && turn.reply && (
-                      <div className="flex items-center justify-between gap-2 pt-0.5 -ml-1">
-                        <div className="flex items-center gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void navigator.clipboard?.writeText(turn.reply).catch(() => {});
-                              setCopiedTurnId(turn.id);
-                              window.setTimeout(() => setCopiedTurnId((cur) => (cur === turn.id ? null : cur)), 1400);
-                            }}
-                            className="dsh-act-btn"
-                            style={{ color: copiedTurnId === turn.id ? 'var(--dsh-ok)' : undefined }}
-                            title="复制回答"
-                          >
-                            {copiedTurnId === turn.id ? <Check size={14} weight="bold" /> : <Copy size={14} />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => sendMessageOrCommand('/fork')}
-                            className="dsh-act-btn"
-                            title="从这里分叉"
-                          >
-                            <GitFork size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (turn.userText) sendMessageOrCommand(turn.userText);
-                            }}
-                            className="dsh-act-btn"
-                            title="重新回答"
-                          >
-                            <ArrowCounterClockwise size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRightOpen(true);
-                              setRightView('detail');
-                              setDetailTab('tree');
-                            }}
-                            className="dsh-act-btn"
-                            title="查看分支"
-                          >
-                            <DotsThree size={16} weight="bold" />
-                          </button>
-                        </div>
-                        {turn.stats && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRightOpen(true);
-                              setRightView('detail');
-                              setDetailTab('usage');
-                            }}
-                            className="px-1.5 py-0.5 rounded-md text-[11px] dsh-text-ter tabular flex items-center gap-0.5 hover:bg-[var(--dsh-pill-bg)]"
-                          >
-                            <span className="truncate">{turn.stats}</span>
-                            <CaretRight size={11} />
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
+            {visibleTurns.map((turn, turnIdx) => {
+              const isLastTurn = turnIdx === visibleTurns.length - 1;
+              return (
+                <ChatTurnRow
+                  key={turn.id}
+                  chatId={chat.id}
+                  turn={turn}
+                  turnRunning={isRunning && isLastTurn}
+                  foldCompletedSteps={foldCompletedSteps}
+                  replyFontClass={replyFontClass}
+                  onOpenChanges={openChangesTab}
+                  onOpenTree={openTreeTab}
+                  onOpenUsage={openUsageTab}
+                  onSendCommand={sendMessageOrCommand}
+                />
               );
             })}
 

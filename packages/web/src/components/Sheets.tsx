@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X } from '@phosphor-icons/react';
+import { useShallow } from 'zustand/react/shallow';
 import { liveTransport, useAppStore } from '../store/useAppStore';
 
 export function Sheets() {
@@ -18,7 +19,24 @@ export function Sheets() {
     pairHostWithShortCode,
     clearPrefillPairCode,
     respondExtensionUi
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeSheet: s.activeSheet,
+      mermaidModalSvg: s.mermaidModalSvg,
+      relayUrl: s.relayUrl,
+      prefillPairCode: s.prefillPairCode,
+      motionLevel: s.motionLevel,
+      pendingUiRequests: s.pendingUiRequests,
+      setActiveSheet: s.setActiveSheet,
+      setRightOpen: s.setRightOpen,
+      setRightView: s.setRightView,
+      setDetailTab: s.setDetailTab,
+      addWorkspaceToActiveHost: s.addWorkspaceToActiveHost,
+      pairHostWithShortCode: s.pairHostWithShortCode,
+      clearPrefillPairCode: s.clearPrefillPairCode,
+      respondExtensionUi: s.respondExtensionUi
+    }))
+  );
 
   const [pairCode, setPairCode] = useState('');
   const [pairSas, setPairSas] = useState<string | null>(null);

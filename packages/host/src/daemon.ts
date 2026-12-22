@@ -750,8 +750,9 @@ export class PiGoHostDaemon {
       case 'sessions.get': {
         const running = this.pool.getRunningSessionIds().has(req.params.sessionId);
         const activeInfo = this.pool.getActiveWorkerInfo(req.params.sessionId);
+        const isPageBackfill = typeof req.params.beforeEntryIndex === 'number';
         const replay =
-          typeof req.params.lastSeq === 'number'
+          !isPageBackfill && typeof req.params.lastSeq === 'number'
             ? this.pool.replay(req.params.sessionId, req.params.lastSeq, req.params.streamId)
             : {
                 mode: 'snapshot' as const,
@@ -768,9 +769,20 @@ export class PiGoHostDaemon {
             running
           };
         }
+        const page = this.indexer.readSessionPage(req.params.sessionId, {
+          tailTurns: req.params.tailTurns,
+          beforeEntryIndex: req.params.beforeEntryIndex,
+          compactToolResults: req.params.compactToolResults
+        });
         return {
           mode: 'snapshot',
-          entries: this.indexer.readSessionEntries(req.params.sessionId),
+          entries: page.entries,
+          totalEntries: page.totalEntries,
+          startEntryIndex: page.startEntryIndex,
+          endEntryIndex: page.endEntryIndex,
+          hasMore: page.hasMore,
+          totalTurns: page.totalTurns,
+          totalCompactions: page.totalCompactions,
           maxSeq: replay.maxSeq,
           ...(replay.streamId ? { streamId: replay.streamId } : {}),
           running

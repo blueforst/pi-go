@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowsOutSimple,
   Check,
@@ -53,7 +54,37 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     openSettings,
     setActiveSheet,
     sendMessageOrCommand
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      hosts: s.hosts,
+      activeHostId: s.activeHostId,
+      activeChatId: s.activeChatId,
+      blankWsId: s.blankWsId,
+      providers: s.providers,
+      activeModelKey: s.activeModelKey,
+      activeThinking: s.activeThinking,
+      rightView: s.rightView,
+      detailTab: s.detailTab,
+      rightExpanded: s.rightExpanded,
+      steerMode: s.steerMode,
+      enabledPlugins: s.enabledPlugins,
+      hostCommands: s.hostCommands,
+      overviewWidgetIds: s.overviewWidgetIds,
+      dismissedOverviewWidgetIds: s.dismissedOverviewWidgetIds,
+      setRightOpen: s.setRightOpen,
+      setRightExpanded: s.setRightExpanded,
+      setRightView: s.setRightView,
+      setDetailTab: s.setDetailTab,
+      toggleOverviewWidget: s.toggleOverviewWidget,
+      moveOverviewWidget: s.moveOverviewWidget,
+      reorderOverviewWidget: s.reorderOverviewWidget,
+      resetOverviewWidgets: s.resetOverviewWidgets,
+      toggleSteerMode: s.toggleSteerMode,
+      openSettings: s.openSettings,
+      setActiveSheet: s.setActiveSheet,
+      sendMessageOrCommand: s.sendMessageOrCommand
+    }))
+  );
 
   const [editingOverview, setEditingOverview] = useState(false);
   const [dragState, setDragState] = useState<{ id: string; offsetY: number } | null>(null);

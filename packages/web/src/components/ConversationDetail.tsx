@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowLeft,
   ArrowClockwise,
@@ -161,7 +162,15 @@ export function ConversationDetail({
   chat: ChatItem | null;
   workspace: WorkspaceItem | null;
 }) {
-  const { providers, activeModelKey, sendMessageOrCommand, showToast, openSettings } = useAppStore();
+  const { providers, activeModelKey, sendMessageOrCommand, showToast, openSettings } = useAppStore(
+    useShallow((s) => ({
+      providers: s.providers,
+      activeModelKey: s.activeModelKey,
+      sendMessageOrCommand: s.sendMessageOrCommand,
+      showToast: s.showToast,
+      openSettings: s.openSettings
+    }))
+  );
 
   // Trajectory state
   const [openStepKey, setOpenStepKey] = useState<string | null>(null);
@@ -438,85 +447,83 @@ export function ConversationDetail({
                 </button>
                 <div className="dsh-collapse" data-open={isTurnOpen ? 'true' : 'false'}>
                   <div className="dsh-collapse-inner">
-                    <div className="divide-y divide-[var(--dsh-hairline)]">
-                      {steps.map(({ st, sIdx }) => {
-                        const key = `${turn.id}:${sIdx}`;
-                        const open = openStepKey === key;
-                        const hasMeta = Boolean(st.toolName || st.running || st.durationMs !== undefined || st.isError);
-                        return (
-                          <div key={key}>
-                            <button
-                              type="button"
-                              onClick={() => setOpenStepKey(open ? null : key)}
-                              className="w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                            >
-                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                <span
-                                  className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
-                                  style={{
-                                    background: st.isError
-                                      ? 'color-mix(in srgb, var(--dsh-err) 14%, transparent)'
-                                      : 'var(--dsh-pill-bg)',
-                                    color: st.isError ? 'var(--dsh-err)' : 'var(--dsh-text-secondary)'
-                                  }}
-                                >
-                                  {st.isError ? <WarningCircle size={13} /> : <TerminalWindow size={13} />}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-xs font-mono truncate">{st.text}</div>
-                                  {hasMeta && (
-                                    <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5">
-                                      {st.toolName && <span className="font-mono">{st.toolName}</span>}
-                                      {st.running && <span>{st.toolName ? '· 运行中' : '运行中'}</span>}
-                                      {!st.running && st.durationMs !== undefined && (
-                                        <span className="tabular">{st.toolName ? `· ${st.durationMs}ms` : `${st.durationMs}ms`}</span>
-                                      )}
-                                      {st.isError && (
-                                        <span style={{ color: 'var(--dsh-err)' }}>
-                                          {st.toolName || st.running || st.durationMs !== undefined ? '· 失败' : '失败'}
-                                        </span>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                {st.running ? (
-                                  <span className="quiet-arc" style={{ width: 12, height: 12 }} />
-                                ) : st.detail ? (
-                                  <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-90' : ''}`} />
-                                ) : null}
-                              </div>
-                            </button>
-                            {st.detail && (
-                              <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
-                                <div className="dsh-collapse-inner">
-                                  <div className="px-2.5 pb-2 pt-1 space-y-1.5">
-                                    <div className="flex items-center justify-between text-[10.5px] dsh-text-ter">
-                                      <span>参数与输出</span>
-                                      <button
-                                        type="button"
-                                        onClick={() => copyText(key, st.detail!)}
-                                        className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)]"
-                                      >
-                                        {copiedKey === key ? <Check size={11} /> : <Copy size={11} />}
-                                        <span>{copiedKey === key ? '已复制' : '复制'}</span>
-                                      </button>
-                                    </div>
-                                    <pre
-                                      className="text-[11px] font-mono dsh-text-sec whitespace-pre-wrap break-all rounded-xl p-2.5 max-h-56 overflow-y-auto quiet-scroll select-text"
-                                      style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
-                                    >
-                                      {st.detail}
-                                    </pre>
+                    {isTurnOpen && (
+                      <div className="divide-y divide-[var(--dsh-hairline)]">
+                        {steps.map(({ st, sIdx }) => {
+                          const key = `${turn.id}:${sIdx}`;
+                          const open = openStepKey === key;
+                          const hasMeta = Boolean(st.toolName || st.running || st.durationMs !== undefined || st.isError);
+                          return (
+                            <div key={key}>
+                              <button
+                                type="button"
+                                onClick={() => setOpenStepKey(open ? null : key)}
+                                className="w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                  <span
+                                    className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                                    style={{
+                                      background: st.isError
+                                        ? 'color-mix(in srgb, var(--dsh-err) 14%, transparent)'
+                                        : 'var(--dsh-pill-bg)',
+                                      color: st.isError ? 'var(--dsh-err)' : 'var(--dsh-text-secondary)'
+                                    }}
+                                  >
+                                    {st.isError ? <WarningCircle size={13} /> : <TerminalWindow size={13} />}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-xs font-mono truncate">{st.text}</div>
+                                    {hasMeta && (
+                                      <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5">
+                                        {st.toolName && <span className="font-mono">{st.toolName}</span>}
+                                        {st.running && <span>{st.toolName ? '· 运行中' : '运行中'}</span>}
+                                        {!st.running && st.durationMs !== undefined && (
+                                          <span className="tabular">{st.toolName ? `· ${st.durationMs}ms` : `${st.durationMs}ms`}</span>
+                                        )}
+                                        {st.isError && (
+                                          <span style={{ color: 'var(--dsh-err)' }}>
+                                            {st.toolName || st.running || st.durationMs !== undefined ? '· 失败' : '失败'}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {st.running ? (
+                                    <span className="quiet-arc" style={{ width: 12, height: 12 }} />
+                                  ) : st.detail ? (
+                                    <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-90' : ''}`} />
+                                  ) : null}
+                                </div>
+                              </button>
+                              {st.detail && open && (
+                                <div className="px-2.5 pb-2 pt-1 space-y-1.5 dsh-tab-enter">
+                                  <div className="flex items-center justify-between text-[10.5px] dsh-text-ter">
+                                    <span>参数与输出</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => copyText(key, st.detail!)}
+                                      className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)]"
+                                    >
+                                      {copiedKey === key ? <Check size={11} /> : <Copy size={11} />}
+                                      <span>{copiedKey === key ? '已复制' : '复制'}</span>
+                                    </button>
+                                  </div>
+                                  <pre
+                                    className="text-[11px] font-mono dsh-text-sec whitespace-pre-wrap break-all rounded-xl p-2.5 max-h-56 overflow-y-auto quiet-scroll select-text"
+                                    style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
+                                  >
+                                    {st.detail}
+                                  </pre>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

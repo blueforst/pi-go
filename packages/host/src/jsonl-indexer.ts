@@ -135,14 +135,235 @@ function extractTextFromContent(content: unknown): string {
   return '';
 }
 
+export interface SessionEntriesPage {
+  entries: ParsedSessionEntry[];
+  totalEntries: number;
+  startEntryIndex: number;
+  endEntryIndex: number;
+  hasMore: boolean;
+  totalTurns: number;
+  totalCompactions: number;
+}
+
+interface CachedHeaderInfo {
+  sig: string;
+  headerId?: string;
+  headerCwd?: string;
+  isSubagent: boolean;
+}
+
+interface CachedSummaryInfo {
+  sig: string;
+  id: string;
+  cwd: string;
+  title: string;
+  model?: string;
+  preview: string;
+  messageCount: number;
+  isSubagent: boolean;
+  updatedAt: string;
+  sizeBytes: number;
+}
+
+interface CachedTreeInfo {
+  sig: string;
+  result: ReturnType<ReadOnlySessionIndexer['buildSessionTree']>;
+}
+
+const MAX_HEADER_CACHE = 2048;
+const MAX_SUMMARY_CACHE = 2048;
+const MAX_TREE_CACHE = 64;
+const MAX_TREE_NODES = 400;
+const COMPACT_TOOL_TEXT_LIMIT = 2400;
+const COMPACT_TOOL_ARG_STRING_LIMIT = 2400;
+
+function statSignature(stat: fs.Stats): string {
+  return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.mode}`;
+}
+
+function setBounded<K, V>(map: Map<K, V>, key: K, val: V, limit: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
+}
+
+/**
+ * Read only the leading lines of a JSONL session file without loading the entire
+ * multi-MB history into memory. Throws EACCES/ENOENT just like readFileSync.
+ */
+function readLeadingJsonlLines(absPath: string, maxLines = 8): string[] {
+  const fd = fs.openSync(absPath, 'r');
+  try {
+    let chunkSize = 8192;
+    let offset = 0;
+    const parts: Buffer[] = [];
+    let newlineCount = 0;
+    const maxBytes = 256 * 1024;
+
+    while (offset < maxBytes) {
+      const buf = Buffer.allocUnsafe(chunkSize);
+      const bytesRead = fs.readSync(fd, buf, 0, chunkSize, offset);
+      if (bytesRead <= 0) break;
+      const slice = bytesRead === chunkSize ? buf : buf.subarray(0, bytesRead);
+      parts.push(slice);
+      for (let i = 0; i < slice.length; i++) {
+        if (slice[i] === 0x0a) newlineCount += 1;
+      }
+      offset += bytesRead;
+      if (newlineCount >= maxLines || bytesRead < chunkSize) break;
+      chunkSize = Math.min(chunkSize * 2, 65536);
+    }
+    if (parts.length === 0) return [];
+    const combined = parts.length === 1 ? parts[0]! : Buffer.concat(parts);
+    return splitJsonlBuffer0x0A(combined).slice(0, maxLines);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function compactToolArgValue(val: unknown): unknown {
+  if (typeof val === 'string') {
+    if (val.length > COMPACT_TOOL_ARG_STRING_LIMIT) {
+      return `${val.slice(0, COMPACT_TOOL_ARG_STRING_LIMIT)}\n… (truncated ${val.length - COMPACT_TOOL_ARG_STRING_LIMIT} chars)`;
+    }
+    return val;
+  }
+  if (Array.isArray(val)) {
+    let changed = false;
+    const next = val.map((item) => {
+      const c = compactToolArgValue(item);
+      if (c !== item) changed = true;
+      return c;
+    });
+    return changed ? next : val;
+  }
+  if (val && typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      const c = compactToolArgValue(v);
+      if (c !== v) changed = true;
+      out[k] = c;
+    }
+    return changed ? out : val;
+  }
+  return val;
+}
+
+function compactSessionEntry(entry: ParsedSessionEntry): ParsedSessionEntry {
+  if (entry.type !== 'message' || !entry.message) return entry;
+  const role = entry.message.role;
+  const content = entry.message.content;
+
+  if (role === 'toolResult') {
+    if (typeof content === 'string') {
+      if (content.length <= COMPACT_TOOL_TEXT_LIMIT) return entry;
+      return {
+        ...entry,
+        message: {
+          ...entry.message,
+          content: `${content.slice(0, COMPACT_TOOL_TEXT_LIMIT)}\n… (truncated ${content.length - COMPACT_TOOL_TEXT_LIMIT} chars)`
+        }
+      };
+    }
+    if (Array.isArray(content)) {
+      let changed = false;
+      const nextParts = content.map((part) => {
+        if (!part || typeof part !== 'object') return part;
+        const p = part as Record<string, unknown>;
+        if (typeof p.text === 'string' && p.text.length > COMPACT_TOOL_TEXT_LIMIT) {
+          changed = true;
+          return {
+            ...p,
+            text: `${p.text.slice(0, COMPACT_TOOL_TEXT_LIMIT)}\n… (truncated ${p.text.length - COMPACT_TOOL_TEXT_LIMIT} chars)`
+          };
+        }
+        if (typeof p.data === 'string' && p.data.length > 4096) {
+          changed = true;
+          return {
+            ...p,
+            data: `[omitted binary payload: ${p.data.length} chars]`
+          };
+        }
+        return part;
+      });
+      if (!changed) return entry;
+      return {
+        ...entry,
+        message: {
+          ...entry.message,
+          content: nextParts
+        }
+      };
+    }
+    return entry;
+  }
+
+  if (role === 'assistant' && Array.isArray(content)) {
+    let changed = false;
+    const nextParts = content.map((part) => {
+      if (!part || typeof part !== 'object') return part;
+      const p = part as Record<string, unknown>;
+      if (p.type === 'toolCall' || p.type === 'tool_use') {
+        const nextP: Record<string, unknown> = { ...p };
+        let partChanged = false;
+        if (p.arguments !== undefined) {
+          const cArgs = compactToolArgValue(p.arguments);
+          if (cArgs !== p.arguments) {
+            nextP.arguments = cArgs;
+            partChanged = true;
+          }
+        }
+        if (p.input !== undefined) {
+          const cInput = compactToolArgValue(p.input);
+          if (cInput !== p.input) {
+            nextP.input = cInput;
+            partChanged = true;
+          }
+        }
+        if (partChanged) {
+          changed = true;
+          return nextP;
+        }
+      }
+      return part;
+    });
+    if (!changed) return entry;
+    return {
+      ...entry,
+      message: {
+        ...entry.message,
+        content: nextParts
+      }
+    };
+  }
+
+  return entry;
+}
+
 export class ReadOnlySessionIndexer {
   readonly sessionsRoot: string;
+  private readonly headerCache = new Map<string, CachedHeaderInfo>();
+  private readonly summaryCache = new Map<string, CachedSummaryInfo>();
+  private readonly treeCache = new Map<string, CachedTreeInfo>();
 
   constructor(sessionsRoot?: string) {
     this.sessionsRoot =
       sessionsRoot ||
       process.env.PI_SESSIONS_DIR ||
       path.join(os.homedir(), '.pi', 'agent', 'sessions');
+  }
+
+  private invalidateFileCache(absPath: string): void {
+    const resolved = path.resolve(absPath);
+    this.headerCache.delete(resolved);
+    this.summaryCache.delete(resolved);
+    this.treeCache.delete(resolved);
   }
 
   private collectJsonlFiles(
@@ -178,66 +399,110 @@ export class ReadOnlySessionIndexer {
     const files: string[] = [];
     const unreadable: Array<{ path: string; error: string }> = [];
     this.collectJsonlFiles(this.sessionsRoot, files, unreadable);
+    const livePaths = new Set<string>();
     const summaries: SessionSummary[] = [];
 
     for (const file of files) {
+      const absPath = path.resolve(file);
+      livePaths.add(absPath);
       try {
-        const stat = fs.statSync(file);
-        const buf = fs.readFileSync(file);
-        const lines = splitJsonlBuffer0x0A(buf);
-        if (lines.length === 0) continue;
+        const stat = fs.statSync(absPath);
+        const sig = statSignature(stat);
+        let cached = this.summaryCache.get(absPath);
 
-        let id = path.basename(file, '.jsonl');
-        let cwd = '';
-        let title = '';
-        let model: string | undefined;
-        let preview = '';
-        let messageCount = 0;
-        let isSubagent = false;
+        if (!cached || cached.sig !== sig) {
+          const buf = fs.readFileSync(absPath);
+          const lines = splitJsonlBuffer0x0A(buf);
+          if (lines.length === 0) continue;
 
-        for (const line of lines) {
-          let entry: ParsedSessionEntry;
-          try {
-            entry = JSON.parse(line) as ParsedSessionEntry;
-          } catch {
-            continue;
-          }
-          if (entry.type === 'session') {
-            if (entry.id) id = entry.id;
-            if (entry.cwd) cwd = entry.cwd;
-            if (entry.isSubagent) isSubagent = true;
-          } else if (entry.type === 'session_info' && entry.name) {
-            title = entry.name;
-          } else if (entry.type === 'message' && entry.message) {
-            messageCount += 1;
-            const txt = extractTextFromContent(entry.message.content).trim();
-            if (!title && entry.message.role === 'user' && txt) {
-              title = txt.slice(0, 48);
+          let id = path.basename(absPath, '.jsonl');
+          let cwd = '';
+          let title = '';
+          let model: string | undefined;
+          let preview = '';
+          let messageCount = 0;
+          let isSubagent = false;
+
+          for (const line of lines) {
+            let entry: ParsedSessionEntry;
+            try {
+              entry = JSON.parse(line) as ParsedSessionEntry;
+            } catch {
+              continue;
             }
-            if (txt) preview = txt.slice(0, 120);
-            if (entry.message.model) model = entry.message.model;
+            if (entry.type === 'session') {
+              if (entry.id) id = entry.id;
+              if (entry.cwd) cwd = entry.cwd;
+              if (entry.isSubagent) isSubagent = true;
+            } else if (entry.type === 'session_info' && entry.name) {
+              title = entry.name;
+            } else if (entry.type === 'message' && entry.message) {
+              messageCount += 1;
+              const txt = extractTextFromContent(entry.message.content).trim();
+              if (!title && entry.message.role === 'user' && txt) {
+                title = txt.slice(0, 48);
+              }
+              if (txt) preview = txt.slice(0, 120);
+              if (entry.message.model) model = entry.message.model;
+            }
           }
+
+          cached = {
+            sig,
+            id,
+            cwd,
+            title: title || '未命名对话',
+            model,
+            preview,
+            messageCount,
+            isSubagent,
+            updatedAt: stat.mtime.toISOString(),
+            sizeBytes: stat.size
+          };
+          setBounded(this.summaryCache, absPath, cached, MAX_SUMMARY_CACHE);
+          setBounded(
+            this.headerCache,
+            absPath,
+            {
+              sig,
+              headerId: cached.id !== path.basename(absPath, '.jsonl') ? cached.id : undefined,
+              headerCwd: cached.cwd || undefined,
+              isSubagent: cached.isSubagent
+            },
+            MAX_HEADER_CACHE
+          );
         }
 
         // Hide internal subagent sessions from user sidebar
-        if (isSubagent) continue;
+        if (cached.isSubagent) continue;
 
-        const ws = workspaces.find((w) => cwd && path.resolve(w.path) === path.resolve(cwd));
+        const ws = workspaces.find((w) => cached.cwd && path.resolve(w.path) === path.resolve(cached.cwd));
         summaries.push({
-          id,
+          id: cached.id,
           workspaceId: ws?.id ?? 'unassigned',
-          workspacePath: cwd || ws?.path || '',
-          title: title || '未命名对话',
-          updatedAt: stat.mtime.toISOString(),
-          messageCount,
-          running: runningSessionIds.has(id),
-          model,
-          preview,
-          sizeBytes: stat.size
+          workspacePath: cached.cwd || ws?.path || '',
+          title: cached.title,
+          updatedAt: cached.updatedAt,
+          messageCount: cached.messageCount,
+          running: runningSessionIds.has(cached.id),
+          model: cached.model,
+          preview: cached.preview,
+          sizeBytes: cached.sizeBytes
         });
       } catch {
         // Ignore unreadable or half-written session files
       }
+    }
+
+    // Prune deleted files from caches
+    for (const key of this.summaryCache.keys()) {
+      if (!livePaths.has(key)) this.summaryCache.delete(key);
+    }
+    for (const key of this.headerCache.keys()) {
+      if (!livePaths.has(key)) this.headerCache.delete(key);
+    }
+    for (const key of this.treeCache.keys()) {
+      if (!livePaths.has(key)) this.treeCache.delete(key);
     }
 
     summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -262,24 +527,40 @@ export class ReadOnlySessionIndexer {
       let isSubagent = false;
 
       try {
-        const lines = splitJsonlBuffer0x0A(fs.readFileSync(absPath));
-        for (const line of lines.slice(0, 8)) {
-          let entry: ParsedSessionEntry;
-          try {
-            entry = JSON.parse(line) as ParsedSessionEntry;
-          } catch {
-            continue;
+        const stat = fs.statSync(absPath);
+        const sig = statSignature(stat);
+        const cached = this.headerCache.get(absPath);
+        if (cached && cached.sig === sig) {
+          headerId = cached.headerId;
+          headerCwd = cached.headerCwd;
+          isSubagent = cached.isSubagent;
+        } else {
+          const lines = readLeadingJsonlLines(absPath, 8);
+          for (const line of lines) {
+            let entry: ParsedSessionEntry;
+            try {
+              entry = JSON.parse(line) as ParsedSessionEntry;
+            } catch {
+              continue;
+            }
+            if (entry.type === 'session') {
+              if (typeof entry.id === 'string' && entry.id) headerId = entry.id;
+              if (typeof entry.cwd === 'string' && entry.cwd) headerCwd = entry.cwd;
+              if (entry.isSubagent) isSubagent = true;
+              break;
+            }
           }
-          if (entry.type === 'session') {
-            if (typeof entry.id === 'string' && entry.id) headerId = entry.id;
-            if (typeof entry.cwd === 'string' && entry.cwd) headerCwd = entry.cwd;
-            if (entry.isSubagent) isSubagent = true;
-            break;
-          }
+          setBounded(
+            this.headerCache,
+            absPath,
+            { sig, headerId, headerCwd, isSubagent },
+            MAX_HEADER_CACHE
+          );
         }
       } catch (err) {
         const code = (err as NodeJS.ErrnoException | null)?.code;
         if (code === 'ENOENT') {
+          this.invalidateFileCache(absPath);
           continue;
         }
         unreadable.push({
@@ -363,10 +644,12 @@ export class ReadOnlySessionIndexer {
     }
     try {
       fs.unlinkSync(targetResolved);
+      this.invalidateFileCache(targetResolved);
       return { status: 'deleted', filePath: targetResolved };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
+        this.invalidateFileCache(targetResolved);
         return { status: 'not_found' };
       }
       return {
@@ -401,6 +684,7 @@ export class ReadOnlySessionIndexer {
         name: title
       });
       fs.appendFileSync(match, line + '\n', 'utf8');
+      this.invalidateFileCache(match);
       return true;
     } catch {
       return false;
@@ -420,6 +704,94 @@ export class ReadOnlySessionIndexer {
       }
     }
     return entries;
+  }
+
+  readSessionPage(
+    sessionId: string,
+    opts?: {
+      tailTurns?: number;
+      beforeEntryIndex?: number;
+      compactToolResults?: boolean;
+    }
+  ): SessionEntriesPage {
+    const match = this.findSessionFile(sessionId);
+    if (!match) {
+      return {
+        entries: [],
+        totalEntries: 0,
+        startEntryIndex: 0,
+        endEntryIndex: 0,
+        hasMore: false,
+        totalTurns: 0,
+        totalCompactions: 0
+      };
+    }
+    const rawLines = splitJsonlBuffer0x0A(fs.readFileSync(match));
+    const totalEntries = rawLines.length;
+    const turnStarts: number[] = [];
+    let totalCompactions = 0;
+
+    // Fast lightweight scan to locate user-turn boundaries & compaction count without full JSON.parse of giant tool payloads
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i]!;
+      if (line.includes('"compaction"')) {
+        try {
+          const parsed = JSON.parse(line) as ParsedSessionEntry;
+          if (parsed.type === 'compaction') totalCompactions += 1;
+        } catch {}
+        continue;
+      }
+      if (line.includes('"role":"user"') || line.includes('"role": "user"')) {
+        try {
+          const parsed = JSON.parse(line) as ParsedSessionEntry;
+          if (parsed.type === 'message' && parsed.message?.role === 'user') {
+            turnStarts.push(i);
+          }
+        } catch {}
+      }
+    }
+
+    const rawEnd =
+      typeof opts?.beforeEntryIndex === 'number' && Number.isFinite(opts.beforeEntryIndex)
+        ? Math.max(0, Math.min(totalEntries, Math.floor(opts.beforeEntryIndex)))
+        : totalEntries;
+    const tailTurns =
+      typeof opts?.tailTurns === 'number' && Number.isFinite(opts.tailTurns) && opts.tailTurns > 0
+        ? Math.floor(opts.tailTurns)
+        : 0;
+
+    let startEntryIndex = 0;
+    if (tailTurns > 0 && rawEnd > 0) {
+      const eligibleStarts = turnStarts.filter((idx) => idx < rawEnd);
+      if (eligibleStarts.length > tailTurns) {
+        startEntryIndex = eligibleStarts[eligibleStarts.length - tailTurns]!;
+      } else {
+        startEntryIndex = 0;
+      }
+    } else if (rawEnd === 0) {
+      startEntryIndex = 0;
+    }
+
+    const compact = Boolean(opts?.compactToolResults);
+    const entries: ParsedSessionEntry[] = [];
+    for (let i = startEntryIndex; i < rawEnd; i++) {
+      try {
+        const parsed = JSON.parse(rawLines[i]!) as ParsedSessionEntry;
+        entries.push(compact ? compactSessionEntry(parsed) : parsed);
+      } catch {
+        // skip corrupted line
+      }
+    }
+
+    return {
+      entries,
+      totalEntries,
+      startEntryIndex,
+      endEntryIndex: rawEnd,
+      hasMore: startEntryIndex > 0,
+      totalTurns: turnStarts.length,
+      totalCompactions
+    };
   }
 
   buildSessionTree(sessionId: string): {
@@ -453,8 +825,51 @@ export class ReadOnlySessionIndexer {
       latestInput: number;
       turnCount: number;
     };
+    totalNodes?: number;
+    truncated?: boolean;
   } {
-    const entries = this.readSessionEntries(sessionId);
+    const match = this.findSessionFile(sessionId);
+    if (!match) {
+      return {
+        sessionId,
+        nodes: [],
+        usage: {
+          totalInput: 0,
+          totalOutput: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          totalCost: 0,
+          latestInput: 0,
+          turnCount: 0
+        },
+        totalNodes: 0,
+        truncated: false
+      };
+    }
+
+    const absPath = path.resolve(match);
+    let sig = '';
+    try {
+      sig = statSignature(fs.statSync(absPath));
+      const cached = this.treeCache.get(absPath);
+      if (cached && cached.sig === sig && cached.result.sessionId === sessionId) {
+        return cached.result;
+      }
+    } catch {
+      // proceed to read
+    }
+
+    const lines = splitJsonlBuffer0x0A(fs.readFileSync(absPath));
+    const entries: ParsedSessionEntry[] = [];
+    for (const line of lines) {
+      try {
+        entries.push(JSON.parse(line) as ParsedSessionEntry);
+      } catch {
+        // skip corrupted line
+      }
+    }
+
     let totalInput = 0;
     let totalOutput = 0;
     let cacheRead = 0;
@@ -580,7 +995,7 @@ export class ReadOnlySessionIndexer {
       }
     }
 
-    const nodes = rawNodes.map((n, idx) => {
+    const allNodes = rawNodes.map((n, idx) => {
       let depth = 0;
       if (n.parentId && depthById.has(n.parentId)) {
         const parentDepth = depthById.get(n.parentId)!;
@@ -595,7 +1010,10 @@ export class ReadOnlySessionIndexer {
       };
     });
 
-    return {
+    const truncated = allNodes.length > MAX_TREE_NODES;
+    const nodes = truncated ? allNodes.slice(-MAX_TREE_NODES) : allNodes;
+
+    const result = {
       sessionId,
       nodes,
       usage: {
@@ -607,8 +1025,14 @@ export class ReadOnlySessionIndexer {
         totalCost,
         latestInput,
         turnCount
-      }
+      },
+      totalNodes: allNodes.length,
+      truncated
     };
+    if (sig) {
+      setBounded(this.treeCache, absPath, { sig, result }, MAX_TREE_CACHE);
+    }
+    return result;
   }
 
   createSessionFile(sessionId: string, cwd: string): string {
@@ -637,6 +1061,7 @@ export class ReadOnlySessionIndexer {
       cwd: resolvedCwd
     });
     fs.writeFileSync(filePath, header + '\n', 'utf8');
+    this.invalidateFileCache(filePath);
     return filePath;
   }
 
