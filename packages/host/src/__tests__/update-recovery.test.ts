@@ -1,0 +1,144 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createRelayManifest, sha256Hex, utf8ToBytes } from '@pi-go/protocol';
+import { runHostSupervisor, type SupervisorEvent } from '../supervisor.js';
+import { packTarGz } from '../tarball.js';
+import { HostUpdater, ReleaseStateManager } from '../updater.js';
+
+let root: string;
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'pigo-update-recovery-'));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  fs.rmSync(root, { force: true, recursive: true });
+});
+
+it.each([
+  ['silent', 'setTimeout(() => process.exit(0), 650)'],
+  ['exits early', 'process.exit(0)']
+])('rolls back a candidate that never reports healthy (%s)', async (_, code) => {
+  const releases = new ReleaseStateManager(root);
+  const pending = {
+    releaseId: '2.0.0-next', version: '2.0.0', buildId: 'next', entryPath: 'entry.mjs',
+    installedAt: new Date().toISOString(), sha256: '0'.repeat(64)
+  };
+  fs.mkdirSync(releases.getSlotDir(pending.releaseId), { recursive: true });
+  fs.writeFileSync(releases.resolveEntryPath(pending), code);
+  releases.save({ pending, bootAttempt: 0, updatedAt: pending.installedAt });
+  const builtinEntryPath = path.join(root, 'builtin.mjs');
+  fs.writeFileSync(builtinEntryPath, 'process.exit(0)');
+  const events: SupervisorEvent[] = [];
+  await runHostSupervisor({
+    configDir: root, builtinEntryPath, maxBootAttempts: 2, healthFallbackMs: 200,
+    crashBackoffMs: 0, onEvent: event => events.push(event)
+  });
+  expect(events.filter(e => e.type === 'promoted')).toHaveLength(0);
+  expect(events.filter(e => e.type === 'spawn').map(e => e.releaseId)).toEqual([pending.releaseId, pending.releaseId, 'builtin']);
+  expect(releases.load().rollbackFrom).toBe(pending.releaseId);
+});
+
+function setup(managedBySupervisor = true) {
+  vi.useFakeTimers();
+  vi.stubEnv('PI_GO_UPDATE_REQUIRE_SIGNED', '');
+  const bytes = packTarGz([{ path: 'entry.mjs', content: utf8ToBytes('process.exit(0)') }]);
+  const manifest = createRelayManifest({
+    schemaVersion: 1, target: 'host', version: '2.0.0', buildId: 'next', publishedAt: new Date().toISOString(),
+    artifact: { url: '/updates/host/bundle.tar.gz', sha256: sha256Hex(bytes), size: bytes.length }
+  });
+  const restart = vi.fn();
+  const state = { active: 0, published: true, piUpdating: false, buildId: manifest.payload.buildId };
+  const updater = new HostUpdater({
+    configDir: root, getRelayUrl: () => 'https://relay.test', getTrustedPublicKeys: () => [],
+    getAutoUpdate: () => true, isRelayTrusted: () => true, managedBySupervisor,
+    getActiveWorkerCount: () => state.active, isPiUpdating: () => state.piUpdating,
+    currentIdentity: { version: '1.0.0', buildId: 'old' },
+    pollIntervalMs: 0, idleWaitPollMs: 100, restartDelayMs: 50, onRequestRestart: restart,
+    fetchImpl: async url => String(url).endsWith('.json')
+      ? state.published
+        ? Response.json({ ...manifest, payload: { ...manifest.payload, buildId: state.buildId } })
+        : new Response(null, { status: 404 })
+      : new Response(Buffer.from(bytes))
+  });
+  return { updater, state, restart };
+}
+
+it('rechecks idle status at the actual restart and switches once after the new job completes', async () => {
+  const { updater, state, restart } = setup();
+  expect((await updater.applyStagedUpdate()).state).toBe('restarting');
+  state.active = 1;
+  await vi.advanceTimersByTimeAsync(200);
+  expect(restart).not.toHaveBeenCalled();
+  expect(updater.releases.load().pending).toBeUndefined();
+  expect(updater.getStatus().state).toBe('waiting_idle');
+  state.active = 0;
+  await vi.advanceTimersByTimeAsync(300);
+  expect(restart).toHaveBeenCalledTimes(1);
+  expect(updater.releases.load().pending?.buildId).toBe('next');
+  updater.stop();
+});
+
+it('does not exit a standalone daemon even on a forced apply', async () => {
+  const { updater, restart } = setup(false);
+  const status = await updater.applyStagedUpdate({ force: true });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(restart).not.toHaveBeenCalled();
+  expect(status.lastError).toMatch(/supervisor/i);
+  expect(updater.releases.load().pending).toBeUndefined();
+  updater.stop();
+});
+
+it('discards a withdrawn manifest before applying a previously downloaded release', async () => {
+  const { updater, state, restart } = setup();
+  expect((await updater.checkForUpdate({ applyIfAvailable: false })).state).toBe('staged');
+  state.published = false;
+  await updater.applyStagedUpdate();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(restart).not.toHaveBeenCalled();
+  expect(updater.getStatus().stagedVersion).toBeUndefined();
+  expect(updater.getStatus().availableVersion).toBeUndefined();
+  updater.stop();
+});
+
+it('respects a circuit breaker arriving while a worker is still busy', async () => {
+  const { updater, state, restart } = setup();
+  state.active = 1;
+  expect((await updater.applyStagedUpdate()).state).toBe('waiting_idle');
+  updater.setRelayPolicy({
+    hostUpdateMode: 'auto', rolloutStrategy: 'parallel', pauseOnRollback: true,
+    pausedReleaseId: '2.0.0-next', piAutoUpdate: false, updatedAt: new Date().toISOString()
+  });
+  state.active = 0;
+  await vi.advanceTimersByTimeAsync(300);
+  expect(restart).not.toHaveBeenCalled();
+  expect(updater.releases.load().pending).toBeUndefined();
+  updater.stop();
+});
+
+it('waits for Pi installation and never silently substitutes a different build during the wait', async () => {
+  const { updater, state, restart } = setup();
+  state.piUpdating = true;
+  expect((await updater.applyStagedUpdate()).state).toBe('waiting_idle');
+  state.buildId = 'replacement';
+  state.piUpdating = false;
+  await vi.advanceTimersByTimeAsync(300);
+  expect(restart).not.toHaveBeenCalled();
+  expect(updater.getStatus()).toMatchObject({ state: 'staged', stagedBuildId: 'replacement' });
+  expect(updater.releases.load().pending).toBeUndefined();
+  updater.stop();
+});
+
+it('reports a disk failure while committing the restart without taking the daemon offline', async () => {
+  const { updater, restart } = setup();
+  await updater.applyStagedUpdate();
+  vi.spyOn(updater.releases, 'save').mockImplementationOnce(() => { throw new Error('disk full'); });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(updater.getStatus()).toMatchObject({ state: 'error', lastError: expect.stringContaining('disk full') });
+  expect(restart).not.toHaveBeenCalled();
+  updater.stop();
+});

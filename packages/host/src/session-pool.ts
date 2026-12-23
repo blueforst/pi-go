@@ -88,6 +88,7 @@ export class SessionPool {
   private readonly resolvePiCommand?: () => string | null;
   private readonly indexer: ReadOnlySessionIndexer;
   private readonly onEvent: SessionEventListener;
+  private readonly onPendingRpcChange?: () => void;
   private readonly onUiRequest?: (req: ExtensionUiDialogRequest) => void;
   private readonly onUiRequestResolved?: (info: { sessionId: string; requestId: string }) => void;
   private readonly forceMock: boolean;
@@ -102,6 +103,7 @@ export class SessionPool {
     agentDir?: string;
     indexer: ReadOnlySessionIndexer;
     onEvent: SessionEventListener;
+    onPendingRpcChange?: () => void;
     onUiRequest?: (req: ExtensionUiDialogRequest) => void;
     onUiRequestResolved?: (info: { sessionId: string; requestId: string }) => void;
     forceMock?: boolean;
@@ -114,6 +116,7 @@ export class SessionPool {
     this.agentDir = opts.agentDir;
     this.indexer = opts.indexer;
     this.onEvent = opts.onEvent;
+    this.onPendingRpcChange = opts.onPendingRpcChange;
     this.onUiRequest = opts.onUiRequest;
     this.onUiRequestResolved = opts.onUiRequestResolved;
     this.forceMock = opts.forceMock ?? process.env.PIGO_MOCK_PI === '1';
@@ -223,6 +226,14 @@ export class SessionPool {
       });
     }
     return out;
+  }
+
+  get busyWorkerCount(): number {
+    let count = 0;
+    for (const worker of this.workers.values()) {
+      if (this.isWorkerBusy(worker)) count++;
+    }
+    return count;
   }
 
   get activeWorkerCount(): number {
@@ -453,6 +464,7 @@ export class SessionPool {
     const err = new Error(errDetail);
     const pending = [...worker.pendingRpc.values()];
     worker.pendingRpc.clear();
+    if (pending.length > 0 || wasRunning) this.onPendingRpcChange?.();
     for (const p of pending) {
       p.reject(err);
     }
@@ -621,6 +633,7 @@ export class SessionPool {
       const pending = worker.pendingRpc.get(parsed.id);
       if (pending) {
         worker.pendingRpc.delete(parsed.id);
+        this.onPendingRpcChange?.();
         if (parsed.success === false) {
           pending.reject(new Error(String(parsed.error || 'Pi RPC error')));
         } else {
@@ -917,6 +930,7 @@ export class SessionPool {
           reject(err);
         }
       });
+      this.onPendingRpcChange?.();
       this.watchWorker(worker);
       const raw = JSON.stringify({ ...payload, id }) + '\n';
       proc.stdin.write(raw, (err) => {

@@ -3551,7 +3551,7 @@ export function SettingsPane() {
                             </div>
                           )}
 
-                          {(hostUpdate.state === 'staged' ||
+                          {hostUpdate.managedBySupervisor && (hostUpdate.state === 'staged' ||
                             hostUpdate.state === 'waiting_idle' ||
                             hostUpdate.state === 'available') && (
                             <div className="flex items-center gap-2">

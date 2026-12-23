@@ -2,6 +2,12 @@
 
 更新时请一并升级 Relay、Host 和客户端。旧版 Host 无法查询操作回执，旧版客户端不会主动检查端到端连接。
 
+## Host 存储异常
+
+若 Host 本地 `/healthz` 返回 HTTP 503 和 `Host registry unavailable`，先看 Host 日志中的文件路径，检查磁盘、挂载和权限。设备列表读取失败时 Host 会推迟向 Relay 注册，避免用空列表覆盖已配对设备的授权状态。存储恢复后会自动重试。
+
+遇到 `HOST_STORE_UNREADABLE` 或 `HOST_STORE_INVALID`，先保留原文件副本，再处理读取错误或从备份恢复。默认目录是 `~/.config/pi-go`，设置了 `PIGO_CONFIG_DIR` 时以该目录为准。`devices.json` 保存配对设备，`workspaces.json` 保存工作区，`session-meta.json` 保存置顶和归档标记。切勿用空文件覆盖它们。会话标记异常时查看会话列表也可能失败。
+
 ## 出门前验证
 
 1. 用手机关闭 Wi-Fi，在蜂窝网络上访问平时使用的同一个地址。使用 VPN 或组网工具时先确认隧道正常。默认 Compose 将 Relay 发布在本机 `127.0.0.1:8787`。远程使用需要可达的中继地址和支持 WebSocket 的反向代理，或可信组网。不要暴露 Host 本地管理端口。

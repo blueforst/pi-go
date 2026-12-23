@@ -192,13 +192,16 @@ WantedBy=default.target
     if (cmd === 'pair') {
       const localBase = `http://127.0.0.1:${cfg.listenPort}`;
       let daemonRunning = false;
+      let degraded = false;
       try {
         const res = await fetch(`${localBase}/healthz`);
         daemonRunning = res.ok;
+        degraded = res.status === 503;
       } catch {
         daemonRunning = false;
       }
 
+      if (degraded) throw new Error('Host registry unavailable. Check the running daemon logs before pairing.');
       if (daemonRunning) {
         const ttlArg = Number(getArg(args, '--ttl') || 180);
         const startRes = await fetch(`${localBase}/__local/pair/start`, {
@@ -227,8 +230,13 @@ WantedBy=default.target
         if (rl) {
           rl.question('Approve this device? [y/N] ', (answer) => {
             const approved = answer.trim().toLowerCase() === 'y';
-            daemon.decidePair(req.pendingId, approved);
-            console.log(approved ? '[pi-go] Device approved and saved to devices.json' : '[pi-go] Device rejected');
+            try {
+              if (daemon.decidePair(req.pendingId, approved)) {
+                console.log(approved ? '[pi-go] Device approved and saved to devices.json' : '[pi-go] Device rejected');
+              }
+            } catch (error) {
+              console.error('[pi-go] Cannot save device', error);
+            }
           });
         }
       }

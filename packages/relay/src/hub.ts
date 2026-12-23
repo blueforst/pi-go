@@ -58,8 +58,8 @@ interface InternalRollout {
   targetVersion: string;
   targetBuildId: string;
   strategy: RelayRolloutStrategy;
-  inFlightHostId?: string;
-  inFlightStartedAtMs?: number;
+  inFlight: Map<string, number>;
+  reportedRollbacks: Set<string>;
   completedHostIds: Set<string>;
   failedHostIds: Set<string>;
 }
@@ -117,6 +117,7 @@ function extractPinnedPiVersion(spec: string): string | null {
 export class RelayHostHub {
   readonly policyPath?: string;
   private policy: RelayHubPolicy;
+  private policyLoadFailed = false;
   private rollout: InternalRollout | null = null;
   private readonly pendingCommands = new Map<string, PendingHubCommand>();
   private readonly piSyncAttemptedAt = new Map<string, number>();
@@ -134,12 +135,16 @@ export class RelayHostHub {
   private loadPolicy(): RelayHubPolicy {
     if (!this.policyPath) return defaultPolicy();
     try {
-      if (!fs.existsSync(this.policyPath)) return defaultPolicy();
       const raw = JSON.parse(fs.readFileSync(this.policyPath, 'utf8')) as Partial<RelayHubPolicy>;
+      if (!isValidUpdateMode(raw?.hostUpdateMode) ||
+          (raw.rolloutStrategy !== undefined && !isValidRolloutStrategy(raw.rolloutStrategy)) ||
+          (raw.pausedReleaseId !== undefined && typeof raw.pausedReleaseId !== 'string')) {
+        throw new Error('Invalid persisted rollout policy');
+      }
       const base = defaultPolicy();
       return {
-        hostUpdateMode: isValidUpdateMode(raw.hostUpdateMode) ? raw.hostUpdateMode : base.hostUpdateMode,
-        rolloutStrategy: isValidRolloutStrategy(raw.rolloutStrategy) ? raw.rolloutStrategy : base.rolloutStrategy,
+        hostUpdateMode: raw.hostUpdateMode,
+        rolloutStrategy: raw.rolloutStrategy ?? base.rolloutStrategy,
         pauseOnRollback: typeof raw.pauseOnRollback === 'boolean' ? raw.pauseOnRollback : base.pauseOnRollback,
         ...(typeof raw.pausedReleaseId === 'string' && raw.pausedReleaseId.trim()
           ? { pausedReleaseId: raw.pausedReleaseId.trim() }
@@ -153,17 +158,21 @@ export class RelayHostHub {
         piAutoUpdate: typeof raw.piAutoUpdate === 'boolean' ? raw.piAutoUpdate : base.piAutoUpdate,
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt
       };
-    } catch {
-      return defaultPolicy();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultPolicy();
+      this.policyLoadFailed = true;
+      console.error(`[pi-go-relay] HUB_POLICY_UNAVAILABLE: ${this.policyPath}. Auto updates paused.`, err);
+      return { ...defaultPolicy(), hostUpdateMode: 'paused' };
     }
   }
 
-  private savePolicy(): void {
-    if (!this.policyPath) return;
+  private saveBreakerState(): void {
+    if (!this.policyPath || this.policyLoadFailed) return;
     try {
       writeJsonAtomic(this.policyPath, this.policy);
-    } catch {
-      // Keep running in memory even if dataDir is mounted read-only
+    } catch (err) {
+      // A disk failure must not disable an automatic pause in this process.
+      console.error('[pi-go-relay] Cannot persist circuit breaker state', err);
     }
   }
 
@@ -172,7 +181,15 @@ export class RelayHostHub {
   }
 
   updatePolicy(patch: RelayHubPolicyPatch): RelayHubPolicy {
+    if (this.policyLoadFailed) {
+      throw new Error('HUB_POLICY_UNAVAILABLE: 请检查或恢复 policy.json 后重启 Relay');
+    }
     const next: RelayHubPolicy = { ...this.policy };
+    for (const key of ['pauseOnRollback', 'piAutoUpdate', 'clearCircuitBreaker'] as const) {
+      if (patch[key] !== undefined && typeof patch[key] !== 'boolean') {
+        throw new Error(`${key} must be a boolean`);
+      }
+    }
 
     if (patch.hostUpdateMode !== undefined) {
       if (!isValidUpdateMode(patch.hostUpdateMode)) {
@@ -211,16 +228,12 @@ export class RelayHostHub {
     if (patch.clearCircuitBreaker) {
       delete next.pausedReleaseId;
       delete next.pausedReason;
-      if (this.rollout) {
-        this.rollout.failedHostIds.clear();
-        this.rollout.inFlightHostId = undefined;
-        this.rollout.inFlightStartedAtMs = undefined;
-      }
     }
 
     next.updatedAt = new Date().toISOString();
+    if (this.policyPath) writeJsonAtomic(this.policyPath, next);
+    if (patch.clearCircuitBreaker) this.rollout?.failedHostIds.clear();
     this.policy = next;
-    this.savePolicy();
     return this.getPolicy();
   }
 
@@ -229,21 +242,19 @@ export class RelayHostHub {
     delete this.policy.pausedReleaseId;
     delete this.policy.pausedReason;
     this.policy.updatedAt = new Date().toISOString();
-    this.savePolicy();
+    this.saveBreakerState();
   }
 
   getActiveRollout(): RelayHubRolloutStatus | undefined {
     if (!this.rollout) return undefined;
-    const paused = Boolean(this.policy.pausedReleaseId && this.policy.pausedReleaseId === this.rollout.targetReleaseId);
+    const current = this.rollout.strategy === 'rolling' ? this.rollout.inFlight.entries().next().value : undefined;
+    const paused = this.policy.hostUpdateMode === 'paused' || this.policy.pausedReleaseId === this.rollout.targetReleaseId;
     return {
       targetReleaseId: this.rollout.targetReleaseId,
       targetVersion: this.rollout.targetVersion,
       targetBuildId: this.rollout.targetBuildId,
       strategy: this.policy.rolloutStrategy,
-      ...(this.rollout.inFlightHostId ? { inFlightHostId: this.rollout.inFlightHostId } : {}),
-      ...(this.rollout.inFlightStartedAtMs
-        ? { inFlightStartedAt: new Date(this.rollout.inFlightStartedAtMs).toISOString() }
-        : {}),
+      ...(current ? { inFlightHostId: current[0], inFlightStartedAt: new Date(current[1]).toISOString() } : {}),
       completedHostIds: [...this.rollout.completedHostIds],
       failedHostIds: [...this.rollout.failedHostIds],
       paused,
@@ -259,6 +270,8 @@ export class RelayHostHub {
         targetVersion: target.version,
         targetBuildId: target.buildId,
         strategy: this.policy.rolloutStrategy,
+        inFlight: new Map(),
+        reportedRollbacks: new Set(),
         completedHostIds: new Set(),
         failedHostIds: new Set()
       };
@@ -296,65 +309,71 @@ export class RelayHostHub {
       if (!host.online || !t) continue;
 
       if (t.rollbackFrom === targetReleaseId) {
+        rollout.completedHostIds.delete(host.hostId);
         rollout.failedHostIds.add(host.hostId);
-        if (rollout.inFlightHostId === host.hostId) {
-          rollout.inFlightHostId = undefined;
-          rollout.inFlightStartedAtMs = undefined;
-        }
-        if (this.policy.pauseOnRollback && !options.manualTrigger && this.policy.pausedReleaseId !== targetReleaseId) {
+        rollout.inFlight.delete(host.hostId);
+        // rollbackFrom is persistent. Acknowledging a breaker must survive
+        // subsequent telemetry packets from the same failed boot.
+        const firstReport = !rollout.reportedRollbacks.has(host.hostId);
+        rollout.reportedRollbacks.add(host.hostId);
+        if (firstReport && this.policy.pauseOnRollback && this.policy.pausedReleaseId !== targetReleaseId) {
           this.policy = {
             ...this.policy,
             pausedReleaseId: targetReleaseId,
             pausedReason: `宿主机 ${host.hostName} (${host.hostId.slice(0, 8)}) 升级 ${targetReleaseId} 失败并已自动回滚，已触发熔断暂停其余主机推送`,
             updatedAt: new Date().toISOString()
           };
-          this.savePolicy();
+          this.saveBreakerState();
         }
         continue;
       }
 
+      rollout.reportedRollbacks.delete(host.hostId);
       const outdated = isNewerVersion(hostTarget.version, t.hostVersion, hostTarget.buildId, t.hostBuildId);
       if (!outdated) {
         rollout.completedHostIds.add(host.hostId);
         rollout.failedHostIds.delete(host.hostId);
-        if (rollout.inFlightHostId === host.hostId) {
-          rollout.inFlightHostId = undefined;
-          rollout.inFlightStartedAtMs = undefined;
-        }
-      } else if (rollout.inFlightHostId === host.hostId && t.updateState === 'error') {
+        rollout.inFlight.delete(host.hostId);
+        continue;
+      }
+      rollout.completedHostIds.delete(host.hostId);
+      if (!rollout.inFlight.has(host.hostId)) continue;
+      if (t.updateState === 'error' || t.updateState === 'disabled' || !t.managedBySupervisor) {
         rollout.failedHostIds.add(host.hostId);
-        rollout.inFlightHostId = undefined;
-        rollout.inFlightStartedAtMs = undefined;
+        rollout.inFlight.delete(host.hostId);
+      } else if (t.updateState === 'waiting_idle') {
+        // Long user jobs can legitimately take hours. Keep their slot while
+        // the Host is connected, and time out only once it disappears.
+        rollout.inFlight.set(host.hostId, now);
+      } else if (t.updateState === 'staged' && (this.policy.hostUpdateMode === 'paused' ||
+                 this.policy.pausedReleaseId === targetReleaseId)) {
+        rollout.inFlight.delete(host.hostId);
       }
     }
 
-    // 2. Release stale in-flight slot if host never came back within timeout
-    if (
-      rollout.inFlightHostId &&
-      rollout.inFlightStartedAtMs &&
-      now - rollout.inFlightStartedAtMs > IN_FLIGHT_TIMEOUT_MS
-    ) {
-      rollout.failedHostIds.add(rollout.inFlightHostId);
-      rollout.inFlightHostId = undefined;
-      rollout.inFlightStartedAtMs = undefined;
+    for (const [hostId, started] of rollout.inFlight) {
+      if (now - started <= IN_FLIGHT_TIMEOUT_MS) continue;
+      rollout.failedHostIds.add(hostId);
+      rollout.inFlight.delete(hostId);
     }
 
     // 3. Respect policy gates unless admin explicitly triggered a manual rollout
     if (!options.manualTrigger) {
       if (this.policy.hostUpdateMode !== 'auto') return [];
       if (this.policy.pausedReleaseId === targetReleaseId) return [];
-    } else if (this.policy.pausedReleaseId === targetReleaseId && !options.force) {
+    } else if ((this.policy.hostUpdateMode === 'paused' || this.policy.pausedReleaseId === targetReleaseId) && !options.force) {
       return [];
     }
 
     const filterSet =
-      options.targetHostIds && options.targetHostIds.length > 0 ? new Set(options.targetHostIds) : null;
+      options.targetHostIds ? new Set(options.targetHostIds) : null;
 
     const eligible = hosts.filter((h) => {
       if (!h.online || !h.telemetry) return false;
       if (filterSet && !filterSet.has(h.hostId)) return false;
       const t = h.telemetry;
-      if (!options.force && !t.managedBySupervisor) return false;
+      if (!t.managedBySupervisor || t.updateState === 'disabled') return false;
+      if (!options.force && (rollout.inFlight.has(h.hostId) || t.piUpdating)) return false;
       const outdated = isNewerVersion(hostTarget.version, t.hostVersion, hostTarget.buildId, t.hostBuildId);
       if (!outdated) return false;
       if (!options.force && rollout.failedHostIds.has(h.hostId)) return false;
@@ -371,26 +390,13 @@ export class RelayHostHub {
       return true;
     });
 
-    if (eligible.length === 0) return [];
-
-    // 4. Rolling vs parallel dispatch
-    if (this.policy.rolloutStrategy === 'rolling' && !options.force) {
-      if (rollout.inFlightHostId) {
-        // Wait while the in-flight host is still updating or restarting
-        return [];
-      }
-      const nextHost = eligible[0]!;
-      rollout.inFlightHostId = nextHost.hostId;
-      rollout.inFlightStartedAtMs = now;
-      return [
-        {
-          hostId: nextHost.hostId,
-          command: { action: 'host_check_update', applyIfAvailable: true, force: Boolean(options.force) }
-        }
-      ];
+    const rolling = rollout.strategy === 'rolling' && !options.force;
+    if (rolling && rollout.inFlight.size > 0) return [];
+    const selected = rolling ? eligible.slice(0, 1) : eligible;
+    for (const host of selected) {
+      rollout.inFlight.set(host.hostId, now);
     }
-
-    return eligible.map((h) => ({
+    return selected.map((h) => ({
       hostId: h.hostId,
       command: { action: 'host_check_update', applyIfAvailable: true, force: Boolean(options.force) }
     }));
@@ -410,7 +416,8 @@ export class RelayHostHub {
     for (const host of hosts) {
       if (!host.online || !host.telemetry) continue;
       const t = host.telemetry;
-      if (t.piUpdating || t.activeWorkerCount > 0) continue;
+      if (t.piUpdating || t.activeWorkerCount > 0 || this.rollout?.inFlight.has(host.hostId)) continue;
+      if (t.updateState === 'waiting_idle' || t.updateState === 'restarting') continue;
 
       const lastAttempt = this.piSyncAttemptedAt.get(host.hostId) ?? 0;
       if (now - lastAttempt < PI_AUTO_SYNC_COOLDOWN_MS) continue;

@@ -19,6 +19,7 @@ export interface HostSupervisorOptions {
   childArgs?: string[];
   maxBootAttempts?: number;
   healthConfirmDelayMs?: number;
+  /** Maximum wait for the pending child to report ready via IPC. */
   healthFallbackMs?: number;
   crashBackoffMs?: number;
   extraEnv?: Record<string, string>;
@@ -156,20 +157,11 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
 
       let promoted = false;
       let confirmTimer: ReturnType<typeof setTimeout> | null = null;
-      let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+      let bootTimer: ReturnType<typeof setTimeout> | null = null;
 
       const promotePending = () => {
         if (!isPending || !targetSlot || promoted || shuttingDown) return;
-        if (child.exitCode !== null || child.killed) return;
-        promoted = true;
-        if (confirmTimer) {
-          clearTimeout(confirmTimer);
-          confirmTimer = null;
-        }
-        if (fallbackTimer) {
-          clearTimeout(fallbackTimer);
-          fallbackTimer = null;
-        }
+        if (child.exitCode !== null || child.signalCode !== null || child.killed) return;
         const cur = releases.load();
         if (cur.pending?.releaseId === targetSlot.releaseId) {
           releases.save({
@@ -178,16 +170,26 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
             bootAttempt: 0,
             updatedAt: new Date().toISOString()
           });
+          promoted = true;
           opts.onEvent?.({ type: 'promoted', releaseId: targetSlot.releaseId });
         }
       };
 
       if (isPending) {
-        fallbackTimer = setTimeout(promotePending, healthFallbackMs);
-        fallbackTimer.unref();
+        // A hung bootstrap can keep Node alive without ever opening the Host port.
+        bootTimer = setTimeout(() => {
+          if (shuttingDown || child.exitCode !== null || child.signalCode !== null) return;
+          child.kill('SIGTERM');
+          bootTimer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+          }, 2_000);
+          bootTimer.unref();
+        }, healthFallbackMs);
+        bootTimer.unref();
         child.on('message', (msg: unknown) => {
+          if (shuttingDown || child.killed || confirmTimer) return;
           if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'pigo_host_healthy') {
-            if (confirmTimer) clearTimeout(confirmTimer);
+            if (bootTimer) clearTimeout(bootTimer);
             confirmTimer = setTimeout(promotePending, healthConfirmDelayMs);
             confirmTimer.unref();
           }
@@ -203,19 +205,22 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
       });
 
       if (confirmTimer) clearTimeout(confirmTimer);
-      if (fallbackTimer) clearTimeout(fallbackTimer);
+      if (bootTimer) clearTimeout(bootTimer);
       activeChild = null;
 
       if (shuttingDown) {
         break;
       }
 
-      if (exitCode === HOST_UPDATE_EXIT_CODE) {
+      // Even exit(0) before confirmation is a failed attempt, unless the
+      // supervisor itself is shutting down.
+      const failedBoot = isPending && !promoted;
+      if (!failedBoot && exitCode === HOST_UPDATE_EXIT_CODE) {
         opts.onEvent?.({ type: 'update_restart', releaseId });
         continue;
       }
 
-      if (exitCode === 0) {
+      if (!failedBoot && exitCode === 0) {
         break;
       }
 

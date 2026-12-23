@@ -166,6 +166,7 @@ export interface HostUpdaterOptions {
   isRelayTrusted?: () => boolean;
   getAutoUpdate: () => boolean;
   getActiveWorkerCount: () => number;
+  isPiUpdating?: () => boolean;
   managedBySupervisor?: boolean;
   currentIdentity?: HostReleaseIdentity;
   pollIntervalMs?: number;
@@ -283,13 +284,12 @@ export class HostUpdater {
         if (this.stopped) return;
         if (!this.canTrustUpdates()) return;
         if (!this.opts.getRelayUrl()) return;
-        // When governed by Relay Hub policy, obey pause/rolling orchestration instead of stampeding
+        // The Hub dispatches both rolling and parallel installs. A local
+        // auto-apply loop would bypass a failed rollout or a circuit breaker.
         if (this.relayPolicy) {
-          if (this.relayPolicy.hostUpdateMode === 'paused') return;
-          if (this.relayPolicy.hostUpdateMode === 'auto' && this.relayPolicy.rolloutStrategy === 'rolling') {
-            return;
+          if (this.relayPolicy.hostUpdateMode === 'manual' && this.state !== 'waiting_idle') {
+            void this.checkForUpdate({ applyIfAvailable: false });
           }
-          void this.checkForUpdate({ applyIfAvailable: this.relayPolicy.hostUpdateMode === 'auto' });
           return;
         }
         void this.checkForUpdate({ applyIfAvailable: this.opts.getAutoUpdate() });
@@ -341,20 +341,11 @@ export class HostUpdater {
       return;
     }
 
-    // When connected to Relay Hub, let Relay's centralized policy & rolling scheduler govern execution.
     if (this.relayPolicy) {
-      if (this.relayPolicy.hostUpdateMode === 'paused') return;
-      if (this.relayPolicy.hostUpdateMode === 'auto' && this.relayPolicy.rolloutStrategy === 'rolling') {
-        // Wait for Relay's explicit hub_command so Hosts roll out one by one with circuit breaking.
-        return;
-      }
       if (this.relayPolicy.hostUpdateMode === 'manual') {
         void this.checkForUpdate({ applyIfAvailable: false });
-        return;
       }
-      if (this.relayPolicy.pausedReleaseId === sanitizeReleaseId(version, buildId)) {
-        return;
-      }
+      return;
     }
 
     if (this.stagedSlot && this.stagedSlot.version === version && this.stagedSlot.buildId === buildId) {
@@ -366,26 +357,49 @@ export class HostUpdater {
     void this.checkForUpdate({ applyIfAvailable: this.isEffectiveAutoUpdateEnabled() });
   }
 
-  async checkForUpdate(options: { applyIfAvailable?: boolean; force?: boolean } = {}): Promise<HostUpdateStatus> {
-    if (this.inFlightCheck) {
-      const status = await this.inFlightCheck;
-      if (
-        options.applyIfAvailable &&
-        this.stagedSlot &&
-        this.state === 'staged' &&
-        (this.managedBySupervisor || options.force)
-      ) {
-        return this.applyStagedUpdate({ force: Boolean(options.force) });
-      }
-      return status;
-    }
-    this.inFlightCheck = this.runCheckForUpdate(options).finally(() => {
-      this.inFlightCheck = null;
-    });
-    return this.inFlightCheck;
+  checkForUpdate(options: { applyIfAvailable?: boolean; force?: boolean } = {}): Promise<HostUpdateStatus> {
+    // Keep an outstanding idle wait tied to the exact build that was requested.
+    const waiting = this.state === 'waiting_idle' ? this.stagedSlot : null;
+    const apply = Boolean(waiting) || (options.applyIfAvailable ?? this.isEffectiveAutoUpdateEnabled());
+    return this.checkRelease(apply, Boolean(options.force), waiting);
   }
 
-  private async runCheckForUpdate(options: { applyIfAvailable?: boolean; force?: boolean }): Promise<HostUpdateStatus> {
+  applyStagedUpdate(options: { force?: boolean } = {}): Promise<HostUpdateStatus> {
+    // Revalidate the manifest before an explicit or deferred install. The
+    // release could have been withdrawn or superseded during a long task.
+    return this.checkRelease(true, Boolean(options.force), this.stagedSlot);
+  }
+
+  private async checkRelease(apply: boolean, force: boolean, expected: HostReleaseSlot | null): Promise<HostUpdateStatus> {
+    if (this.stopped || this.state === 'restarting') return this.getStatus();
+    if (!this.inFlightCheck) {
+      this.inFlightCheck = this.runCheckForUpdate(force).finally(() => {
+        this.inFlightCheck = null;
+      });
+    }
+    await this.inFlightCheck;
+    const slot = this.stagedSlot;
+    if (!apply || !slot || this.state !== 'staged') return this.getStatus();
+    if (expected && (expected.version !== slot.version || expected.buildId !== slot.buildId || expected.sha256 !== slot.sha256)) {
+      this.lastError = '更新清单已变更，已取消原切换请求，请确认新版本';
+      this.emitStatus();
+      return this.getStatus();
+    }
+    return this.scheduleRestart(force);
+  }
+
+  private clearAvailable(): HostUpdateStatus {
+    this.stagedSlot = null;
+    this.availableVersion = undefined;
+    this.availableBuildId = undefined;
+    this.availableNotes = undefined;
+    this.state = 'idle';
+    this.lastError = undefined;
+    this.emitStatus();
+    return this.getStatus();
+  }
+
+  private async runCheckForUpdate(force: boolean): Promise<HostUpdateStatus> {
     const relayUrl = this.opts.getRelayUrl()?.trim();
     const trustedKeys = this.opts.getTrustedPublicKeys();
     const canTrust = this.canTrustUpdates();
@@ -418,12 +432,7 @@ export class HostUpdater {
           signal: controller.signal
         });
         this.lastCheckedAt = new Date().toISOString();
-        if (res.status === 404) {
-          this.state = this.stagedSlot ? 'staged' : 'idle';
-          this.lastError = undefined;
-          this.emitStatus();
-          return this.getStatus();
-        }
+        if (res.status === 404) return this.clearAvailable();
         if (!res.ok) {
           throw new Error(`Relay 返回 HTTP ${res.status}`);
         }
@@ -466,19 +475,15 @@ export class HostUpdater {
       payload.buildId,
       this.currentIdentity.buildId
     );
-    if (!newer) {
-      this.availableVersion = undefined;
-      this.availableBuildId = undefined;
-      this.availableNotes = undefined;
-      this.state = 'idle';
-      this.lastError = undefined;
-      this.emitStatus();
-      return this.getStatus();
-    }
+    if (!newer) return this.clearAvailable();
 
     const releaseId = sanitizeReleaseId(payload.version, payload.buildId);
+    if (this.stagedSlot && (this.stagedSlot.version !== payload.version ||
+        this.stagedSlot.buildId !== payload.buildId || this.stagedSlot.sha256 !== payload.artifact?.sha256)) {
+      this.stagedSlot = null;
+    }
     const releaseState = this.releases.load();
-    if (!options.force && releaseState.rollbackFrom === releaseId) {
+    if (!force && releaseState.rollbackFrom === releaseId) {
       this.availableVersion = payload.version;
       this.availableBuildId = payload.buildId;
       this.availableNotes = payload.notes;
@@ -501,12 +506,9 @@ export class HostUpdater {
     }
 
     // Already staged this exact build?
-    if (this.stagedSlot && this.stagedSlot.releaseId === releaseId) {
+    if (this.stagedSlot && fs.existsSync(this.releases.resolveEntryPath(this.stagedSlot))) {
       this.state = 'staged';
       this.emitStatus();
-      if (options.applyIfAvailable && (this.managedBySupervisor || options.force)) {
-        return this.applyStagedUpdate({ force: Boolean(options.force) });
-      }
       return this.getStatus();
     }
 
@@ -561,10 +563,6 @@ export class HostUpdater {
       return this.getStatus();
     }
 
-    const shouldApply = options.applyIfAvailable ?? this.isEffectiveAutoUpdateEnabled();
-    if (shouldApply && (this.managedBySupervisor || options.force)) {
-      return this.applyStagedUpdate({ force: Boolean(options.force) });
-    }
     return this.getStatus();
   }
 
@@ -621,48 +619,59 @@ export class HostUpdater {
     }
   }
 
-  async applyStagedUpdate(options: { force?: boolean } = {}): Promise<HostUpdateStatus> {
-    if (!this.stagedSlot) {
-      await this.checkForUpdate({ applyIfAvailable: false, force: options.force });
-      if (!this.stagedSlot) {
-        return this.getStatus();
-      }
-    }
+  private busy(): boolean {
+    return this.opts.getActiveWorkerCount() > 0 || Boolean(this.opts.isPiUpdating?.());
+  }
 
-    if (!options.force && this.opts.getActiveWorkerCount() > 0) {
+  private canRestart(slot: HostReleaseSlot, force: boolean): boolean {
+    if (this.stopped || this.stagedSlot !== slot) return false;
+    if (!this.managedBySupervisor) {
+      this.lastError = '单进程模式无法自动重启，请先以 supervisor 模式启动宿主机';
+    } else if (!force && (this.relayPolicy?.pausedReleaseId === slot.releaseId ||
+                          this.relayPolicy?.hostUpdateMode === 'paused')) {
+      this.lastError = 'Relay 已暂停此版本的更新';
+    } else if (!force && this.busy()) {
       this.state = 'waiting_idle';
-      this.emitStatus();
       this.ensureIdleWaitTimer();
-      return this.getStatus();
+      this.emitStatus();
+      return false;
+    } else {
+      return true;
     }
+    this.state = 'staged';
+    this.emitStatus();
+    return false;
+  }
 
-    if (this.idleTimer) {
-      clearInterval(this.idleTimer);
-      this.idleTimer = null;
-    }
-
+  private scheduleRestart(force: boolean): HostUpdateStatus {
     const slot = this.stagedSlot;
-    const prevState = this.releases.load();
-    this.releases.save({
-      ...(prevState.active ? { active: prevState.active, previous: prevState.active } : {}),
-      pending: slot,
-      bootAttempt: 0,
-      updatedAt: new Date().toISOString()
-    });
-
+    if (!slot || this.restartTimer || !this.canRestart(slot, force)) return this.getStatus();
     this.state = 'restarting';
     this.lastError = undefined;
     this.emitStatus();
 
-    const delay = this.opts.restartDelayMs ?? 250;
-    if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
-      if (this.stopped) return;
+      // A new prompt may have arrived while the RPC acknowledgement was in flight.
+      // Persist pending only at the last idle check, immediately before stopping.
+      if (!this.canRestart(slot, force)) return;
+      try {
+        const prevState = this.releases.load();
+        this.releases.save({
+          ...(prevState.active ? { active: prevState.active, previous: prevState.active } : {}),
+          pending: slot,
+          bootAttempt: 0,
+          updatedAt: new Date().toISOString()
+        });
+      } catch (error) {
+        this.state = 'error';
+        this.lastError = `写入更新状态失败: ${error instanceof Error ? error.message : String(error)}`;
+        this.emitStatus();
+        return;
+      }
       void this.opts.onRequestRestart?.();
-    }, delay);
+    }, this.opts.restartDelayMs ?? 250);
     this.restartTimer.unref();
-
     return this.getStatus();
   }
 
@@ -677,7 +686,7 @@ export class HostUpdater {
         }
         return;
       }
-      if (this.opts.getActiveWorkerCount() === 0) {
+      if (!this.busy()) {
         if (this.idleTimer) {
           clearInterval(this.idleTimer);
           this.idleTimer = null;

@@ -46,6 +46,7 @@ describe('R09: SessionPool enforces maxWorkers concurrency limit and treats pend
     // Scenario 2: worker 1 is NOT running, but has an in-flight pending RPC -> still busy, must NOT be evicted
     w1.running = false;
     w1.pendingRpc.set('rpc-inflight', { resolve() {}, reject() {} });
+    expect(pool.busyWorkerCount).toBe(1);
     expect(() => pool.ensureWorker('sess-2', ws, { create: true })).toThrow(/WORKER_POOL_BUSY|并发.*上限|忙碌/i);
     expect(pool.activeWorkerCount).toBe(1);
     expect(pool.hasWorker('sess-1')).toBe(true);
@@ -53,6 +54,7 @@ describe('R09: SessionPool enforces maxWorkers concurrency limit and treats pend
 
     // Scenario 3: pending RPC completes -> worker 1 is idle -> sess-2 evicts w1 and stays at maxWorkers=1
     w1.pendingRpc.clear();
+    expect(pool.busyWorkerCount).toBe(0);
     const w2 = pool.ensureWorker('sess-2', ws, { create: true });
     expect(w2.sessionId).toBe('sess-2');
     expect(pool.activeWorkerCount).toBe(1);

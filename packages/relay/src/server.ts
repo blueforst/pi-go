@@ -120,9 +120,21 @@ function writeHubJson(res: ServerResponse, status: number, body: unknown): void 
   res.end(text);
 }
 
+function parseHostIds(value: unknown): string[] | undefined {
+  // Only an omitted filter means all hosts. Never widen an invalid selection.
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.some(id => typeof id !== 'string' || !id.trim())) {
+    throw new Error('hostIds must be a non-empty list of Host IDs');
+  }
+  return value.map(id => id.trim());
+}
+
 function isValidHubCommand(raw: unknown): raw is RelayHubCommand {
   if (!raw || typeof raw !== 'object') return false;
   const cmd = raw as Record<string, unknown>;
+  for (const key of ['force', 'applyIfAvailable', 'checkLatest']) {
+    if (cmd[key] !== undefined && typeof cmd[key] !== 'boolean') return false;
+  }
   switch (cmd.action) {
     case 'host_check_update':
     case 'host_apply_update':
@@ -273,7 +285,9 @@ export class PiGoRelayServer {
   }): string[] {
     const views = this.getHubHostViews();
     const hostTarget = this.updates.getTargetSummary('host');
+    const previousPause = this.hub.getPolicy().pausedReleaseId;
     const rolloutIntents = this.hub.evaluateRollout(views, hostTarget, options);
+    if (previousPause !== this.hub.getPolicy().pausedReleaseId) this.broadcastHubPolicy();
     const dispatched = this.dispatchHubIntents(rolloutIntents);
     if (!options?.manualTrigger) {
       const piIntents = this.hub.evaluatePiAutoSync(views);
@@ -286,7 +300,7 @@ export class PiGoRelayServer {
     command: RelayHubCommand,
     options: { hostIds?: readonly string[]; timeoutMs?: number } = {}
   ): Promise<RelayHubCommandResult[]> {
-    const filter = options.hostIds && options.hostIds.length > 0 ? new Set(options.hostIds) : null;
+    const filter = options.hostIds ? new Set(options.hostIds) : null;
     const targets = [...this.hosts.values()].filter((h) => !filter || filter.has(h.hostId));
     const defaultTimeout = command.action === 'pi_update' ? 180_000 : 25_000;
     const timeoutMs = Math.max(2_000, Math.min(300_000, options.timeoutMs ?? defaultTimeout));
@@ -320,10 +334,8 @@ export class PiGoRelayServer {
   /** Scans updatesDir / webDistDir for newer manifests and pushes WS update_available events */
   refreshUpdates(): UpdateChangeEvent[] {
     const changes = this.updates.scanChanges();
-    let hostChanged = false;
     for (const change of changes) {
       if (change.target === 'host') {
-        hostChanged = true;
         for (const host of this.hosts.values()) {
           sendJson(host.ws, {
             type: 'update_available',
@@ -342,9 +354,8 @@ export class PiGoRelayServer {
         });
       }
     }
-    if (hostChanged) {
-      this.scheduleHubActions();
-    }
+    // A lost Host may never send another telemetry event to unblock its slot.
+    this.scheduleHubActions();
     return changes;
   }
 
@@ -402,11 +413,8 @@ export class PiGoRelayServer {
           writeHubJson(res, 400, { ok: false, error: 'Invalid or unsupported hub command' });
           return;
         }
-        const hostIds = Array.isArray(body.hostIds)
-          ? body.hostIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-          : undefined;
         const results = await this.sendHubCommand(body.command, {
-          hostIds,
+          hostIds: parseHostIds(body.hostIds),
           timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined
         });
         writeHubJson(res, 200, { ok: true, results, snapshot: this.getHubSnapshot() });
@@ -420,13 +428,15 @@ export class PiGoRelayServer {
           force?: boolean;
           clearCircuitBreaker?: boolean;
         };
+        const hostIds = parseHostIds(body.hostIds);
+        if ((body.force !== undefined && typeof body.force !== 'boolean') ||
+            (body.clearCircuitBreaker !== undefined && typeof body.clearCircuitBreaker !== 'boolean')) {
+          throw new Error('force and clearCircuitBreaker must be booleans');
+        }
         if (body.clearCircuitBreaker) {
           this.hub.updatePolicy({ clearCircuitBreaker: true });
           this.broadcastHubPolicy();
         }
-        const hostIds = Array.isArray(body.hostIds)
-          ? body.hostIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-          : undefined;
         const dispatchedHostIds = this.scheduleHubActions({
           manualTrigger: true,
           targetHostIds: hostIds,
@@ -452,11 +462,9 @@ export class PiGoRelayServer {
           const restored = this.updates.rollbackManifest(rawTarget);
           if (rawTarget === 'host') {
             this.hub.clearCircuitBreaker();
+            this.broadcastHubPolicy();
           }
           this.refreshUpdates();
-          if (rawTarget === 'host') {
-            this.scheduleHubActions();
-          }
           writeHubJson(res, 200, {
             ok: true,
             target: rawTarget,
@@ -485,10 +493,7 @@ export class PiGoRelayServer {
           const raw = await readRequestBody(req, MAX_HUB_JSON_BYTES);
           const parsed = JSON.parse(raw.toString('utf8')) as unknown;
           const published = this.updates.writeManifest(rawTarget, parsed);
-          const changes = this.refreshUpdates();
-          if (rawTarget === 'host' && changes.length === 0) {
-            this.scheduleHubActions();
-          }
+          this.refreshUpdates();
           writeHubJson(res, 200, {
             ok: true,
             target: rawTarget,
@@ -611,6 +616,7 @@ export class PiGoRelayServer {
         }
         const prev = this.hosts.get(msg.hostId);
         if (prev && prev.ws !== ws) {
+          this.hub.failPendingCommandsForHost(msg.hostId, '宿主机已重新连接');
           for (const [connId, route] of [...this.routes.entries()]) {
             if (route.hostId === msg.hostId) {
               sendJson(route.client.ws, { type: 'peer_disconnected', connId, reason: 'host_replaced' });

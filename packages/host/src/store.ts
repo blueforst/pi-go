@@ -29,20 +29,39 @@ function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
-function readJson<T>(filePath: string, fallback: T): T {
+// Only a missing registry is empty. Returning [] or {} for any other
+// read failure would let the next mutation silently replace all prior data.
+function readRegistry<T>(filePath: string, empty: T, valid: (value: T) => boolean): T {
+  let raw: string;
   try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
-  } catch {
-    return fallback;
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return empty;
+    throw new Error(`HOST_STORE_UNREADABLE: 无法读取 ${filePath}，请检查磁盘和权限`, { cause: error });
   }
+  try {
+    const value = JSON.parse(raw) as T;
+    if (!valid(value)) throw new Error('Invalid registry contents');
+    return value;
+  } catch (error) {
+    throw new Error(`HOST_STORE_INVALID: 数据损坏，请检查或从备份恢复 ${filePath}`, { cause: error });
+  }
+}
+
+function nonEmpty(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
 }
 
 function writeJsonAtomic(filePath: string, data: unknown, mode = 0o600): void {
   ensureDir(path.dirname(filePath));
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode });
-  fs.renameSync(tmp, filePath);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode });
+    fs.renameSync(tmp, filePath);
+  } catch (error) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* keep the original error */ }
+    throw error;
+  }
 }
 
 export interface SessionMetaRecord {
@@ -69,6 +88,26 @@ export class HostStore {
     this.sessionMetaPath = path.join(this.configDir, 'session-meta.json');
   }
 
+  readConfig(): HostConfig | undefined {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.configPath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw new Error(`HOST_CONFIG_UNREADABLE: 无法读取 ${this.configPath}，请检查文件权限`, { cause: error });
+    }
+    try {
+      const existing = JSON.parse(raw) as HostConfig;
+      const identity = existing?.identity;
+      if (![identity?.id, identity?.publicKey, identity?.privateKey].every(nonEmpty)) {
+        throw new Error('Missing Host identity');
+      }
+      return existing;
+    } catch {
+      throw new Error(`HOST_CONFIG_INVALID: 配置或宿主机身份损坏，请检查或从备份恢复 ${this.configPath}`);
+    }
+  }
+
   loadOrCreateConfig(
     overrides?: Partial<
       Pick<
@@ -77,27 +116,8 @@ export class HostStore {
       >
     >
   ): HostConfig {
-    // Only a missing file means first launch. Never replace an inaccessible
-    // identity or a damaged configuration with a brand new pairing identity.
-    let raw: string | undefined;
-    try {
-      raw = fs.readFileSync(this.configPath, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw new Error(`HOST_CONFIG_UNREADABLE: 无法读取 ${this.configPath}，请检查文件权限`, { cause: error });
-      }
-    }
-    if (raw !== undefined) {
-      let existing: HostConfig;
-      try {
-        existing = JSON.parse(raw) as HostConfig;
-        const identity = existing?.identity;
-        if (![identity?.id, identity?.publicKey, identity?.privateKey].every(v => typeof v === 'string' && v.trim())) {
-          throw new Error('Missing Host identity');
-        }
-      } catch {
-        throw new Error(`HOST_CONFIG_INVALID: 配置或宿主机身份损坏，请检查或从备份恢复 ${this.configPath}`);
-      }
+    const existing = this.readConfig();
+    if (existing) {
       if (overrides) {
         const merged: HostConfig = { ...existing, ...overrides };
         writeJsonAtomic(this.configPath, merged, 0o600);
@@ -122,6 +142,15 @@ export class HostStore {
     fs.writeFileSync(temp, JSON.stringify(created, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     try {
       fs.linkSync(temp, this.configPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      // A concurrently starting daemon or CLI published its identity first.
+      const winner = this.readConfig();
+      if (!winner) throw error;
+      if (!overrides) return winner;
+      const merged = { ...winner, ...overrides };
+      this.saveConfig(merged);
+      return merged;
     } finally {
       fs.unlinkSync(temp);
     }
@@ -133,7 +162,9 @@ export class HostStore {
   }
 
   listDevices(): TrustedDeviceSummary[] {
-    return readJson<TrustedDeviceSummary[]>(this.devicesPath, []);
+    return readRegistry<TrustedDeviceSummary[]>(this.devicesPath, [], devices =>
+      Array.isArray(devices) && devices.every(d => nonEmpty(d?.id) && nonEmpty(d?.publicKey))
+    );
   }
 
   isDeviceTrusted(publicKey: string): boolean {
@@ -141,6 +172,7 @@ export class HostStore {
   }
 
   addOrUpdateDevice(dev: Omit<TrustedDeviceSummary, 'addedAt'>): TrustedDeviceSummary {
+    if (!nonEmpty(dev.id) || !nonEmpty(dev.publicKey)) throw new Error('Missing device identity');
     const list = this.listDevices();
     const now = new Date().toISOString();
     const idx = list.findIndex((d) => d.publicKey === dev.publicKey || d.id === dev.id);
@@ -169,7 +201,9 @@ export class HostStore {
   }
 
   listWorkspaces(): WorkspaceRecord[] {
-    return readJson<WorkspaceRecord[]>(this.workspacesPath, []);
+    return readRegistry<WorkspaceRecord[]>(this.workspacesPath, [], workspaces =>
+      Array.isArray(workspaces) && workspaces.every(w => nonEmpty(w?.id) && nonEmpty(w?.path))
+    );
   }
 
   addWorkspace(dirPath: string, name?: string): WorkspaceRecord {
@@ -213,8 +247,12 @@ export class HostStore {
   }
 
   getSessionMetaMap(): Record<string, SessionMetaRecord> {
-    const raw = readJson<Record<string, SessionMetaRecord>>(this.sessionMetaPath, {});
-    return raw && typeof raw === 'object' ? raw : {};
+    return readRegistry<Record<string, SessionMetaRecord>>(this.sessionMetaPath, {}, map =>
+      map !== null && typeof map === 'object' && !Array.isArray(map) &&
+      Object.values(map).every(meta => meta !== null && typeof meta === 'object' && !Array.isArray(meta) &&
+        (meta.pinned === undefined || typeof meta.pinned === 'boolean') &&
+        (meta.archived === undefined || typeof meta.archived === 'boolean'))
+    );
   }
 
   setSessionMeta(sessionId: string, patch: { pinned?: boolean; archived?: boolean }): SessionMetaRecord {

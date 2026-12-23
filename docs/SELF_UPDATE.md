@@ -19,6 +19,18 @@ Pi-Go 将自托管 `@pi-go/relay` 作为 **Host 控制中枢（Control Hub）** 
 | **Desktop (Tauri v2)** | `/updates/desktop/manifest.json` + `/updates/desktop/latest.json` | 检测到对应平台（`darwin-aarch64` / `linux-x86_64` / `windows-x86_64` 等）新版后自动后台下载并校验 SHA-256 → 顶栏/侧栏亮起更新图标 → 点击自动安装并重启。 |
 | **Mobile (Capacitor / PWA)** | `/updates/mobile/manifest.json` + Web bundle `.zip`（+ 可选 Android `.apk` / iOS 商店链接） | 兼容当前原生壳时自动后台下载 Web OTA 包，点击秒切新版本（10s 内未上报 `notifyAppReady` 自动回滚）；若 `minNativeVersion` 提高则引导下载 APK 或跳转 TestFlight/App Store。 |
 
+## 远程升级前的检查
+
+1. 先更新 Relay，再更新 Host 安装目录或容器镜像并重启 Supervisor。远程更新只会替换它启动的 Host 子进程。要使用新版启动超时和回滚逻辑，需要更新并重启父进程。重启前先确认任务已结束。
+2. 用 `pnpm hub hub-status` 查看目标机器。单进程 `daemon` 可以检查和下载更新，但不会为了应用更新而退出，即使指定了 `--force`。需要自动切换时使用 `pi-go supervisor`。
+3. 默认调度会等到 Pi 任务、待回复的 RPC、扩展弹窗和 Pi 安装都结束，切换前还会再检查一次。等待超过 5 分钟的在线机器仍保留滚动升级顺序。准备切换时会重新读取清单，已撤回的版本不会安装。若清单指向另一版本，本次切换取消，由管理员或中枢重新调度。
+4. 候选版本必须在默认 15 秒内报告启动就绪，随后再稳定运行 2.5 秒，才会成为当前版本并向 Relay 注册。提前退出或未报告就绪会计为一次失败。连续两次失败后退回上一可用版本或内置版本。就绪只表示本机服务启动成功，远程可达性还需在客户端验证。
+5. 熔断发生后先检查 Host 日志及 `pnpm hub hub-status`。优先发布修复后的新构建。确认要让其余机器继续时使用 `pnpm hub hub-rollout --clear-breaker`。已回滚的机器默认跳过同一构建。强制更新可能中断任务。
+
+如果 Relay 日志中出现 `HUB_POLICY_UNAVAILABLE`，自动更新会暂停，已有连接仍可继续使用。请先备份并修复 `RELAY_DATA_DIR/policy.json`，未指定数据目录时检查 `UPDATES_DIR/.hub/policy.json`，再重启 Relay。管理接口保存策略失败时会返回错误。若自动熔断触发时磁盘不可写，暂停仍在当前进程内生效，重启前需检查磁盘及策略文件。
+
+批量命令省略 `--hosts` 会面向所有在线机器。指定目标时请填写非空 ID 列表，空列表或格式错误的请求会被拒绝。
+
 ---
 
 ## 通过 CLI / Agent 远程操作 Relay 中枢（免 SSH / scp）

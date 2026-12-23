@@ -567,10 +567,15 @@ async function cmdPublishMobile(args) {
 }
 
 function parseHostIdList(args) {
-  const raw = getArg(args, '--hosts');
-  if (!raw) return undefined;
-  const list = raw.split(',').map((s) => s.trim()).filter(Boolean);
-  return list.length > 0 ? list : undefined;
+  const hostFlags = args.filter(arg => arg === '--hosts' || arg.startsWith('--hosts='));
+  if (hostFlags.length === 0) return undefined;
+  if (hostFlags.length > 1) throw new Error('Specify --hosts only once.');
+  const raw = hostFlags[0] === '--hosts' ? getArg(args, '--hosts') : hostFlags[0].slice('--hosts='.length);
+  const list = (raw || '').split(',').map((s) => s.trim());
+  if (list.some(id => !id || id.startsWith('--'))) {
+    throw new Error('Expected --hosts id1,id2. Omit --hosts to target all hosts.');
+  }
+  return list;
 }
 
 function printHubSnapshot(snap) {

@@ -146,6 +146,7 @@ export class PiGoHostDaemon {
       agentDir: this.piConfig.agentDir,
       indexer: this.indexer,
       forceMock: opts.forceMockPi,
+      onPendingRpcChange: () => this.syncWorkerTelemetryIfChanged(),
       onEvent: (sessionId, buffered) => {
         this.broadcastToPeers({
           type: 'session_event',
@@ -182,8 +183,8 @@ export class PiGoHostDaemon {
       getTrustedPublicKeys: () => this.getTrustedUpdatePublicKeys(),
       isRelayTrusted: () => Boolean(this.config.relayUrl && this.config.relaySecret),
       getAutoUpdate: () => this.isAutoUpdateEnabled(),
-      getActiveWorkerCount: () =>
-        this.pool.getRunningSessionIds().size + this.pool.listPendingUiRequests().length,
+      getActiveWorkerCount: () => this.pool.busyWorkerCount,
+      isPiUpdating: () => this.piUpdating,
       managedBySupervisor: opts.managedBySupervisor,
       currentIdentity: opts.currentReleaseIdentity,
       pollIntervalMs: opts.updatePollIntervalMs,
@@ -311,7 +312,6 @@ export class PiGoHostDaemon {
   decidePair(pendingId: string, approve: boolean): boolean {
     const req = this.pendingPairs.get(pendingId);
     if (!req) return false;
-    this.pendingPairs.delete(pendingId);
 
     if (approve) {
       this.store.addOrUpdateDevice({
@@ -320,6 +320,7 @@ export class PiGoHostDaemon {
         platform: req.platform,
         publicKey: req.clientSignPub
       });
+      this.pendingPairs.delete(pendingId);
       this.peers.set(req.connId, {
         connId: req.connId,
         deviceId: req.deviceId,
@@ -339,6 +340,7 @@ export class PiGoHostDaemon {
       return true;
     }
 
+    this.pendingPairs.delete(pendingId);
     if (req.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
       this.relayWs.send(
         JSON.stringify({
@@ -354,9 +356,22 @@ export class PiGoHostDaemon {
     return true;
   }
 
+  private relayWhitelist(ws: WebSocket): string[] | null {
+    try {
+      return this.store.listDevices().map(d => d.publicKey);
+    } catch (err) {
+      // Retry registration after a transient disk failure. An empty whitelist
+      // would cause the Relay to kick every trusted client as revoked.
+      console.error('[pi-go] Cannot read device registry', err);
+      ws.terminate();
+      return null;
+    }
+  }
+
   syncWhitelistToRelay(): void {
     if (!this.relayWs || this.relayWs.readyState !== WebSocket.OPEN) return;
-    const allowedClientPubKeys = this.store.listDevices().map((d) => d.publicKey);
+    const allowedClientPubKeys = this.relayWhitelist(this.relayWs);
+    if (!allowedClientPubKeys) return;
     this.relayWs.send(JSON.stringify({ type: 'host_whitelist_sync', allowedClientPubKeys }));
   }
 
@@ -414,7 +429,7 @@ export class PiGoHostDaemon {
   }
 
   private syncWorkerTelemetryIfChanged(): void {
-    const current = this.pool.getRunningSessionIds().size + this.pool.listPendingUiRequests().length;
+    const current = this.pool.busyWorkerCount;
     if (current !== this.lastReportedWorkerCount) {
       this.sendRelayTelemetry();
     }
@@ -449,7 +464,7 @@ export class PiGoHostDaemon {
             applyIfAvailable: Boolean(command.applyIfAvailable),
             force: Boolean(command.force)
           });
-          if (st.state === 'error') {
+          if (st.state === 'error' || st.state === 'disabled' || st.lastError) {
             sendResult({ ok: false, error: st.lastError || 'Host 更新检查失败' });
           } else {
             const msg =
@@ -466,7 +481,7 @@ export class PiGoHostDaemon {
         }
         case 'host_apply_update': {
           const st = await this.updater.applyStagedUpdate({ force: Boolean(command.force) });
-          if (st.state === 'error') {
+          if (st.state === 'error' || st.state === 'disabled' || st.lastError) {
             sendResult({ ok: false, error: st.lastError || '应用宿主机更新失败' });
           } else {
             sendResult({
@@ -527,6 +542,16 @@ export class PiGoHostDaemon {
 
   private connectRelay(): void {
     if (this.stopping || !this.config.relayUrl || !this.config.relaySecret) return;
+    // The Hub treats registration with the target version as a successful
+    // rollout. Don't advance the next Host during this candidate's probation.
+    const releaseId = process.env.PI_GO_RELEASE_ID;
+    if (releaseId && this.updater.releases.load().pending?.releaseId === releaseId) {
+      this.relayReconnectTimer = setTimeout(() => {
+        this.relayReconnectTimer = null;
+        this.connectRelay();
+      }, 250);
+      return;
+    }
     const wsBase = this.config.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
     const wsUrl = wsBase.endsWith('/ws/host') ? wsBase : `${wsBase}/ws/host`;
     const ws = new WebSocket(wsUrl, { handshakeTimeout: 15_000 });
@@ -544,7 +569,8 @@ export class PiGoHostDaemon {
 
     ws.on('open', () => {
       if (this.relayWs !== ws) return ws.terminate();
-      const allowedClientPubKeys = this.store.listDevices().map((d) => d.publicKey);
+      const allowedClientPubKeys = this.relayWhitelist(ws);
+      if (!allowedClientPubKeys) return;
       ws.send(
         JSON.stringify({
           type: 'host_register',
@@ -662,17 +688,22 @@ export class PiGoHostDaemon {
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname === '/healthz') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(
-        JSON.stringify({
+      try {
+        const status = {
           ok: true,
           hostId: this.config.identity.id,
           hostName: this.config.hostName,
           relayConnected: this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN,
           trustedDevices: this.store.listDevices().length,
           workspaces: this.store.listWorkspaces().length
-        })
-      );
+        };
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(status));
+      } catch (err) {
+        console.error('[pi-go] Cannot read Host registry', err);
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Host registry unavailable' }));
+      }
       return;
     }
 
@@ -711,6 +742,10 @@ export class PiGoHostDaemon {
           const handled = this.decidePair(String(body.pendingId || ''), Boolean(body.approve));
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ handled }));
+        }).catch(err => {
+          console.error('[pi-go] Cannot save pairing decision', err);
+          res.writeHead(503, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ handled: false, error: 'Cannot save pairing decision' }));
         });
         return;
       }
@@ -723,6 +758,7 @@ export class PiGoHostDaemon {
   private onDirectSocket(ws: WebSocket, req: IncomingMessage): void {
     const clientIp = req.socket.remoteAddress || '127.0.0.1';
     let boundConnId: string | null = null;
+    ws.on('error', () => ws.terminate());
 
     ws.on('message', (raw, isBinary) => {
       if (isBinary) {
@@ -751,8 +787,9 @@ export class PiGoHostDaemon {
     });
 
     ws.on('close', () => {
-      if (boundConnId) {
-        this.peers.delete(boundConnId);
+      if (boundConnId && this.peers.get(boundConnId)?.directWs === ws) this.peers.delete(boundConnId);
+      for (const [id, request] of this.pendingPairs) {
+        if (request.directWs === ws) this.pendingPairs.delete(id);
       }
     });
   }
@@ -765,7 +802,23 @@ export class PiGoHostDaemon {
     viaPairCode: boolean;
     directWs?: WebSocket;
   }): void {
-    const trusted = this.store.isDeviceTrusted(params.hello.clientSignPub);
+    const rejectStorageFailure = (error: unknown) => {
+      console.error('[pi-go] Cannot access device registry', error);
+      if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
+        this.relayWs.send(JSON.stringify({
+          type: 'relay_signal', connId: params.connId,
+          payload: { type: 'pair_rejected', reason: '无法读写设备列表，请检查宿主机存储后重试' }
+        }));
+      } else {
+        params.directWs?.close(1011, 'Device registry unavailable');
+      }
+    };
+    let trusted: boolean;
+    try {
+      trusted = this.store.isDeviceTrusted(params.hello.clientSignPub);
+    } catch (error) {
+      return rejectStorageFailure(error);
+    }
     const pairValid =
       params.viaPairCode &&
       this.activePairCode &&
@@ -804,14 +857,17 @@ export class PiGoHostDaemon {
     }
 
     if (autoApprovePair) {
-      // Single-use 8-char code: consume immediately so nobody else can reuse it
+      try {
+        this.store.addOrUpdateDevice({
+          id: params.hello.deviceId,
+          name: params.hello.deviceName || '新设备',
+          platform: params.hello.platform || 'web',
+          publicKey: params.hello.clientSignPub
+        });
+      } catch (error) {
+        return rejectStorageFailure(error);
+      }
       this.activePairCode = null;
-      this.store.addOrUpdateDevice({
-        id: params.hello.deviceId,
-        name: params.hello.deviceName || '新设备',
-        platform: params.hello.platform || 'web',
-        publicKey: params.hello.clientSignPub
-      });
       this.peers.set(params.connId, {
         connId: params.connId,
         deviceId: params.hello.deviceId,
@@ -953,7 +1009,12 @@ export class PiGoHostDaemon {
       }
 
       case 'host.updateSettings': {
-        const nextConfig: HostConfig = { ...this.config };
+        // Merge only the requested fields into the latest disk config. The CLI
+        // can change relay settings and update keys while this daemon runs.
+        const nextConfig = this.store.readConfig();
+        if (!nextConfig || nextConfig.identity.id !== this.config.identity.id) {
+          throw new Error('HOST_CONFIG_CHANGED: 宿主机配置已移除或身份已变更，请检查配置并重启');
+        }
         if (req.params.titleSummaryModel !== undefined) {
           const nextModel = req.params.titleSummaryModel.trim();
           if (nextModel) {
@@ -962,13 +1023,16 @@ export class PiGoHostDaemon {
             delete nextConfig.titleSummaryModel;
           }
         }
-        const autoUpdateChanged =
-          typeof req.params.autoUpdate === 'boolean' && req.params.autoUpdate !== this.config.autoUpdate;
         if (typeof req.params.autoUpdate === 'boolean') {
           nextConfig.autoUpdate = req.params.autoUpdate;
         }
-        this.config = nextConfig;
-        this.store.saveConfig(this.config);
+        this.store.saveConfig(nextConfig);
+        const autoUpdateChanged = nextConfig.autoUpdate !== this.config.autoUpdate;
+        this.config = {
+          ...this.config,
+          titleSummaryModel: nextConfig.titleSummaryModel,
+          autoUpdate: nextConfig.autoUpdate
+        };
         if (autoUpdateChanged) {
           queueMicrotask(() => this.updater.onConfigChanged());
         }
@@ -1288,6 +1352,9 @@ export class PiGoHostDaemon {
         if (preLookup.status === 'unreadable') {
           throw new SessionReadError(sid, preLookup.unreadablePaths, preLookup.error);
         }
+        // Fail before stopping a live worker or deleting its file if the
+        // associated metadata cannot be read for cleanup.
+        const hadMeta = Boolean(this.store.getSessionMetaMap()[sid]);
         const hadLiveWorker = Boolean(this.pool.getActiveWorkerInfo(sid));
         if (preLookup.status === 'found' || hadLiveWorker) {
           this.pool.stopWorkerGracefully(sid, { discardUnmaterialized: true });
@@ -1313,7 +1380,6 @@ export class PiGoHostDaemon {
             });
             return { ok: true, deleted: true, status: 'deleted' };
           }
-          const hadMeta = Boolean(this.store.getSessionMetaMap()[sid]);
           if (hadMeta) {
             this.store.deleteSessionMeta(sid);
             this.broadcastToPeers({
