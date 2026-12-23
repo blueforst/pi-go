@@ -100,7 +100,7 @@ async function relayFetchJson(relayBase, secret, apiPath, init = {}) {
   const res = await fetch(url, {
     ...init,
     headers: {
-      authorization: `Bearer ${secret}`,
+      'x-relay-secret': secret,
       ...(init.body && typeof init.body === 'string' ? { 'content-type': 'application/json' } : {}),
       ...(init.headers || {})
     }

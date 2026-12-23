@@ -376,7 +376,7 @@ export function SettingsPane() {
       const res = await fetch(`${base}${apiPath}`, {
         method: init?.method ?? 'GET',
         headers: {
-          authorization: `Bearer ${sec}`,
+          'x-relay-secret': sec,
           ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {})
         },
         ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {})
