@@ -349,4 +349,220 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('acts as Host Control Hub: authenticates /api/hub/*, publishes remotely, orchestrates rolling rollout with circuit breaker, and rolls back manifests', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { createRelayManifest, sha256Hex } = await import('@pi-go/protocol');
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pigo-relay-hub-'));
+    try {
+      const updatesDir = path.join(tmpRoot, 'updates');
+      const dataDir = path.join(tmpRoot, 'hub-data');
+      const secret = 'hub-admin-secret';
+
+      relay = new PiGoRelayServer({
+        port: 0,
+        host: '127.0.0.1',
+        relaySecret: secret,
+        updatesDir,
+        dataDir,
+        updatePollMs: 0
+      });
+      const { port } = await relay.start();
+      const base = `http://127.0.0.1:${port}`;
+      const authHeaders = { authorization: `Bearer ${secret}` };
+
+      // 1. Rejects unauthorized /api/hub/status
+      const unauth = await fetch(`${base}/api/hub/status`);
+      expect(unauth.status).toBe(401);
+
+      // 2. Connect two supervisor-managed Hosts with telemetry
+      const hostA = generateIdentityKeyPair();
+      const hostB = generateIdentityKeyPair();
+
+      const msgsA: RelayServerToHostMessage[] = [];
+      const msgsB: RelayServerToHostMessage[] = [];
+
+      const wsA = await openWs(`ws://127.0.0.1:${port}/ws/host`);
+      const wsB = await openWs(`ws://127.0.0.1:${port}/ws/host`);
+      openSockets.push(wsA, wsB);
+      wsA.on('message', (d, isBin) => { if (!isBin) msgsA.push(JSON.parse(d.toString('utf8'))); });
+      wsB.on('message', (d, isBin) => { if (!isBin) msgsB.push(JSON.parse(d.toString('utf8'))); });
+
+      wsA.send(JSON.stringify({
+        type: 'host_register',
+        hostId: hostA.id,
+        hostName: 'host-a',
+        hostSignPub: hostA.publicKey,
+        relaySecret: secret,
+        allowedClientPubKeys: [],
+        telemetry: {
+          hostVersion: '0.1.0',
+          hostBuildId: 'b1',
+          managedBySupervisor: true,
+          trustMode: 'relay',
+          updateState: 'idle',
+          autoUpdate: true,
+          activeWorkerCount: 0,
+          piInstalled: true,
+          piVersion: '1.11.0'
+        }
+      }));
+      wsB.send(JSON.stringify({
+        type: 'host_register',
+        hostId: hostB.id,
+        hostName: 'host-b',
+        hostSignPub: hostB.publicKey,
+        relaySecret: secret,
+        allowedClientPubKeys: [],
+        telemetry: {
+          hostVersion: '0.1.0',
+          hostBuildId: 'b1',
+          managedBySupervisor: true,
+          trustMode: 'relay',
+          updateState: 'idle',
+          autoUpdate: true,
+          activeWorkerCount: 0,
+          piInstalled: true,
+          piVersion: '1.11.0'
+        }
+      }));
+
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Verify both hosts received hub_policy and appear in /api/hub/status
+      expect(msgsA.some((m) => m.type === 'hub_policy')).toBe(true);
+      expect(msgsB.some((m) => m.type === 'hub_policy')).toBe(true);
+
+      const statusRes = await fetch(`${base}/api/hub/status`, { headers: authHeaders });
+      expect(statusRes.status).toBe(200);
+      const snap1 = (await statusRes.json()) as { hosts: Array<{ hostId: string }>; policy: { rolloutStrategy: string } };
+      expect(snap1.hosts).toHaveLength(2);
+      expect(snap1.policy.rolloutStrategy).toBe('rolling');
+
+      // 3. Remote publish: reject bad X-Sha256, then upload valid tarball + Relay-trusted manifest
+      const pkgV2 = utf8ToBytes('host-tarball-v2');
+      const badUpload = await fetch(`${base}/api/hub/publish/host/pi-go-host-0.2.0-b2.tar.gz`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'x-sha256': '0'.repeat(64) },
+        body: pkgV2
+      });
+      expect(badUpload.status).toBe(400);
+
+      const okUpload = await fetch(`${base}/api/hub/publish/host/pi-go-host-0.2.0-b2.tar.gz`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'x-sha256': sha256Hex(pkgV2) },
+        body: pkgV2
+      });
+      expect(okUpload.status).toBe(200);
+
+      const manifestV2 = createRelayManifest({
+        schemaVersion: 1,
+        target: 'host',
+        version: '0.2.0',
+        buildId: 'b2',
+        publishedAt: '2026-12-23T12:10:00.000Z',
+        artifact: {
+          url: '/updates/host/pi-go-host-0.2.0-b2.tar.gz',
+          sha256: sha256Hex(pkgV2),
+          size: pkgV2.byteLength
+        }
+      });
+      const pubV2 = await fetch(`${base}/api/hub/publish/host/manifest.json`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify(manifestV2)
+      });
+      expect(pubV2.status).toBe(200);
+
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Rolling rollout: ONLY host-a gets hub_command first, host-b waits!
+      expect(msgsA.filter((m) => m.type === 'hub_command')).toHaveLength(1);
+      expect(msgsB.filter((m) => m.type === 'hub_command')).toHaveLength(0);
+
+      // 4. Simulate host-a rolling back from 0.2.0-b2 -> trips circuit breaker, host-b stays untouched!
+      wsA.send(JSON.stringify({
+        type: 'host_telemetry',
+        telemetry: {
+          hostVersion: '0.1.0',
+          hostBuildId: 'b1',
+          managedBySupervisor: true,
+          trustMode: 'relay',
+          updateState: 'error',
+          autoUpdate: true,
+          rollbackFrom: '0.2.0-b2',
+          activeWorkerCount: 0
+        }
+      }));
+      await new Promise((r) => setTimeout(r, 80));
+
+      const breakerSnap = (await (await fetch(`${base}/api/hub/status`, { headers: authHeaders })).json()) as {
+        policy: { pausedReleaseId?: string };
+        activeRollout?: { paused: boolean };
+      };
+      expect(breakerSnap.policy.pausedReleaseId).toBe('0.2.0-b2');
+      expect(breakerSnap.activeRollout?.paused).toBe(true);
+      expect(msgsB.filter((m) => m.type === 'hub_command')).toHaveLength(0);
+
+      // 5. Publish fixed release 0.2.1-b3 -> clears old circuit breaker, rolls out to host-a then host-b
+      const pkgV3 = utf8ToBytes('host-tarball-v3');
+      await fetch(`${base}/api/hub/publish/host/pi-go-host-0.2.1-b3.tar.gz`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'x-sha256': sha256Hex(pkgV3) },
+        body: pkgV3
+      });
+      const manifestV3 = createRelayManifest({
+        schemaVersion: 1,
+        target: 'host',
+        version: '0.2.1',
+        buildId: 'b3',
+        publishedAt: '2026-12-23T12:15:00.000Z',
+        artifact: {
+          url: '/updates/host/pi-go-host-0.2.1-b3.tar.gz',
+          sha256: sha256Hex(pkgV3),
+          size: pkgV3.byteLength
+        }
+      });
+      const pubV3 = await fetch(`${base}/api/hub/publish/host/manifest.json`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify(manifestV3)
+      });
+      expect(pubV3.status).toBe(200);
+      const pubV3Body = (await pubV3.json()) as { previousBackedUp: boolean };
+      expect(pubV3Body.previousBackedUp).toBe(true);
+
+      await new Promise((r) => setTimeout(r, 80));
+      expect(msgsA.filter((m) => m.type === 'hub_command')).toHaveLength(2);
+      expect(msgsB.filter((m) => m.type === 'hub_command')).toHaveLength(0);
+
+      // host-a succeeds on 0.2.1-b3 -> rolling scheduler advances to host-b
+      wsA.send(JSON.stringify({
+        type: 'host_telemetry',
+        telemetry: {
+          hostVersion: '0.2.1',
+          hostBuildId: 'b3',
+          managedBySupervisor: true,
+          trustMode: 'relay',
+          updateState: 'idle',
+          autoUpdate: true,
+          activeWorkerCount: 0
+        }
+      }));
+      await new Promise((r) => setTimeout(r, 80));
+      expect(msgsB.filter((m) => m.type === 'hub_command')).toHaveLength(1);
+
+      // 6. Rollback manifest restores 0.2.0-b2 from manifest.prev.json
+      const rbRes = await fetch(`${base}/api/hub/publish/host/rollback`, { method: 'POST', headers: authHeaders });
+      expect(rbRes.status).toBe(200);
+      const rbBody = (await rbRes.json()) as { version: string; buildId: string };
+      expect(rbBody.version).toBe('0.2.0');
+      expect(rbBody.buildId).toBe('b2');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

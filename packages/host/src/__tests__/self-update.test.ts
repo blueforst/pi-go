@@ -311,4 +311,155 @@ process.exit(1);
     expect(info.latestVersion).toBe('1.12.0');
     expect(info.updateAvailable).toBe(false);
   });
+
+  it('connects PiGoHostDaemon to Relay Hub in zero-key relay-trusted mode, reports telemetry, runs Pi update, and auto-updates via remote publish', async () => {
+    const { createRelayManifest } = await import('@pi-go/protocol');
+    const { PiGoHostDaemon } = await import('../daemon.js');
+    const { HostStore } = await import('../store.js');
+
+    const root = makeTempDir('pigo-hub-e2e-');
+    const updatesDir = path.join(root, 'updates');
+    const dataDir = path.join(root, 'hub-data');
+    const hostCfgDir = path.join(root, 'host-cfg');
+    const secret = 'e2e-relay-hub-secret';
+
+    relay = new PiGoRelayServer({
+      port: 0,
+      host: '127.0.0.1',
+      relaySecret: secret,
+      updatesDir,
+      dataDir,
+      updatePollMs: 0
+    });
+    const { port } = await relay.start();
+    const base = `http://127.0.0.1:${port}`;
+    const authHeaders = { authorization: `Bearer ${secret}` };
+
+    const store = new HostStore(hostCfgDir);
+    store.loadOrCreateConfig({
+      hostName: 'hub-managed-node',
+      relayUrl: `ws://127.0.0.1:${port}`,
+      relaySecret: secret,
+      listenPort: 0
+    });
+
+    let piVer = '1.11.0';
+    let updateExitTriggered = false;
+    const daemon = new PiGoHostDaemon({
+      store,
+      forceMockPi: true,
+      managedBySupervisor: true,
+      currentReleaseIdentity: { version: '0.1.0', buildId: 'b1' },
+      updatePollIntervalMs: 0,
+      onUpdateExit: () => {
+        updateExitTriggered = true;
+      },
+      piExecRunner: async (_cmd, args) => {
+        if (args[0] === '--version') return { stdout: `pi ${piVer}\n`, stderr: '' };
+        if (args[0] === 'view') return { stdout: '1.12.0\n', stderr: '' };
+        if (args[0] === 'install') {
+          const binDir = path.join(hostCfgDir, 'pi-runtime', 'node_modules', '.bin');
+          fs.mkdirSync(binDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(binDir, process.platform === 'win32' ? 'pi.cmd' : 'pi'),
+            '#!/bin/sh\necho 1.12.0\n',
+            { mode: 0o755 }
+          );
+          piVer = '1.12.0';
+          return { stdout: 'added 10 packages', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      }
+    });
+
+    try {
+      await daemon.start();
+
+      // Wait until Host registers with Relay and receives hub_policy
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 5_000;
+        const timer = setInterval(async () => {
+          const snap = relay!.getHubSnapshot();
+          if (snap.hosts.length === 1 && daemon.updater.getStatus().relayManaged) {
+            clearInterval(timer);
+            resolve();
+          } else if (Date.now() > deadline) {
+            clearInterval(timer);
+            reject(new Error('Timed out waiting for host registration & hub_policy'));
+          }
+        }, 30);
+      });
+
+      const snap = relay.getHubSnapshot();
+      expect(snap.hosts[0]?.hostName).toBe('hub-managed-node');
+      expect(snap.hosts[0]?.telemetry?.trustMode).toBe('relay');
+      expect(snap.hosts[0]?.telemetry?.managedBySupervisor).toBe(true);
+      expect(daemon.updater.getStatus().state).toBe('idle');
+
+      // Execute remote Pi kernel update via Relay Hub Admin API
+      const piCmdRes = await fetch(`${base}/api/hub/hosts/command`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ command: { action: 'pi_update', packageSpec: '@earendil-works/pi-coding-agent@latest' } })
+      });
+      expect(piCmdRes.status).toBe(200);
+      const piCmdBody = (await piCmdRes.json()) as {
+        ok: boolean;
+        results: Array<{ ok: boolean; telemetry?: { piVersion?: string } }>;
+      };
+      expect(piCmdBody.ok).toBe(true);
+      expect(piCmdBody.results[0]?.ok).toBe(true);
+      expect(piCmdBody.results[0]?.telemetry?.piVersion).toBe('1.12.0');
+
+      // Remote publish an unsigned Relay-trusted Host bundle -> Relay rolling scheduler updates the Host automatically!
+      const bundle = packTarGz([
+        { path: 'packages/host/dist/cli.js', content: utf8ToBytes('console.log("v0.2.0");\n'), mode: 0o755 }
+      ]);
+      const upArt = await fetch(`${base}/api/hub/publish/host/pi-go-host-0.2.0-hub2.tar.gz`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'x-sha256': sha256Hex(bundle) },
+        body: bundle
+      });
+      expect(upArt.status).toBe(200);
+
+      const relayManifest = createRelayManifest({
+        schemaVersion: 1,
+        target: 'host',
+        version: '0.2.0',
+        buildId: 'hub2',
+        publishedAt: '2026-12-23T12:20:00.000Z',
+        artifact: {
+          url: '/updates/host/pi-go-host-0.2.0-hub2.tar.gz',
+          sha256: sha256Hex(bundle),
+          size: bundle.byteLength
+        }
+      });
+      const upMan = await fetch(`${base}/api/hub/publish/host/manifest.json`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify(relayManifest)
+      });
+      expect(upMan.status).toBe(200);
+
+      // Host should automatically download, SHA-256 verify, stage pending slot, and trigger update restart exit
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 5_000;
+        const timer = setInterval(() => {
+          if (updateExitTriggered) {
+            clearInterval(timer);
+            resolve();
+          } else if (Date.now() > deadline) {
+            clearInterval(timer);
+            reject(new Error(`Timed out waiting for update restart (state=${daemon.updater.getStatus().state}, err=${daemon.updater.getStatus().lastError})`));
+          }
+        }, 30);
+      });
+
+      const relState = new ReleaseStateManager(hostCfgDir).load();
+      expect(relState.pending?.version).toBe('0.2.0');
+      expect(relState.pending?.buildId).toBe('hub2');
+    } finally {
+      await daemon.stop();
+    }
+  });
 });

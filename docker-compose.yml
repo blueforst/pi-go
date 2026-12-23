@@ -11,8 +11,10 @@ services:
       RELAY_SECRET: ${RELAY_SECRET:?Set RELAY_SECRET in .env}
       WEB_DIST_DIR: /app/packages/web/dist
       UPDATES_DIR: /app/updates
+      RELAY_DATA_DIR: /app/relay-data
     volumes:
-      - ${PI_GO_UPDATES_DIR:-./updates}:/app/updates:ro
+      - ${PI_GO_UPDATES_DIR:-./updates}:/app/updates
+      - pi_go_relay_data:/app/relay-data
     ports:
       - "127.0.0.1:8787:8787"
 
@@ -41,6 +43,7 @@ services:
       - ${PI_GO_WORKSPACE_MOUNT:-./workspace}:/workspace
 
 volumes:
+  pi_go_relay_data:
   pi_go_host_config:
   pi_agent_data:
   pi_cortexkit_config:

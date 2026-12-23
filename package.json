@@ -15,7 +15,8 @@
     "dev:relay": "pnpm --filter @pi-go/relay dev",
     "dev:host": "pnpm --filter @pi-go/host dev",
     "dev:web": "pnpm --filter @pi-go/web dev",
-    "release:update": "node scripts/release-update.mjs"
+    "release:update": "node scripts/release-update.mjs",
+    "hub": "node scripts/release-update.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

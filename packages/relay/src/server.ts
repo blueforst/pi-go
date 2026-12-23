@@ -5,19 +5,26 @@ import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import {
   bytesToBase64Url,
   constantTimeEqual,
+  isUpdateTarget,
+  isValidPiPackageSpec,
   MAX_WIRE_FRAME_BYTES,
   randomBytes,
   unwrapRelayBinary,
   utf8ToBytes,
   verifyB64,
   wrapRelayBinary,
+  type HostHubTelemetry,
   type RelayClientToServerMessage,
   type RelayHostToServerMessage,
+  type RelayHubCommand,
+  type RelayHubCommandResult,
+  type RelayHubSnapshot,
   type RelayServerToClientMessage,
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
 import { ShortCodeGuard } from './short-code.js';
 import { RelayUpdateStore, type UpdateChangeEvent } from './updates.js';
+import { RelayHostHub, type HubDispatchIntent, type HubHostView, type RelayHubPolicyPatch } from './hub.js';
 
 export interface RelayServerOptions {
   port?: number;
@@ -25,6 +32,7 @@ export interface RelayServerOptions {
   relaySecret: string;
   webDistDir?: string;
   updatesDir?: string;
+  dataDir?: string;
   updatePollMs?: number;
   heartbeatMs?: number;
   shortCodeGuard?: ShortCodeGuard;
@@ -36,6 +44,9 @@ interface HostSession {
   hostSignPub: string;
   ws: WebSocket;
   allowedClientPubKeys: Set<string>;
+  connectedAt: string;
+  lastSeenAt: string;
+  telemetry?: HostHubTelemetry;
 }
 
 interface ClientSession {
@@ -61,6 +72,9 @@ const MIME_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2'
 };
 
+const MAX_HUB_JSON_BYTES = 1024 * 1024;
+const MAX_HUB_UPLOAD_BYTES = 256 * 1024 * 1024;
+
 function sendJson(ws: WebSocket, msg: RelayServerToHostMessage | RelayServerToClientMessage): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg));
@@ -71,6 +85,57 @@ function rawDataToUint8Array(data: RawData): Uint8Array {
   if (data instanceof Uint8Array) return data;
   if (Array.isArray(data)) return new Uint8Array(Buffer.concat(data));
   return new Uint8Array(data);
+}
+
+class HttpPayloadTooLargeError extends Error {
+  constructor(limitBytes: number) {
+    super(`Payload exceeds maximum limit of ${limitBytes} bytes`);
+  }
+}
+
+async function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      throw new HttpPayloadTooLargeError(maxBytes);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function writeHubJson(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'access-control-allow-headers': 'authorization, content-type, x-relay-secret, x-sha256',
+    'content-length': Buffer.byteLength(text)
+  });
+  res.end(text);
+}
+
+function isValidHubCommand(raw: unknown): raw is RelayHubCommand {
+  if (!raw || typeof raw !== 'object') return false;
+  const cmd = raw as Record<string, unknown>;
+  switch (cmd.action) {
+    case 'host_check_update':
+    case 'host_apply_update':
+    case 'pi_inspect':
+      return true;
+    case 'pi_update':
+      if (cmd.packageSpec !== undefined) {
+        return typeof cmd.packageSpec === 'string' && isValidPiPackageSpec(cmd.packageSpec);
+      }
+      return true;
+    default:
+      return false;
+  }
 }
 
 export class PiGoRelayServer {
@@ -88,6 +153,7 @@ export class PiGoRelayServer {
   private updatePollTimer: ReturnType<typeof setInterval> | null = null;
   readonly shortCodes: ShortCodeGuard;
   readonly updates: RelayUpdateStore;
+  readonly hub: RelayHostHub;
 
   constructor(opts: RelayServerOptions) {
     this.opts = opts;
@@ -95,6 +161,10 @@ export class PiGoRelayServer {
     this.updates = new RelayUpdateStore({
       updatesDir: opts.updatesDir,
       webDistDir: opts.webDistDir
+    });
+    this.hub = new RelayHostHub({
+      dataDir: opts.dataDir,
+      updatesDir: opts.updatesDir
     });
     this.httpServer = http.createServer((req, res) => this.handleHttp(req, res));
     this.hostWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_FRAME_BYTES + 1024 });
@@ -140,6 +210,7 @@ export class PiGoRelayServer {
       clearInterval(this.updatePollTimer);
       this.updatePollTimer = null;
     }
+    this.hub.clearAllPendingCommands();
     for (const h of this.hosts.values()) h.ws.close();
     for (const c of this.clients) c.ws.close();
     this.hosts.clear();
@@ -148,11 +219,111 @@ export class PiGoRelayServer {
     await new Promise<void>((resolve) => this.httpServer.close(() => resolve()));
   }
 
+  private getHubHostViews(): HubHostView[] {
+    return [...this.hosts.values()].map((h) => ({
+      hostId: h.hostId,
+      hostName: h.hostName,
+      hostSignPub: h.hostSignPub,
+      online: h.ws.readyState === WebSocket.OPEN,
+      connectedAt: h.connectedAt,
+      lastSeenAt: h.lastSeenAt,
+      allowedClientsCount: h.allowedClientPubKeys.size,
+      telemetry: h.telemetry
+    }));
+  }
+
+  getHubSnapshot(): RelayHubSnapshot {
+    const views = this.getHubHostViews();
+    return {
+      relayTime: new Date().toISOString(),
+      policy: this.hub.getPolicy(),
+      catalog: this.updates.getIndex(),
+      hosts: this.hub.toHostInfos(views),
+      activeRollout: this.hub.getActiveRollout()
+    };
+  }
+
+  private broadcastHubPolicy(): void {
+    const policy = this.hub.getPolicy();
+    for (const host of this.hosts.values()) {
+      sendJson(host.ws, { type: 'hub_policy', policy });
+    }
+  }
+
+  private dispatchHubIntents(intents: HubDispatchIntent[]): string[] {
+    const dispatched: string[] = [];
+    for (const intent of intents) {
+      const host = this.hosts.get(intent.hostId);
+      if (!host || host.ws.readyState !== WebSocket.OPEN) continue;
+      const commandId = this.hub.createCommandId();
+      sendJson(host.ws, {
+        type: 'hub_command',
+        commandId,
+        command: intent.command
+      });
+      dispatched.push(intent.hostId);
+    }
+    return dispatched;
+  }
+
+  private scheduleHubActions(options?: {
+    manualTrigger?: boolean;
+    targetHostIds?: readonly string[];
+    force?: boolean;
+  }): string[] {
+    const views = this.getHubHostViews();
+    const hostTarget = this.updates.getTargetSummary('host');
+    const rolloutIntents = this.hub.evaluateRollout(views, hostTarget, options);
+    const dispatched = this.dispatchHubIntents(rolloutIntents);
+    if (!options?.manualTrigger) {
+      const piIntents = this.hub.evaluatePiAutoSync(views);
+      this.dispatchHubIntents(piIntents);
+    }
+    return dispatched;
+  }
+
+  async sendHubCommand(
+    command: RelayHubCommand,
+    options: { hostIds?: readonly string[]; timeoutMs?: number } = {}
+  ): Promise<RelayHubCommandResult[]> {
+    const filter = options.hostIds && options.hostIds.length > 0 ? new Set(options.hostIds) : null;
+    const targets = [...this.hosts.values()].filter((h) => !filter || filter.has(h.hostId));
+    const defaultTimeout = command.action === 'pi_update' ? 180_000 : 25_000;
+    const timeoutMs = Math.max(2_000, Math.min(300_000, options.timeoutMs ?? defaultTimeout));
+
+    const promises: Promise<RelayHubCommandResult>[] = [];
+    for (const host of targets) {
+      const commandId = this.hub.createCommandId();
+      const promise = this.hub.registerPendingCommand(commandId, host.hostId, host.hostName, timeoutMs);
+      sendJson(host.ws, { type: 'hub_command', commandId, command });
+      promises.push(promise);
+    }
+
+    if (filter) {
+      for (const requestedId of filter) {
+        if (!this.hosts.has(requestedId)) {
+          promises.push(
+            Promise.resolve({
+              commandId: this.hub.createCommandId(),
+              hostId: requestedId,
+              ok: false,
+              error: '宿主机当前离线'
+            })
+          );
+        }
+      }
+    }
+
+    return Promise.all(promises);
+  }
+
   /** Scans updatesDir / webDistDir for newer manifests and pushes WS update_available events */
   refreshUpdates(): UpdateChangeEvent[] {
     const changes = this.updates.scanChanges();
+    let hostChanged = false;
     for (const change of changes) {
       if (change.target === 'host') {
+        hostChanged = true;
         for (const host of this.hosts.values()) {
           sendJson(host.ws, {
             type: 'update_available',
@@ -171,7 +342,180 @@ export class PiGoRelayServer {
         });
       }
     }
+    if (hostChanged) {
+      this.scheduleHubActions();
+    }
     return changes;
+  }
+
+  private isHubAuthorized(req: IncomingMessage): boolean {
+    const authHeader = req.headers.authorization?.toString().trim() || '';
+    const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+    const custom = req.headers['x-relay-secret']?.toString().trim() || '';
+    const provided = bearer || custom;
+    if (!provided) return false;
+    return constantTimeEqual(utf8ToBytes(this.opts.relaySecret), utf8ToBytes(provided));
+  }
+
+  private async handleHubHttp(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
+    const method = (req.method || 'GET').toUpperCase();
+    if (method === 'OPTIONS') {
+      res.writeHead(204, {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        'access-control-allow-headers': 'authorization, content-type, x-relay-secret, x-sha256',
+        'access-control-max-age': '86400'
+      });
+      res.end();
+      return;
+    }
+
+    if (!this.isHubAuthorized(req)) {
+      writeHubJson(res, 401, { ok: false, error: 'Unauthorized: invalid or missing RELAY_SECRET' });
+      return;
+    }
+
+    try {
+      if ((pathname === '/api/hub' || pathname === '/api/hub/status') && method === 'GET') {
+        writeHubJson(res, 200, this.getHubSnapshot());
+        return;
+      }
+
+      if (pathname === '/api/hub/policy' && (method === 'PATCH' || method === 'PUT')) {
+        const raw = await readRequestBody(req, MAX_HUB_JSON_BYTES);
+        const body = raw.byteLength > 0 ? (JSON.parse(raw.toString('utf8')) as RelayHubPolicyPatch) : {};
+        const policy = this.hub.updatePolicy(body);
+        this.broadcastHubPolicy();
+        this.scheduleHubActions();
+        writeHubJson(res, 200, { ok: true, policy, snapshot: this.getHubSnapshot() });
+        return;
+      }
+
+      if (pathname === '/api/hub/hosts/command' && method === 'POST') {
+        const raw = await readRequestBody(req, MAX_HUB_JSON_BYTES);
+        const body = (raw.byteLength > 0 ? JSON.parse(raw.toString('utf8')) : {}) as {
+          hostIds?: string[];
+          command?: unknown;
+          timeoutMs?: number;
+        };
+        if (!isValidHubCommand(body.command)) {
+          writeHubJson(res, 400, { ok: false, error: 'Invalid or unsupported hub command' });
+          return;
+        }
+        const hostIds = Array.isArray(body.hostIds)
+          ? body.hostIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          : undefined;
+        const results = await this.sendHubCommand(body.command, {
+          hostIds,
+          timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined
+        });
+        writeHubJson(res, 200, { ok: true, results, snapshot: this.getHubSnapshot() });
+        return;
+      }
+
+      if (pathname === '/api/hub/rollout' && method === 'POST') {
+        const raw = await readRequestBody(req, MAX_HUB_JSON_BYTES);
+        const body = (raw.byteLength > 0 ? JSON.parse(raw.toString('utf8')) : {}) as {
+          hostIds?: string[];
+          force?: boolean;
+          clearCircuitBreaker?: boolean;
+        };
+        if (body.clearCircuitBreaker) {
+          this.hub.updatePolicy({ clearCircuitBreaker: true });
+          this.broadcastHubPolicy();
+        }
+        const hostIds = Array.isArray(body.hostIds)
+          ? body.hostIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          : undefined;
+        const dispatchedHostIds = this.scheduleHubActions({
+          manualTrigger: true,
+          targetHostIds: hostIds,
+          force: Boolean(body.force)
+        });
+        writeHubJson(res, 200, { ok: true, dispatchedHostIds, snapshot: this.getHubSnapshot() });
+        return;
+      }
+
+      if (pathname.startsWith('/api/hub/publish/')) {
+        const segments = pathname.slice('/api/hub/publish/'.length).split('/').filter(Boolean);
+        if (segments.length !== 2) {
+          writeHubJson(res, 404, { ok: false, error: 'Not Found' });
+          return;
+        }
+        const [rawTarget, rawName] = segments as [string, string];
+        if (!isUpdateTarget(rawTarget)) {
+          writeHubJson(res, 404, { ok: false, error: `Unknown update target: ${rawTarget}` });
+          return;
+        }
+
+        if (rawName === 'rollback' && method === 'POST') {
+          const restored = this.updates.rollbackManifest(rawTarget);
+          if (rawTarget === 'host') {
+            this.hub.clearCircuitBreaker();
+          }
+          this.refreshUpdates();
+          if (rawTarget === 'host') {
+            this.scheduleHubActions();
+          }
+          writeHubJson(res, 200, {
+            ok: true,
+            target: rawTarget,
+            version: restored.manifest.payload.version,
+            buildId: restored.manifest.payload.buildId,
+            signed: restored.signed,
+            snapshot: this.getHubSnapshot()
+          });
+          return;
+        }
+
+        if (method !== 'PUT') {
+          writeHubJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+          return;
+        }
+
+        let filename: string;
+        try {
+          filename = decodeURIComponent(rawName);
+        } catch {
+          writeHubJson(res, 400, { ok: false, error: 'Invalid filename encoding' });
+          return;
+        }
+
+        if (filename === 'manifest.json') {
+          const raw = await readRequestBody(req, MAX_HUB_JSON_BYTES);
+          const parsed = JSON.parse(raw.toString('utf8')) as unknown;
+          const published = this.updates.writeManifest(rawTarget, parsed);
+          const changes = this.refreshUpdates();
+          if (rawTarget === 'host' && changes.length === 0) {
+            this.scheduleHubActions();
+          }
+          writeHubJson(res, 200, {
+            ok: true,
+            target: rawTarget,
+            version: published.manifest.payload.version,
+            buildId: published.manifest.payload.buildId,
+            signed: published.signed,
+            previousBackedUp: published.previousBackedUp,
+            snapshot: this.getHubSnapshot()
+          });
+          return;
+        }
+
+        const expectedSha = req.headers['x-sha256']?.toString().trim() || undefined;
+        const bytes = await readRequestBody(req, MAX_HUB_UPLOAD_BYTES);
+        const result = this.updates.writeArtifact(rawTarget, filename, bytes, expectedSha);
+        writeHubJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      writeHubJson(res, 404, { ok: false, error: 'Hub endpoint not found' });
+    } catch (err) {
+      if (err instanceof HttpPayloadTooLargeError) {
+        writeHubJson(res, 413, { ok: false, error: err.message });
+        return;
+      }
+      writeHubJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
@@ -179,6 +523,11 @@ export class PiGoRelayServer {
     if (url.pathname === '/healthz') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, hostsOnline: this.hosts.size }));
+      return;
+    }
+
+    if (url.pathname === '/api/hub' || url.pathname.startsWith('/api/hub/')) {
+      void this.handleHubHttp(req, res, url.pathname);
       return;
     }
 
@@ -271,15 +620,20 @@ export class PiGoRelayServer {
           }
           prev.ws.close(4002, 'Replaced by newer host session');
         }
+        const nowIso = new Date().toISOString();
         session = {
           hostId: msg.hostId,
           hostName: msg.hostName,
           hostSignPub: msg.hostSignPub,
           ws,
-          allowedClientPubKeys: new Set(msg.allowedClientPubKeys)
+          allowedClientPubKeys: new Set(msg.allowedClientPubKeys),
+          connectedAt: nowIso,
+          lastSeenAt: nowIso,
+          ...(msg.telemetry ? { telemetry: msg.telemetry } : {})
         };
         this.hosts.set(msg.hostId, session);
         sendJson(ws, { type: 'host_registered', hostId: msg.hostId });
+        sendJson(ws, { type: 'hub_policy', policy: this.hub.getPolicy() });
         const hostUpdate = this.updates.getTargetSummary('host');
         if (hostUpdate) {
           sendJson(ws, {
@@ -290,11 +644,31 @@ export class PiGoRelayServer {
           });
         }
         this.broadcastHostPresence(msg.hostId, true);
+        if (msg.telemetry) {
+          this.scheduleHubActions();
+        }
         return;
       }
 
       if (!session) {
         sendJson(ws, { type: 'host_error', error: 'Host not registered' });
+        return;
+      }
+
+      session.lastSeenAt = new Date().toISOString();
+
+      if (msg.type === 'host_telemetry') {
+        session.telemetry = msg.telemetry;
+        this.scheduleHubActions();
+        return;
+      }
+
+      if (msg.type === 'hub_command_result') {
+        if (msg.telemetry) {
+          session.telemetry = msg.telemetry;
+        }
+        this.hub.resolveCommand(session.hostId, msg.commandId, msg);
+        this.scheduleHubActions();
         return;
       }
 
@@ -349,6 +723,7 @@ export class PiGoRelayServer {
       if (this.hosts.get(session.hostId)?.ws === ws) {
         this.hosts.delete(session.hostId);
         this.shortCodes.clearHost(session.hostId);
+        this.hub.failPendingCommandsForHost(session.hostId, '宿主机已断开连接');
         this.broadcastHostPresence(session.hostId, false);
         for (const [connId, route] of [...this.routes.entries()]) {
           if (route.hostId === session.hostId) {

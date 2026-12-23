@@ -1,5 +1,11 @@
 import type { HandshakeAckMessage, HandshakeInitMessage } from './channel.js';
-import type { HostUpdateStatus, UpdateTarget } from './updates.js';
+import type {
+  HostHubTelemetry,
+  HostUpdateStatus,
+  RelayHubCommand,
+  RelayHubPolicy,
+  UpdateTarget
+} from './updates.js';
 
 // ============================================================================
 // 1. Pairing Payload (QR / #pair=<base64url> / 8-char code)
@@ -16,7 +22,7 @@ export interface PairingLinkPayload {
 }
 
 // ============================================================================
-// 2. Relay Control Protocol (Zero-DB, Blind Forwarding)
+// 2. Relay Control Protocol (E2EE Blind Forwarding + Host Control Hub)
 // ============================================================================
 export type RelayHostToServerMessage =
   | {
@@ -26,6 +32,19 @@ export type RelayHostToServerMessage =
       hostSignPub: string;
       relaySecret: string;
       allowedClientPubKeys: string[];
+      telemetry?: HostHubTelemetry;
+    }
+  | {
+      type: 'host_telemetry';
+      telemetry: HostHubTelemetry;
+    }
+  | {
+      type: 'hub_command_result';
+      commandId: string;
+      ok: boolean;
+      message?: string;
+      error?: string;
+      telemetry?: HostHubTelemetry;
     }
   | {
       type: 'host_whitelist_sync';
@@ -73,7 +92,9 @@ export type RelayServerToHostMessage =
   | { type: 'host_error'; error: string }
   | { type: 'client_connected'; connId: string; clientIp: string; hello: HandshakeInitMessage; viaPairCode?: boolean }
   | { type: 'client_disconnected'; connId: string }
-  | { type: 'update_available'; target: 'host'; version: string; buildId: string };
+  | { type: 'update_available'; target: 'host'; version: string; buildId: string }
+  | { type: 'hub_policy'; policy: RelayHubPolicy }
+  | { type: 'hub_command'; commandId: string; command: RelayHubCommand };
 
 export type RelayServerToClientMessage =
   | { type: 'presence_challenge'; nonce: string }

@@ -18,8 +18,11 @@ import {
   type DiskUsageCategory,
   type HandshakeInitMessage,
   type HostDiskUsageResult,
+  type HostHubTelemetry,
   type HostRpcMessage,
   type PairingLinkPayload,
+  type PiRuntimeInfo,
+  type RelayHubCommand,
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
 import {
@@ -109,6 +112,10 @@ export class PiGoHostDaemon {
   private relayFailures = 0;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
+  private readonly startedAt = new Date().toISOString();
+  private cachedPiInfo: PiRuntimeInfo | null = null;
+  private piUpdating = false;
+  private lastReportedWorkerCount = -1;
 
   private readonly operations = new OperationLog();
   private readonly peers = new Map<string, ActivePeer>();
@@ -147,6 +154,7 @@ export class PiGoHostDaemon {
           ...(buffered.streamId ? { streamId: buffered.streamId } : {}),
           event: buffered.event
         });
+        this.syncWorkerTelemetryIfChanged();
       },
       onUiRequest: (req) => {
         this.broadcastToPeers({
@@ -156,6 +164,7 @@ export class PiGoHostDaemon {
           kind: req.kind,
           payload: req.payload
         });
+        this.syncWorkerTelemetryIfChanged();
       },
       onUiRequestResolved: (info) => {
         this.broadcastToPeers({
@@ -163,6 +172,7 @@ export class PiGoHostDaemon {
           sessionId: info.sessionId,
           requestId: info.requestId
         });
+        this.syncWorkerTelemetryIfChanged();
       }
     });
 
@@ -170,6 +180,7 @@ export class PiGoHostDaemon {
       configDir: this.store.configDir,
       getRelayUrl: () => this.config.relayUrl,
       getTrustedPublicKeys: () => this.getTrustedUpdatePublicKeys(),
+      isRelayTrusted: () => Boolean(this.config.relayUrl && this.config.relaySecret),
       getAutoUpdate: () => this.isAutoUpdateEnabled(),
       getActiveWorkerCount: () =>
         this.pool.getRunningSessionIds().size + this.pool.listPendingUiRequests().length,
@@ -179,6 +190,7 @@ export class PiGoHostDaemon {
       fetchImpl: opts.fetchImpl,
       onStatusChange: (status) => {
         this.broadcastToPeers({ type: 'host_update_status', status });
+        this.sendRelayTelemetry();
       },
       onRequestRestart: async () => {
         await this.stop();
@@ -353,6 +365,166 @@ export class PiGoHostDaemon {
     return typeof addr === 'object' && addr ? addr.port : this.config.listenPort;
   }
 
+  buildHubTelemetry(): HostHubTelemetry {
+    const st = this.updater.getStatus();
+    this.lastReportedWorkerCount = st.activeWorkerCount;
+    return {
+      hostVersion: st.currentVersion,
+      hostBuildId: st.currentBuildId,
+      managedBySupervisor: st.managedBySupervisor,
+      trustMode: st.trustMode ?? (this.getTrustedUpdatePublicKeys().length > 0 ? 'signed' : 'relay'),
+      updateState: st.state,
+      autoUpdate: st.autoUpdate,
+      ...(st.availableVersion ? { availableVersion: st.availableVersion } : {}),
+      ...(st.availableBuildId ? { availableBuildId: st.availableBuildId } : {}),
+      ...(st.stagedVersion ? { stagedVersion: st.stagedVersion } : {}),
+      ...(st.stagedBuildId ? { stagedBuildId: st.stagedBuildId } : {}),
+      ...(st.rollbackFrom ? { rollbackFrom: st.rollbackFrom } : {}),
+      ...(st.lastError ? { lastError: st.lastError } : {}),
+      ...(st.lastCheckedAt ? { lastCheckedAt: st.lastCheckedAt } : {}),
+      activeWorkerCount: st.activeWorkerCount,
+      ...(this.cachedPiInfo
+        ? {
+            piInstalled: this.cachedPiInfo.installed,
+            piPackage: this.cachedPiInfo.packageName,
+            ...(this.cachedPiInfo.currentVersion ? { piVersion: this.cachedPiInfo.currentVersion } : {}),
+            ...(this.cachedPiInfo.latestVersion ? { piLatestVersion: this.cachedPiInfo.latestVersion } : {}),
+            ...(typeof this.cachedPiInfo.updateAvailable === 'boolean'
+              ? { piUpdateAvailable: this.cachedPiInfo.updateAvailable }
+              : {}),
+            ...(this.cachedPiInfo.error ? { piError: this.cachedPiInfo.error } : {})
+          }
+        : {}),
+      ...(this.piUpdating ? { piUpdating: true } : {}),
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+      startedAt: this.startedAt
+    };
+  }
+
+  private sendRelayTelemetry(): void {
+    if (!this.relayRegistered || !this.relayWs || this.relayWs.readyState !== WebSocket.OPEN) return;
+    this.relayWs.send(
+      JSON.stringify({
+        type: 'host_telemetry',
+        telemetry: this.buildHubTelemetry()
+      })
+    );
+  }
+
+  private syncWorkerTelemetryIfChanged(): void {
+    const current = this.pool.getRunningSessionIds().size + this.pool.listPendingUiRequests().length;
+    if (current !== this.lastReportedWorkerCount) {
+      this.sendRelayTelemetry();
+    }
+  }
+
+  private async refreshPiInfoForTelemetry(options: { checkLatest?: boolean; packageName?: string } = {}): Promise<PiRuntimeInfo> {
+    const info = await this.piRuntime.inspect(this.config.piCommand, options);
+    this.cachedPiInfo = info;
+    this.sendRelayTelemetry();
+    return info;
+  }
+
+  private async handleRelayHubCommand(commandId: string, command: RelayHubCommand, ws: WebSocket): Promise<void> {
+    const sendResult = (payload: { ok: boolean; message?: string; error?: string }) => {
+      if (this.relayWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(
+        JSON.stringify({
+          type: 'hub_command_result',
+          commandId,
+          ok: payload.ok,
+          ...(payload.message ? { message: payload.message } : {}),
+          ...(payload.error ? { error: payload.error } : {}),
+          telemetry: this.buildHubTelemetry()
+        })
+      );
+    };
+
+    try {
+      switch (command.action) {
+        case 'host_check_update': {
+          const st = await this.updater.checkForUpdate({
+            applyIfAvailable: Boolean(command.applyIfAvailable),
+            force: Boolean(command.force)
+          });
+          if (st.state === 'error') {
+            sendResult({ ok: false, error: st.lastError || 'Host 更新检查失败' });
+          } else {
+            const msg =
+              st.state === 'restarting'
+                ? `正在重启切换至 v${st.stagedVersion} (${st.stagedBuildId})`
+                : st.state === 'waiting_idle'
+                  ? `已就绪 v${st.stagedVersion}，等待 ${st.activeWorkerCount} 个会话空闲后重启`
+                  : st.state === 'staged'
+                    ? `新版本 v${st.stagedVersion} 已下载并暂存`
+                    : `已是最新 v${st.currentVersion} (${st.currentBuildId})`;
+            sendResult({ ok: true, message: msg });
+          }
+          return;
+        }
+        case 'host_apply_update': {
+          const st = await this.updater.applyStagedUpdate({ force: Boolean(command.force) });
+          if (st.state === 'error') {
+            sendResult({ ok: false, error: st.lastError || '应用宿主机更新失败' });
+          } else {
+            sendResult({
+              ok: true,
+              message:
+                st.state === 'restarting'
+                  ? `正在切换至 v${st.stagedVersion} 并重启`
+                  : st.state === 'waiting_idle'
+                    ? `等待 ${st.activeWorkerCount} 个活跃会话空闲后自动切换`
+                    : `当前状态: ${st.state}`
+            });
+          }
+          return;
+        }
+        case 'pi_inspect': {
+          const info = await this.refreshPiInfoForTelemetry({
+            checkLatest: Boolean(command.checkLatest),
+            packageName: command.packageName
+          });
+          sendResult({
+            ok: !info.error,
+            message: info.installed
+              ? `Pi ${info.currentVersion ?? 'installed'}${info.latestVersion ? ` (latest ${info.latestVersion})` : ''}`
+              : 'Pi 未安装',
+            error: info.error
+          });
+          return;
+        }
+        case 'pi_update': {
+          this.piUpdating = true;
+          this.sendRelayTelemetry();
+          try {
+            const res = await this.piRuntime.installOrUpdate(this.config.piCommand, {
+              packageSpec: command.packageSpec
+            });
+            this.cachedPiInfo = await this.piRuntime.inspect(this.config.piCommand, {
+              checkLatest: false
+            });
+            this.piUpdating = false;
+            sendResult({
+              ok: res.ok,
+              message: res.ok
+                ? `Pi 已更新: ${res.previousVersion || '未安装'} -> ${res.currentVersion || '已安装'}`
+                : undefined,
+              error: res.error
+            });
+          } finally {
+            this.piUpdating = false;
+            this.sendRelayTelemetry();
+          }
+          return;
+        }
+      }
+    } catch (err) {
+      sendResult({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   private connectRelay(): void {
     if (this.stopping || !this.config.relayUrl || !this.config.relaySecret) return;
     const wsBase = this.config.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
@@ -380,7 +552,8 @@ export class PiGoHostDaemon {
           hostName: this.config.hostName,
           hostSignPub: this.config.identity.publicKey,
           relaySecret: this.config.relaySecret,
-          allowedClientPubKeys
+          allowedClientPubKeys,
+          telemetry: this.buildHubTelemetry()
         })
       );
       if (this.activePairCode && Date.now() < this.activePairCode.expiresAt) {
@@ -417,9 +590,14 @@ export class PiGoHostDaemon {
       if (msg.type === 'host_registered' && msg.hostId === this.config.identity.id) {
         this.relayRegistered = true;
         this.relayFailures = 0;
-        if (this.getTrustedUpdatePublicKeys().length > 0) {
-          void this.updater.checkForUpdate({ applyIfAvailable: this.isAutoUpdateEnabled() });
-        }
+        // Populate Pi version telemetry asynchronously without blocking registration
+        void this.refreshPiInfoForTelemetry({ checkLatest: false }).catch(() => {
+          // ignore local pi probe error
+        });
+      } else if (msg.type === 'hub_policy') {
+        this.updater.setRelayPolicy(msg.policy);
+      } else if (msg.type === 'hub_command') {
+        void this.handleRelayHubCommand(msg.commandId, msg.command, ws);
       } else if (msg.type === 'update_available' && msg.target === 'host') {
         this.updater.onRelayUpdateHint(msg.version, msg.buildId);
       } else if (msg.type === 'client_connected') {
@@ -815,15 +993,25 @@ export class PiGoHostDaemon {
         });
 
       case 'host.piInfo':
-        return this.piRuntime.inspect(this.config.piCommand, {
+        return this.refreshPiInfoForTelemetry({
           checkLatest: Boolean(req.params?.checkLatest),
           packageName: req.params?.packageName
         });
 
-      case 'host.updatePi':
-        return this.piRuntime.installOrUpdate(this.config.piCommand, {
-          packageSpec: req.params?.packageSpec
-        });
+      case 'host.updatePi': {
+        this.piUpdating = true;
+        this.sendRelayTelemetry();
+        try {
+          const res = await this.piRuntime.installOrUpdate(this.config.piCommand, {
+            packageSpec: req.params?.packageSpec
+          });
+          this.cachedPiInfo = await this.piRuntime.inspect(this.config.piCommand, { checkLatest: false });
+          return res;
+        } finally {
+          this.piUpdating = false;
+          this.sendRelayTelemetry();
+        }
+      }
 
       case 'workspaces.list':
         return { workspaces: this.store.listWorkspaces() };

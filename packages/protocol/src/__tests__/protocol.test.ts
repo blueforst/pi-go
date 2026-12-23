@@ -207,4 +207,35 @@ describe('@pi-go/protocol E2EE & framing', () => {
     expect(isValidPiPackageSpec('@earendil-works/pi-coding-agent@latest; rm -rf /')).toBe(false);
     expect(extractPiPackageName('@mariozechner/pi-coding-agent@0.73.1')).toBe('@mariozechner/pi-coding-agent');
   });
+
+  it('validates Relay-trusted manifests while keeping verifyUpdateManifest strictly signed-only', async () => {
+    const { createRelayManifest, validateRelayTrustedManifest } = await import('../index.js');
+    const relayManifest = createRelayManifest({
+      schemaVersion: 1,
+      target: 'host',
+      version: '0.3.0',
+      buildId: 'hub-1',
+      publishedAt: '2026-12-23T12:00:00.000Z',
+      artifact: {
+        url: '/updates/host/pi-go-host-0.3.0.tar.gz',
+        sha256: 'b'.repeat(64),
+        size: 2048
+      }
+    });
+
+    const ok = validateRelayTrustedManifest(relayManifest, 'host');
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.signed).toBe(false);
+      expect(ok.manifest.payload.version).toBe('0.3.0');
+    }
+
+    const wrongTarget = validateRelayTrustedManifest(relayManifest, 'desktop');
+    expect(wrongTarget.ok).toBe(false);
+
+    // Strict verifier still rejects unsigned manifests
+    const signer = generateIdentityKeyPair();
+    const strict = verifyUpdateManifest(relayManifest, [signer.publicKey], 'host');
+    expect(strict.ok).toBe(false);
+  });
 });

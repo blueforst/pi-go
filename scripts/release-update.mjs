@@ -1,15 +1,24 @@
 #!/usr/bin/env node
 /**
- * Pi-Go Offline-Signed Release Packaging CLI
+ * Pi-Go Release & Relay Host Hub CLI
  *
- * Distributes Ed25519-signed updates through self-hosted @pi-go/relay (`UPDATES_DIR`)
- * while preserving the Zero-Trust Relay security boundary (private signing key stays offline).
+ * Distributes Host / Desktop / Mobile updates to @pi-go/relay (locally to `UPDATES_DIR`
+ * or remotely via `PUT /api/hub/publish/...` authenticated by RELAY_SECRET) and operates
+ * the Relay Host Control Hub (fleet status, policy, rolling rollout, Pi kernel batch updates).
  *
- * Commands:
+ * Release Commands (`--key` is optional; omit for self-hosted Relay-trusted mode):
  *   keygen          [--out <path>]
- *   publish-host    --key <path> [--out ./updates] [--version <ver>] [--build-id <id>] [--notes "..."]
- *   publish-desktop --key <path> --platform <os-arch> --file <artifact> [--out ./updates] [--version <ver>] [--native-sig "..."] [--notes "..."]
- *   publish-mobile  --key <path> [--out ./updates] [--version <ver>] [--min-native <ver>] [--bundle <zip>] [--apk <apk>] [--ios-url <url>] [--notes "..."]
+ *   publish-host    [--key <path>] [--out ./updates] [--relay <url> --secret <sec>] [--version <ver>] [--build-id <id>] [--notes "..."]
+ *   publish-desktop [--key <path>] --platform <os-arch> --file <artifact> [--out ./updates] [--relay <url> --secret <sec>] [--version <ver>] [--native-sig "..."] [--notes "..."]
+ *   publish-mobile  [--key <path>] [--out ./updates] [--relay <url> --secret <sec>] [--version <ver>] [--min-native <ver>] [--bundle <zip>] [--apk <apk>] [--ios-url <url>] [--notes "..."]
+ *
+ * Relay Host Hub Commands (`--relay` defaults to $PI_GO_RELAY_URL, `--secret` defaults to $RELAY_SECRET):
+ *   hub-status      [--relay <url>] [--secret <sec>] [--json]
+ *   hub-policy      [--relay <url>] [--secret <sec>] [--mode auto|manual|paused] [--strategy rolling|parallel] [--pause-on-rollback on|off] [--pi-spec <spec|clear>] [--pi-auto on|off] [--clear-breaker]
+ *   hub-rollout     [--relay <url>] [--secret <sec>] [--hosts id1,id2] [--force] [--clear-breaker]
+ *   hub-command     [--relay <url>] [--secret <sec>] --action <host_check_update|host_apply_update|pi_inspect|pi_update> [--hosts id1,id2] [--apply] [--force] [--check-latest] [--pi-spec <spec>]
+ *   hub-pi-update   [--relay <url>] [--secret <sec>] [--hosts id1,id2] [--spec <pkg@ver>]
+ *   hub-rollback    [--relay <url>] [--secret <sec>] [--target host|desktop|mobile]
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,7 +28,9 @@ import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
+  createRelayManifest,
   generateIdentityKeyPair,
+  normalizeRelayHttpBase,
   sha256Hex,
   signUpdateManifest
 } from '../packages/protocol/dist/index.js';
@@ -57,16 +68,73 @@ function defaultBuildId() {
   return sha ? `${sha}-${stamp}` : `rel-${stamp}`;
 }
 
-function loadSigningKey(keyPath) {
-  if (!keyPath) {
-    throw new Error('Missing --key <signing-key.json>. Run `keygen` first to create an offline Ed25519 signing key.');
-  }
+function loadOptionalSigningKey(keyPath) {
+  if (!keyPath) return null;
   const resolved = path.resolve(keyPath.replace(/^~(?=\/|$)/, os.homedir()));
   const key = readJson(resolved);
   if (!key?.publicKey || !key?.privateKey) {
     throw new Error(`Invalid signing key file: ${resolved}`);
   }
   return key;
+}
+
+function wrapManifest(payload, key) {
+  return key ? signUpdateManifest(payload, key) : createRelayManifest(payload);
+}
+
+function resolveRelayAuth(args, required = false) {
+  const relayRaw = getArg(args, '--relay') || process.env.PI_GO_RELAY_URL || '';
+  const secret = getArg(args, '--secret') || process.env.RELAY_SECRET || '';
+  const relayBase = normalizeRelayHttpBase(relayRaw);
+  if (required) {
+    if (!relayBase) throw new Error('Missing --relay <url> (or PI_GO_RELAY_URL env var).');
+    if (!secret) throw new Error('Missing --secret <RELAY_SECRET> (or RELAY_SECRET env var).');
+  } else if (relayBase && !secret) {
+    throw new Error('Passed --relay without --secret (or RELAY_SECRET env var).');
+  }
+  return { relayBase, secret };
+}
+
+async function relayFetchJson(relayBase, secret, apiPath, init = {}) {
+  const url = `${relayBase}${apiPath}`;
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      authorization: `Bearer ${secret}`,
+      ...(init.body && typeof init.body === 'string' ? { 'content-type': 'application/json' } : {}),
+      ...(init.headers || {})
+    }
+  });
+  const text = await res.text();
+  let parsed;
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    parsed = { ok: false, error: text || `HTTP ${res.status}` };
+  }
+  if (!res.ok) {
+    throw new Error(`Relay ${init.method || 'GET'} ${apiPath} failed (HTTP ${res.status}): ${parsed?.error || text}`);
+  }
+  return parsed;
+}
+
+async function uploadArtifactToRelay(relayBase, secret, target, fileName, bytes) {
+  const hash = sha256Hex(bytes);
+  return relayFetchJson(relayBase, secret, `/api/hub/publish/${target}/${encodeURIComponent(fileName)}`, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-sha256': hash
+    },
+    body: bytes
+  });
+}
+
+async function uploadManifestToRelay(relayBase, secret, target, manifest) {
+  return relayFetchJson(relayBase, secret, `/api/hub/publish/${target}/manifest.json`, {
+    method: 'PUT',
+    body: JSON.stringify(manifest)
+  });
 }
 
 function collectFilesRecursively(baseDir, tarPrefix, entries, filter = () => true) {
@@ -111,7 +179,7 @@ function resolvePackageDir(pkgName, fromPkgJson) {
   throw new Error(`Could not resolve package directory for ${pkgName}`);
 }
 
-/** Minimal store-mode ZIP writer (no external `zip` binary required) for Capacitor web bundles */
+/** Minimal deflate ZIP writer (no external `zip` binary required) for Capacitor web bundles */
 function createZipBuffer(files) {
   const crcTable = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -143,7 +211,7 @@ function createZipBuffer(files) {
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0, 6);
-    local.writeUInt16LE(8, 8); // deflate
+    local.writeUInt16LE(8, 8);
     local.writeUInt16LE(0, 10);
     local.writeUInt16LE(0, 12);
     local.writeUInt32LE(crc, 14);
@@ -158,7 +226,7 @@ function createZipBuffer(files) {
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0, 8);
-    central.writeUInt16LE(8, 10); // deflate
+    central.writeUInt16LE(8, 10);
     central.writeUInt16LE(0, 12);
     central.writeUInt16LE(0, 14);
     central.writeUInt32LE(crc, 16);
@@ -202,18 +270,20 @@ function cmdKeygen(args) {
   }
   const key = generateIdentityKeyPair();
   writeJsonAtomic(outPath, { ...key, createdAt: new Date().toISOString() }, 0o600);
-  console.log(`[pi-go-release] Generated offline Ed25519 release signing key: ${outPath}`);
+  console.log(`[pi-go-release] Generated optional offline Ed25519 signing key: ${outPath}`);
   console.log(`  keyId     : ${key.id}`);
   console.log(`  publicKey : ${key.publicKey}`);
-  console.log('\nKeep the signing-key.json file OFFLINE (never copy it to the Relay server).');
-  console.log('Configure the publicKey on each Host via:');
-  console.log(`  PI_GO_UPDATE_PUBLIC_KEYS="${key.publicKey}"`);
-  console.log(`  # or locally: pi-go update trust-key "${key.publicKey}"`);
+  console.log('\nOptional strict mode: pin this publicKey on Hosts via PI_GO_UPDATE_PUBLIC_KEYS.');
+  console.log('In default self-hosted Relay-trusted mode, Hosts automatically trust updates from their Relay.');
 }
 
-function cmdPublishHost(args) {
-  const key = loadSigningKey(getArg(args, '--key'));
-  const outRoot = path.resolve(getArg(args, '--out') || path.join(repoRoot, 'updates'));
+async function cmdPublishHost(args) {
+  const key = loadOptionalSigningKey(getArg(args, '--key'));
+  const { relayBase, secret } = resolveRelayAuth(args, false);
+  const outArg = getArg(args, '--out');
+  const writeLocal = Boolean(outArg || !relayBase);
+  const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
+
   const hostPkgPath = path.join(repoRoot, 'packages/host/package.json');
   const protoPkgPath = path.join(repoRoot, 'packages/protocol/package.json');
   const hostPkg = readJson(hostPkgPath);
@@ -237,7 +307,6 @@ function cmdPublishHost(args) {
       )
     }
   ];
-  // 1. Host & Protocol package metadata + compiled dist
   const cleanHostPkg = { ...hostPkg, version };
   entries.push({
     path: 'packages/host/package.json',
@@ -250,7 +319,7 @@ function cmdPublishHost(args) {
   entries.push({ path: 'packages/protocol/package.json', content: protoPkgBuf });
   collectFilesRecursively(protoDistDir, 'packages/protocol/dist', entries, (rel) => !rel.startsWith('__tests__/'));
 
-  // 2. Self-contained node_modules (no symlinks so extracted slot runs identically anywhere)
+  // Self-contained node_modules (no symlinks so extracted slot runs identically anywhere)
   entries.push({ path: 'node_modules/@pi-go/protocol/package.json', content: protoPkgBuf });
   collectFilesRecursively(protoDistDir, 'node_modules/@pi-go/protocol/dist', entries, (rel) => !rel.startsWith('__tests__/'));
 
@@ -271,11 +340,7 @@ function cmdPublishHost(args) {
   const safeVer = version.replace(/[^0-9A-Za-z._-]/g, '_');
   const safeBuild = buildId.replace(/[^0-9A-Za-z._-]/g, '_');
   const fileName = `pi-go-host-${safeVer}-${safeBuild}.tar.gz`;
-  const hostOutDir = path.join(outRoot, 'host');
-  fs.mkdirSync(hostOutDir, { recursive: true });
-  fs.writeFileSync(path.join(hostOutDir, fileName), archiveBytes);
-
-  const manifest = signUpdateManifest(
+  const manifest = wrapManifest(
     {
       schemaVersion: 1,
       target: 'host',
@@ -291,21 +356,41 @@ function cmdPublishHost(args) {
     },
     key
   );
-  writeJsonAtomic(path.join(hostOutDir, 'manifest.json'), manifest);
 
-  console.log(`[pi-go-release] Published Host release v${version} (${buildId})`);
-  console.log(`  bundle   : ${path.join(hostOutDir, fileName)} (${(archiveBytes.byteLength / 1024).toFixed(1)} KiB)`);
-  console.log(`  manifest : ${path.join(hostOutDir, 'manifest.json')}`);
-  console.log(`  sha256   : ${manifest.payload.artifact.sha256}`);
+  if (writeLocal) {
+    const hostOutDir = path.join(outRoot, 'host');
+    fs.mkdirSync(hostOutDir, { recursive: true });
+    fs.writeFileSync(path.join(hostOutDir, fileName), archiveBytes);
+    writeJsonAtomic(path.join(hostOutDir, 'manifest.json'), manifest);
+    console.log(`[pi-go-release] Wrote local Host release v${version} (${buildId}, ${key ? 'signed' : 'relay-trusted'})`);
+    console.log(`  bundle   : ${path.join(hostOutDir, fileName)} (${(archiveBytes.byteLength / 1024).toFixed(1)} KiB)`);
+    console.log(`  manifest : ${path.join(hostOutDir, 'manifest.json')}`);
+    console.log(`  sha256   : ${manifest.payload.artifact.sha256}`);
+  }
+
+  if (relayBase) {
+    await uploadArtifactToRelay(relayBase, secret, 'host', fileName, archiveBytes);
+    const res = await uploadManifestToRelay(relayBase, secret, 'host', manifest);
+    console.log(`[pi-go-release] Uploaded Host release v${version} (${buildId}) to Relay ${relayBase}`);
+    console.log(`  mode     : ${res.signed ? 'signed' : 'relay-trusted'} (hosts online: ${res.snapshot?.hosts?.length ?? 0})`);
+    if (res.snapshot?.activeRollout) {
+      const r = res.snapshot.activeRollout;
+      console.log(`  rollout  : strategy=${r.strategy} inFlight=${r.inFlightHostId || 'none'} paused=${r.paused}`);
+    }
+  }
 }
 
-function cmdPublishDesktop(args) {
-  const key = loadSigningKey(getArg(args, '--key'));
-  const outRoot = path.resolve(getArg(args, '--out') || path.join(repoRoot, 'updates'));
+async function cmdPublishDesktop(args) {
+  const key = loadOptionalSigningKey(getArg(args, '--key'));
+  const { relayBase, secret } = resolveRelayAuth(args, false);
+  const outArg = getArg(args, '--out');
+  const writeLocal = Boolean(outArg || !relayBase);
+  const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
+
   const platform = getArg(args, '--platform');
   const fileArg = getArg(args, '--file');
   if (!platform || !fileArg) {
-    throw new Error('Usage: publish-desktop --key <key.json> --platform <darwin-aarch64|linux-x86_64|windows-x86_64> --file <artifact>');
+    throw new Error('Usage: publish-desktop [--key <key.json>] --platform <darwin-aarch64|linux-x86_64|windows-x86_64> --file <artifact>');
   }
   const srcFile = path.resolve(fileArg);
   if (!fs.existsSync(srcFile)) throw new Error(`Artifact not found: ${srcFile}`);
@@ -317,15 +402,24 @@ function cmdPublishDesktop(args) {
   const nativeSig = getArg(args, '--native-sig');
 
   const outDir = path.join(outRoot, 'desktop');
-  fs.mkdirSync(outDir, { recursive: true });
   const fileName = path.basename(srcFile);
   const bytes = fs.readFileSync(srcFile);
-  fs.writeFileSync(path.join(outDir, fileName), bytes);
 
-  // Merge with existing platforms if publishing same version for multiple OS/arch targets
   let platforms = {};
   const manifestPath = path.join(outDir, 'manifest.json');
-  if (fs.existsSync(manifestPath)) {
+  if (relayBase) {
+    try {
+      const remoteRes = await fetch(`${relayBase}/updates/desktop/manifest.json`);
+      if (remoteRes.ok) {
+        const prev = await remoteRes.json();
+        if (prev?.payload?.version === version && prev?.payload?.platforms) {
+          platforms = { ...prev.payload.platforms };
+        }
+      }
+    } catch {
+      // start fresh
+    }
+  } else if (fs.existsSync(manifestPath)) {
     try {
       const prev = readJson(manifestPath);
       if (prev?.payload?.version === version && prev?.payload?.platforms) {
@@ -343,7 +437,7 @@ function cmdPublishDesktop(args) {
     ...(nativeSig ? { nativeSignature: nativeSig } : {})
   };
 
-  const manifest = signUpdateManifest(
+  const manifest = wrapManifest(
     {
       schemaVersion: 1,
       target: 'desktop',
@@ -355,16 +449,30 @@ function cmdPublishDesktop(args) {
     },
     key
   );
-  writeJsonAtomic(manifestPath, manifest);
 
-  console.log(`[pi-go-release] Published Desktop release v${version} (${platform})`);
-  console.log(`  artifact : ${path.join(outDir, fileName)} (${(bytes.byteLength / 1024).toFixed(1)} KiB)`);
-  console.log(`  manifest : ${manifestPath}`);
+  if (writeLocal) {
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, fileName), bytes);
+    writeJsonAtomic(manifestPath, manifest);
+    console.log(`[pi-go-release] Wrote local Desktop release v${version} (${platform}, ${key ? 'signed' : 'relay-trusted'})`);
+    console.log(`  artifact : ${path.join(outDir, fileName)} (${(bytes.byteLength / 1024).toFixed(1)} KiB)`);
+    console.log(`  manifest : ${manifestPath}`);
+  }
+
+  if (relayBase) {
+    await uploadArtifactToRelay(relayBase, secret, 'desktop', fileName, bytes);
+    await uploadManifestToRelay(relayBase, secret, 'desktop', manifest);
+    console.log(`[pi-go-release] Uploaded Desktop release v${version} (${platform}) to Relay ${relayBase}`);
+  }
 }
 
-function cmdPublishMobile(args) {
-  const key = loadSigningKey(getArg(args, '--key'));
-  const outRoot = path.resolve(getArg(args, '--out') || path.join(repoRoot, 'updates'));
+async function cmdPublishMobile(args) {
+  const key = loadOptionalSigningKey(getArg(args, '--key'));
+  const { relayBase, secret } = resolveRelayAuth(args, false);
+  const outArg = getArg(args, '--out');
+  const writeLocal = Boolean(outArg || !relayBase);
+  const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
+
   const mobilePkg = readJson(path.join(repoRoot, 'mobile/package.json'));
   const version = getArg(args, '--version') || mobilePkg.version || '0.1.0';
   const buildId = getArg(args, '--build-id') || defaultBuildId();
@@ -375,8 +483,6 @@ function cmdPublishMobile(args) {
   const iosUrl = getArg(args, '--ios-url');
 
   const outDir = path.join(outRoot, 'mobile');
-  fs.mkdirSync(outDir, { recursive: true });
-
   const safeVer = version.replace(/[^0-9A-Za-z._-]/g, '_');
   const safeBuild = buildId.replace(/[^0-9A-Za-z._-]/g, '_');
   let bundleBytes;
@@ -397,7 +503,6 @@ function cmdPublishMobile(args) {
     bundleBytes = createZipBuffer(cleaned);
     bundleFileName = `pi-go-mobile-web-${safeVer}-${safeBuild}.zip`;
   }
-  fs.writeFileSync(path.join(outDir, bundleFileName), bundleBytes);
 
   const platforms = {
     'web-bundle': {
@@ -407,11 +512,12 @@ function cmdPublishMobile(args) {
     }
   };
 
+  let apkUpload = null;
   if (apkArg) {
     const apkSrc = path.resolve(apkArg);
     const apkBytes = fs.readFileSync(apkSrc);
     const apkName = path.basename(apkSrc);
-    fs.writeFileSync(path.join(outDir, apkName), apkBytes);
+    apkUpload = { name: apkName, bytes: apkBytes };
     platforms['android-apk'] = {
       url: `/updates/mobile/${apkName}`,
       sha256: sha256Hex(apkBytes),
@@ -427,7 +533,7 @@ function cmdPublishMobile(args) {
     };
   }
 
-  const manifest = signUpdateManifest(
+  const manifest = wrapManifest(
     {
       schemaVersion: 1,
       target: 'mobile',
@@ -441,26 +547,210 @@ function cmdPublishMobile(args) {
     },
     key
   );
-  writeJsonAtomic(path.join(outDir, 'manifest.json'), manifest);
 
-  console.log(`[pi-go-release] Published Mobile OTA release v${version} (${buildId}, minNative=${minNativeVersion})`);
-  console.log(`  bundle   : ${path.join(outDir, bundleFileName)} (${(bundleBytes.byteLength / 1024).toFixed(1)} KiB)`);
-  console.log(`  manifest : ${path.join(outDir, 'manifest.json')}`);
+  if (writeLocal) {
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, bundleFileName), bundleBytes);
+    if (apkUpload) fs.writeFileSync(path.join(outDir, apkUpload.name), apkUpload.bytes);
+    writeJsonAtomic(path.join(outDir, 'manifest.json'), manifest);
+    console.log(`[pi-go-release] Wrote local Mobile OTA release v${version} (${buildId}, ${key ? 'signed' : 'relay-trusted'})`);
+    console.log(`  bundle   : ${path.join(outDir, bundleFileName)} (${(bundleBytes.byteLength / 1024).toFixed(1)} KiB)`);
+    console.log(`  manifest : ${path.join(outDir, 'manifest.json')}`);
+  }
+
+  if (relayBase) {
+    await uploadArtifactToRelay(relayBase, secret, 'mobile', bundleFileName, bundleBytes);
+    if (apkUpload) await uploadArtifactToRelay(relayBase, secret, 'mobile', apkUpload.name, apkUpload.bytes);
+    await uploadManifestToRelay(relayBase, secret, 'mobile', manifest);
+    console.log(`[pi-go-release] Uploaded Mobile OTA release v${version} (${buildId}) to Relay ${relayBase}`);
+  }
 }
 
-const args = process.argv.slice(2);
-const cmd = args[0];
+function parseHostIdList(args) {
+  const raw = getArg(args, '--hosts');
+  if (!raw) return undefined;
+  const list = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  return list.length > 0 ? list : undefined;
+}
 
-try {
+function printHubSnapshot(snap) {
+  console.log(`Relay Time : ${snap.relayTime}`);
+  const p = snap.policy;
+  console.log(
+    `Policy     : mode=${p.hostUpdateMode} strategy=${p.rolloutStrategy} pauseOnRollback=${p.pauseOnRollback} piAuto=${p.piAutoUpdate}${p.piTargetSpec ? ` piTarget=${p.piTargetSpec}` : ''}`
+  );
+  if (p.pausedReleaseId) {
+    console.log(`BREAKER    : PAUSED on ${p.pausedReleaseId} (${p.pausedReason || 'rollback detected'})`);
+  }
+  const hostCat = snap.catalog?.targets?.host;
+  const webCat = snap.catalog?.web;
+  console.log(
+    `Catalog    : host=${hostCat ? `v${hostCat.version}/${hostCat.buildId} (${hostCat.signed ? 'signed' : 'relay'})` : '(none)'} | web=${webCat ? `v${webCat.version}/${webCat.buildId}` : '(none)'}`
+  );
+  if (snap.activeRollout) {
+    const r = snap.activeRollout;
+    console.log(
+      `Rollout    : target=${r.targetReleaseId} inFlight=${r.inFlightHostId || '-'} done=${r.completedHostIds.length} failed=${r.failedHostIds.length} paused=${r.paused}`
+    );
+  }
+  console.log(`Hosts (${snap.hosts.length} online):`);
+  if (snap.hosts.length === 0) {
+    console.log('  (no online hosts)');
+    return;
+  }
+  for (const h of snap.hosts) {
+    const t = h.telemetry;
+    const hostVer = t ? `v${t.hostVersion}/${t.hostBuildId}` : 'unknown';
+    const piVer = t?.piInstalled ? `pi=${t.piVersion || 'installed'}${t.piUpdateAvailable && t.piLatestVersion ? `->${t.piLatestVersion}` : ''}` : 'pi=?';
+    const state = t ? `${t.updateState}${t.trustMode ? `/${t.trustMode}` : ''}${t.managedBySupervisor ? '/sup' : '/nosup'}` : 'no-telemetry';
+    const workers = t ? `workers=${t.activeWorkerCount}` : '';
+    const extra = [
+      t?.rollbackFrom ? `rollback=${t.rollbackFrom}` : '',
+      t?.lastError ? `err=${t.lastError}` : '',
+      t?.platform ? `${t.platform}-${t.arch}` : ''
+    ]
+      .filter(Boolean)
+      .join(' ');
+    console.log(`  - ${h.hostName} [${h.hostId}]  ${hostVer}  ${state}  ${piVer}  ${workers}${extra ? `  ${extra}` : ''}`);
+  }
+}
+
+async function cmdHubStatus(args) {
+  const { relayBase, secret } = resolveRelayAuth(args, true);
+  const snap = await relayFetchJson(relayBase, secret, '/api/hub/status');
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(snap, null, 2));
+  } else {
+    printHubSnapshot(snap);
+  }
+}
+
+async function cmdHubPolicy(args) {
+  const { relayBase, secret } = resolveRelayAuth(args, true);
+  const patch = {};
+  const mode = getArg(args, '--mode');
+  if (mode) patch.hostUpdateMode = mode;
+  const strategy = getArg(args, '--strategy');
+  if (strategy) patch.rolloutStrategy = strategy;
+  const pauseOnRollback = getArg(args, '--pause-on-rollback');
+  if (pauseOnRollback === 'on' || pauseOnRollback === 'true') patch.pauseOnRollback = true;
+  if (pauseOnRollback === 'off' || pauseOnRollback === 'false') patch.pauseOnRollback = false;
+  const piSpec = getArg(args, '--pi-spec');
+  if (piSpec !== undefined) patch.piTargetSpec = piSpec === 'clear' ? null : piSpec;
+  const piAuto = getArg(args, '--pi-auto');
+  if (piAuto === 'on' || piAuto === 'true') patch.piAutoUpdate = true;
+  if (piAuto === 'off' || piAuto === 'false') patch.piAutoUpdate = false;
+  if (args.includes('--clear-breaker')) patch.clearCircuitBreaker = true;
+
+  const res = await relayFetchJson(relayBase, secret, '/api/hub/policy', {
+    method: 'PATCH',
+    body: JSON.stringify(patch)
+  });
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    console.log('[pi-go-hub] Policy updated and broadcast to online Hosts.');
+    printHubSnapshot(res.snapshot);
+  }
+}
+
+async function cmdHubRollout(args) {
+  const { relayBase, secret } = resolveRelayAuth(args, true);
+  const res = await relayFetchJson(relayBase, secret, '/api/hub/rollout', {
+    method: 'POST',
+    body: JSON.stringify({
+      hostIds: parseHostIdList(args),
+      force: args.includes('--force'),
+      clearCircuitBreaker: args.includes('--clear-breaker')
+    })
+  });
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    console.log(`[pi-go-hub] Dispatched rollout to ${res.dispatchedHostIds.length} host(s): ${res.dispatchedHostIds.join(', ') || '(none eligible)'}`);
+    printHubSnapshot(res.snapshot);
+  }
+}
+
+async function cmdHubCommand(args) {
+  const { relayBase, secret } = resolveRelayAuth(args, true);
+  const action = getArg(args, '--action');
+  if (!action) {
+    throw new Error('Missing --action <host_check_update|host_apply_update|pi_inspect|pi_update>');
+  }
+  const command = { action };
+  if (action === 'host_check_update') {
+    command.applyIfAvailable = args.includes('--apply');
+    command.force = args.includes('--force');
+  } else if (action === 'host_apply_update') {
+    command.force = args.includes('--force');
+  } else if (action === 'pi_inspect') {
+    command.checkLatest = args.includes('--check-latest');
+    const pkg = getArg(args, '--pi-spec');
+    if (pkg) command.packageName = pkg;
+  } else if (action === 'pi_update') {
+    const spec = getArg(args, '--pi-spec') || getArg(args, '--spec');
+    if (spec) command.packageSpec = spec;
+  }
+  const res = await relayFetchJson(relayBase, secret, '/api/hub/hosts/command', {
+    method: 'POST',
+    body: JSON.stringify({
+      hostIds: parseHostIdList(args),
+      command
+    })
+  });
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    for (const item of res.results || []) {
+      console.log(`  [${item.ok ? 'OK' : 'ERR'}] ${item.hostName || item.hostId}: ${item.message || item.error || ''}`);
+    }
+  }
+}
+
+async function cmdHubPiUpdate(args) {
+  const forwarded = ['--action', 'pi_update', ...args];
+  return cmdHubCommand(forwarded);
+}
+
+async function cmdHubRollback(args) {
+  const { relayBase, secret } = resolveRelayAuth(args, true);
+  const target = getArg(args, '--target') || 'host';
+  const res = await relayFetchJson(relayBase, secret, `/api/hub/publish/${target}/rollback`, {
+    method: 'POST'
+  });
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    console.log(`[pi-go-hub] Rolled back ${res.target} manifest to v${res.version} (${res.buildId})`);
+    printHubSnapshot(res.snapshot);
+  }
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const cmd = args[0];
+
   if (cmd === 'keygen') cmdKeygen(args.slice(1));
-  else if (cmd === 'publish-host') cmdPublishHost(args.slice(1));
-  else if (cmd === 'publish-desktop') cmdPublishDesktop(args.slice(1));
-  else if (cmd === 'publish-mobile') cmdPublishMobile(args.slice(1));
+  else if (cmd === 'publish-host') await cmdPublishHost(args.slice(1));
+  else if (cmd === 'publish-desktop') await cmdPublishDesktop(args.slice(1));
+  else if (cmd === 'publish-mobile') await cmdPublishMobile(args.slice(1));
+  else if (cmd === 'hub-status') await cmdHubStatus(args.slice(1));
+  else if (cmd === 'hub-policy') await cmdHubPolicy(args.slice(1));
+  else if (cmd === 'hub-rollout') await cmdHubRollout(args.slice(1));
+  else if (cmd === 'hub-command') await cmdHubCommand(args.slice(1));
+  else if (cmd === 'hub-pi-update') await cmdHubPiUpdate(args.slice(1));
+  else if (cmd === 'hub-rollback') await cmdHubRollback(args.slice(1));
   else {
-    console.log('Usage: node scripts/release-update.mjs <keygen|publish-host|publish-desktop|publish-mobile> [options]');
+    console.log(
+      'Usage: node scripts/release-update.mjs <keygen|publish-host|publish-desktop|publish-mobile|hub-status|hub-policy|hub-rollout|hub-command|hub-pi-update|hub-rollback> [options]'
+    );
     process.exit(cmd ? 1 : 0);
   }
-} catch (err) {
+}
+
+main().catch((err) => {
   console.error(`[pi-go-release] Error: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
-}
+});
+

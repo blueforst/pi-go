@@ -42,12 +42,24 @@ export interface SignedUpdateManifest {
   signature: string;
 }
 
+export interface RelayTrustedManifest {
+  payload: UpdateManifestPayload;
+  /** Self-hosted mode: issued and authenticated via RELAY_SECRET on the trusted Relay */
+  trust: 'relay';
+}
+
+export type UpdateManifestEnvelope = SignedUpdateManifest | RelayTrustedManifest;
+
 export interface WebVersionInfo {
   version: string;
   buildId: string;
   builtAt: string;
   notes?: string;
 }
+
+export type HostUpdateTrustMode = 'signed' | 'relay';
+export type RelayHostUpdateMode = 'auto' | 'manual' | 'paused';
+export type RelayRolloutStrategy = 'rolling' | 'parallel';
 
 export type HostUpdateState =
   | 'disabled'
@@ -66,6 +78,9 @@ export interface HostUpdateStatus {
   autoUpdate: boolean;
   managedBySupervisor: boolean;
   trustedPublicKeysCount: number;
+  trustMode?: HostUpdateTrustMode;
+  relayManaged?: boolean;
+  relayPolicyMode?: RelayHostUpdateMode;
   state: HostUpdateState;
   availableVersion?: string;
   availableBuildId?: string;
@@ -76,6 +91,110 @@ export interface HostUpdateStatus {
   lastError?: string;
   rollbackFrom?: string;
   activeWorkerCount: number;
+}
+
+export interface RelayHubPolicy {
+  hostUpdateMode: RelayHostUpdateMode;
+  rolloutStrategy: RelayRolloutStrategy;
+  pauseOnRollback: boolean;
+  pausedReleaseId?: string;
+  pausedReason?: string;
+  piTargetSpec?: string;
+  piAutoUpdate: boolean;
+  updatedAt: string;
+}
+
+export interface HostHubTelemetry {
+  hostVersion: string;
+  hostBuildId: string;
+  managedBySupervisor: boolean;
+  trustMode: HostUpdateTrustMode;
+  updateState: HostUpdateState;
+  autoUpdate: boolean;
+  availableVersion?: string;
+  availableBuildId?: string;
+  stagedVersion?: string;
+  stagedBuildId?: string;
+  rollbackFrom?: string;
+  lastError?: string;
+  lastCheckedAt?: string;
+  activeWorkerCount: number;
+  piInstalled?: boolean;
+  piPackage?: string;
+  piVersion?: string;
+  piLatestVersion?: string;
+  piUpdateAvailable?: boolean;
+  piUpdating?: boolean;
+  piError?: string;
+  platform?: string;
+  arch?: string;
+  nodeVersion?: string;
+  startedAt?: string;
+}
+
+export type RelayHubCommand =
+  | { action: 'host_check_update'; applyIfAvailable?: boolean; force?: boolean }
+  | { action: 'host_apply_update'; force?: boolean }
+  | { action: 'pi_inspect'; checkLatest?: boolean; packageName?: string }
+  | { action: 'pi_update'; packageSpec?: string };
+
+export interface RelayHubCommandResult {
+  commandId: string;
+  hostId: string;
+  hostName?: string;
+  ok: boolean;
+  message?: string;
+  error?: string;
+  telemetry?: HostHubTelemetry;
+}
+
+export interface RelayHubHostInfo {
+  hostId: string;
+  hostName: string;
+  hostSignPub: string;
+  online: boolean;
+  connectedAt: string;
+  lastSeenAt: string;
+  allowedClientsCount: number;
+  telemetry?: HostHubTelemetry;
+}
+
+export interface RelayHubRolloutStatus {
+  targetReleaseId: string;
+  targetVersion: string;
+  targetBuildId: string;
+  strategy: RelayRolloutStrategy;
+  inFlightHostId?: string;
+  inFlightStartedAt?: string;
+  completedHostIds: string[];
+  failedHostIds: string[];
+  paused: boolean;
+  pausedReason?: string;
+}
+
+export interface RelayHubTargetSummary {
+  version: string;
+  buildId: string;
+  publishedAt?: string;
+  notes?: string;
+  signed: boolean;
+}
+
+export interface RelayHubSnapshot {
+  relayTime: string;
+  policy: RelayHubPolicy;
+  catalog: {
+    web: WebVersionInfo | null;
+    targets: Partial<Record<UpdateTarget, RelayHubTargetSummary>>;
+  };
+  hosts: RelayHubHostInfo[];
+  activeRollout?: RelayHubRolloutStatus;
+}
+
+export function sanitizeUpdateReleaseId(version: string, buildId: string): string {
+  const safeVer = version.replace(/[^0-9A-Za-z._-]/g, '_');
+  const safeBuild = buildId.replace(/[^0-9A-Za-z._-]/g, '_');
+  return `${safeVer}-${safeBuild}`;
 }
 
 export const DEFAULT_PI_PACKAGE = '@earendil-works/pi-coding-agent';
@@ -126,6 +245,10 @@ export type VerifyUpdateManifestResult =
   | { ok: true; manifest: SignedUpdateManifest; keyId: string; publicKey: string }
   | { ok: false; code: 'INVALID_FORMAT' | 'TARGET_MISMATCH' | 'NO_TRUSTED_KEYS' | 'UNTRUSTED_KEY' | 'INVALID_SIGNATURE'; error: string };
 
+export type ValidateRelayManifestResult =
+  | { ok: true; manifest: UpdateManifestEnvelope; signed: boolean }
+  | { ok: false; code: 'INVALID_FORMAT' | 'TARGET_MISMATCH'; error: string };
+
 function canonicalizeValue(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => canonicalizeValue(item));
@@ -163,6 +286,13 @@ export function signUpdateManifest(
   };
 }
 
+export function createRelayManifest(payload: UpdateManifestPayload): RelayTrustedManifest {
+  return {
+    payload,
+    trust: 'relay'
+  };
+}
+
 function isValidArtifactEntry(v: unknown): v is UpdateArtifactEntry {
   if (!v || typeof v !== 'object') return false;
   const obj = v as Record<string, unknown>;
@@ -181,6 +311,101 @@ export function isUpdateTarget(value: unknown): value is UpdateTarget {
   return typeof value === 'string' && (UPDATE_TARGETS as readonly string[]).includes(value);
 }
 
+function validateManifestPayload(
+  payload: unknown,
+  expectedTarget?: UpdateTarget
+):
+  | { ok: true; payload: UpdateManifestPayload }
+  | { ok: false; code: 'INVALID_FORMAT' | 'TARGET_MISMATCH'; error: string } {
+  const p = payload as Partial<UpdateManifestPayload> | undefined;
+  if (
+    !p ||
+    typeof p !== 'object' ||
+    p.schemaVersion !== 1 ||
+    !isUpdateTarget(p.target) ||
+    typeof p.version !== 'string' ||
+    !p.version.trim() ||
+    typeof p.buildId !== 'string' ||
+    !p.buildId.trim() ||
+    typeof p.publishedAt !== 'string' ||
+    !p.publishedAt.trim()
+  ) {
+    return { ok: false, code: 'INVALID_FORMAT', error: 'Manifest payload fields are missing or malformed' };
+  }
+
+  if (p.artifact !== undefined && !isValidArtifactEntry(p.artifact)) {
+    return { ok: false, code: 'INVALID_FORMAT', error: 'Invalid artifact entry in manifest' };
+  }
+  if (p.platforms !== undefined) {
+    if (!p.platforms || typeof p.platforms !== 'object' || Array.isArray(p.platforms)) {
+      return { ok: false, code: 'INVALID_FORMAT', error: 'Invalid platforms map in manifest' };
+    }
+    for (const entry of Object.values(p.platforms)) {
+      if (!isValidArtifactEntry(entry)) {
+        return { ok: false, code: 'INVALID_FORMAT', error: 'Invalid platform artifact entry in manifest' };
+      }
+    }
+  }
+
+  if (expectedTarget && p.target !== expectedTarget) {
+    return {
+      ok: false,
+      code: 'TARGET_MISMATCH',
+      error: `Expected target "${expectedTarget}", received "${p.target}"`
+    };
+  }
+
+  return { ok: true, payload: p as UpdateManifestPayload };
+}
+
+/**
+ * Validates either an Ed25519-signed manifest or a Relay-trusted manifest
+ * (self-hosted mode where the Host trusts updates served by its RELAY_SECRET-authenticated Relay
+ * and still enforces strict payload validation + SHA-256 + exact size verification).
+ */
+export function validateRelayTrustedManifest(
+  raw: unknown,
+  expectedTarget?: UpdateTarget
+): ValidateRelayManifestResult {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, code: 'INVALID_FORMAT', error: 'Manifest must be a JSON object' };
+  }
+  const candidate = raw as Partial<SignedUpdateManifest & RelayTrustedManifest>;
+  const checked = validateManifestPayload(candidate.payload, expectedTarget);
+  if (!checked.ok) return checked;
+
+  const hasSignature =
+    typeof candidate.keyId === 'string' &&
+    candidate.keyId.trim().length > 0 &&
+    typeof candidate.signature === 'string' &&
+    candidate.signature.trim().length > 0;
+
+  if (hasSignature) {
+    return {
+      ok: true,
+      manifest: {
+        payload: checked.payload,
+        keyId: candidate.keyId!.trim(),
+        signature: candidate.signature!.trim()
+      },
+      signed: true
+    };
+  }
+
+  if (candidate.trust === 'relay' || (candidate.keyId === undefined && candidate.signature === undefined)) {
+    return {
+      ok: true,
+      manifest: {
+        payload: checked.payload,
+        trust: 'relay'
+      },
+      signed: false
+    };
+  }
+
+  return { ok: false, code: 'INVALID_FORMAT', error: 'Manifest signature fields are incomplete' };
+}
+
 export function verifyUpdateManifest(
   raw: unknown,
   trustedPublicKeys: readonly string[],
@@ -190,46 +415,16 @@ export function verifyUpdateManifest(
     return { ok: false, code: 'INVALID_FORMAT', error: 'Manifest must be a JSON object' };
   }
   const candidate = raw as Partial<SignedUpdateManifest>;
-  const payload = candidate.payload as Partial<UpdateManifestPayload> | undefined;
+  const checked = validateManifestPayload(candidate.payload, expectedTarget);
+  if (!checked.ok) return checked;
+
   if (
-    !payload ||
-    typeof payload !== 'object' ||
-    payload.schemaVersion !== 1 ||
-    !isUpdateTarget(payload.target) ||
-    typeof payload.version !== 'string' ||
-    !payload.version.trim() ||
-    typeof payload.buildId !== 'string' ||
-    !payload.buildId.trim() ||
-    typeof payload.publishedAt !== 'string' ||
-    !payload.publishedAt.trim() ||
     typeof candidate.keyId !== 'string' ||
     !candidate.keyId.trim() ||
     typeof candidate.signature !== 'string' ||
     !candidate.signature.trim()
   ) {
-    return { ok: false, code: 'INVALID_FORMAT', error: 'Manifest payload or signature fields are missing or malformed' };
-  }
-
-  if (payload.artifact !== undefined && !isValidArtifactEntry(payload.artifact)) {
-    return { ok: false, code: 'INVALID_FORMAT', error: 'Invalid artifact entry in manifest' };
-  }
-  if (payload.platforms !== undefined) {
-    if (!payload.platforms || typeof payload.platforms !== 'object' || Array.isArray(payload.platforms)) {
-      return { ok: false, code: 'INVALID_FORMAT', error: 'Invalid platforms map in manifest' };
-    }
-    for (const entry of Object.values(payload.platforms)) {
-      if (!isValidArtifactEntry(entry)) {
-        return { ok: false, code: 'INVALID_FORMAT', error: 'Invalid platform artifact entry in manifest' };
-      }
-    }
-  }
-
-  if (expectedTarget && payload.target !== expectedTarget) {
-    return {
-      ok: false,
-      code: 'TARGET_MISMATCH',
-      error: `Expected target "${expectedTarget}", received "${payload.target}"`
-    };
+    return { ok: false, code: 'INVALID_FORMAT', error: 'Manifest signature fields are missing or malformed' };
   }
 
   const normalizedKeys = trustedPublicKeys.map((k) => k.trim()).filter(Boolean);
@@ -256,7 +451,7 @@ export function verifyUpdateManifest(
     };
   }
 
-  const canonical = canonicalizeManifestPayload(payload as UpdateManifestPayload);
+  const canonical = canonicalizeManifestPayload(checked.payload);
   for (const pub of matchingKeys) {
     if (verifyB64(candidate.signature, canonical, pub)) {
       return {

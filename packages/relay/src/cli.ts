@@ -10,13 +10,17 @@ const host = process.env.HOST ?? '0.0.0.0';
 const relaySecret = process.env.RELAY_SECRET || bytesToBase64Url(randomBytes(24));
 const webDistDir = process.env.WEB_DIST_DIR || path.resolve(__dirname, '../../web/dist');
 const updatesDir = process.env.UPDATES_DIR || path.resolve(__dirname, '../../../updates');
+const dataDir = process.env.RELAY_DATA_DIR || undefined;
 
-const server = new PiGoRelayServer({ port, host, relaySecret, webDistDir, updatesDir });
+const server = new PiGoRelayServer({ port, host, relaySecret, webDistDir, updatesDir, dataDir });
 
 server.start().then(({ port: boundPort, host: boundHost }) => {
   console.log(`[pi-go-relay] Listening on http://${boundHost}:${boundPort}`);
   console.log(`[pi-go-relay] Serving Web UI from: ${webDistDir}`);
   console.log(`[pi-go-relay] Serving Updates from: ${updatesDir}`);
+  if (server.hub.policyPath) {
+    console.log(`[pi-go-relay] Host Hub policy file: ${server.hub.policyPath}`);
+  }
   if (!process.env.RELAY_SECRET) {
     console.log(`[pi-go-relay] Generated ephemeral RELAY_SECRET=${relaySecret}`);
   }

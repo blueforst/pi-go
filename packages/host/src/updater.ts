@@ -4,11 +4,15 @@ import { fileURLToPath } from 'node:url';
 import {
   isNewerVersion,
   resolveRelayUpdateUrl,
+  sanitizeUpdateReleaseId,
   sha256Hex,
+  validateRelayTrustedManifest,
   verifyUpdateManifest,
   type HostUpdateState,
   type HostUpdateStatus,
-  type SignedUpdateManifest
+  type HostUpdateTrustMode,
+  type RelayHubPolicy,
+  type UpdateManifestPayload
 } from '@pi-go/protocol';
 import { extractTarGzSafely } from './tarball.js';
 
@@ -49,9 +53,7 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
 }
 
 export function sanitizeReleaseId(version: string, buildId: string): string {
-  const safeVer = version.replace(/[^0-9A-Za-z._-]/g, '_');
-  const safeBuild = buildId.replace(/[^0-9A-Za-z._-]/g, '_');
-  return `${safeVer}-${safeBuild}`;
+  return sanitizeUpdateReleaseId(version, buildId);
 }
 
 export function readHostReleaseIdentity(): HostReleaseIdentity {
@@ -156,6 +158,12 @@ export interface HostUpdaterOptions {
   configDir: string;
   getRelayUrl: () => string | undefined;
   getTrustedPublicKeys: () => string[];
+  /**
+   * Self-hosted mode: returns true when this Host authenticates to its configured Relay
+   * via RELAY_SECRET and no offline Ed25519 signing keys are pinned, allowing SHA-256
+   * verified Relay-trusted manifests.
+   */
+  isRelayTrusted?: () => boolean;
   getAutoUpdate: () => boolean;
   getActiveWorkerCount: () => number;
   managedBySupervisor?: boolean;
@@ -182,6 +190,7 @@ export class HostUpdater {
   private stagedSlot: HostReleaseSlot | null = null;
   private lastCheckedAt?: string;
   private lastError?: string;
+  private relayPolicy: RelayHubPolicy | null = null;
 
   private inFlightCheck: Promise<HostUpdateStatus> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -195,23 +204,58 @@ export class HostUpdater {
     this.currentIdentity = opts.currentIdentity ?? readHostReleaseIdentity();
     this.managedBySupervisor = opts.managedBySupervisor ?? process.env.PI_GO_SUPERVISED === '1';
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    if (this.opts.getTrustedPublicKeys().length === 0) {
+    if (!this.canTrustUpdates()) {
       this.state = 'disabled';
     }
   }
 
+  private getTrustMode(): HostUpdateTrustMode {
+    return this.opts.getTrustedPublicKeys().length > 0 ? 'signed' : 'relay';
+  }
+
+  private canTrustUpdates(): boolean {
+    if (this.opts.getTrustedPublicKeys().length > 0) return true;
+    const requireSigned = (process.env.PI_GO_UPDATE_REQUIRE_SIGNED || '').trim().toLowerCase();
+    if (requireSigned === '1' || requireSigned === 'true') return false;
+    return Boolean(this.opts.isRelayTrusted?.());
+  }
+
+  private isEffectiveAutoUpdateEnabled(): boolean {
+    if (this.relayPolicy) {
+      return this.relayPolicy.hostUpdateMode === 'auto';
+    }
+    return this.opts.getAutoUpdate();
+  }
+
+  setRelayPolicy(policy: RelayHubPolicy | null): void {
+    this.relayPolicy = policy ? { ...policy } : null;
+    if (this.canTrustUpdates() && this.state === 'disabled') {
+      this.state = 'idle';
+    }
+    this.emitStatus();
+  }
+
+  getRelayPolicy(): RelayHubPolicy | null {
+    return this.relayPolicy ? { ...this.relayPolicy } : null;
+  }
+
   getStatus(): HostUpdateStatus {
     const trustedKeys = this.opts.getTrustedPublicKeys();
+    const trustMode = this.getTrustMode();
+    const canTrust = this.canTrustUpdates();
     const releaseState = this.releases.load();
     const effectiveState: HostUpdateState =
-      trustedKeys.length === 0 && (this.state === 'idle' || this.state === 'disabled') ? 'disabled' : this.state;
+      !canTrust && (this.state === 'idle' || this.state === 'disabled') ? 'disabled' : this.state;
 
     return {
       currentVersion: this.currentIdentity.version,
       currentBuildId: this.currentIdentity.buildId,
-      autoUpdate: this.opts.getAutoUpdate(),
+      autoUpdate: this.isEffectiveAutoUpdateEnabled(),
       managedBySupervisor: this.managedBySupervisor,
       trustedPublicKeysCount: trustedKeys.length,
+      trustMode,
+      relayManaged: Boolean(this.relayPolicy),
+      ...(this.relayPolicy ? { relayPolicyMode: this.relayPolicy.hostUpdateMode } : {}),
       state: effectiveState,
       ...(this.availableVersion ? { availableVersion: this.availableVersion } : {}),
       ...(this.availableBuildId ? { availableBuildId: this.availableBuildId } : {}),
@@ -237,8 +281,17 @@ export class HostUpdater {
     if (pollMs > 0) {
       this.pollTimer = setInterval(() => {
         if (this.stopped) return;
-        if (this.opts.getTrustedPublicKeys().length === 0) return;
+        if (!this.canTrustUpdates()) return;
         if (!this.opts.getRelayUrl()) return;
+        // When governed by Relay Hub policy, obey pause/rolling orchestration instead of stampeding
+        if (this.relayPolicy) {
+          if (this.relayPolicy.hostUpdateMode === 'paused') return;
+          if (this.relayPolicy.hostUpdateMode === 'auto' && this.relayPolicy.rolloutStrategy === 'rolling') {
+            return;
+          }
+          void this.checkForUpdate({ applyIfAvailable: this.relayPolicy.hostUpdateMode === 'auto' });
+          return;
+        }
         void this.checkForUpdate({ applyIfAvailable: this.opts.getAutoUpdate() });
       }, pollMs);
       this.pollTimer.unref();
@@ -262,13 +315,19 @@ export class HostUpdater {
   }
 
   onConfigChanged(): void {
-    const trustedCount = this.opts.getTrustedPublicKeys().length;
-    if (trustedCount === 0 && this.state === 'idle') {
+    const canTrust = this.canTrustUpdates();
+    if (!canTrust && this.state === 'idle') {
       this.state = 'disabled';
-    } else if (trustedCount > 0 && this.state === 'disabled') {
+    } else if (canTrust && this.state === 'disabled') {
       this.state = 'idle';
     }
-    if (this.opts.getAutoUpdate() && this.stagedSlot && this.state === 'staged' && this.managedBySupervisor) {
+    if (
+      !this.relayPolicy &&
+      this.opts.getAutoUpdate() &&
+      this.stagedSlot &&
+      this.state === 'staged' &&
+      this.managedBySupervisor
+    ) {
       void this.applyStagedUpdate({ force: false });
       return;
     }
@@ -277,21 +336,49 @@ export class HostUpdater {
 
   onRelayUpdateHint(version: string, buildId: string): void {
     if (this.stopped) return;
-    if (this.opts.getTrustedPublicKeys().length === 0) return;
+    if (!this.canTrustUpdates()) return;
     if (!isNewerVersion(version, this.currentIdentity.version, buildId, this.currentIdentity.buildId)) {
       return;
     }
+
+    // When connected to Relay Hub, let Relay's centralized policy & rolling scheduler govern execution.
+    if (this.relayPolicy) {
+      if (this.relayPolicy.hostUpdateMode === 'paused') return;
+      if (this.relayPolicy.hostUpdateMode === 'auto' && this.relayPolicy.rolloutStrategy === 'rolling') {
+        // Wait for Relay's explicit hub_command so Hosts roll out one by one with circuit breaking.
+        return;
+      }
+      if (this.relayPolicy.hostUpdateMode === 'manual') {
+        void this.checkForUpdate({ applyIfAvailable: false });
+        return;
+      }
+      if (this.relayPolicy.pausedReleaseId === sanitizeReleaseId(version, buildId)) {
+        return;
+      }
+    }
+
     if (this.stagedSlot && this.stagedSlot.version === version && this.stagedSlot.buildId === buildId) {
-      if (this.opts.getAutoUpdate() && this.managedBySupervisor && this.state === 'staged') {
+      if (this.isEffectiveAutoUpdateEnabled() && this.managedBySupervisor && this.state === 'staged') {
         void this.applyStagedUpdate({ force: false });
       }
       return;
     }
-    void this.checkForUpdate({ applyIfAvailable: this.opts.getAutoUpdate() });
+    void this.checkForUpdate({ applyIfAvailable: this.isEffectiveAutoUpdateEnabled() });
   }
 
   async checkForUpdate(options: { applyIfAvailable?: boolean; force?: boolean } = {}): Promise<HostUpdateStatus> {
-    if (this.inFlightCheck) return this.inFlightCheck;
+    if (this.inFlightCheck) {
+      const status = await this.inFlightCheck;
+      if (
+        options.applyIfAvailable &&
+        this.stagedSlot &&
+        this.state === 'staged' &&
+        (this.managedBySupervisor || options.force)
+      ) {
+        return this.applyStagedUpdate({ force: Boolean(options.force) });
+      }
+      return status;
+    }
     this.inFlightCheck = this.runCheckForUpdate(options).finally(() => {
       this.inFlightCheck = null;
     });
@@ -301,16 +388,17 @@ export class HostUpdater {
   private async runCheckForUpdate(options: { applyIfAvailable?: boolean; force?: boolean }): Promise<HostUpdateStatus> {
     const relayUrl = this.opts.getRelayUrl()?.trim();
     const trustedKeys = this.opts.getTrustedPublicKeys();
+    const canTrust = this.canTrustUpdates();
 
     if (!relayUrl) {
       this.lastError = '未配置 Relay 地址，无法检查宿主机更新';
-      this.state = trustedKeys.length === 0 ? 'disabled' : 'idle';
+      this.state = !canTrust ? 'disabled' : 'idle';
       this.emitStatus();
       return this.getStatus();
     }
-    if (trustedKeys.length === 0) {
+    if (!canTrust) {
       this.state = 'disabled';
-      this.lastError = '未配置离线发布签名公钥（PI_GO_UPDATE_PUBLIC_KEYS），已拒绝执行未签名更新';
+      this.lastError = '未配置离线发布签名公钥（PI_GO_UPDATE_PUBLIC_KEYS），且未启用 Relay 信任连接';
       this.emitStatus();
       return this.getStatus();
     }
@@ -351,15 +439,27 @@ export class HostUpdater {
       return this.getStatus();
     }
 
-    const verified = verifyUpdateManifest(manifestJson, trustedKeys, 'host');
-    if (!verified.ok) {
-      this.state = 'error';
-      this.lastError = `更新清单验签失败 (${verified.code}): ${verified.error}`;
-      this.emitStatus();
-      return this.getStatus();
+    let payload: UpdateManifestPayload;
+    if (trustedKeys.length > 0) {
+      const verified = verifyUpdateManifest(manifestJson, trustedKeys, 'host');
+      if (!verified.ok) {
+        this.state = 'error';
+        this.lastError = `更新清单验签失败 (${verified.code}): ${verified.error}`;
+        this.emitStatus();
+        return this.getStatus();
+      }
+      payload = verified.manifest.payload;
+    } else {
+      const validated = validateRelayTrustedManifest(manifestJson, 'host');
+      if (!validated.ok) {
+        this.state = 'error';
+        this.lastError = `更新清单格式校验失败 (${validated.code}): ${validated.error}`;
+        this.emitStatus();
+        return this.getStatus();
+      }
+      payload = validated.manifest.payload;
     }
 
-    const { payload } = verified.manifest as SignedUpdateManifest;
     const newer = isNewerVersion(
       payload.version,
       this.currentIdentity.version,
@@ -461,7 +561,7 @@ export class HostUpdater {
       return this.getStatus();
     }
 
-    const shouldApply = options.applyIfAvailable ?? this.opts.getAutoUpdate();
+    const shouldApply = options.applyIfAvailable ?? this.isEffectiveAutoUpdateEnabled();
     if (shouldApply && (this.managedBySupervisor || options.force)) {
       return this.applyStagedUpdate({ force: Boolean(options.force) });
     }

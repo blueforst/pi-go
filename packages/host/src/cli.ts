@@ -73,9 +73,11 @@ async function main(): Promise<void> {
     }
     const id = readHostReleaseIdentity();
     const rel = new ReleaseStateManager(store.configDir).load();
+    const keyCount = (cfg.updatePublicKeys ?? []).length;
+    const trustMode = keyCount > 0 ? `signed (${keyCount} key(s))` : cfg.relayUrl && cfg.relaySecret ? 'relay-trusted (SHA-256)' : 'disabled';
     console.log(`Current Version  : v${id.version} (${id.buildId})`);
-    console.log(`Auto Update      : ${cfg.autoUpdate !== false ? 'enabled' : 'disabled'}`);
-    console.log(`Trusted Keys     : ${(cfg.updatePublicKeys ?? []).length} in config.json`);
+    console.log(`Trust Mode       : ${trustMode}`);
+    console.log(`Auto Update      : ${cfg.autoUpdate !== false ? 'enabled' : 'disabled'} (governed by Relay Hub when connected)`);
     console.log(`Active Slot      : ${rel.active ? `${rel.active.releaseId} (${rel.active.installedAt})` : '(builtin)'}`);
     console.log(`Previous Slot    : ${rel.previous ? rel.previous.releaseId : '(none)'}`);
     if (rel.pending) console.log(`Pending Slot     : ${rel.pending.releaseId} (attempt ${rel.bootAttempt})`);
