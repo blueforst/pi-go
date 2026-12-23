@@ -276,7 +276,13 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                 style={{ color: ctx.activeModel || ctx.chat?.model ? 'var(--dsh-text)' : 'var(--dsh-text-tertiary)' }}
               >
                 {ctx.activeModel
-                  ? `${ctx.activeModel.name} · ${THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}`
+                  ? (() => {
+                      const lvls = ctx.activeModel.thinkingLevels ?? ['off'];
+                      const showT = lvls.length > 1 || lvls[0] !== 'off';
+                      return showT
+                        ? `${ctx.activeModel.name} · ${THINKING_LABEL_MAP[ctx.activeModel.thinking] ?? ctx.activeModel.thinking}`
+                        : ctx.activeModel.name;
+                    })()
                   : ctx.chat?.model || '未选择'}
               </span>
               <CaretRight size={12} className="dsh-text-ter shrink-0" />

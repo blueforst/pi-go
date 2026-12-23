@@ -158,4 +158,133 @@ describe('R05 (Web): selectModel awaits host verification, handles partial succe
     expect(useAppStore.getState().pendingDraftRestore?.text).toBe('important user prompt to preserve');
     expect(toasts.some((t) => /provider down|失败/.test(t))).toBe(true);
   });
+
+  it('clamps activeThinking to the target model supported levels when switching across models with disjoint levels', async () => {
+    useAppStore.setState({
+      activeChatId: null,
+      providers: [
+        {
+          id: 'opencode-go',
+          name: 'OpenCode Go',
+          custom: false,
+          authType: 'apikey',
+          authLabel: 'API Key',
+          api: 'openai-completions',
+          baseUrl: '',
+          headers: [],
+          models: [
+            {
+              id: 'hy4',
+              name: 'HY4',
+              shortName: 'HY4',
+              reasoning: true,
+              thinkingLevels: ['off', 'high'],
+              pinned: true
+            },
+            {
+              id: 'subq-savant-1.4-free',
+              name: 'Savant 1.4 Free',
+              shortName: 'Savant 1.4 Free',
+              reasoning: true,
+              thinkingLevels: ['low', 'high', 'max'],
+              pinned: true
+            },
+            {
+              id: 'kimi-k3',
+              name: 'Kimi K3',
+              shortName: 'Kimi K3',
+              reasoning: true,
+              thinkingLevels: ['max'],
+              pinned: true
+            },
+            {
+              id: 'gpt-4.1',
+              name: 'GPT-4.1',
+              shortName: 'GPT-4.1',
+              reasoning: false,
+              thinkingLevels: ['off'],
+              pinned: true
+            }
+          ]
+        }
+      ],
+      activeModelKey: 'opencode-go/hy4',
+      activeThinking: 'off'
+    });
+
+    // off -> ['low', 'high', 'max'] clamps upward to 'low' (not invalid 'off' and not jumping to 'max')
+    await useAppStore.getState().selectModel('opencode-go/subq-savant-1.4-free', 'off');
+    expect(useAppStore.getState().activeThinking).toBe('low');
+
+    // low -> ['max'] clamps to 'max'
+    await useAppStore.getState().selectModel('opencode-go/kimi-k3', 'low');
+    expect(useAppStore.getState().activeThinking).toBe('max');
+
+    // max -> ['off', 'high'] clamps downward to 'high'
+    await useAppStore.getState().selectModel('opencode-go/hy4', 'max');
+    expect(useAppStore.getState().activeThinking).toBe('high');
+
+    // high -> non-reasoning ['off'] clamps to 'off'
+    await useAppStore.getState().selectModel('opencode-go/gpt-4.1', 'high');
+    expect(useAppStore.getState().activeThinking).toBe('off');
+  });
+
+  it('syncs activeModelKey and clamped activeThinking when switching between sessions', () => {
+    useAppStore.setState({
+      defaultModelKey: 'anthropic/claude-sonnet-4',
+      activeModelKey: 'anthropic/claude-sonnet-4',
+      activeThinking: 'high',
+      hosts: [
+        {
+          id: 'h1',
+          name: 'Host 1',
+          status: 'online',
+          shortStatus: '在线',
+          detail: 'linux · 1 个工作区',
+          workspaces: [{ id: 'ws-1', name: 'repo', path: '/tmp/repo', branch: 'main', files: [] }],
+          chats: [
+            {
+              id: 'sess-a',
+              wsId: 'ws-1',
+              group: '今天',
+              title: 'Chat A',
+              status: 'idle',
+              unread: false,
+              model: 'GPT-5 · 最大',
+              modelKey: 'openai/gpt-5',
+              thinkingLevel: 'max',
+              loaded: true,
+              turns: [],
+              queuedMsg: null
+            },
+            {
+              id: 'sess-b',
+              wsId: 'ws-1',
+              group: '今天',
+              title: 'Chat B',
+              status: 'idle',
+              unread: false,
+              model: 'Sonnet 4 · 高',
+              modelKey: 'anthropic/claude-sonnet-4',
+              thinkingLevel: 'max', // unsupported on sonnet -> should clamp to 'high'
+              loaded: true,
+              turns: [],
+              queuedMsg: null
+            }
+          ]
+        }
+      ],
+      activeHostId: 'h1',
+      connectedHostId: 'h1',
+      activeChatId: null
+    });
+
+    useAppStore.getState().selectChat('sess-a');
+    expect(useAppStore.getState().activeModelKey).toBe('openai/gpt-5');
+    expect(useAppStore.getState().activeThinking).toBe('max');
+
+    useAppStore.getState().selectChat('sess-b');
+    expect(useAppStore.getState().activeModelKey).toBe('anthropic/claude-sonnet-4');
+    expect(useAppStore.getState().activeThinking).toBe('high');
+  });
 });

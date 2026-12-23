@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import {
   base64UrlToBytes,
   bytesToUtf8,
+  clampThinkingLevel,
+  DEFAULT_REASONING_THINKING_LEVELS,
   type HostDiskUsageResult,
   type HostRpcMessage,
   type HostUpdateStatus,
@@ -89,6 +91,8 @@ export interface ChatItem {
   status: 'idle' | 'running';
   unread: boolean;
   model: string;
+  modelKey?: string;
+  thinkingLevel?: string;
   loaded?: boolean;
   createFailed?: boolean;
   pinned?: boolean;
@@ -338,6 +342,55 @@ export const THINKING_LABELS: Record<string, string> = {
   xhigh: '极高',
   max: '最大'
 };
+
+function resolveModelEntry(
+  providers: PiProviderEntry[],
+  rawModel?: string
+): { key: string; model: PiModelEntry } | null {
+  const clean = rawModel?.trim();
+  if (!clean) return null;
+  if (clean.includes('/')) {
+    const slash = clean.indexOf('/');
+    const provId = clean.slice(0, slash);
+    const modelId = clean.slice(slash + 1);
+    const prov = providers.find((p) => p.id === provId);
+    const model = prov?.models.find((m) => m.id === modelId);
+    if (prov && model) return { key: `${prov.id}/${model.id}`, model };
+  }
+  // Fallback: match bare modelId (preferring configured + pinned models)
+  let fallback: { key: string; model: PiModelEntry } | null = null;
+  for (const prov of providers) {
+    for (const model of prov.models) {
+      if (model.id !== clean) continue;
+      const hit = { key: `${prov.id}/${model.id}`, model };
+      if (prov.authType !== 'none' && model.pinned) return hit;
+      if (!fallback || (prov.authType !== 'none' && !fallback.model.pinned)) {
+        fallback = hit;
+      }
+    }
+  }
+  return fallback;
+}
+
+function formatModelWithThinking(
+  providers: PiProviderEntry[],
+  modelKey: string,
+  thinkingLevel?: string
+): string {
+  const entry = resolveModelEntry(providers, modelKey);
+  if (!entry) {
+    return thinkingLevel && thinkingLevel !== 'off'
+      ? `${modelKey} · ${THINKING_LABELS[thinkingLevel] || thinkingLevel}`
+      : modelKey;
+  }
+  const lvls = entry.model.thinkingLevels && entry.model.thinkingLevels.length > 0
+    ? entry.model.thinkingLevels
+    : ['off'];
+  const clamped = clampThinkingLevel(lvls, thinkingLevel);
+  const showT = lvls.length > 1 || lvls[0] !== 'off';
+  const name = entry.model.shortName || entry.model.name;
+  return showT ? `${name} · ${THINKING_LABELS[clamped] || clamped}` : name;
+}
 
 export const BUILTIN_SLASH_COMMANDS: SlashCommandInfo[] = [
   { name: '/new', description: '新建空白对话', source: 'builtin' },
@@ -923,6 +976,7 @@ export interface AppState {
       maxTokens?: number;
       reasoning?: boolean;
       thinkingLevels?: string[];
+      resetThinkingLevels?: boolean;
       vision?: boolean;
       video?: boolean;
     }
@@ -1770,8 +1824,29 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   selectChat: (activeChatId) => {
     const s = get();
+    const activeHost = s.hosts.find((h) => h.id === s.activeHostId);
+    const targetChat = activeChatId ? activeHost?.chats.find((c) => c.id === activeChatId) : undefined;
+    let nextModelKey = s.activeModelKey;
+    let nextThinking = s.activeThinking;
+    if (!activeChatId) {
+      nextModelKey = s.defaultModelKey || s.activeModelKey;
+      const defEntry = resolveModelEntry(s.providers, nextModelKey);
+      if (defEntry) {
+        nextModelKey = defEntry.key;
+        nextThinking = clampThinkingLevel(defEntry.model.thinkingLevels, s.activeThinking);
+      }
+    } else if (targetChat?.modelKey) {
+      const chatEntry = resolveModelEntry(s.providers, targetChat.modelKey);
+      nextModelKey = chatEntry?.key || targetChat.modelKey;
+      nextThinking = chatEntry
+        ? clampThinkingLevel(chatEntry.model.thinkingLevels, targetChat.thinkingLevel || s.activeThinking)
+        : targetChat.thinkingLevel || s.activeThinking;
+    }
+
     set({
       activeChatId,
+      activeModelKey: nextModelKey,
+      activeThinking: nextThinking,
       settingsOpen: false,
       leftOpenOverlay: false,
       hosts: s.hosts.map((h) =>
@@ -1782,9 +1857,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
 
     if (!activeChatId || isPendingChatId(activeChatId) || !liveTransport.isConnected || s.connectedHostId !== s.activeHostId) return;
-    const host = s.hosts.find((h) => h.id === s.activeHostId);
-    const chat = host?.chats.find((c) => c.id === activeChatId);
-    if (!chat || chat.loaded) return;
+    if (!targetChat || targetChat.loaded) return;
 
     void liveTransport
       .rpc<{
@@ -1795,6 +1868,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         hasMore?: boolean;
         totalTurns?: number;
         totalCompactions?: number;
+        model?: string;
+        thinkingLevel?: string;
         maxSeq?: number;
         streamId?: string;
         running?: boolean;
@@ -1814,33 +1889,49 @@ export const useAppStore = create<AppState>((set, get) => ({
         const totalCompactions = typeof res.totalCompactions === 'number' ? res.totalCompactions : compactionCount;
         const hasOlderTurns = Boolean(res.hasMore && startIdx > 0);
         const totalTurns = typeof res.totalTurns === 'number' ? res.totalTurns : turns.length;
-        set((cur) => ({
-          hosts: cur.hosts.map((h) =>
-            h.id !== cur.activeHostId
-              ? h
-              : {
-                  ...h,
-                  chats: h.chats.map((c) => {
-                    if (c.id !== activeChatId) return c;
-                    const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
-                    const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
-                    return {
-                      ...c,
-                      loaded: true,
-                      turns,
-                      compactionCount: totalCompactions,
-                      hasOlderTurns,
-                      oldestEntryIndex: startIdx,
-                      loadingOlderTurns: false,
-                      totalTurns,
-                      ...(res.running === true ? { status: 'running' as const } : res.running === false ? { status: 'idle' as const } : {}),
-                      ...(streamId ? { lastEventStreamId: streamId } : {}),
-                      ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
-                    };
-                  })
-                }
-          )
-        }));
+        set((cur) => {
+          const resolved = res.model ? resolveModelEntry(cur.providers, res.model) : null;
+          const resolvedKey = resolved?.key || (res.model?.includes('/') ? res.model : undefined);
+          const resolvedThinking = resolved
+            ? clampThinkingLevel(resolved.model.thinkingLevels, res.thinkingLevel || cur.activeThinking)
+            : res.thinkingLevel;
+          const resolvedLabel = resolved
+            ? formatModelWithThinking(cur.providers, resolved.key, resolvedThinking)
+            : res.model;
+          const shouldSyncActive = cur.activeChatId === activeChatId && Boolean(resolvedKey);
+          return {
+            ...(shouldSyncActive && resolvedKey ? { activeModelKey: resolvedKey } : {}),
+            ...(shouldSyncActive && resolvedThinking ? { activeThinking: resolvedThinking } : {}),
+            hosts: cur.hosts.map((h) =>
+              h.id !== cur.activeHostId
+                ? h
+                : {
+                    ...h,
+                    chats: h.chats.map((c) => {
+                      if (c.id !== activeChatId) return c;
+                      const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
+                      const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
+                      return {
+                        ...c,
+                        loaded: true,
+                        turns,
+                        compactionCount: totalCompactions,
+                        hasOlderTurns,
+                        oldestEntryIndex: startIdx,
+                        loadingOlderTurns: false,
+                        totalTurns,
+                        ...(resolvedLabel ? { model: resolvedLabel } : {}),
+                        ...(resolvedKey ? { modelKey: resolvedKey } : {}),
+                        ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
+                        ...(res.running === true ? { status: 'running' as const } : res.running === false ? { status: 'idle' as const } : {}),
+                        ...(streamId ? { lastEventStreamId: streamId } : {}),
+                        ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
+                      };
+                    })
+                  }
+            )
+          };
+        });
       })
       .catch(() => {});
   },
@@ -2105,11 +2196,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     const host = s.hosts.find((h) => h.id === s.activeHostId);
     if (!host) return false;
     const curChat = host.chats.find((c) => c.id === s.activeChatId);
-    const modelObj = s.providers
-      .flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, short: m.shortName || m.name })))
-      .find((m) => m.key === s.activeModelKey);
-    const modelLabel = modelObj
-      ? `${modelObj.short} · ${THINKING_LABELS[s.activeThinking] || s.activeThinking}`
+    const activeEntry = resolveModelEntry(s.providers, s.activeModelKey);
+    const effectiveThinking = activeEntry
+      ? clampThinkingLevel(activeEntry.model.thinkingLevels, s.activeThinking)
+      : s.activeThinking;
+    const modelLabel = activeEntry
+      ? formatModelWithThinking(s.providers, activeEntry.key, effectiveThinking)
       : 'Pi 默认模型';
 
     if (!curChat || (isPendingChatId(curChat.id) && curChat.createFailed)) {
@@ -2142,6 +2234,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         status: 'running',
         unread: false,
         model: modelLabel,
+        ...(activeEntry ? { modelKey: activeEntry.key } : s.activeModelKey ? { modelKey: s.activeModelKey } : {}),
+        ...(effectiveThinking ? { thinkingLevel: effectiveThinking } : {}),
         loaded: true,
         createFailed: false,
         turns: [turn],
@@ -2150,6 +2244,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       pendingCreateControls.set(tempId, { queuedPrompts: [] });
       set({
         activeChatId: tempId,
+        ...(effectiveThinking && effectiveThinking !== s.activeThinking ? { activeThinking: effectiveThinking } : {}),
         hosts: s.hosts.map((h) =>
           h.id !== host.id
             ? h
@@ -2169,7 +2264,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             workspaceId: wsId,
             prompt: text,
             ...(s.activeModelKey ? { model: s.activeModelKey } : {}),
-            ...(s.activeThinking ? { thinkingLevel: s.activeThinking } : {})
+            ...(effectiveThinking ? { thinkingLevel: effectiveThinking } : {})
           }
         })
         .then((res) => {
@@ -2892,49 +2987,37 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   selectModel: async (modelKey, thinking) => {
     const s = get();
-    const formatModelLabel = (key: string, level: string) => {
-      const entry = get()
-        .providers.flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, m })))
-        .find((x) => x.key === key);
-      if (!entry) return level && level !== 'off' ? `${key} · ${THINKING_LABELS[level] || level}` : key;
-      const lvls = entry.m.thinkingLevels ?? ['off'];
-      const showT = lvls.length > 1 || lvls[0] !== 'off';
-      return showT
-        ? `${entry.m.shortName || entry.m.name} · ${THINKING_LABELS[level] || level}`
-        : entry.m.shortName || entry.m.name;
-    };
-
-    const found = s.providers
-      .flatMap((p) => p.models.map((m) => ({ key: `${p.id}/${m.id}`, m })))
-      .find((x) => x.key === modelKey);
+    const found = resolveModelEntry(s.providers, modelKey);
     if (!found) return false;
-    const levels = found.m.thinkingLevels ?? ['off'];
-    const nextT =
-      thinking && levels.includes(thinking)
-        ? thinking
-        : levels.includes(s.activeThinking)
-          ? s.activeThinking
-          : levels[levels.length - 1] ?? 'off';
+    const levels = found.model.thinkingLevels && found.model.thinkingLevels.length > 0
+      ? found.model.thinkingLevels
+      : ['off'];
+    const nextT = clampThinkingLevel(levels, thinking ?? s.activeThinking);
 
     const targetHostId = s.activeHostId;
     const targetChatId = s.activeChatId;
 
     // Draft / blank / offline chat: update local preference directly
     if (!liveTransport.isConnected || s.connectedHostId !== targetHostId || !targetChatId || isPendingChatId(targetChatId)) {
-      const label = formatModelLabel(modelKey, nextT);
+      const label = formatModelWithThinking(s.providers, found.key, nextT);
       set((cur) => ({
-        activeModelKey: modelKey,
+        activeModelKey: found.key,
         activeThinking: nextT,
         hosts: cur.hosts.map((h) =>
           h.id !== targetHostId
             ? h
-            : { ...h, chats: h.chats.map((c) => (c.id === targetChatId ? { ...c, model: label } : c)) }
+            : {
+                ...h,
+                chats: h.chats.map((c) =>
+                  c.id === targetChatId ? { ...c, model: label, modelKey: found.key, thinkingLevel: nextT } : c
+                )
+              }
         )
       }));
       return true;
     }
 
-    const [providerId, ...rest] = modelKey.split('/');
+    const [providerId, ...rest] = found.key.split('/');
     const prevThinking = s.activeThinking;
 
     try {
@@ -2951,9 +3034,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         params: { sessionId: targetChatId, providerId: providerId!, modelId: rest.join('/'), thinkingLevel: nextT }
       });
 
-      const appliedModel = res?.model || modelKey;
-      const appliedThinking = res?.thinkingLevel ?? (res?.partial ? prevThinking : nextT);
-      const appliedLabel = formatModelLabel(appliedModel, appliedThinking);
+      const appliedModel = res?.model || found.key;
+      const appliedEntry = resolveModelEntry(get().providers, appliedModel);
+      const rawAppliedThinking = res?.thinkingLevel ?? (res?.partial ? prevThinking : nextT);
+      const appliedThinking = appliedEntry
+        ? clampThinkingLevel(appliedEntry.model.thinkingLevels, rawAppliedThinking)
+        : rawAppliedThinking;
+      const appliedLabel = formatModelWithThinking(get().providers, appliedModel, appliedThinking);
 
       set((cur) => ({
         activeModelKey: cur.activeChatId === targetChatId ? appliedModel : cur.activeModelKey,
@@ -2961,7 +3048,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         hosts: cur.hosts.map((h) =>
           h.id !== targetHostId
             ? h
-            : { ...h, chats: h.chats.map((c) => (c.id === targetChatId ? { ...c, model: appliedLabel } : c)) }
+            : {
+                ...h,
+                chats: h.chats.map((c) =>
+                  c.id === targetChatId
+                    ? { ...c, model: appliedLabel, modelKey: appliedModel, thinkingLevel: appliedThinking }
+                    : c
+                )
+              }
         )
       }));
 
@@ -3191,55 +3285,93 @@ export const useAppStore = create<AppState>((set, get) => ({
     const modelKey = `${providerId}/${modelId}`;
     let nextActiveThinking = s.activeThinking;
 
-    set({
-      providers: s.providers.map((p) => {
-        if (p.id !== providerId) return p;
-        return {
-          ...p,
-          models: p.models.map((m) => {
-            if (m.id !== modelId) return m;
-            const nextName = patch.name?.trim() || m.name;
-            const nextLevels =
-              patch.thinkingLevels && patch.thinkingLevels.length > 0
-                ? patch.thinkingLevels
-                : patch.reasoning !== undefined
-                  ? patch.reasoning
-                    ? m.thinkingLevels?.some((l) => l !== 'off')
-                      ? m.thinkingLevels
-                      : ['off', 'low', 'medium', 'high']
-                    : ['off']
-                  : m.thinkingLevels;
-            const nextReasoning =
-              patch.reasoning !== undefined
+    const nextProviders = s.providers.map((p) => {
+      if (p.id !== providerId) return p;
+      return {
+        ...p,
+        models: p.models.map((m) => {
+          if (m.id !== modelId) return m;
+          const nextName = patch.name?.trim() || m.name;
+          const nextLevels = patch.resetThinkingLevels
+            ? m.defaultThinkingLevels && m.defaultThinkingLevels.length > 0
+              ? [...m.defaultThinkingLevels]
+              : m.reasoning
+                ? [...DEFAULT_REASONING_THINKING_LEVELS]
+                : ['off']
+            : patch.thinkingLevels && patch.thinkingLevels.length > 0
+              ? patch.thinkingLevels
+              : patch.reasoning !== undefined
                 ? patch.reasoning
-                : nextLevels
-                  ? nextLevels.some((l) => l !== 'off')
-                  : m.reasoning;
-            const nextVision = patch.vision !== undefined ? patch.vision : m.vision;
-            const nextVideo = patch.video !== undefined ? patch.video : m.video;
-            if (s.activeModelKey === modelKey && nextLevels?.length && !nextLevels.includes(nextActiveThinking)) {
-              nextActiveThinking = nextLevels[0]!;
-            }
-            return {
-              ...m,
-              name: nextName,
-              shortName: nextName.length > 18 ? `${nextName.slice(0, 17)}…` : nextName,
-              contextWindow: patch.contextWindow && patch.contextWindow > 0 ? patch.contextWindow : m.contextWindow,
-              ...(patch.maxTokens !== undefined
-                ? patch.maxTokens > 0
-                  ? { maxTokens: patch.maxTokens }
-                  : { maxTokens: undefined }
-                : {}),
-              reasoning: nextReasoning,
-              thinkingLevels: nextLevels,
-              vision: nextVision,
-              ...(nextVideo ? { video: true } : { video: undefined })
-            };
-          })
-        };
-      }),
-      ...(nextActiveThinking !== s.activeThinking ? { activeThinking: nextActiveThinking } : {})
+                  ? m.thinkingLevels?.some((l) => l !== 'off')
+                    ? m.thinkingLevels
+                    : [...DEFAULT_REASONING_THINKING_LEVELS]
+                  : ['off']
+                : m.thinkingLevels;
+          const nextReasoning = patch.resetThinkingLevels
+            ? Boolean(nextLevels?.some((l) => l !== 'off'))
+            : patch.reasoning !== undefined
+              ? patch.reasoning
+              : nextLevels
+                ? nextLevels.some((l) => l !== 'off')
+                : m.reasoning;
+          const nextVision = patch.vision !== undefined ? patch.vision : m.vision;
+          const nextVideo = patch.video !== undefined ? patch.video : m.video;
+          if (s.activeModelKey === modelKey && nextLevels?.length) {
+            nextActiveThinking = clampThinkingLevel(nextLevels, nextActiveThinking);
+          }
+          const nextCustom = patch.resetThinkingLevels
+            ? undefined
+            : patch.thinkingLevels !== undefined
+              ? Boolean(
+                  m.defaultThinkingLevels &&
+                    nextLevels &&
+                    nextLevels.join(',') !== m.defaultThinkingLevels.join(',')
+                )
+              : m.thinkingLevelsCustom;
+          return {
+            ...m,
+            name: nextName,
+            shortName: nextName.length > 18 ? `${nextName.slice(0, 17)}…` : nextName,
+            contextWindow: patch.contextWindow && patch.contextWindow > 0 ? patch.contextWindow : m.contextWindow,
+            ...(patch.maxTokens !== undefined
+              ? patch.maxTokens > 0
+                ? { maxTokens: patch.maxTokens }
+                : { maxTokens: undefined }
+              : {}),
+            reasoning: nextReasoning,
+            thinkingLevels: nextLevels,
+            ...(nextCustom ? { thinkingLevelsCustom: true } : { thinkingLevelsCustom: undefined }),
+            vision: nextVision,
+            ...(nextVideo ? { video: true } : { video: undefined })
+          };
+        })
+      };
     });
+
+    set((cur) => ({
+      providers: nextProviders,
+      ...(nextActiveThinking !== cur.activeThinking ? { activeThinking: nextActiveThinking } : {}),
+      ...(cur.activeModelKey === modelKey && cur.activeChatId
+        ? {
+            hosts: cur.hosts.map((h) =>
+              h.id !== cur.activeHostId
+                ? h
+                : {
+                    ...h,
+                    chats: h.chats.map((c) =>
+                      c.id === cur.activeChatId
+                        ? {
+                            ...c,
+                            model: formatModelWithThinking(nextProviders, modelKey, nextActiveThinking),
+                            thinkingLevel: nextActiveThinking
+                          }
+                        : c
+                    )
+                  }
+            )
+          }
+        : {})
+    }));
     if (liveTransport.isConnected) {
       void liveTransport
         .rpc<{ providers: PiProviderEntry[] }>({
@@ -3247,11 +3379,21 @@ export const useAppStore = create<AppState>((set, get) => ({
           params: { providerId, modelId, patch }
         })
         .then((res) => {
-          if (res.providers?.length) set({ providers: res.providers });
+          if (!res.providers?.length) return;
+          set((cur) => {
+            const activeEntry = resolveModelEntry(res.providers, cur.activeModelKey);
+            const clamped = activeEntry
+              ? clampThinkingLevel(activeEntry.model.thinkingLevels, cur.activeThinking)
+              : cur.activeThinking;
+            return {
+              providers: res.providers,
+              ...(clamped !== cur.activeThinking ? { activeThinking: clamped } : {})
+            };
+          });
         })
         .catch(() => {});
     }
-    s.showToast('模型配置已保存');
+    s.showToast(patch.resetThinkingLevels ? '已恢复 Pi 默认推理等级' : '模型配置已保存');
   },
 
   deleteCustomModel: (providerId, modelId) => {
@@ -3374,7 +3516,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         liveTransport.rpc<{ workspaces: Array<{ id: string; name: string; path: string }> }>({
           method: 'workspaces.list'
         }),
-        liveTransport.rpc<{ providers: PiProviderEntry[]; defaultModel?: string; enabledModels?: string[] }>({
+        liveTransport.rpc<{
+          providers: PiProviderEntry[];
+          defaultModel?: string;
+          defaultThinkingLevel?: string;
+          enabledModels?: string[];
+        }>({
           method: 'providers.list'
         }),
         liveTransport.rpc<{ devices: TrustedDeviceSummary[] }>({ method: 'devices.list' }),
@@ -3385,6 +3532,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             title: string;
             updatedAt?: string;
             running?: boolean;
+            model?: string;
+            thinkingLevel?: string;
             pinned?: boolean;
             archived?: boolean;
             sizeBytes?: number;
@@ -3444,22 +3593,40 @@ export const useAppStore = create<AppState>((set, get) => ({
         return '更早';
       };
 
-      const chats: ChatItem[] = (sessRes.sessions || []).map((sess) => ({
-        id: sess.id,
-        wsId: sess.workspaceId || workspaces[0]?.id || '',
-        group: formatGroup(sess.updatedAt),
-        title: sess.title || sess.id,
-        status: sess.running ? 'running' : 'idle',
-        unread: false,
-        model: 'Pi RPC',
-        loaded: false,
-        pinned: Boolean(sess.pinned),
-        archived: Boolean(sess.archived),
-        updatedAt: sess.updatedAt,
-        sizeBytes: sess.sizeBytes,
-        turns: [],
-        queuedMsg: null
-      }));
+      const providers = provRes.providers || [];
+      const firstPinned = providers
+        .filter((p) => p.authType !== 'none')
+        .flatMap((p) => p.models.filter((m) => m.pinned).map((m) => `${p.id}/${m.id}`))[0];
+      const nextDefault = provRes.defaultModel || firstPinned || '';
+
+      const chats: ChatItem[] = (sessRes.sessions || []).map((sess) => {
+        const resolved = sess.model ? resolveModelEntry(providers, sess.model) : null;
+        const chatModelKey = resolved?.key || (sess.model?.includes('/') ? sess.model : undefined);
+        const chatThinking = resolved
+          ? clampThinkingLevel(resolved.model.thinkingLevels, sess.thinkingLevel || provRes.defaultThinkingLevel)
+          : sess.thinkingLevel;
+        const chatModelLabel = resolved
+          ? formatModelWithThinking(providers, resolved.key, chatThinking)
+          : sess.model || 'Pi RPC';
+        return {
+          id: sess.id,
+          wsId: sess.workspaceId || workspaces[0]?.id || '',
+          group: formatGroup(sess.updatedAt),
+          title: sess.title || sess.id,
+          status: sess.running ? 'running' : 'idle',
+          unread: false,
+          model: chatModelLabel,
+          ...(chatModelKey ? { modelKey: chatModelKey } : {}),
+          ...(chatThinking ? { thinkingLevel: chatThinking } : {}),
+          loaded: false,
+          pinned: Boolean(sess.pinned),
+          archived: Boolean(sess.archived),
+          updatedAt: sess.updatedAt,
+          sizeBytes: sess.sizeBytes,
+          turns: [],
+          queuedMsg: null
+        };
+      });
 
       // Merge active pending extension UI requests from Host with any live arrivals during hydrate,
       // excluding any resolved during hydrate or belonging to sessions no longer present on Host
@@ -3490,11 +3657,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         chats
       };
 
-      const providers = provRes.providers || [];
-      const firstPinned = providers
-        .filter((p) => p.authType !== 'none')
-        .flatMap((p) => p.models.filter((m) => m.pinned).map((m) => `${p.id}/${m.id}`))[0];
-      const nextDefault = provRes.defaultModel || firstPinned || '';
       const hostHasMagicContext = Boolean(
         mcCfg?.installed || (cmdRes.commands || []).some((c) => c.name === '/ctx-status')
       );
@@ -3543,6 +3705,15 @@ export const useAppStore = create<AppState>((set, get) => ({
             )
           : chats;
         const mergedLiveHost: HostItem = { ...liveHost, chats: mergedChats };
+        const resumedChat = resumedChatId ? mergedChats.find((c) => c.id === resumedChatId) : undefined;
+        const nextActiveModelKey = resumedChat?.modelKey || nextDefault;
+        const activeEntry = resolveModelEntry(providers, nextActiveModelKey);
+        const nextActiveThinking = activeEntry
+          ? clampThinkingLevel(
+              activeEntry.model.thinkingLevels,
+              resumedChat?.thinkingLevel || provRes.defaultThinkingLevel || s.activeThinking
+            )
+          : provRes.defaultThinkingLevel || s.activeThinking;
         return {
           connectedHostId: liveHost.id,
           activeHostId: liveHost.id,
@@ -3552,7 +3723,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           hosts: [mergedLiveHost, ...others],
           providers,
           defaultModelKey: nextDefault,
-          activeModelKey: nextDefault,
+          activeModelKey: activeEntry?.key || nextActiveModelKey,
+          activeThinking: nextActiveThinking,
           titleSummaryModel: info.titleSummaryModel || '',
           trustedDevices: devRes.devices || [],
           hostCommands: cmdRes.commands || [],
@@ -3600,6 +3772,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             hasMore?: boolean;
             totalTurns?: number;
             totalCompactions?: number;
+            model?: string;
+            thinkingLevel?: string;
             maxSeq?: number;
             streamId?: string;
             running?: boolean;
@@ -3654,36 +3828,52 @@ export const useAppStore = create<AppState>((set, get) => ({
             const hasOlderTurns = Boolean(res.hasMore && startIdx > 0);
             const totalTurns = typeof res.totalTurns === 'number' ? res.totalTurns : turns.length;
             const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
-            set((cur) => ({
-              hosts: cur.hosts.map((h) =>
-                h.id !== liveHost.id
-                  ? h
-                  : {
-                      ...h,
-                      chats: h.chats.map((c) =>
-                        c.id === sid
-                          ? {
-                              ...c,
-                              loaded: true,
-                              turns,
-                              compactionCount: totalCompactions,
-                              hasOlderTurns,
-                              oldestEntryIndex: startIdx,
-                              loadingOlderTurns: false,
-                              totalTurns,
-                              ...(res.running === true
-                                ? { status: 'running' as const }
-                                : res.running === false
-                                  ? { status: 'idle' as const }
-                                  : {}),
-                              ...(streamId ? { lastEventStreamId: streamId } : {}),
-                              ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
-                            }
-                          : c
-                      )
-                    }
-              )
-            }));
+            set((cur) => {
+              const resolved = res.model ? resolveModelEntry(cur.providers, res.model) : null;
+              const resolvedKey = resolved?.key || (res.model?.includes('/') ? res.model : undefined);
+              const resolvedThinking = resolved
+                ? clampThinkingLevel(resolved.model.thinkingLevels, res.thinkingLevel || cur.activeThinking)
+                : res.thinkingLevel;
+              const resolvedLabel = resolved
+                ? formatModelWithThinking(cur.providers, resolved.key, resolvedThinking)
+                : res.model;
+              const shouldSyncActive = cur.activeChatId === sid && Boolean(resolvedKey);
+              return {
+                ...(shouldSyncActive && resolvedKey ? { activeModelKey: resolvedKey } : {}),
+                ...(shouldSyncActive && resolvedThinking ? { activeThinking: resolvedThinking } : {}),
+                hosts: cur.hosts.map((h) =>
+                  h.id !== liveHost.id
+                    ? h
+                    : {
+                        ...h,
+                        chats: h.chats.map((c) =>
+                          c.id === sid
+                            ? {
+                                ...c,
+                                loaded: true,
+                                turns,
+                                compactionCount: totalCompactions,
+                                hasOlderTurns,
+                                oldestEntryIndex: startIdx,
+                                loadingOlderTurns: false,
+                                totalTurns,
+                                ...(resolvedLabel ? { model: resolvedLabel } : {}),
+                                ...(resolvedKey ? { modelKey: resolvedKey } : {}),
+                                ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
+                                ...(res.running === true
+                                  ? { status: 'running' as const }
+                                  : res.running === false
+                                    ? { status: 'idle' as const }
+                                    : {}),
+                                ...(streamId ? { lastEventStreamId: streamId } : {}),
+                                ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
+                              }
+                            : c
+                        )
+                      }
+                )
+              };
+            });
           })
           .catch(() => {});
       }

@@ -3,7 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { PiModelEntry, PiProviderEntry, ProviderHeaderEntry, ProviderTestResult } from '@pi-go/protocol';
+import {
+  DEFAULT_REASONING_THINKING_LEVELS,
+  getSupportedThinkingLevels,
+  normalizeThinkingLevels,
+  type PiModelEntry,
+  type PiProviderEntry,
+  type ProviderHeaderEntry,
+  type ProviderTestResult,
+  type ThinkingLevelMap
+} from '@pi-go/protocol';
 
 interface PiAuthFile {
   [providerId: string]: {
@@ -28,6 +37,7 @@ interface PiModelsFile {
         contextWindow?: number;
         maxTokens?: number;
         reasoning?: boolean;
+        thinkingLevelMap?: ThinkingLevelMap;
         input?: string[];
       }>;
       modelOverrides?: Record<
@@ -37,6 +47,7 @@ interface PiModelsFile {
           contextWindow?: number;
           maxTokens?: number;
           reasoning?: boolean;
+          thinkingLevelMap?: ThinkingLevelMap;
           input?: string[];
         }
       >;
@@ -141,8 +152,8 @@ export const BUILTIN_PI_PROVIDERS: BuiltinProviderDef[] = [
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     envVar: 'GEMINI_API_KEY',
     models: [
-      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', shortName: 'Gemini Pro', contextWindow: 1_000_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true },
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', shortName: 'Gemini Flash', contextWindow: 1_000_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true }
+      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', shortName: 'Gemini Pro', contextWindow: 1_000_000, reasoning: true, thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'], vision: true },
+      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', shortName: 'Gemini Flash', contextWindow: 1_000_000, reasoning: true, thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'], vision: true }
     ]
   },
   {
@@ -174,7 +185,7 @@ export const BUILTIN_PI_PROVIDERS: BuiltinProviderDef[] = [
     baseUrl: 'https://api.x.ai/v1',
     envVar: 'XAI_API_KEY',
     models: [
-      { id: 'grok-4', name: 'Grok 4', shortName: 'Grok 4', contextWindow: 256_000, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'], vision: true }
+      { id: 'grok-4', name: 'Grok 4', shortName: 'Grok 4', contextWindow: 256_000, reasoning: true, thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'], vision: true }
     ]
   },
   {
@@ -191,17 +202,7 @@ export const BUILTIN_PI_PROVIDERS: BuiltinProviderDef[] = [
 
 interface LoadedPiAiModule {
   getProviders: () => string[];
-  getModels: (provider: string) => Array<{
-    id: string;
-    name?: string;
-    api?: string;
-    baseUrl?: string;
-    headers?: Record<string, string>;
-    reasoning?: boolean;
-    input?: string[];
-    contextWindow?: number;
-    maxTokens?: number;
-  }>;
+  getModels: (provider: string) => RawPiAiModel[];
   getEnvApiKey?: (provider: string) => string | undefined;
 }
 
@@ -209,40 +210,42 @@ interface BuiltinModelMeta {
   api?: string;
   baseUrl?: string;
   headers?: Record<string, string>;
+  reasoning?: boolean;
+  thinkingLevelMap?: ThinkingLevelMap;
+  defaultThinkingLevels?: string[];
 }
 
-let cachedCatalog: {
+export interface LoadedBuiltinCatalog {
   defs: BuiltinProviderDef[];
   getEnvApiKey?: (p: string) => string | undefined;
   modelMeta: Map<string, BuiltinModelMeta>;
-} | null = null;
+}
 
-interface RawPiAiModel {
+let cachedCatalog: LoadedBuiltinCatalog | null = null;
+
+export interface RawPiAiModel {
   id: string;
   name?: string;
   api?: string;
   baseUrl?: string;
   headers?: Record<string, string>;
   reasoning?: boolean;
+  thinkingLevelMap?: ThinkingLevelMap;
   input?: string[];
   contextWindow?: number;
   maxTokens?: number;
   type?: string;
 }
 
-function resolvePiAiDistDir(): string | null {
+function findPiAiDistFromBin(binPath: string): string | null {
   try {
-    const whichCmd = process.platform === 'win32' ? 'where' : 'which';
-    const raw = execFileSync(whichCmd, ['pi'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-      .split(/\r?\n/)[0]
-      ?.trim();
-    if (!raw) return null;
-    const real = fs.realpathSync(raw);
+    if (!fs.existsSync(binPath)) return null;
+    const real = fs.realpathSync(binPath);
 
     // Walk upward from the resolved `pi` binary (supports dist/cli.js AND dist/bundle/cli.js)
     const roots: string[] = [];
     let cur = path.dirname(real);
-    for (let depth = 0; depth < 5; depth++) {
+    for (let depth = 0; depth < 6; depth++) {
       roots.push(cur);
       const parent = path.dirname(cur);
       if (parent === cur) break;
@@ -265,19 +268,40 @@ function resolvePiAiDistDir(): string | null {
       }
     }
   } catch {
+    // ignore unresolved path
+  }
+  return null;
+}
+
+function resolvePiAiDistDir(piExecutablePath?: string): string | null {
+  const candidates: string[] = [];
+  if (piExecutablePath?.trim()) candidates.push(piExecutablePath.trim());
+  if (process.env.PI_BIN?.trim()) candidates.push(process.env.PI_BIN.trim());
+
+  for (const bin of candidates) {
+    const found = findPiAiDistFromBin(bin);
+    if (found) return found;
+  }
+
+  try {
+    const whichCmd = process.platform === 'win32' ? 'where' : 'which';
+    const raw = execFileSync(whichCmd, ['pi'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .split(/\r?\n/)[0]
+      ?.trim();
+    if (raw) {
+      const found = findPiAiDistFromBin(raw);
+      if (found) return found;
+    }
+  } catch {
     // pi CLI not installed on this host; fallback catalog will be used
   }
   return null;
 }
 
-function buildBuiltinCatalog(
+export function buildBuiltinCatalog(
   providerEntries: Array<[string, RawPiAiModel[]]>,
   getEnvApiKey?: (provider: string) => string | undefined
-): {
-  defs: BuiltinProviderDef[];
-  getEnvApiKey?: (p: string) => string | undefined;
-  modelMeta: Map<string, BuiltinModelMeta>;
-} {
+): LoadedBuiltinCatalog {
   const defs: BuiltinProviderDef[] = [];
   const modelMeta = new Map<string, BuiltinModelMeta>();
   for (const [id, rawModels] of providerEntries) {
@@ -286,10 +310,17 @@ function buildBuiltinCatalog(
     const first = chatModels[0];
     const builtinHeaderMap: Record<string, string> = {};
     for (const m of chatModels) {
+      const computedLevels = getSupportedThinkingLevels({
+        reasoning: Boolean(m.reasoning),
+        thinkingLevelMap: m.thinkingLevelMap
+      });
       modelMeta.set(`${id}/${m.id}`, {
         api: m.api,
         baseUrl: m.baseUrl,
-        headers: m.headers
+        headers: m.headers,
+        reasoning: Boolean(m.reasoning),
+        ...(m.thinkingLevelMap ? { thinkingLevelMap: m.thinkingLevelMap } : {}),
+        defaultThinkingLevels: computedLevels
       });
       if (m.headers) {
         for (const [k, v] of Object.entries(m.headers)) {
@@ -304,38 +335,58 @@ function buildBuiltinCatalog(
       api: first?.api || 'openai-completions',
       baseUrl: first?.baseUrl || '',
       ...(builtinHeaders.length > 0 ? { builtinHeaders } : {}),
-      models: chatModels.map((m) => ({
-        id: m.id,
-        name: m.name || m.id,
-        shortName: makeShortName(m.name || m.id, m.id),
-        contextWindow: m.contextWindow ?? 128_000,
-        ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
-        reasoning: Boolean(m.reasoning),
-        thinkingLevels: m.reasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
-        vision: Boolean(m.input?.includes('image'))
-      }))
+      models: chatModels.map((m) => {
+        const computedLevels =
+          modelMeta.get(`${id}/${m.id}`)?.defaultThinkingLevels ??
+          getSupportedThinkingLevels({
+            reasoning: Boolean(m.reasoning),
+            thinkingLevelMap: m.thinkingLevelMap
+          });
+        return {
+          id: m.id,
+          name: m.name || m.id,
+          shortName: makeShortName(m.name || m.id, m.id),
+          contextWindow: m.contextWindow ?? 128_000,
+          ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
+          reasoning: Boolean(m.reasoning),
+          thinkingLevels: computedLevels,
+          defaultThinkingLevels: computedLevels,
+          vision: Boolean(m.input?.includes('image'))
+        };
+      })
     });
   }
   return { defs, getEnvApiKey, modelMeta };
 }
 
-export async function preloadPiBuiltinCatalog(): Promise<void> {
-  if (cachedCatalog) return;
-  const distDir = resolvePiAiDistDir();
+/** Test helper to inject or reset the preloaded built-in Pi model catalog. */
+export function setBuiltinCatalogForTests(catalog: LoadedBuiltinCatalog | null): void {
+  cachedCatalog = catalog;
+}
+
+export async function preloadPiBuiltinCatalog(opts?: {
+  force?: boolean;
+  piExecutablePath?: string;
+}): Promise<void> {
+  if (cachedCatalog && !opts?.force) return;
+  const distDir = resolvePiAiDistDir(opts?.piExecutablePath);
   if (!distDir) return;
+
+  // Cache-busting query string on forced reload (e.g. right after `host.updatePi`)
+  const cacheBust = opts?.force ? `?t=${Date.now()}` : '';
 
   // 1. Pi 1.x (@earendil-works/pi-ai): models.generated.js (MODELS) + env-api-keys.js (getEnvApiKey)
   const generatedPath = path.join(distDir, 'models.generated.js');
   if (fs.existsSync(generatedPath)) {
     try {
-      const genMod = (await import(pathToFileURL(generatedPath).href)) as {
+      const genMod = (await import(`${pathToFileURL(generatedPath).href}${cacheBust}`)) as {
         MODELS?: Record<string, Record<string, RawPiAiModel>>;
       };
       let getEnvApiKey: ((p: string) => string | undefined) | undefined;
       const envKeysPath = path.join(distDir, 'env-api-keys.js');
       if (fs.existsSync(envKeysPath)) {
         try {
-          const envMod = (await import(pathToFileURL(envKeysPath).href)) as {
+          const envMod = (await import(`${pathToFileURL(envKeysPath).href}${cacheBust}`)) as {
             getEnvApiKey?: (p: string) => string | undefined;
           };
           getEnvApiKey = envMod.getEnvApiKey;
@@ -363,7 +414,7 @@ export async function preloadPiBuiltinCatalog(): Promise<void> {
   const indexPath = path.join(distDir, 'index.js');
   if (!fs.existsSync(indexPath)) return;
   try {
-    const mod = (await import(pathToFileURL(indexPath).href)) as Partial<LoadedPiAiModule>;
+    const mod = (await import(`${pathToFileURL(indexPath).href}${cacheBust}`)) as Partial<LoadedPiAiModule>;
     if (typeof mod.getProviders !== 'function' || typeof mod.getModels !== 'function') return;
     const entries: Array<[string, RawPiAiModel[]]> = mod.getProviders().map((id) => [id, mod.getModels!(id) || []]);
     const built = buildBuiltinCatalog(entries, mod.getEnvApiKey);
@@ -377,6 +428,10 @@ export async function preloadPiBuiltinCatalog(): Promise<void> {
 
 function getActiveBuiltinProviders(): BuiltinProviderDef[] {
   return cachedCatalog?.defs ?? BUILTIN_PI_PROVIDERS;
+}
+
+function levelsEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
 function readJsonSafe<T>(filePath: string, fallback: T): T {
@@ -440,10 +495,39 @@ export class PiConfigManager {
     this.metaPath = path.join(this.agentDir, 'pi-go-model-meta.json');
   }
 
+  private resolveBuiltinDefaultLevels(
+    providerId: string,
+    builtinModel: PiModelEntry,
+    override?: { reasoning?: boolean; thinkingLevelMap?: ThinkingLevelMap }
+  ): string[] {
+    const nextReasoning =
+      override?.reasoning !== undefined ? Boolean(override.reasoning) : Boolean(builtinModel.reasoning);
+    if (!nextReasoning) return ['off'];
+
+    const builtinMeta = cachedCatalog?.modelMeta.get(`${providerId}/${builtinModel.id}`);
+    if (override?.thinkingLevelMap) {
+      return getSupportedThinkingLevels({
+        reasoning: true,
+        thinkingLevelMap: {
+          ...(builtinMeta?.thinkingLevelMap ?? {}),
+          ...override.thinkingLevelMap
+        }
+      });
+    }
+    if (builtinModel.reasoning) {
+      const nativeLevels = builtinMeta?.defaultThinkingLevels ?? builtinModel.defaultThinkingLevels ?? builtinModel.thinkingLevels;
+      if (nativeLevels && nativeLevels.length > 0) {
+        return [...nativeLevels];
+      }
+    }
+    return [...DEFAULT_REASONING_THINKING_LEVELS];
+  }
+
   listProviders(): {
     providers: PiProviderEntry[];
     enabledModels: string[];
     defaultModel?: string;
+    defaultThinkingLevel?: string;
   } {
     const auth = readJsonSafe<PiAuthFile>(this.authPath, {});
     const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
@@ -484,12 +568,13 @@ export class PiConfigManager {
         const nextReasoning = mo?.reasoning !== undefined ? Boolean(mo.reasoning) : Boolean(m.reasoning);
         const nextVision = mo?.input !== undefined ? Boolean(mo.input.includes('image')) : Boolean(m.vision);
         const nextVideo = meta?.video !== undefined ? Boolean(meta.video) : Boolean(m.video);
-        const nextLevels =
+        const defaultLevels = this.resolveBuiltinDefaultLevels(def.id, m, mo);
+        const customLevels =
           meta?.thinkingLevels && meta.thinkingLevels.length > 0
-            ? meta.thinkingLevels
-            : nextReasoning
-              ? ['off', 'low', 'medium', 'high']
-              : ['off'];
+            ? normalizeThinkingLevels(meta.thinkingLevels)
+            : [];
+        const hasCustomLevels = customLevels.length > 0 && !levelsEqual(customLevels, defaultLevels);
+        const nextLevels = customLevels.length > 0 ? customLevels : defaultLevels;
         return {
           ...m,
           name: nextName,
@@ -498,6 +583,8 @@ export class PiConfigManager {
           ...(mo?.maxTokens !== undefined ? { maxTokens: mo.maxTokens } : m.maxTokens ? { maxTokens: m.maxTokens } : {}),
           reasoning: nextReasoning,
           thinkingLevels: nextLevels,
+          defaultThinkingLevels: defaultLevels,
+          ...(hasCustomLevels ? { thinkingLevelsCustom: true } : {}),
           vision: nextVision,
           ...(nextVideo ? { video: true } : {}),
           pinned: enabledSet.has(`${def.id}/${m.id}`)
@@ -508,12 +595,16 @@ export class PiConfigManager {
         if (!mergedModels.some((x) => x.id === cm.id)) {
           const meta = metaFile[`${def.id}/${cm.id}`];
           const nextReasoning = Boolean(cm.reasoning);
-          const nextLevels =
+          const defaultLevels = getSupportedThinkingLevels({
+            reasoning: nextReasoning,
+            thinkingLevelMap: cm.thinkingLevelMap
+          });
+          const customLevels =
             meta?.thinkingLevels && meta.thinkingLevels.length > 0
-              ? meta.thinkingLevels
-              : nextReasoning
-                ? ['off', 'low', 'medium', 'high']
-                : ['off'];
+              ? normalizeThinkingLevels(meta.thinkingLevels)
+              : [];
+          const hasCustomLevels = customLevels.length > 0 && !levelsEqual(customLevels, defaultLevels);
+          const nextLevels = customLevels.length > 0 ? customLevels : defaultLevels;
           mergedModels.push({
             id: cm.id,
             name: cm.name || cm.id,
@@ -522,6 +613,8 @@ export class PiConfigManager {
             ...(cm.maxTokens ? { maxTokens: cm.maxTokens } : {}),
             reasoning: nextReasoning,
             thinkingLevels: nextLevels,
+            defaultThinkingLevels: defaultLevels,
+            ...(hasCustomLevels ? { thinkingLevelsCustom: true } : {}),
             vision: Boolean(cm.input?.includes('image')),
             ...(meta?.video ? { video: true } : {}),
             pinned: enabledSet.has(`${def.id}/${cm.id}`),
@@ -569,12 +662,16 @@ export class PiConfigManager {
         models: (entry.models ?? []).map((cm) => {
           const meta = metaFile[`${id}/${cm.id}`];
           const nextReasoning = Boolean(cm.reasoning);
-          const nextLevels =
+          const defaultLevels = getSupportedThinkingLevels({
+            reasoning: nextReasoning,
+            thinkingLevelMap: cm.thinkingLevelMap
+          });
+          const customLevels =
             meta?.thinkingLevels && meta.thinkingLevels.length > 0
-              ? meta.thinkingLevels
-              : nextReasoning
-                ? ['off', 'low', 'medium', 'high']
-                : ['off'];
+              ? normalizeThinkingLevels(meta.thinkingLevels)
+              : [];
+          const hasCustomLevels = customLevels.length > 0 && !levelsEqual(customLevels, defaultLevels);
+          const nextLevels = customLevels.length > 0 ? customLevels : defaultLevels;
           return {
             id: cm.id,
             name: cm.name || cm.id,
@@ -583,6 +680,8 @@ export class PiConfigManager {
             ...(cm.maxTokens ? { maxTokens: cm.maxTokens } : {}),
             reasoning: nextReasoning,
             thinkingLevels: nextLevels,
+            defaultThinkingLevels: defaultLevels,
+            ...(hasCustomLevels ? { thinkingLevelsCustom: true } : {}),
             vision: Boolean(cm.input?.includes('image')),
             ...(meta?.video ? { video: true } : {}),
             pinned: enabledSet.has(`${id}/${cm.id}`),
@@ -592,13 +691,19 @@ export class PiConfigManager {
       });
     }
 
+    const defaultThinkingLevel =
+      typeof settings.defaultThinkingLevel === 'string' && settings.defaultThinkingLevel.trim()
+        ? settings.defaultThinkingLevel.trim()
+        : undefined;
+
     return {
       providers,
       enabledModels: [...enabledSet],
       defaultModel:
         settings.defaultProvider && settings.defaultModel
           ? `${settings.defaultProvider}/${settings.defaultModel}`
-          : settings.defaultModel
+          : settings.defaultModel,
+      ...(defaultThinkingLevel ? { defaultThinkingLevel } : {})
     };
   }
 
@@ -695,30 +800,40 @@ export class PiConfigManager {
       maxTokens?: number;
       reasoning?: boolean;
       thinkingLevels?: string[];
+      resetThinkingLevels?: boolean;
       vision?: boolean;
       video?: boolean;
     }
   ): void {
-    const VALID_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const normalizedLevels =
-      patch.thinkingLevels !== undefined
-        ? VALID_LEVELS.filter((lvl) => patch.thinkingLevels!.includes(lvl))
-        : undefined;
+      patch.thinkingLevels !== undefined ? normalizeThinkingLevels(patch.thinkingLevels) : undefined;
     const effectiveLevels =
-      normalizedLevels !== undefined ? (normalizedLevels.length > 0 ? normalizedLevels : ['off']) : undefined;
-    const derivedReasoning =
-      patch.reasoning !== undefined
-        ? Boolean(patch.reasoning)
-        : effectiveLevels !== undefined
-          ? effectiveLevels.some((l) => l !== 'off')
+      patch.resetThinkingLevels
+        ? undefined
+        : normalizedLevels !== undefined
+          ? normalizedLevels.length > 0
+            ? normalizedLevels
+            : ['off']
           : undefined;
+    const derivedReasoning =
+      patch.resetThinkingLevels
+        ? undefined
+        : patch.reasoning !== undefined
+          ? Boolean(patch.reasoning)
+          : effectiveLevels !== undefined
+            ? effectiveLevels.some((l) => l !== 'off')
+            : undefined;
 
     const hasModelsJsonChange =
       Boolean(patch.name?.trim()) ||
       (patch.contextWindow !== undefined && patch.contextWindow > 0) ||
       patch.maxTokens !== undefined ||
       derivedReasoning !== undefined ||
+      Boolean(patch.resetThinkingLevels) ||
       patch.vision !== undefined;
+
+    const builtinDef = getActiveBuiltinProviders().find((p) => p.id === providerId);
+    const builtinModel = builtinDef?.models.find((m) => m.id === modelId);
 
     if (hasModelsJsonChange) {
       const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
@@ -759,21 +874,67 @@ export class PiConfigManager {
           ...(derivedReasoning !== undefined ? { reasoning: derivedReasoning } : {}),
           ...(patch.vision !== undefined ? { input: patch.vision ? ['text', 'image'] : ['text'] } : {})
         };
+        if (patch.resetThinkingLevels) {
+          delete nextMo.reasoning;
+        }
         if (nextMo.maxTokens === undefined) delete nextMo.maxTokens;
-        overrides[modelId] = nextMo;
-        modelsFile.providers[providerId] = { ...prev, modelOverrides: overrides };
+        if (Object.keys(nextMo).length === 0) {
+          delete overrides[modelId];
+        } else {
+          overrides[modelId] = nextMo;
+        }
+        if (Object.keys(overrides).length === 0) {
+          const restPrev = { ...prev };
+          delete restPrev.modelOverrides;
+          modelsFile.providers[providerId] = restPrev;
+        } else {
+          modelsFile.providers[providerId] = { ...prev, modelOverrides: overrides };
+        }
       }
       writeJsonSafe(this.modelsPath, modelsFile, 0o600);
     }
 
-    if (patch.video !== undefined || effectiveLevels !== undefined) {
+    if (patch.video !== undefined || effectiveLevels !== undefined || patch.resetThinkingLevels) {
       const metaFile = readJsonSafe<PiGoModelMetaFile>(this.metaPath, {});
       const metaKey = `${providerId}/${modelId}`;
       const prevMeta = metaFile[metaKey] ?? {};
+
+      // Compute the model's native Pi default thinking levels so matching defaults aren't frozen as custom overrides
+      let nativeDefaultLevels: string[] | undefined;
+      if (effectiveLevels !== undefined) {
+        const latestModels = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+        const provEntry = latestModels.providers?.[providerId];
+        if (builtinModel) {
+          nativeDefaultLevels = this.resolveBuiltinDefaultLevels(
+            providerId,
+            builtinModel,
+            provEntry?.modelOverrides?.[modelId]
+          );
+        } else {
+          const customEntry = provEntry?.models?.find((m) => m.id === modelId);
+          if (customEntry) {
+            nativeDefaultLevels = getSupportedThinkingLevels({
+              reasoning: Boolean(customEntry.reasoning),
+              thinkingLevelMap: customEntry.thinkingLevelMap
+            });
+          }
+        }
+      }
+
+      const shouldClearLevels =
+        Boolean(patch.resetThinkingLevels) ||
+        (effectiveLevels !== undefined &&
+          nativeDefaultLevels !== undefined &&
+          levelsEqual(effectiveLevels, nativeDefaultLevels));
+
       const nextMeta = {
         ...prevMeta,
         ...(patch.video !== undefined ? { video: Boolean(patch.video) } : {}),
-        ...(effectiveLevels !== undefined ? { thinkingLevels: effectiveLevels } : {})
+        ...(shouldClearLevels
+          ? { thinkingLevels: undefined }
+          : effectiveLevels !== undefined
+            ? { thinkingLevels: effectiveLevels }
+            : {})
       };
       if (!nextMeta.video) delete nextMeta.video;
       if (!nextMeta.thinkingLevels || nextMeta.thinkingLevels.length === 0) delete nextMeta.thinkingLevels;

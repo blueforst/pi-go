@@ -35,6 +35,8 @@ import {
 } from '@phosphor-icons/react';
 import {
   DEFAULT_PI_PACKAGE,
+  DEFAULT_REASONING_THINKING_LEVELS,
+  EXTENDED_THINKING_LEVELS,
   normalizeRelayHttpBase,
   type ProviderHeaderEntry,
   type ProviderTestResult,
@@ -46,7 +48,7 @@ import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
 import { platformBridge, THINKING_LABELS, useAppStore } from '../store/useAppStore';
 import { PiGoLogo } from './PiGoLogo';
 
-const ALL_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+const ALL_THINKING_LEVELS = EXTENDED_THINKING_LEVELS;
 
 function maskHeaderVal(key: string, val: string): string {
   if (!val) return '';
@@ -542,7 +544,7 @@ export function SettingsPane() {
       model.thinkingLevels && model.thinkingLevels.length > 0
         ? [...model.thinkingLevels]
         : model.reasoning
-          ? ['off', 'low', 'medium', 'high']
+          ? [...DEFAULT_REASONING_THINKING_LEVELS]
           : ['off']
     );
     setSettingsPage('model-detail', provId, model.id);
@@ -1339,7 +1341,7 @@ export function SettingsPane() {
                                   shortName: name.slice(0, 16),
                                   contextWindow: parseInt(newModelCtx, 10) * 1000 || 128_000,
                                   reasoning: newModelReasoning,
-                                  thinkingLevels: newModelReasoning ? ['off', 'low', 'medium', 'high'] : ['off'],
+                                  thinkingLevels: newModelReasoning ? [...DEFAULT_REASONING_THINKING_LEVELS] : ['off'],
                                   vision: newModelVision
                                 });
                                 setNewModelId('');
@@ -1732,11 +1734,31 @@ export function SettingsPane() {
                     <div className="pt-2 dsh-hair-t space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs dsh-text-sec font-medium">推理等级（Reasoning Levels）</span>
-                        <span className="text-[11px] dsh-text-ter">
-                          {editModelThinkingLevels.some((l) => l !== 'off')
-                            ? `已选 ${editModelThinkingLevels.length} 档`
-                            : '已关闭推理'}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          {activeModel.defaultThinkingLevels &&
+                            (activeModel.thinkingLevelsCustom ||
+                              editModelThinkingLevels.join(',') !== activeModel.defaultThinkingLevels.join(',')) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const defLevels = activeModel.defaultThinkingLevels ?? ['off'];
+                                  setEditModelThinkingLevels([...defLevels]);
+                                  if (activeModel.thinkingLevelsCustom) {
+                                    updateModelConfig(activeProv.id, activeModel.id, { resetThinkingLevels: true });
+                                  }
+                                }}
+                                className="text-[11px] font-medium pressable"
+                                style={{ color: 'var(--dsh-accent)' }}
+                              >
+                                恢复 Pi 默认
+                              </button>
+                            )}
+                          <span className="text-[11px] dsh-text-ter">
+                            {editModelThinkingLevels.some((l) => l !== 'off')
+                              ? `已选 ${editModelThinkingLevels.length} 档`
+                              : '已关闭推理'}
+                          </span>
+                        </div>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {ALL_THINKING_LEVELS.map((lvl) => {
@@ -1768,7 +1790,11 @@ export function SettingsPane() {
                         })}
                       </div>
                       <div className="text-[11px] dsh-text-ter">
-                        勾选该模型支持的思考深度档位；仅保留「关」即关闭推理模式。
+                        默认自动读取 Pi 模型定义
+                        {activeModel.defaultThinkingLevels && activeModel.defaultThinkingLevels.length > 0
+                          ? `（${activeModel.defaultThinkingLevels.map((l) => THINKING_LABELS[l] || l).join(' / ')}）`
+                          : ''}
+                        ；仅在手动调整时保存为自定义覆盖。
                       </div>
                     </div>
 
@@ -1776,18 +1802,36 @@ export function SettingsPane() {
                       <button
                         type="button"
                         onClick={() => {
+                          const currentLevels =
+                            activeModel.thinkingLevels && activeModel.thinkingLevels.length > 0
+                              ? activeModel.thinkingLevels
+                              : activeModel.reasoning
+                                ? [...DEFAULT_REASONING_THINKING_LEVELS]
+                                : ['off'];
+                          const levelsChanged = editModelThinkingLevels.join(',') !== currentLevels.join(',');
+                          const matchesPiDefault =
+                            Boolean(activeModel.defaultThinkingLevels) &&
+                            editModelThinkingLevels.join(',') === activeModel.defaultThinkingLevels!.join(',');
+
                           const patch: {
                             contextWindow?: number;
                             maxTokens?: number;
                             reasoning?: boolean;
                             thinkingLevels?: string[];
+                            resetThinkingLevels?: boolean;
                             vision?: boolean;
                             video?: boolean;
                           } = {
                             vision: editModelVision,
                             video: editModelVideo,
-                            reasoning: editModelThinkingLevels.some((l) => l !== 'off'),
-                            thinkingLevels: editModelThinkingLevels
+                            ...(levelsChanged
+                              ? matchesPiDefault
+                                ? { resetThinkingLevels: true }
+                                : {
+                                    reasoning: editModelThinkingLevels.some((l) => l !== 'off'),
+                                    thinkingLevels: editModelThinkingLevels
+                                  }
+                              : {})
                           };
 
                           if (editModelCtx.trim()) {

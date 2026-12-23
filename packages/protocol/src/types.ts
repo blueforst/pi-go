@@ -155,6 +155,7 @@ export interface SessionSummary {
   messageCount: number;
   running: boolean;
   model?: string;
+  thinkingLevel?: string;
   preview?: string;
   pinned?: boolean;
   archived?: boolean;
@@ -197,6 +198,8 @@ export interface PiModelEntry {
   maxTokens?: number;
   reasoning?: boolean;
   thinkingLevels?: string[];
+  defaultThinkingLevels?: string[];
+  thinkingLevelsCustom?: boolean;
   vision?: boolean;
   video?: boolean;
   pinned?: boolean;
@@ -490,6 +493,7 @@ export type ClientRpcRequest =
           maxTokens?: number;
           reasoning?: boolean;
           thinkingLevels?: string[];
+          resetThinkingLevels?: boolean;
           vision?: boolean;
           video?: boolean;
         };

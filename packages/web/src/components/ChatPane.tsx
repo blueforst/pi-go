@@ -26,6 +26,7 @@ import {
   TerminalWindow
 } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
+import { clampThinkingLevel } from '@pi-go/protocol';
 import type { AdaptiveLayoutPlan } from '../lib/layout';
 import { pluginRegistry } from '../lib/plugins';
 import {
@@ -511,8 +512,8 @@ export function ChatPane({
     const all = providers.flatMap((p) =>
       p.models.map((m) => ({ key: `${p.id}/${m.id}`, providerName: p.name, ...m }))
     );
-    return all.find((x) => x.key === activeModelKey) ?? all[0];
-  }, [providers, activeModelKey]);
+    return all.find((x) => x.key === activeModelKey) ?? pinnedModels[0] ?? all[0];
+  }, [providers, activeModelKey, pinnedModels]);
 
   const allCommands = useMemo(() => {
     const seen = new Set<string>();
@@ -879,11 +880,18 @@ export function ChatPane({
             className="h-8 px-2.5 rounded-full dsh-glass-pill flex items-center gap-1 text-xs font-medium pressable"
           >
             <Sparkle size={13} className="shrink-0" style={{ color: 'var(--dsh-accent)' }} />
-            <span className="truncate max-w-[92px] sm:max-w-[148px]">
-              {chat?.model ||
-                (currentModelObj
-                  ? `${currentModelObj.shortName || currentModelObj.name} · ${THINKING_LABELS[activeThinking] || activeThinking}`
-                  : '选择模型')}
+            <span className="truncate max-w-[92px] sm:max-w-[164px]">
+              {chat?.model && chat.model !== 'Pi RPC'
+                ? chat.model
+                : currentModelObj
+                  ? (() => {
+                      const lvls = currentModelObj.thinkingLevels ?? ['off'];
+                      const eff = clampThinkingLevel(lvls, activeThinking);
+                      const showT = lvls.length > 1 || lvls[0] !== 'off';
+                      const label = currentModelObj.shortName || currentModelObj.name;
+                      return showT ? `${label} · ${THINKING_LABELS[eff] || eff}` : label;
+                    })()
+                  : '选择模型'}
             </span>
             <CaretDown size={11} className={`dsh-text-ter shrink-0 dsh-chevron ${modelPopOpen ? 'rotate-180' : ''}`} />
           </button>
@@ -904,7 +912,7 @@ export function ChatPane({
           <div
             aria-hidden={!modelPopOpen}
             data-open={modelPopOpen ? 'true' : 'false'}
-            className="dsh-popover dsh-popover-top-right absolute right-0 top-10 w-64 dsh-composer rounded-[16px] p-2 space-y-1.5 z-40"
+            className="dsh-popover dsh-popover-top-right absolute right-0 top-10 w-[276px] sm:w-72 dsh-composer rounded-[16px] p-2 space-y-1.5 z-40"
           >
             <div className="px-1.5 flex items-center justify-between text-[10.5px] dsh-text-ter">
               <span>快捷模型（来自设置勾选）</span>
@@ -918,9 +926,10 @@ export function ChatPane({
                     key={m.key}
                     type="button"
                     onClick={() => {
-                      selectModel(m.key, activeThinking);
                       setModelPopOpen(false);
-                      showToast(`已切换模型：${m.name}`);
+                      void selectModel(m.key, activeThinking).then((ok) => {
+                        if (ok) showToast(`已切换模型：${m.name}`);
+                      });
                     }}
                     className="w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
                     style={{ background: active ? 'var(--dsh-active-row)' : 'transparent' }}
@@ -940,30 +949,65 @@ export function ChatPane({
               )}
             </div>
 
-            {currentModelObj && (currentModelObj.thinkingLevels?.length ?? 0) > 1 && (
-              <div className="pt-1.5 dsh-hair-t space-y-1">
-                <div className="px-1.5 text-[10.5px] dsh-text-ter">思考深度</div>
-                <div className="p-0.5 rounded-full flex items-center gap-0.5" style={{ background: 'var(--dsh-pill-bg)' }}>
-                  {(currentModelObj.thinkingLevels ?? []).map((lvl) => {
-                    const active = lvl === activeThinking;
-                    return (
-                      <button
-                        key={lvl}
-                        type="button"
-                        onClick={() => selectModel(activeModelKey, lvl)}
-                        className="flex-1 py-0.5 rounded-full text-[11px] font-medium pressable"
-                        style={{
-                          background: active ? 'var(--dsh-glass-strong)' : 'transparent',
-                          color: active ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)'
-                        }}
+            {currentModelObj &&
+              (() => {
+                const levels = currentModelObj.thinkingLevels && currentModelObj.thinkingLevels.length > 0
+                  ? currentModelObj.thinkingLevels
+                  : ['off'];
+                const effectiveThinking = clampThinkingLevel(levels, activeThinking);
+                if (levels.length > 1) {
+                  const compactPills = levels.length >= 6;
+                  return (
+                    <div className="pt-1.5 dsh-hair-t space-y-1">
+                      <div className="px-1.5 flex items-center justify-between gap-2 text-[10.5px] dsh-text-ter">
+                        <span>思考深度</span>
+                        <span className="truncate max-w-[150px] font-mono opacity-80">
+                          {currentModelObj.shortName || currentModelObj.name}
+                        </span>
+                      </div>
+                      <div
+                        className="p-0.5 rounded-full flex items-center gap-0.5"
+                        style={{ background: 'var(--dsh-pill-bg)' }}
                       >
-                        {THINKING_LABELS[lvl] || lvl}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+                        {levels.map((lvl) => {
+                          const active = lvl === effectiveThinking;
+                          return (
+                            <button
+                              key={lvl}
+                              type="button"
+                              onClick={() => void selectModel(activeModelKey, lvl)}
+                              className={`flex-1 min-w-0 py-0.5 px-1 rounded-full whitespace-nowrap font-medium pressable ${
+                                compactPills ? 'text-[10.5px]' : 'text-[11px]'
+                              }`}
+                              style={{
+                                background: active ? 'var(--dsh-glass-strong)' : 'transparent',
+                                color: active ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)'
+                              }}
+                              title={`${THINKING_LABELS[lvl] || lvl} (${lvl})`}
+                            >
+                              {THINKING_LABELS[lvl] || lvl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                }
+                if (levels[0] && levels[0] !== 'off') {
+                  return (
+                    <div className="pt-1.5 dsh-hair-t px-1.5 flex items-center justify-between gap-2 text-[10.5px] dsh-text-ter">
+                      <span>思考深度</span>
+                      <span
+                        className="px-2 py-0.5 rounded-full font-medium"
+                        style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
+                      >
+                        固定 · {THINKING_LABELS[levels[0]] || levels[0]}
+                      </span>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
 
             <div className="pt-1 dsh-hair-t">
               <button

@@ -234,7 +234,8 @@ export class PiGoHostDaemon {
 
   async start(): Promise<{ listenPort: number; listenHost: string; hostId: string }> {
     this.stopping = false;
-    await preloadPiBuiltinCatalog();
+    const resolvedPi = this.piRuntime.resolveExecutable(this.config.piCommand);
+    await preloadPiBuiltinCatalog({ piExecutablePath: resolvedPi?.path });
     await new Promise<void>((resolve, reject) => {
       this.httpServer.once('error', reject);
       this.httpServer.listen(this.config.listenPort, this.config.listenHost, () => {
@@ -1070,6 +1071,8 @@ export class PiGoHostDaemon {
             packageSpec: req.params?.packageSpec
           });
           this.cachedPiInfo = await this.piRuntime.inspect(this.config.piCommand, { checkLatest: false });
+          const resolvedPi = this.piRuntime.resolveExecutable(this.config.piCommand);
+          await preloadPiBuiltinCatalog({ force: true, piExecutablePath: resolvedPi?.path });
           return res;
         } finally {
           this.piUpdating = false;
@@ -1198,6 +1201,8 @@ export class PiGoHostDaemon {
           hasMore: page.hasMore,
           totalTurns: page.totalTurns,
           totalCompactions: page.totalCompactions,
+          ...(page.model ? { model: page.model } : {}),
+          ...(page.thinkingLevel ? { thinkingLevel: page.thinkingLevel } : {}),
           maxSeq: replay.maxSeq,
           ...(replay.streamId ? { streamId: replay.streamId } : {}),
           running

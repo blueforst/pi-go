@@ -11,6 +11,7 @@ import {
   PuzzlePiece,
   X
 } from '@phosphor-icons/react';
+import { clampThinkingLevel } from '@pi-go/protocol';
 import type { AdaptiveLayoutPlan } from '../lib/layout';
 import { BUILTIN_OVERVIEW_WIDGETS, resolveOrderedOverviewWidgets } from '../lib/overviewWidgets';
 import { pluginRegistry, type OverviewWidgetContext } from '../lib/plugins';
@@ -159,7 +160,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
       reasoning: model.reasoning,
       vision: model.vision,
       video: model.video,
-      thinking: activeThinking,
+      thinking: clampThinkingLevel(model.thinkingLevels, activeThinking),
       thinkingLevels: model.thinkingLevels
     };
   }, [activeModelKey, activeThinking, providers]);

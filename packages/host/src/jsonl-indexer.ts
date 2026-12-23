@@ -97,9 +97,13 @@ export interface ParsedSessionEntry {
   timestamp?: string;
   isSubagent?: boolean;
   role?: string;
+  provider?: string;
+  modelId?: string;
+  thinkingLevel?: string;
   message?: {
     role?: string;
     content?: unknown;
+    provider?: string;
     model?: string;
   };
   [key: string]: unknown;
@@ -188,6 +192,8 @@ export interface SessionEntriesPage {
   hasMore: boolean;
   totalTurns: number;
   totalCompactions: number;
+  model?: string;
+  thinkingLevel?: string;
 }
 
 interface CachedHeaderInfo {
@@ -215,6 +221,7 @@ interface CachedSummaryInfo {
   cwd: string;
   title: string;
   model?: string;
+  thinkingLevel?: string;
   preview: string;
   messageCount: number;
   isSubagent: boolean;
@@ -474,6 +481,20 @@ export class ReadOnlySessionIndexer {
         result.title = entry.name;
       } else if (entry.type === 'compaction') {
         result.totalCompactions++;
+      } else if (entry.type === 'model_change') {
+        const prov = typeof entry.provider === 'string' ? entry.provider.trim() : '';
+        const mid =
+          typeof entry.modelId === 'string' && entry.modelId.trim()
+            ? entry.modelId.trim()
+            : typeof entry.model === 'string' && entry.model.trim()
+              ? entry.model.trim()
+              : '';
+        if (prov && mid) result.model = `${prov}/${mid}`;
+        else if (mid) result.model = mid;
+      } else if (entry.type === 'thinking_level_change') {
+        if (typeof entry.thinkingLevel === 'string' && entry.thinkingLevel.trim()) {
+          result.thinkingLevel = entry.thinkingLevel.trim();
+        }
       } else if (entry.type === 'custom' && entry.customType === 'ctx-status') {
         result.latestStatus = extractLatestCtxStatusEntry([entry]) ?? result.latestStatus;
       } else if (entry.type === 'message' && entry.message) {
@@ -483,7 +504,14 @@ export class ReadOnlySessionIndexer {
         const txt = extractTextFromContent(entry.message.content).trim();
         if (!result.title && isUser && txt) result.title = previewOf(txt, 48);
         if (txt) result.preview = previewOf(txt, 120);
-        if (entry.message.model) result.model = entry.message.model;
+        if (entry.message.model) {
+          const msgProv = typeof entry.message.provider === 'string' ? entry.message.provider.trim() : '';
+          if (msgProv) {
+            result.model = `${msgProv}/${entry.message.model}`;
+          } else if (!result.model || !result.model.endsWith(`/${entry.message.model}`)) {
+            result.model = entry.message.model;
+          }
+        }
       }
     }
     result.boundary = readBoundary(file, stat.size);
@@ -544,6 +572,7 @@ export class ReadOnlySessionIndexer {
           messageCount: cached.messageCount,
           running: runningSessionIds.has(cached.id),
           model: cached.model,
+          ...(cached.thinkingLevel ? { thinkingLevel: cached.thinkingLevel } : {}),
           preview: cached.preview,
           sizeBytes: cached.sizeBytes
         });
@@ -830,7 +859,9 @@ export class ReadOnlySessionIndexer {
       endEntryIndex: rawEnd,
       hasMore: startEntryIndex > 0,
       totalTurns: turnStarts.length,
-      totalCompactions
+      totalCompactions,
+      ...(info.model ? { model: info.model } : {}),
+      ...(info.thinkingLevel ? { thinkingLevel: info.thinkingLevel } : {})
     };
   }
 
