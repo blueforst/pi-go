@@ -21,6 +21,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { LAYOUT_LIMITS, type AdaptiveLayoutPlan } from '../lib/layout';
 import { useAppStore } from '../store/useAppStore';
+import { PiGoLogo } from './PiGoLogo';
 
 interface SessionMenuState {
   chatId: string;
@@ -265,15 +266,7 @@ export function Sidebar({
         {/* 1. Brand & Quiet Action Keys (DSH Go top bar) */}
         <div className="px-2.5 pt-2.5 pb-1.5 flex items-center justify-between gap-1 shrink-0">
           <div className="flex items-center gap-2 pl-1.5 min-w-0">
-            <span
-              className="w-6 h-6 rounded-[8px] flex items-center justify-center text-[13px] font-bold shrink-0"
-              style={{
-                background: 'color-mix(in srgb, var(--dsh-accent) 13%, transparent)',
-                color: 'var(--dsh-accent)'
-              }}
-            >
-              π
-            </span>
+            <PiGoLogo size={24} className="shrink-0" />
             <span className="text-[15px] font-semibold tracking-tight truncate">Pi-Go</span>
           </div>
           <div className="flex items-center gap-0.5 shrink-0">

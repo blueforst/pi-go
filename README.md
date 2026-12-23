@@ -1,4 +1,8 @@
-# Pi-Go
+<p align="center">
+  <img src="./docs/assets/pi-go-icon.png" alt="Pi-Go Icon" width="96" height="96" />
+</p>
+
+<h1 align="center">Pi-Go</h1>
 
 **Language**: English | [简体中文](./README.zh-CN.md)
 

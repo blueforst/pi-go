@@ -37,6 +37,7 @@ import {
 } from '../store/useAppStore';
 import { createTurnObserver } from './turnVisibility';
 import { AssistantMarkdown } from './AssistantMarkdown';
+import { PiGoLogo } from './PiGoLogo';
 
 const STEP_LABELS: Record<ChatStep['kind'], string> = {
   read: '读取',
@@ -994,12 +995,7 @@ export function ChatPane({
           /* Real Unpaired / Connecting Onboarding State (Zero Demo Data) */
           <div key="onboarding" className="min-h-full flex flex-col justify-center py-4">
             <div className="max-w-[440px] w-full mx-auto text-center space-y-3.5 dsh-turn-enter">
-              <div
-                className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center text-lg font-bold"
-                style={{ background: 'color-mix(in srgb, var(--dsh-text) 9%, transparent)' }}
-              >
-                π
-              </div>
+              <PiGoLogo size={44} className="mx-auto drop-shadow-sm" />
               <div className="space-y-1">
                 <h1 className="text-lg font-bold tracking-tight">
                   {host ? `正在连接 ${host.name}` : '连接你的 Pi-Go 宿主机'}
@@ -1038,12 +1034,7 @@ export function ChatPane({
           /* Real Connected Blank New Chat View (DSH Go Style) */
           <div key="blank-chat" className="min-h-full flex flex-col justify-center py-4">
             <div className="max-w-[520px] w-full mx-auto text-center space-y-3.5 dsh-turn-enter">
-              <div
-                className="w-10 h-10 rounded-xl mx-auto flex items-center justify-center text-lg font-bold"
-                style={{ background: 'color-mix(in srgb, var(--dsh-text) 9%, transparent)' }}
-              >
-                π
-              </div>
+              <PiGoLogo size={44} className="mx-auto drop-shadow-sm" />
               <div className="space-y-0.5">
                 <h1 className="text-lg font-bold tracking-tight">Pi · {host.name}</h1>
                 <p className="text-xs dsh-text-sec">选择工作区并开始对话</p>

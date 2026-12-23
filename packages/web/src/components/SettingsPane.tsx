@@ -44,6 +44,7 @@ import {
 } from '@pi-go/protocol';
 import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
 import { platformBridge, THINKING_LABELS, useAppStore } from '../store/useAppStore';
+import { PiGoLogo } from './PiGoLogo';
 
 const ALL_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
@@ -725,12 +726,7 @@ export function SettingsPane() {
                   className="w-full text-left dsh-glass-card rounded-[16px] overflow-hidden pressable"
                 >
                   <div className="p-3 flex items-center gap-2.5">
-                    <div
-                      className="w-10 h-10 rounded-full flex items-center justify-center font-bold text-xl shrink-0"
-                      style={{ background: 'color-mix(in srgb, var(--dsh-accent) 14%, transparent)', color: 'var(--dsh-accent)' }}
-                    >
-                      π
-                    </div>
+                    <PiGoLogo size={40} className="shrink-0" />
                     <div className="min-w-0 flex-1">
                       <div className="text-[16px] font-semibold truncate">{host ? host.name : '未连接宿主机'}</div>
                       <div className="text-xs dsh-text-sec truncate mt-0.5">
@@ -3335,15 +3331,7 @@ export function SettingsPane() {
             return (
               <div className="space-y-3">
                 <div className="dsh-glass-card rounded-[16px] p-4 text-center space-y-2">
-                  <div
-                    className="w-14 h-14 mx-auto rounded-full flex items-center justify-center font-bold text-2xl"
-                    style={{
-                      background: 'color-mix(in srgb, var(--dsh-accent) 14%, transparent)',
-                      color: 'var(--dsh-accent)'
-                    }}
-                  >
-                    π
-                  </div>
+                  <PiGoLogo size={60} className="mx-auto drop-shadow-sm" />
                   <div className="text-lg font-bold">Pi-Go</div>
                   <div className="text-xs dsh-text-sec">Web · Mobile (Capacitor) · Desktop (Tauri v2) 统一客户端</div>
                   <div className="text-xs font-mono dsh-text-ter">
