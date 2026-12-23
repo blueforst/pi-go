@@ -33,45 +33,46 @@ Pi-Go 将自托管 `@pi-go/relay` 作为 **Host 控制中枢（Control Hub）** 
 
 ---
 
-## 通过 CLI / Agent 远程操作 Relay 中枢（免 SSH / scp）
+## 通过 CLI / Agent 远程操作 Relay 中枢（推荐 `--ssh` 零本地密钥模式）
 
-所有中枢命令默认读取环境变量 `PI_GO_RELAY_URL` 与 `RELAY_SECRET`（也可通过 `--relay` / `--secret` 显式传入）。
+推荐直接通过 `--ssh <user@host>`（或环境变量 `PI_GO_RELAY_SSH`）走 SSH 管道访问服务器本机 `127.0.0.1:8787`，自动从远端 `~/pi-go/.env` 读取 `RELAY_SECRET`，**本地无需保存任何密钥，也无需向公网暴露 `/api/hub/*`**。
 
-### 1. 一键打包并远程推送 Host 更新到 Relay
+（若无 SSH 权限且在反向代理层放行了 `/api/hub/*`，也可改用 `--relay <url> --secret <RELAY_SECRET>`。）
+
+### 1. 一键打包并通过 SSH 管道推送 Host 更新到 Relay
 
 ```bash
 pnpm build
 
-# 默认自建 Relay 直信模式（无需 --key），上传后自动按 Relay 策略滚动更新在线 Host
+# 零本地密钥：打包后直接通过 SSH stdin 流式上传至远端 127.0.0.1:8787，按策略自动滚动更新在线 Host
 pnpm hub publish-host \
-  --relay https://your-relay.example.com/pi-go \
-  --secret "$RELAY_SECRET" \
+  --ssh ubuntu@your-relay-server \
   --version 0.2.0 \
   --notes "性能优化与连接稳定性修复"
 
-# 如需附带离线 Ed25519 签名，只需额外加上 --key ~/.config/pi-go-release/signing-key.json
+# 如需附带离线 Ed25519 签名，额外加上 --key ~/.config/pi-go-release/signing-key.json
 ```
 
 ### 2. 查看全量 Host 集群状态、调整策略与调度
 
 ```bash
 # 查看 Relay 策略、当前发布包、滚动进度与所有在线 Host（Host/Pi 版本、状态、活跃会话数）
-pnpm hub hub-status
+pnpm hub hub-status --ssh ubuntu@your-relay-server
 
 # 调整全局策略（支持 --mode auto|manual|paused --strategy rolling|parallel --pause-on-rollback on|off）
-pnpm hub hub-policy --mode auto --strategy rolling
+pnpm hub hub-policy --ssh ubuntu@your-relay-server --mode auto --strategy rolling
 
 # 立即触发滚动更新（熔断后可用 --clear-breaker 解除）
-pnpm hub hub-rollout
+pnpm hub hub-rollout --ssh ubuntu@your-relay-server
 
 # 批量更新所有在线 Host 的 Pi 内核（可选 --hosts id1,id2 --spec @earendil-works/pi-coding-agent@latest）
-pnpm hub hub-pi-update
+pnpm hub hub-pi-update --ssh ubuntu@your-relay-server
 
 # 一键将 Relay 清单回滚至上一版本备份（manifest.prev.json）
-pnpm hub hub-rollback --target host
+pnpm hub hub-rollback --ssh ubuntu@your-relay-server --target host
 ```
 
-### 3. Relay 中枢 HTTP 管理接口（均需 `Authorization: Bearer <RELAY_SECRET>`）
+### 3. Relay 中枢 HTTP 管理接口（默认建议仅绑定本机 `127.0.0.1:8787`，鉴权支持 `X-Relay-Secret` / `Authorization: Bearer`）
 
 - `GET /api/hub/status`：获取策略、发布目录、滚动状态与全部在线 Host 遥测。
 - `PATCH /api/hub/policy`：修改全局策略并立即广播给全部在线 Host。

@@ -8,23 +8,30 @@
  *
  * Release Commands (`--key` is optional; omit for self-hosted Relay-trusted mode):
  *   keygen          [--out <path>]
- *   publish-host    [--key <path>] [--out ./updates] [--relay <url> --secret <sec>] [--version <ver>] [--build-id <id>] [--notes "..."]
- *   publish-desktop [--key <path>] --platform <os-arch> --file <artifact> [--out ./updates] [--relay <url> --secret <sec>] [--version <ver>] [--native-sig "..."] [--notes "..."]
- *   publish-mobile  [--key <path>] [--out ./updates] [--relay <url> --secret <sec>] [--version <ver>] [--min-native <ver>] [--bundle <zip>] [--apk <apk>] [--ios-url <url>] [--notes "..."]
+ *   publish-host    [--key <path>] [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--build-id <id>] [--notes "..."]
+ *   publish-desktop [--key <path>] --platform <os-arch> --file <artifact> [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--native-sig "..."] [--notes "..."]
+ *   publish-mobile  [--key <path>] [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--min-native <ver>] [--bundle <zip>] [--apk <apk>] [--ios-url <url>] [--notes "..."]
  *
- * Relay Host Hub Commands (`--relay` defaults to $PI_GO_RELAY_URL, `--secret` defaults to $RELAY_SECRET):
- *   hub-status      [--relay <url>] [--secret <sec>] [--json]
- *   hub-policy      [--relay <url>] [--secret <sec>] [--mode auto|manual|paused] [--strategy rolling|parallel] [--pause-on-rollback on|off] [--pi-spec <spec|clear>] [--pi-auto on|off] [--clear-breaker]
- *   hub-rollout     [--relay <url>] [--secret <sec>] [--hosts id1,id2] [--force] [--clear-breaker]
- *   hub-command     [--relay <url>] [--secret <sec>] --action <host_check_update|host_apply_update|pi_inspect|pi_update> [--hosts id1,id2] [--apply] [--force] [--check-latest] [--pi-spec <spec>]
- *   hub-pi-update   [--relay <url>] [--secret <sec>] [--hosts id1,id2] [--spec <pkg@ver>]
- *   hub-rollback    [--relay <url>] [--secret <sec>] [--target host|desktop|mobile]
+ * Relay Host Hub Commands (`--ssh` reads remote ~/pi-go/.env without any local secret;
+ *   or use `--relay` + `--secret` / $PI_GO_RELAY_URL + $RELAY_SECRET):
+ *   hub-status      [--ssh user@host | --relay <url> --secret <sec>] [--json]
+ *   hub-policy      [--ssh user@host | --relay <url> --secret <sec>] [--mode auto|manual|paused] [--strategy rolling|parallel] [--pause-on-rollback on|off] [--pi-spec <spec|clear>] [--pi-auto on|off] [--clear-breaker]
+ *   hub-rollout     [--ssh user@host | --relay <url> --secret <sec>] [--hosts id1,id2] [--force] [--clear-breaker]
+ *   hub-command     [--ssh user@host | --relay <url> --secret <sec>] --action <host_check_update|host_apply_update|pi_inspect|pi_update> [--hosts id1,id2] [--apply] [--force] [--check-latest] [--pi-spec <spec>]
+ *   hub-pi-update   [--ssh user@host | --relay <url> --secret <sec>] [--hosts id1,id2] [--spec <pkg@ver>]
+ *   hub-rollback    [--ssh user@host | --relay <url> --secret <sec>] [--target host|desktop|mobile]
+ *
+ * SSH Options (when using --ssh or $PI_GO_RELAY_SSH):
+ *   --ssh <user@host>        SSH destination hosting pi-go-relay
+ *   --ssh-dir <path>         Remote pi-go directory containing .env (default: ~/pi-go or $PI_GO_RELAY_SSH_DIR)
+ *   --ssh-port <port>        Remote loopback Relay port (default: 8787 or $PI_GO_RELAY_LOCAL_PORT)
+ *   --ssh-identity <file>    Optional SSH private key file (auto-uses $DEPLOY_SSH_PRIVATE_KEY or ~/.ssh/*)
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
@@ -82,25 +89,190 @@ function wrapManifest(payload, key) {
   return key ? signUpdateManifest(payload, key) : createRelayManifest(payload);
 }
 
-function resolveRelayAuth(args, required = false) {
-  const relayRaw = getArg(args, '--relay') || process.env.PI_GO_RELAY_URL || '';
-  const secret = getArg(args, '--secret') || process.env.RELAY_SECRET || '';
-  const relayBase = normalizeRelayHttpBase(relayRaw);
-  if (required) {
-    if (!relayBase) throw new Error('Missing --relay <url> (or PI_GO_RELAY_URL env var).');
-    if (!secret) throw new Error('Missing --secret <RELAY_SECRET> (or RELAY_SECRET env var).');
-  } else if (relayBase && !secret) {
-    throw new Error('Passed --relay without --secret (or RELAY_SECRET env var).');
-  }
-  return { relayBase, secret };
+function shQuote(str) {
+  return "'" + String(str).replace(/'/g, "'\\''") + "'";
 }
 
-async function relayFetchJson(relayBase, secret, apiPath, init = {}) {
-  const url = `${relayBase}${apiPath}`;
+const REMOTE_SSH_CURL_SCRIPT = [
+  'set -euo pipefail',
+  'METHOD="$1"',
+  'API_PATH="$2"',
+  'PORT="$3"',
+  'REMOTE_DIR="$4"',
+  'CONTENT_TYPE="$5"',
+  'SHA256="$6"',
+  'HAS_BODY="$7"',
+  'if [ "$REMOTE_DIR" = "~" ]; then REMOTE_DIR="$HOME"; elif [ "${REMOTE_DIR#\\~/}" != "$REMOTE_DIR" ]; then REMOTE_DIR="$HOME/${REMOTE_DIR#\\~/}"; fi',
+  'CURL_ARGS=(-sS -w "\\n%{http_code}" -X "$METHOD")',
+  'case "$API_PATH" in /api/hub/*)',
+  '  ENV_FILE="$REMOTE_DIR/.env"',
+  '  if [ ! -f "$ENV_FILE" ]; then echo "Missing .env at $ENV_FILE" >&2; exit 2; fi',
+  '  SECRET=$(grep -E "^RELAY_SECRET=" "$ENV_FILE" | head -n1 | cut -d= -f2- | tr -d \'"\' | tr -d "\'" | tr -d "\\r")',
+  '  if [ -z "$SECRET" ]; then echo "RELAY_SECRET not found in $ENV_FILE" >&2; exit 2; fi',
+  '  CURL_ARGS+=(-H "X-Relay-Secret: $SECRET")',
+  '  ;;',
+  'esac',
+  'if [ -n "$CONTENT_TYPE" ]; then CURL_ARGS+=(-H "Content-Type: $CONTENT_TYPE"); fi',
+  'if [ -n "$SHA256" ]; then CURL_ARGS+=(-H "X-Sha256: $SHA256"); fi',
+  'if [ "$HAS_BODY" = "1" ]; then CURL_ARGS+=(--data-binary @-); fi',
+  'curl "${CURL_ARGS[@]}" "http://127.0.0.1:${PORT}${API_PATH}"'
+].join('\n');
+
+function resolveRelayTransport(args, required = false) {
+  const sshTarget = (getArg(args, '--ssh') || process.env.PI_GO_RELAY_SSH || '').trim();
+  const relayRaw = getArg(args, '--relay') || process.env.PI_GO_RELAY_URL || '';
+  const secret = getArg(args, '--secret') || process.env.RELAY_SECRET || '';
+
+  if (sshTarget) {
+    if (!/^[A-Za-z0-9._@:-]+$/.test(sshTarget) || sshTarget.startsWith('-')) {
+      throw new Error(`Invalid --ssh target: ${sshTarget}`);
+    }
+    const sshDir = (getArg(args, '--ssh-dir') || process.env.PI_GO_RELAY_SSH_DIR || '~/pi-go').trim();
+    const portRaw = Number(getArg(args, '--ssh-port') || process.env.PI_GO_RELAY_LOCAL_PORT || 8787);
+    if (!Number.isInteger(portRaw) || portRaw < 1 || portRaw > 65535) {
+      throw new Error(`Invalid --ssh-port: ${portRaw}`);
+    }
+    const sshIdentity = getArg(args, '--ssh-identity') || undefined;
+    return {
+      mode: 'ssh',
+      label: `ssh://${sshTarget} (127.0.0.1:${portRaw})`,
+      sshTarget,
+      sshDir,
+      sshPort: portRaw,
+      sshIdentity
+    };
+  }
+
+  const relayBase = normalizeRelayHttpBase(relayRaw);
+  if (relayBase) {
+    if (!secret) {
+      throw new Error('Passed --relay without --secret (or use --ssh user@host to avoid local secrets).');
+    }
+    return {
+      mode: 'http',
+      label: relayBase,
+      relayBase,
+      secret
+    };
+  }
+
+  if (required) {
+    throw new Error('Missing --ssh <user@host> (or PI_GO_RELAY_SSH), or --relay <url> --secret <RELAY_SECRET>.');
+  }
+  return { mode: 'none', label: '' };
+}
+
+async function sshRelayFetchJson(transport, apiPath, init = {}) {
+  const method = String(init.method || 'GET').toUpperCase();
+  if (!/^(GET|POST|PUT|PATCH|DELETE)$/.test(method)) {
+    throw new Error(`Unsupported HTTP method: ${method}`);
+  }
+  if (!/^[A-Za-z0-9/._%+-]+$/.test(apiPath) || (!apiPath.startsWith('/api/hub/') && !apiPath.startsWith('/updates/'))) {
+    throw new Error(`Invalid Relay API path: ${apiPath}`);
+  }
+
+  const headers = init.headers || {};
+  const contentType =
+    headers['content-type'] ||
+    (init.body && typeof init.body === 'string' ? 'application/json' : '');
+  const sha = headers['x-sha256'] || '';
+  if (sha && !/^[0-9a-f]{64}$/i.test(sha)) {
+    throw new Error(`Invalid SHA-256 header: ${sha}`);
+  }
+  const hasBody = init.body !== undefined && init.body !== null;
+  const bodyBuf = !hasBody
+    ? null
+    : typeof init.body === 'string'
+      ? Buffer.from(init.body, 'utf8')
+      : Buffer.from(init.body);
+
+  let tempKeyFile = null;
+  const sshArgs = ['-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes'];
+  if (transport.sshIdentity) {
+    sshArgs.push('-i', path.resolve(transport.sshIdentity.replace(/^~(?=\/|$)/, os.homedir())));
+  } else if (process.env.DEPLOY_SSH_PRIVATE_KEY) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pigo-ssh-'));
+    tempKeyFile = path.join(tmpDir, 'id');
+    fs.writeFileSync(tempKeyFile, `${process.env.DEPLOY_SSH_PRIVATE_KEY.trimEnd()}\n`, { mode: 0o600 });
+    sshArgs.push('-i', tempKeyFile);
+  } else {
+    const ed25519 = path.join(os.homedir(), '.ssh', 'id_ed25519');
+    const rsa = path.join(os.homedir(), '.ssh', 'id_rsa');
+    if (fs.existsSync(ed25519)) sshArgs.push('-i', ed25519);
+    else if (fs.existsSync(rsa)) sshArgs.push('-i', rsa);
+  }
+
+  const remoteCmd = [
+    'bash -c',
+    shQuote(REMOTE_SSH_CURL_SCRIPT),
+    '--',
+    shQuote(method),
+    shQuote(apiPath),
+    shQuote(String(transport.sshPort)),
+    shQuote(transport.sshDir),
+    shQuote(contentType),
+    shQuote(sha),
+    shQuote(hasBody ? '1' : '0')
+  ].join(' ');
+
+  try {
+    const { stdout, stderr, code } = await new Promise((resolve, reject) => {
+      const child = spawn('ssh', [...sshArgs, transport.sshTarget, remoteCmd], {
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+      const outChunks = [];
+      const errChunks = [];
+      child.stdout.on('data', (c) => outChunks.push(c));
+      child.stderr.on('data', (c) => errChunks.push(c));
+      child.on('error', reject);
+      child.on('close', (exitCode) => {
+        resolve({
+          stdout: Buffer.concat(outChunks).toString('utf8'),
+          stderr: Buffer.concat(errChunks).toString('utf8'),
+          code: exitCode ?? 1
+        });
+      });
+      if (bodyBuf) child.stdin.end(bodyBuf);
+      else child.stdin.end();
+    });
+
+    if (code !== 0) {
+      throw new Error(`SSH Relay call failed (exit ${code}): ${stderr.trim() || stdout.trim()}`);
+    }
+    const lastNl = stdout.lastIndexOf('\n');
+    const statusStr = (lastNl >= 0 ? stdout.slice(lastNl + 1) : stdout).trim();
+    const text = lastNl >= 0 ? stdout.slice(0, lastNl) : '';
+    const status = Number(statusStr);
+    let parsed;
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = { ok: false, error: text || `HTTP ${status}` };
+    }
+    if (!Number.isFinite(status) || status < 200 || status >= 300) {
+      throw new Error(`Relay ${method} ${apiPath} via SSH failed (HTTP ${statusStr}): ${parsed?.error || text}`);
+    }
+    return parsed;
+  } finally {
+    if (tempKeyFile) {
+      try {
+        fs.rmSync(path.dirname(tempKeyFile), { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+}
+
+async function relayFetchJson(transport, apiPath, init = {}) {
+  if (transport.mode === 'ssh') {
+    return sshRelayFetchJson(transport, apiPath, init);
+  }
+  const url = `${transport.relayBase}${apiPath}`;
   const res = await fetch(url, {
     ...init,
     headers: {
-      'x-relay-secret': secret,
+      'x-relay-secret': transport.secret,
       ...(init.body && typeof init.body === 'string' ? { 'content-type': 'application/json' } : {}),
       ...(init.headers || {})
     }
@@ -118,9 +290,9 @@ async function relayFetchJson(relayBase, secret, apiPath, init = {}) {
   return parsed;
 }
 
-async function uploadArtifactToRelay(relayBase, secret, target, fileName, bytes) {
+async function uploadArtifactToRelay(transport, target, fileName, bytes) {
   const hash = sha256Hex(bytes);
-  return relayFetchJson(relayBase, secret, `/api/hub/publish/${target}/${encodeURIComponent(fileName)}`, {
+  return relayFetchJson(transport, `/api/hub/publish/${target}/${encodeURIComponent(fileName)}`, {
     method: 'PUT',
     headers: {
       'content-type': 'application/octet-stream',
@@ -130,8 +302,8 @@ async function uploadArtifactToRelay(relayBase, secret, target, fileName, bytes)
   });
 }
 
-async function uploadManifestToRelay(relayBase, secret, target, manifest) {
-  return relayFetchJson(relayBase, secret, `/api/hub/publish/${target}/manifest.json`, {
+async function uploadManifestToRelay(transport, target, manifest) {
+  return relayFetchJson(transport, `/api/hub/publish/${target}/manifest.json`, {
     method: 'PUT',
     body: JSON.stringify(manifest)
   });
@@ -279,9 +451,9 @@ function cmdKeygen(args) {
 
 async function cmdPublishHost(args) {
   const key = loadOptionalSigningKey(getArg(args, '--key'));
-  const { relayBase, secret } = resolveRelayAuth(args, false);
+  const transport = resolveRelayTransport(args, false);
   const outArg = getArg(args, '--out');
-  const writeLocal = Boolean(outArg || !relayBase);
+  const writeLocal = Boolean(outArg || transport.mode === 'none');
   const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
 
   const hostPkgPath = path.join(repoRoot, 'packages/host/package.json');
@@ -368,10 +540,10 @@ async function cmdPublishHost(args) {
     console.log(`  sha256   : ${manifest.payload.artifact.sha256}`);
   }
 
-  if (relayBase) {
-    await uploadArtifactToRelay(relayBase, secret, 'host', fileName, archiveBytes);
-    const res = await uploadManifestToRelay(relayBase, secret, 'host', manifest);
-    console.log(`[pi-go-release] Uploaded Host release v${version} (${buildId}) to Relay ${relayBase}`);
+  if (transport.mode !== 'none') {
+    await uploadArtifactToRelay(transport, 'host', fileName, archiveBytes);
+    const res = await uploadManifestToRelay(transport, 'host', manifest);
+    console.log(`[pi-go-release] Uploaded Host release v${version} (${buildId}) to Relay ${transport.label}`);
     console.log(`  mode     : ${res.signed ? 'signed' : 'relay-trusted'} (hosts online: ${res.snapshot?.hosts?.length ?? 0})`);
     if (res.snapshot?.activeRollout) {
       const r = res.snapshot.activeRollout;
@@ -382,9 +554,9 @@ async function cmdPublishHost(args) {
 
 async function cmdPublishDesktop(args) {
   const key = loadOptionalSigningKey(getArg(args, '--key'));
-  const { relayBase, secret } = resolveRelayAuth(args, false);
+  const transport = resolveRelayTransport(args, false);
   const outArg = getArg(args, '--out');
-  const writeLocal = Boolean(outArg || !relayBase);
+  const writeLocal = Boolean(outArg || transport.mode === 'none');
   const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
 
   const platform = getArg(args, '--platform');
@@ -407,14 +579,11 @@ async function cmdPublishDesktop(args) {
 
   let platforms = {};
   const manifestPath = path.join(outDir, 'manifest.json');
-  if (relayBase) {
+  if (transport.mode !== 'none') {
     try {
-      const remoteRes = await fetch(`${relayBase}/updates/desktop/manifest.json`);
-      if (remoteRes.ok) {
-        const prev = await remoteRes.json();
-        if (prev?.payload?.version === version && prev?.payload?.platforms) {
-          platforms = { ...prev.payload.platforms };
-        }
+      const prev = await relayFetchJson(transport, '/updates/desktop/manifest.json');
+      if (prev?.payload?.version === version && prev?.payload?.platforms) {
+        platforms = { ...prev.payload.platforms };
       }
     } catch {
       // start fresh
@@ -459,18 +628,18 @@ async function cmdPublishDesktop(args) {
     console.log(`  manifest : ${manifestPath}`);
   }
 
-  if (relayBase) {
-    await uploadArtifactToRelay(relayBase, secret, 'desktop', fileName, bytes);
-    await uploadManifestToRelay(relayBase, secret, 'desktop', manifest);
-    console.log(`[pi-go-release] Uploaded Desktop release v${version} (${platform}) to Relay ${relayBase}`);
+  if (transport.mode !== 'none') {
+    await uploadArtifactToRelay(transport, 'desktop', fileName, bytes);
+    await uploadManifestToRelay(transport, 'desktop', manifest);
+    console.log(`[pi-go-release] Uploaded Desktop release v${version} (${platform}) to Relay ${transport.label}`);
   }
 }
 
 async function cmdPublishMobile(args) {
   const key = loadOptionalSigningKey(getArg(args, '--key'));
-  const { relayBase, secret } = resolveRelayAuth(args, false);
+  const transport = resolveRelayTransport(args, false);
   const outArg = getArg(args, '--out');
-  const writeLocal = Boolean(outArg || !relayBase);
+  const writeLocal = Boolean(outArg || transport.mode === 'none');
   const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
 
   const mobilePkg = readJson(path.join(repoRoot, 'mobile/package.json'));
@@ -558,11 +727,11 @@ async function cmdPublishMobile(args) {
     console.log(`  manifest : ${path.join(outDir, 'manifest.json')}`);
   }
 
-  if (relayBase) {
-    await uploadArtifactToRelay(relayBase, secret, 'mobile', bundleFileName, bundleBytes);
-    if (apkUpload) await uploadArtifactToRelay(relayBase, secret, 'mobile', apkUpload.name, apkUpload.bytes);
-    await uploadManifestToRelay(relayBase, secret, 'mobile', manifest);
-    console.log(`[pi-go-release] Uploaded Mobile OTA release v${version} (${buildId}) to Relay ${relayBase}`);
+  if (transport.mode !== 'none') {
+    await uploadArtifactToRelay(transport, 'mobile', bundleFileName, bundleBytes);
+    if (apkUpload) await uploadArtifactToRelay(transport, 'mobile', apkUpload.name, apkUpload.bytes);
+    await uploadManifestToRelay(transport, 'mobile', manifest);
+    console.log(`[pi-go-release] Uploaded Mobile OTA release v${version} (${buildId}) to Relay ${transport.label}`);
   }
 }
 
@@ -621,8 +790,8 @@ function printHubSnapshot(snap) {
 }
 
 async function cmdHubStatus(args) {
-  const { relayBase, secret } = resolveRelayAuth(args, true);
-  const snap = await relayFetchJson(relayBase, secret, '/api/hub/status');
+  const transport = resolveRelayTransport(args, true);
+  const snap = await relayFetchJson(transport, '/api/hub/status');
   if (args.includes('--json')) {
     console.log(JSON.stringify(snap, null, 2));
   } else {
@@ -631,7 +800,7 @@ async function cmdHubStatus(args) {
 }
 
 async function cmdHubPolicy(args) {
-  const { relayBase, secret } = resolveRelayAuth(args, true);
+  const transport = resolveRelayTransport(args, true);
   const patch = {};
   const mode = getArg(args, '--mode');
   if (mode) patch.hostUpdateMode = mode;
@@ -647,7 +816,7 @@ async function cmdHubPolicy(args) {
   if (piAuto === 'off' || piAuto === 'false') patch.piAutoUpdate = false;
   if (args.includes('--clear-breaker')) patch.clearCircuitBreaker = true;
 
-  const res = await relayFetchJson(relayBase, secret, '/api/hub/policy', {
+  const res = await relayFetchJson(transport, '/api/hub/policy', {
     method: 'PATCH',
     body: JSON.stringify(patch)
   });
@@ -660,8 +829,8 @@ async function cmdHubPolicy(args) {
 }
 
 async function cmdHubRollout(args) {
-  const { relayBase, secret } = resolveRelayAuth(args, true);
-  const res = await relayFetchJson(relayBase, secret, '/api/hub/rollout', {
+  const transport = resolveRelayTransport(args, true);
+  const res = await relayFetchJson(transport, '/api/hub/rollout', {
     method: 'POST',
     body: JSON.stringify({
       hostIds: parseHostIdList(args),
@@ -678,7 +847,7 @@ async function cmdHubRollout(args) {
 }
 
 async function cmdHubCommand(args) {
-  const { relayBase, secret } = resolveRelayAuth(args, true);
+  const transport = resolveRelayTransport(args, true);
   const action = getArg(args, '--action');
   if (!action) {
     throw new Error('Missing --action <host_check_update|host_apply_update|pi_inspect|pi_update>');
@@ -697,7 +866,7 @@ async function cmdHubCommand(args) {
     const spec = getArg(args, '--pi-spec') || getArg(args, '--spec');
     if (spec) command.packageSpec = spec;
   }
-  const res = await relayFetchJson(relayBase, secret, '/api/hub/hosts/command', {
+  const res = await relayFetchJson(transport, '/api/hub/hosts/command', {
     method: 'POST',
     body: JSON.stringify({
       hostIds: parseHostIdList(args),
@@ -719,9 +888,9 @@ async function cmdHubPiUpdate(args) {
 }
 
 async function cmdHubRollback(args) {
-  const { relayBase, secret } = resolveRelayAuth(args, true);
+  const transport = resolveRelayTransport(args, true);
   const target = getArg(args, '--target') || 'host';
-  const res = await relayFetchJson(relayBase, secret, `/api/hub/publish/${target}/rollback`, {
+  const res = await relayFetchJson(transport, `/api/hub/publish/${target}/rollback`, {
     method: 'POST'
   });
   if (args.includes('--json')) {
