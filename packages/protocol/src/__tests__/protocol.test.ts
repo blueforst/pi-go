@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   acceptClientHello,
+  compareSemver,
   completeClientHandshake,
   createClientHello,
   decryptMigrationBundle,
@@ -9,9 +10,16 @@ import {
   generateIdentityKeyPair,
   generateShortCode,
   hashShortCode,
+  isNewerVersion,
   MAX_WIRE_FRAME_BYTES,
+  normalizeRelayHttpBase,
   normalizeShortCode,
+  resolveRelayUpdateUrl,
+  sha256Hex,
+  signUpdateManifest,
   unwrapRelayBinary,
+  utf8ToBytes,
+  verifyUpdateManifest,
   wrapRelayBinary
 } from '../index.js';
 
@@ -118,5 +126,74 @@ describe('@pi-go/protocol E2EE & framing', () => {
       hosts: [{ id: 'h1', name: 'Linux' }]
     });
     expect(() => decryptMigrationBundle(bundle, 'wrong-pass')).toThrow();
+  });
+
+  it('signs and verifies update manifests with Ed25519 and rejects tampering or untrusted keys', () => {
+    const signer = generateIdentityKeyPair();
+    const attacker = generateIdentityKeyPair();
+    const body = utf8ToBytes('host-bundle-bytes');
+    const signed = signUpdateManifest(
+      {
+        schemaVersion: 1,
+        target: 'host',
+        version: '0.2.0',
+        buildId: 'abc1234',
+        publishedAt: '2026-12-23T12:00:00.000Z',
+        notes: 'Host auto-update release',
+        artifact: {
+          url: '/updates/host/pi-go-host-0.2.0.tar.gz',
+          sha256: sha256Hex(body),
+          size: body.byteLength
+        }
+      },
+      signer
+    );
+
+    const ok = verifyUpdateManifest(signed, [signer.publicKey], 'host');
+    expect(ok.ok).toBe(true);
+
+    // Rejects tampered payload
+    const tampered = {
+      ...signed,
+      payload: { ...signed.payload, version: '9.9.9' }
+    };
+    const tamperedRes = verifyUpdateManifest(tampered, [signer.publicKey], 'host');
+    expect(tamperedRes.ok).toBe(false);
+    if (!tamperedRes.ok) expect(tamperedRes.code).toBe('INVALID_SIGNATURE');
+
+    // Rejects wrong target
+    const wrongTarget = verifyUpdateManifest(signed, [signer.publicKey], 'desktop');
+    expect(wrongTarget.ok).toBe(false);
+    if (!wrongTarget.ok) expect(wrongTarget.code).toBe('TARGET_MISMATCH');
+
+    // Rejects untrusted key and empty key list
+    const untrusted = verifyUpdateManifest(signed, [attacker.publicKey], 'host');
+    expect(untrusted.ok).toBe(false);
+    if (!untrusted.ok) expect(untrusted.code).toBe('UNTRUSTED_KEY');
+
+    const noKeys = verifyUpdateManifest(signed, [], 'host');
+    expect(noKeys.ok).toBe(false);
+    if (!noKeys.ok) expect(noKeys.code).toBe('NO_TRUSTED_KEYS');
+  });
+
+  it('compares semver/buildId and resolves Relay update URLs across subpath proxies', () => {
+    expect(compareSemver('0.2.0', '0.1.9')).toBe(1);
+    expect(compareSemver('1.0.0', '1.0.0-rc.1')).toBe(1);
+    expect(compareSemver('1.0.0-rc.2', '1.0.0-rc.10')).toBe(-1);
+    expect(isNewerVersion('0.1.1', '0.1.0')).toBe(true);
+    expect(isNewerVersion('0.1.0', '0.1.0', 'build-2', 'build-1')).toBe(true);
+    expect(isNewerVersion('0.1.0', '0.1.0', 'build-1', 'build-1')).toBe(false);
+    expect(isNewerVersion('0.0.9', '0.1.0', 'build-2', 'build-1')).toBe(false);
+
+    expect(normalizeRelayHttpBase('wss://43.133.239.138/pi-go/ws/host')).toBe('https://43.133.239.138/pi-go');
+    expect(resolveRelayUpdateUrl('https://43.133.239.138/pi-go/', '/updates/host/a.tar.gz')).toBe(
+      'https://43.133.239.138/pi-go/updates/host/a.tar.gz'
+    );
+    expect(resolveRelayUpdateUrl('ws://relay:8787', '/updates/host/a.tar.gz')).toBe(
+      'http://relay:8787/updates/host/a.tar.gz'
+    );
+    expect(resolveRelayUpdateUrl('https://43.133.239.138/pi-go', 'https://r2.example.com/a.tar.gz')).toBe(
+      'https://r2.example.com/a.tar.gz'
+    );
   });
 });

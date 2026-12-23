@@ -207,4 +207,146 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     hostWs.send(JSON.stringify({ type: 'host_whitelist_sync', allowedClientPubKeys: [] }));
     expect(await peerDiscP).toEqual({ type: 'peer_disconnected', connId, reason: 'revoked' });
   });
+
+  it('serves /version.json, signed manifests, Tauri latest.json, blocks path traversal, and broadcasts update_available over WS', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { sha256Hex, signUpdateManifest } = await import('@pi-go/protocol');
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pigo-relay-upd-'));
+    try {
+      const webDir = path.join(tmpRoot, 'web');
+      const updatesDir = path.join(tmpRoot, 'updates');
+      fs.mkdirSync(webDir, { recursive: true });
+      fs.mkdirSync(path.join(updatesDir, 'desktop'), { recursive: true });
+      fs.writeFileSync(
+        path.join(webDir, 'version.json'),
+        JSON.stringify({ version: '0.2.0', buildId: 'web-b1', builtAt: '2026-12-23T12:00:00.000Z' })
+      );
+
+      const signer = generateIdentityKeyPair();
+      const dmgBytes = utf8ToBytes('fake-dmg-payload');
+      fs.writeFileSync(path.join(updatesDir, 'desktop', 'Pi-Go-0.2.0.dmg'), dmgBytes);
+      const desktopManifest = signUpdateManifest(
+        {
+          schemaVersion: 1,
+          target: 'desktop',
+          version: '0.2.0',
+          buildId: 'desk-b1',
+          publishedAt: '2026-12-23T12:00:00.000Z',
+          notes: 'Desktop release',
+          platforms: {
+            'darwin-aarch64': {
+              url: '/updates/desktop/Pi-Go-0.2.0.dmg',
+              sha256: sha256Hex(dmgBytes),
+              size: dmgBytes.byteLength,
+              nativeSignature: 'tauri-minisign-sig'
+            }
+          }
+        },
+        signer
+      );
+      fs.writeFileSync(path.join(updatesDir, 'desktop', 'manifest.json'), JSON.stringify(desktopManifest));
+
+      relay = new PiGoRelayServer({
+        port: 0,
+        host: '127.0.0.1',
+        relaySecret: 'upd-secret',
+        webDistDir: webDir,
+        updatesDir,
+        updatePollMs: 0
+      });
+      const { port } = await relay.start();
+      const base = `http://127.0.0.1:${port}`;
+
+      // 1. /version.json
+      const verRes = await fetch(`${base}/version.json`);
+      expect(verRes.status).toBe(200);
+      expect(verRes.headers.get('access-control-allow-origin')).toBe('*');
+      expect(await verRes.json()).toMatchObject({ version: '0.2.0', buildId: 'web-b1' });
+
+      // 2. /updates/desktop/latest.json synthesized for Tauri updater with subpath prefix header
+      const latestRes = await fetch(`${base}/updates/desktop/latest.json`, {
+        headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'example.com', 'x-forwarded-prefix': '/pi-go' }
+      });
+      expect(latestRes.status).toBe(200);
+      const latest = (await latestRes.json()) as {
+        version: string;
+        platforms: Record<string, { url: string; signature: string }>;
+      };
+      expect(latest.version).toBe('0.2.0');
+      expect(latest.platforms['darwin-aarch64']).toEqual({
+        signature: 'tauri-minisign-sig',
+        url: 'https://example.com/pi-go/updates/desktop/Pi-Go-0.2.0.dmg'
+      });
+
+      // 3. Artifact download + traversal rejection
+      const dlRes = await fetch(`${base}/updates/desktop/Pi-Go-0.2.0.dmg`);
+      expect(dlRes.status).toBe(200);
+      expect(await dlRes.text()).toBe('fake-dmg-payload');
+
+      const badRes = await fetch(`${base}/updates/desktop/%2e%2e%2fsecret.txt`);
+      expect(badRes.status).toBe(403);
+
+      // 4. Connect a host and client, publish host manifest, and verify WS update_available broadcast
+      const hostIdentity = generateIdentityKeyPair();
+      const hostWs = await openWs(`ws://127.0.0.1:${port}/ws/host`);
+      openSockets.push(hostWs);
+      const regP = nextJson<RelayServerToHostMessage>(hostWs);
+      hostWs.send(
+        JSON.stringify({
+          type: 'host_register',
+          hostId: hostIdentity.id,
+          hostName: 'srv',
+          hostSignPub: hostIdentity.publicKey,
+          relaySecret: 'upd-secret',
+          allowedClientPubKeys: []
+        })
+      );
+      expect(await regP).toEqual({ type: 'host_registered', hostId: hostIdentity.id });
+
+      const clientWs = await openWs(`ws://127.0.0.1:${port}/ws/client`);
+      openSockets.push(clientWs);
+
+      fs.mkdirSync(path.join(updatesDir, 'host'), { recursive: true });
+      const hostPkg = utf8ToBytes('fake-host-tarball');
+      fs.writeFileSync(path.join(updatesDir, 'host', 'host-0.2.0.tar.gz'), hostPkg);
+      const hostManifest = signUpdateManifest(
+        {
+          schemaVersion: 1,
+          target: 'host',
+          version: '0.2.0',
+          buildId: 'host-b2',
+          publishedAt: '2026-12-23T12:05:00.000Z',
+          artifact: {
+            url: '/updates/host/host-0.2.0.tar.gz',
+            sha256: sha256Hex(hostPkg),
+            size: hostPkg.byteLength
+          }
+        },
+        signer
+      );
+      fs.writeFileSync(path.join(updatesDir, 'host', 'manifest.json'), JSON.stringify(hostManifest));
+
+      const hostNotifP = nextJson<RelayServerToHostMessage>(hostWs);
+      const clientNotifP = nextJson<RelayServerToClientMessage>(clientWs);
+      const changes = relay.refreshUpdates();
+      expect(changes).toEqual([{ target: 'host', version: '0.2.0', buildId: 'host-b2' }]);
+      expect(await hostNotifP).toEqual({
+        type: 'update_available',
+        target: 'host',
+        version: '0.2.0',
+        buildId: 'host-b2'
+      });
+      expect(await clientNotifP).toEqual({
+        type: 'update_available',
+        target: 'host',
+        version: '0.2.0',
+        buildId: 'host-b2'
+      });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -17,12 +17,15 @@ import {
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
 import { ShortCodeGuard } from './short-code.js';
+import { RelayUpdateStore, type UpdateChangeEvent } from './updates.js';
 
 export interface RelayServerOptions {
   port?: number;
   host?: string;
   relaySecret: string;
   webDistDir?: string;
+  updatesDir?: string;
+  updatePollMs?: number;
   heartbeatMs?: number;
   shortCodeGuard?: ShortCodeGuard;
 }
@@ -82,11 +85,17 @@ export class PiGoRelayServer {
     string,
     { client: ClientSession; hostId: string; clientPubKey: string; viaPairCode: boolean }
   >();
+  private updatePollTimer: ReturnType<typeof setInterval> | null = null;
   readonly shortCodes: ShortCodeGuard;
+  readonly updates: RelayUpdateStore;
 
   constructor(opts: RelayServerOptions) {
     this.opts = opts;
     this.shortCodes = opts.shortCodeGuard ?? new ShortCodeGuard();
+    this.updates = new RelayUpdateStore({
+      updatesDir: opts.updatesDir,
+      webDistDir: opts.webDistDir
+    });
     this.httpServer = http.createServer((req, res) => this.handleHttp(req, res));
     this.hostWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_FRAME_BYTES + 1024 });
     this.clientWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_FRAME_BYTES + 1024 });
@@ -114,12 +123,23 @@ export class PiGoRelayServer {
         resolve();
       });
     });
+    const pollMs = this.opts.updatePollMs ?? 15_000;
+    if (pollMs > 0) {
+      this.updatePollTimer = setInterval(() => {
+        this.refreshUpdates();
+      }, pollMs);
+      this.updatePollTimer.unref();
+    }
     const addr = this.httpServer.address();
     const boundPort = typeof addr === 'object' && addr ? addr.port : port;
     return { port: boundPort, host };
   }
 
   async stop(): Promise<void> {
+    if (this.updatePollTimer) {
+      clearInterval(this.updatePollTimer);
+      this.updatePollTimer = null;
+    }
     for (const h of this.hosts.values()) h.ws.close();
     for (const c of this.clients) c.ws.close();
     this.hosts.clear();
@@ -128,11 +148,41 @@ export class PiGoRelayServer {
     await new Promise<void>((resolve) => this.httpServer.close(() => resolve()));
   }
 
+  /** Scans updatesDir / webDistDir for newer manifests and pushes WS update_available events */
+  refreshUpdates(): UpdateChangeEvent[] {
+    const changes = this.updates.scanChanges();
+    for (const change of changes) {
+      if (change.target === 'host') {
+        for (const host of this.hosts.values()) {
+          sendJson(host.ws, {
+            type: 'update_available',
+            target: 'host',
+            version: change.version,
+            buildId: change.buildId
+          });
+        }
+      }
+      for (const client of this.clients) {
+        sendJson(client.ws, {
+          type: 'update_available',
+          target: change.target,
+          version: change.version,
+          buildId: change.buildId
+        });
+      }
+    }
+    return changes;
+  }
+
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname === '/healthz') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, hostsOnline: this.hosts.size }));
+      return;
+    }
+
+    if (this.updates.handleHttp(req, res, url.pathname)) {
       return;
     }
 
@@ -230,6 +280,15 @@ export class PiGoRelayServer {
         };
         this.hosts.set(msg.hostId, session);
         sendJson(ws, { type: 'host_registered', hostId: msg.hostId });
+        const hostUpdate = this.updates.getTargetSummary('host');
+        if (hostUpdate) {
+          sendJson(ws, {
+            type: 'update_available',
+            target: 'host',
+            version: hostUpdate.version,
+            buildId: hostUpdate.buildId
+          });
+        }
         this.broadcastHostPresence(msg.hostId, true);
         return;
       }

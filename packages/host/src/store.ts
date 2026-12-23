@@ -21,6 +21,8 @@ export interface HostConfig {
   maxConcurrentWorkers: number;
   piCommand: string;
   titleSummaryModel?: string;
+  autoUpdate?: boolean;
+  updatePublicKeys?: string[];
 }
 
 function ensureDir(dir: string): void {

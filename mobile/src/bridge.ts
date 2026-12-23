@@ -1,4 +1,11 @@
 import type { IdentityKeyPair } from '@pi-go/protocol';
+import {
+  createMobileRelayUpdater,
+  type MobileRelayUpdaterOptions,
+  type MobileUpdateInfo
+} from './updater.js';
+
+export * from './updater.js';
 
 export interface ParsedPairingLink {
   relayUrl?: string;
@@ -14,6 +21,7 @@ export interface MobileBridgeAdapters {
   hapticTap?: () => void;
   getOrCreateIdentity?: () => Promise<IdentityKeyPair>;
   defaultRelayUrl?: () => string;
+  updater?: MobileRelayUpdaterOptions;
 }
 
 export interface MobileNativeBridge {
@@ -23,6 +31,10 @@ export interface MobileNativeBridge {
   scanQrCode?: () => Promise<string | null>;
   hapticTap?: () => void;
   defaultRelayUrl?: () => string;
+  checkAppUpdate: (relayUrl: string) => Promise<MobileUpdateInfo | null>;
+  downloadAppUpdate: (info: MobileUpdateInfo, onProgress?: (pct: number) => void) => Promise<void>;
+  installAppUpdateAndRestart: (info?: MobileUpdateInfo) => Promise<void>;
+  notifyAppReady: () => Promise<void>;
 }
 
 /**
@@ -66,13 +78,18 @@ export function parsePairingUri(raw: string): ParsedPairingLink | null {
 }
 
 export function createMobileBridge(adapters: MobileBridgeAdapters = {}): MobileNativeBridge {
+  const updater = createMobileRelayUpdater(adapters.updater);
   return {
     kind: 'mobile-capacitor',
     deviceName: adapters.deviceName || 'Pi-Go Mobile',
     getOrCreateIdentity: adapters.getOrCreateIdentity,
     scanQrCode: adapters.scanQrCode,
     hapticTap: adapters.hapticTap,
-    defaultRelayUrl: adapters.defaultRelayUrl
+    defaultRelayUrl: adapters.defaultRelayUrl,
+    checkAppUpdate: updater.checkAppUpdate,
+    downloadAppUpdate: updater.downloadAppUpdate,
+    installAppUpdateAndRestart: updater.installAppUpdateAndRestart,
+    notifyAppReady: updater.notifyAppReady
   };
 }
 

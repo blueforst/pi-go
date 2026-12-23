@@ -2,8 +2,11 @@
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { PiGoHostDaemon } from './daemon.js';
 import { HostStore } from './store.js';
+import { runHostSupervisor } from './supervisor.js';
+import { HOST_UPDATE_EXIT_CODE, readHostReleaseIdentity, ReleaseStateManager } from './updater.js';
 
 function getArg(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -14,6 +17,71 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0] || 'status';
   const store = new HostStore();
+
+  if (cmd === 'supervisor') {
+    const builtinEntry = fileURLToPath(import.meta.url);
+    await runHostSupervisor({
+      configDir: store.configDir,
+      builtinEntryPath: builtinEntry,
+      childArgs: ['daemon', ...args.slice(1)],
+      onEvent: (evt) => {
+        if (evt.type === 'spawn') {
+          console.log(
+            `[pi-go-supervisor] Starting host (${evt.releaseId}${evt.isPending ? `, pending attempt #${evt.attempt}` : ''})`
+          );
+        } else if (evt.type === 'promoted') {
+          console.log(`[pi-go-supervisor] Promoted release ${evt.releaseId} to active`);
+        } else if (evt.type === 'rollback') {
+          console.warn(
+            `[pi-go-supervisor] Rolling back failed release ${evt.failedReleaseId} -> ${evt.restoredReleaseId}`
+          );
+        } else if (evt.type === 'update_restart') {
+          console.log(`[pi-go-supervisor] Switching from ${evt.releaseId} to newly staged update`);
+        } else if (evt.type === 'crash') {
+          console.warn(
+            `[pi-go-supervisor] Host (${evt.releaseId}) exited unexpectedly (code=${evt.exitCode}, signal=${evt.signal})`
+          );
+        }
+      }
+    });
+    return;
+  }
+
+  if (cmd === 'update') {
+    const sub = args[1] || 'status';
+    const cfg = store.loadOrCreateConfig();
+    if (sub === 'trust-key' && args[2]) {
+      const key = args[2].trim();
+      const existing = new Set(cfg.updatePublicKeys ?? []);
+      existing.add(key);
+      store.saveConfig({ ...cfg, updatePublicKeys: [...existing] });
+      console.log(`[pi-go] Added trusted release signing public key (${existing.size} total)`);
+      return;
+    }
+    if (sub === 'untrust-key' && args[2]) {
+      const key = args[2].trim();
+      const next = (cfg.updatePublicKeys ?? []).filter((k) => k !== key);
+      store.saveConfig({ ...cfg, updatePublicKeys: next });
+      console.log(`[pi-go] Removed trusted release signing public key (${next.length} remaining)`);
+      return;
+    }
+    if (sub === 'auto' && (args[2] === 'on' || args[2] === 'off')) {
+      const enabled = args[2] === 'on';
+      store.saveConfig({ ...cfg, autoUpdate: enabled });
+      console.log(`[pi-go] Host auto-update set to: ${enabled ? 'enabled' : 'disabled'}`);
+      return;
+    }
+    const id = readHostReleaseIdentity();
+    const rel = new ReleaseStateManager(store.configDir).load();
+    console.log(`Current Version  : v${id.version} (${id.buildId})`);
+    console.log(`Auto Update      : ${cfg.autoUpdate !== false ? 'enabled' : 'disabled'}`);
+    console.log(`Trusted Keys     : ${(cfg.updatePublicKeys ?? []).length} in config.json`);
+    console.log(`Active Slot      : ${rel.active ? `${rel.active.releaseId} (${rel.active.installedAt})` : '(builtin)'}`);
+    console.log(`Previous Slot    : ${rel.previous ? rel.previous.releaseId : '(none)'}`);
+    if (rel.pending) console.log(`Pending Slot     : ${rel.pending.releaseId} (attempt ${rel.bootAttempt})`);
+    if (rel.rollbackFrom) console.log(`Last Rollback    : ${rel.rollbackFrom}`);
+    return;
+  }
 
   if (cmd === 'init') {
     const relayUrl = getArg(args, '--relay');
@@ -35,8 +103,10 @@ async function main(): Promise<void> {
 
   if (cmd === 'status') {
     const cfg = store.loadOrCreateConfig();
+    const id = readHostReleaseIdentity();
     console.log(`Host Name       : ${cfg.hostName}`);
     console.log(`Host ID         : ${cfg.identity.id}`);
+    console.log(`Version         : v${id.version} (${id.buildId})`);
     console.log(`Listen          : ${cfg.listenHost}:${cfg.listenPort}`);
     console.log(`Relay           : ${cfg.relayUrl || '(not configured - LAN/localhost only)'}`);
     console.log(`Trusted Devices : ${store.listDevices().length}`);
@@ -82,11 +152,11 @@ async function main(): Promise<void> {
 
   if (cmd === 'service' && args[1] === 'install') {
     const unit = `[Unit]
-Description=Pi-Go Headless Host Daemon
+Description=Pi-Go Headless Host Supervisor
 After=network-online.target
 
 [Service]
-ExecStart=${process.execPath} ${path.resolve(process.argv[1] || 'pi-go-host')} daemon
+ExecStart=${process.execPath} ${path.resolve(process.argv[1] || 'pi-go-host')} supervisor
 Restart=always
 RestartSec=3
 
@@ -145,6 +215,10 @@ WantedBy=default.target
     const rl = cmd === 'pair' ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
     const daemon = new PiGoHostDaemon({
       store,
+      onUpdateExit: () => {
+        rl?.close();
+        process.exit(HOST_UPDATE_EXIT_CODE);
+      },
       onPairRequest: (req) => {
         console.log(`\n[pi-go] Incoming pair request from "${req.deviceName}" (${req.platform}, IP ${req.clientIp})`);
         console.log(`[pi-go] 4-digit SAS security fingerprint: ${req.sasCode}`);
@@ -158,7 +232,10 @@ WantedBy=default.target
       }
     });
     const info = await daemon.start();
-    console.log(`[pi-go-host] Running headless daemon (${info.hostId}) on http://${info.listenHost}:${info.listenPort}`);
+    const rel = daemon.updater.getStatus();
+    console.log(
+      `[pi-go-host] Running headless daemon (${info.hostId}, v${rel.currentVersion}/${rel.currentBuildId}) on http://${info.listenHost}:${info.listenPort}`
+    );
 
     if (cmd === 'pair') {
       const win = daemon.startPairWindow(60);
@@ -175,7 +252,7 @@ WantedBy=default.target
     return;
   }
 
-  console.log('Usage: pi-go <init|daemon|pair|status|devices|workspaces|service install>');
+  console.log('Usage: pi-go <init|supervisor|daemon|pair|status|update|devices|workspaces|service install>');
 }
 
 void main();

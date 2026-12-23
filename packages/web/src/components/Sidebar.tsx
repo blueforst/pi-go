@@ -2,6 +2,8 @@ import { createSidebarSelector } from '../store/sessionSelectors';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  ArrowCircleDown,
+  ArrowCircleUp,
   CaretDown,
   ClockCounterClockwise,
   DotsThree,
@@ -44,6 +46,8 @@ export function Sidebar({
     leftOpenOverlay,
     leftWidth,
     settingsOpen,
+    clientUpdate,
+    hostUpdate,
     selectHost,
     selectChat,
     renameChat,
@@ -56,7 +60,8 @@ export function Sidebar({
     openSettings,
     closeSettings,
     setActiveSheet,
-    setLeftOpenOverlay
+    setLeftOpenOverlay,
+    applyClientUpdate
   } = useAppStore(
     useShallow((s) => ({
       activeHostId: s.activeHostId,
@@ -68,6 +73,8 @@ export function Sidebar({
       leftOpenOverlay: s.leftOpenOverlay,
       leftWidth: s.leftWidth,
       settingsOpen: s.settingsOpen,
+      clientUpdate: s.clientUpdate,
+      hostUpdate: s.hostUpdate,
       selectHost: s.selectHost,
       selectChat: s.selectChat,
       renameChat: s.renameChat,
@@ -80,7 +87,8 @@ export function Sidebar({
       openSettings: s.openSettings,
       closeSettings: s.closeSettings,
       setActiveSheet: s.setActiveSheet,
-      setLeftOpenOverlay: s.setLeftOpenOverlay
+      setLeftOpenOverlay: s.setLeftOpenOverlay,
+      applyClientUpdate: s.applyClientUpdate
     }))
   );
 
@@ -579,6 +587,52 @@ export function Sidebar({
                 </div>
               </div>
             </button>
+            {(clientUpdate.phase === 'downloading' ||
+              clientUpdate.phase === 'ready' ||
+              clientUpdate.phase === 'installing' ||
+              clientUpdate.phase === 'native_required') && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (clientUpdate.phase === 'downloading' || clientUpdate.phase === 'installing') {
+                    openSettings('about');
+                  } else {
+                    void applyClientUpdate();
+                  }
+                }}
+                className="dsh-key-btn w-8 h-8 flex items-center justify-center shrink-0 relative"
+                style={{
+                  color: 'var(--dsh-accent)',
+                  background: 'color-mix(in srgb, var(--dsh-accent) 12%, transparent)'
+                }}
+                title={
+                  clientUpdate.phase === 'downloading'
+                    ? `正在后台下载新版本 v${clientUpdate.availableVersion || ''} (${clientUpdate.progressPct ?? 0}%)`
+                    : clientUpdate.phase === 'installing'
+                      ? '正在应用更新…'
+                      : clientUpdate.phase === 'native_required'
+                        ? `发现新版本 v${clientUpdate.availableVersion || ''}，需更新安装包`
+                        : clientUpdate.platform === 'desktop-tauri'
+                          ? `新版本 v${clientUpdate.availableVersion || ''} 已下载就绪，点击安装并重启`
+                          : clientUpdate.platform === 'mobile-capacitor'
+                            ? `新版本 v${clientUpdate.availableVersion || ''} 已就绪，点击应用更新`
+                            : `发现新版本 v${clientUpdate.availableVersion || ''}，点击刷新页面`
+                }
+                aria-label="应用更新"
+              >
+                {clientUpdate.phase === 'downloading' ? (
+                  <ArrowCircleDown size={17} className="animate-pulse" />
+                ) : (
+                  <ArrowCircleUp size={17} weight="fill" />
+                )}
+                {clientUpdate.phase === 'ready' && (
+                  <span
+                    className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
+                    style={{ background: 'var(--dsh-ok)' }}
+                  />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -595,11 +649,19 @@ export function Sidebar({
               type="button"
               onClick={() => (settingsOpen ? closeSettings() : openSettings('hub'))}
               data-active={settingsOpen ? 'true' : 'false'}
-              className="dsh-key-btn w-8 h-8 flex items-center justify-center shrink-0"
+              className="dsh-key-btn w-8 h-8 flex items-center justify-center shrink-0 relative"
               title="设置"
               aria-label="设置"
             >
               <GearSix size={17} />
+              {(hostUpdate?.state === 'staged' ||
+                hostUpdate?.state === 'waiting_idle' ||
+                Boolean(hostUpdate?.rollbackFrom)) && (
+                <span
+                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
+                  style={{ background: hostUpdate?.rollbackFrom ? 'var(--dsh-warn)' : 'var(--dsh-accent)' }}
+                />
+              )}
             </button>
           </div>
         </div>

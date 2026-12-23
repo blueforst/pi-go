@@ -4,4 +4,7 @@ export * from './pi-config.js';
 export * from './jsonl-indexer.js';
 export * from './session-pool.js';
 export * from './workspace-inspect.js';
+export * from './tarball.js';
+export * from './updater.js';
+export * from './supervisor.js';
 export * from './daemon.js';

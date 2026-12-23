@@ -1,6 +1,8 @@
 import { selectHostInfo, selectActiveChat } from '../store/sessionSelectors';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowCircleDown,
+  ArrowCircleUp,
   ArrowCounterClockwise,
   ArrowDown,
   ArrowUp,
@@ -459,6 +461,8 @@ export function ChatPane({
   const activeSheet = useAppStore((s) => s.activeSheet);
   const pendingDraftRestore = useAppStore((s) => s.pendingDraftRestore);
   const clearPendingDraftRestore = useAppStore((s) => s.clearPendingDraftRestore);
+  const clientUpdate = useAppStore((s) => s.clientUpdate);
+  const applyClientUpdate = useAppStore((s) => s.applyClientUpdate);
 
   useEffect(() => {
     if (!pendingDraftRestore) return;
@@ -817,6 +821,57 @@ export function ChatPane({
         </div>
 
         <div ref={modelPopRef} className="shrink-0 flex items-center gap-1 pointer-events-auto relative">
+          {(clientUpdate.phase === 'downloading' ||
+            clientUpdate.phase === 'ready' ||
+            clientUpdate.phase === 'installing' ||
+            clientUpdate.phase === 'native_required') && (
+            <button
+              type="button"
+              onClick={() => {
+                if (clientUpdate.phase === 'downloading' || clientUpdate.phase === 'installing') {
+                  openSettings('about');
+                } else {
+                  void applyClientUpdate();
+                }
+              }}
+              className="h-8 px-2 rounded-full dsh-glass-pill flex items-center gap-1 text-xs font-medium pressable shrink-0 relative"
+              style={{
+                color: 'var(--dsh-accent)',
+                borderColor: 'color-mix(in srgb, var(--dsh-accent) 32%, transparent)'
+              }}
+              title={
+                clientUpdate.phase === 'downloading'
+                  ? `正在后台下载新版本 v${clientUpdate.availableVersion || ''} (${clientUpdate.progressPct ?? 0}%)`
+                  : clientUpdate.phase === 'installing'
+                    ? '正在安装更新…'
+                    : clientUpdate.phase === 'native_required'
+                      ? `发现新版本 v${clientUpdate.availableVersion || ''}，点击升级安装包`
+                      : clientUpdate.platform === 'desktop-tauri'
+                        ? `新版本 v${clientUpdate.availableVersion || ''} 已下载就绪，点击安装并重启`
+                        : clientUpdate.platform === 'mobile-capacitor'
+                          ? `新版本 v${clientUpdate.availableVersion || ''} 已就绪，点击应用并重载`
+                          : `发现新版本 v${clientUpdate.availableVersion || ''}，点击刷新页面`
+              }
+              aria-label="应用新版本更新"
+            >
+              {clientUpdate.phase === 'downloading' ? (
+                <ArrowCircleDown size={15} className="animate-pulse shrink-0" />
+              ) : (
+                <ArrowCircleUp size={15} weight="fill" className="shrink-0" />
+              )}
+              <span className="hidden sm:inline">
+                {clientUpdate.phase === 'downloading'
+                  ? `下载中 ${clientUpdate.progressPct ?? 0}%`
+                  : clientUpdate.phase === 'installing'
+                    ? '更新中…'
+                    : clientUpdate.phase === 'native_required'
+                      ? `升级 v${clientUpdate.availableVersion}`
+                      : clientUpdate.platform === 'desktop-tauri'
+                        ? '重启更新'
+                        : '刷新更新'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setModelPopOpen((v) => !v)}

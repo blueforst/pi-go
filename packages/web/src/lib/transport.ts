@@ -14,7 +14,8 @@ import {
   type HandshakeInitMessage,
   type HostRpcMessage,
   type IdentityKeyPair,
-  type RelayServerToClientMessage
+  type RelayServerToClientMessage,
+  type UpdateTarget
 } from '@pi-go/protocol';
 
 export type TransportState = 'disconnected' | 'connecting' | 'ready';
@@ -29,6 +30,7 @@ export interface PiGoTransportOptions {
 export interface TransportCallbacks {
   onPresence?: (onlineHostIds: string[]) => void;
   onHostPresence?: (hostId: string, online: boolean) => void;
+  onRelayUpdate?: (evt: { target: UpdateTarget; version: string; buildId: string }) => void;
   onSasReady?: (sasCode: string, hostId: string) => void;
   onConnected?: (hostId: string, hostSignPub?: string) => void;
   onDisconnected?: (reason: string, intentional: boolean) => void;
@@ -473,6 +475,15 @@ export class PiGoTransport {
         return;
       }
 
+      if (msg.type === 'update_available') {
+        params.callbacks.onRelayUpdate?.({
+          target: msg.target,
+          version: msg.version,
+          buildId: msg.buildId
+        });
+        return;
+      }
+
       if (msg.type === 'relay_error') {
         if (msg.code === 'AUTH_FAILED') {
           this.handleTransportClosed(myGen, ws, params.callbacks, msg.message || '设备签名校验失败', reported);
@@ -715,6 +726,12 @@ export class PiGoTransport {
             teardownHostChannel('宿主机已离线', true);
           }
         }
+      } else if (msg.type === 'update_available') {
+        params.callbacks.onRelayUpdate?.({
+          target: msg.target,
+          version: msg.version,
+          buildId: msg.buildId
+        });
       } else if (
         msg.type === 'relay_signal' &&
         activeHandshake &&

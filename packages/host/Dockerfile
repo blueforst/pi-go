@@ -18,10 +18,11 @@ RUN pnpm --filter @pi-go/protocol build \
 
 FROM node:22-alpine
 ARG PI_CLI_VERSION=1.11.0
+ARG PI_GO_HOST_BUILD_ID=builtin
 WORKDIR /app
 RUN apk add --no-cache git bash curl python3 \
  && npm install -g "@earendil-works/pi-coding-agent@${PI_CLI_VERSION}"
-ENV NODE_ENV=production
+ENV NODE_ENV=production PI_GO_HOST_BUILD_ID=${PI_GO_HOST_BUILD_ID}
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages/protocol/package.json ./packages/protocol/package.json
 COPY --from=builder /app/packages/protocol/dist ./packages/protocol/dist
@@ -31,4 +32,4 @@ COPY --from=builder /app/packages/host/dist ./packages/host/dist
 COPY --from=builder /app/packages/host/node_modules ./packages/host/node_modules
 RUN mkdir -p /workspace
 EXPOSE 7788
-CMD ["node", "packages/host/dist/cli.js", "daemon"]
+CMD ["node", "packages/host/dist/cli.js", "supervisor"]

@@ -39,7 +39,8 @@ export function App() {
     setRightWidth,
     setResizing,
     showToast,
-    bootstrapConnection
+    bootstrapConnection,
+    checkClientUpdate
   } = useAppStore(
     useShallow((s) => ({
       themePref: s.themePref,
@@ -66,15 +67,29 @@ export function App() {
       setRightWidth: s.setRightWidth,
       setResizing: s.setResizing,
       showToast: s.showToast,
-      bootstrapConnection: s.bootstrapConnection
+      bootstrapConnection: s.bootstrapConnection,
+      checkClientUpdate: s.checkClientUpdate
     }))
   );
 
   useEffect(() => {
     void bootstrapConnection();
+    let lastUpdateCheckAt = Date.now();
     const resume = () => {
-      if (document.visibilityState !== 'hidden') liveTransport.checkConnection();
+      if (document.visibilityState !== 'hidden') {
+        liveTransport.checkConnection();
+        if (Date.now() - lastUpdateCheckAt > 60_000) {
+          lastUpdateCheckAt = Date.now();
+          void checkClientUpdate({ silent: true });
+        }
+      }
     };
+    const updateTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        lastUpdateCheckAt = Date.now();
+        void checkClientUpdate({ silent: true });
+      }
+    }, 10 * 60 * 1000);
     const network = (navigator as Navigator & { connection?: EventTarget }).connection;
     window.addEventListener('online', resume);
     window.addEventListener('pageshow', resume);
@@ -82,13 +97,14 @@ export function App() {
     document.addEventListener('resume', resume);
     network?.addEventListener('change', resume);
     return () => {
+      window.clearInterval(updateTimer);
       window.removeEventListener('online', resume);
       window.removeEventListener('pageshow', resume);
       document.removeEventListener('visibilitychange', resume);
       document.removeEventListener('resume', resume);
       network?.removeEventListener('change', resume);
     };
-  }, [bootstrapConnection]);
+  }, [bootstrapConnection, checkClientUpdate]);
 
   useEffect(() => {
     syncMagicContextPlugin(Boolean(enabledPlugins.magicContext));

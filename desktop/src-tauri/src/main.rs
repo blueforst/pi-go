@@ -15,6 +15,15 @@ struct LocalHostState {
     active_port: Mutex<Option<u16>>,
 }
 
+struct StagedDesktopUpdate {
+    version: String,
+    file_path: std::path::PathBuf,
+}
+
+struct DesktopUpdateState {
+    staged: Mutex<Option<StagedDesktopUpdate>>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LocalHostStatus {
@@ -89,6 +98,175 @@ fn probe_healthz(port: u16) -> bool {
 }
 
 #[tauri::command]
+fn desktop_update_target() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "windows",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "aarch64",
+        "x86_64" => "x86_64",
+        other => other,
+    };
+    format!("{os}-{arch}")
+}
+
+fn compute_file_sha256(path: &std::path::Path) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    let out = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("Failed to invoke shasum: {e}"))?;
+
+    #[cfg(target_os = "linux")]
+    let out = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("Failed to invoke sha256sum: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    let out = Command::new("certutil")
+        .args(["-hashfile"])
+        .arg(path)
+        .arg("SHA256")
+        .output()
+        .map_err(|e| format!("Failed to invoke certutil: {e}"))?;
+
+    if !out.status.success() {
+        return Err("Failed to calculate SHA-256 digest of downloaded update".to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for token in text.split_whitespace() {
+        let trimmed = token.trim();
+        if trimmed.len() == 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(trimmed.to_ascii_lowercase());
+        }
+    }
+    Err("Could not parse SHA-256 output".to_string())
+}
+
+#[tauri::command]
+fn download_app_update(
+    state: State<'_, DesktopUpdateState>,
+    version: String,
+    url: String,
+    expected_sha256: String,
+) -> Result<String, String> {
+    let clean_url = url.trim();
+    if !(clean_url.starts_with("https://") || clean_url.starts_with("http://")) {
+        return Err("Update URL must be http(s)".to_string());
+    }
+    let safe_ver: String = version
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let filename = clean_url
+        .split('?')
+        .next()
+        .and_then(|u| u.rsplit('/').next())
+        .filter(|s| !s.is_empty() && !s.contains(".."))
+        .unwrap_or("pi-go-update.bin");
+
+    let updates_dir = std::env::temp_dir().join("pi-go-updates").join(&safe_ver);
+    std::fs::create_dir_all(&updates_dir)
+        .map_err(|e| format!("Failed to prepare update directory: {e}"))?;
+    let dest = updates_dir.join(filename);
+    let tmp = updates_dir.join(format!("{filename}.part"));
+
+    let status = Command::new("curl")
+        .args(["-fsSL", "--max-time", "300", "-o"])
+        .arg(&tmp)
+        .arg(clean_url)
+        .status()
+        .map_err(|e| format!("Failed to launch curl for update download: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Update download failed with status: {status}"));
+    }
+
+    let actual_sha = compute_file_sha256(&tmp)?;
+    if actual_sha != expected_sha256.trim().to_ascii_lowercase() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "Update SHA-256 mismatch: expected {}, got {}",
+            expected_sha256, actual_sha
+        ));
+    }
+
+    let _ = std::fs::remove_file(&dest);
+    std::fs::rename(&tmp, &dest)
+        .map_err(|e| format!("Failed to finalize downloaded update: {e}"))?;
+
+    let mut guard = state.staged.lock().unwrap();
+    *guard = Some(StagedDesktopUpdate {
+        version: safe_ver,
+        file_path: dest.clone(),
+    });
+    Ok(dest.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn install_app_update_and_restart(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopUpdateState>,
+) -> Result<(), String> {
+    let staged = {
+        let guard = state.staged.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|s| (s.version.clone(), s.file_path.clone()))
+            .ok_or_else(|| "No downloaded desktop update is staged".to_string())?
+    };
+    let (_version, file_path) = staged;
+    if !file_path.exists() {
+        return Err("Staged update file is missing on disk".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&file_path)
+            .spawn()
+            .map_err(|e| format!("Failed to open macOS update package: {e}"))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(appimage) = std::env::var("APPIMAGE") {
+            let current = std::path::PathBuf::from(&appimage);
+            let backup = std::path::PathBuf::from(format!("{appimage}.bak"));
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::rename(&current, &backup);
+            std::fs::copy(&file_path, &current)
+                .map_err(|e| format!("Failed to replace AppImage: {e}"))?;
+            let _ = Command::new("chmod").args(["+x"]).arg(&current).status();
+            Command::new(&current)
+                .spawn()
+                .map_err(|e| format!("Failed to relaunch updated AppImage: {e}"))?;
+        } else {
+            Command::new("xdg-open")
+                .arg(&file_path)
+                .spawn()
+                .map_err(|e| format!("Failed to open Linux update package: {e}"))?;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(&file_path)
+            .spawn()
+            .map_err(|e| format!("Failed to launch Windows installer: {e}"))?;
+    }
+
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
 fn local_host_status(state: State<'_, LocalHostState>) -> LocalHostStatus {
     let mut guard = state.child.lock().unwrap();
     let mut port_guard = state.active_port.lock().unwrap();
@@ -142,7 +320,7 @@ fn start_local_host(
     let target_port = resolve_target_port(port);
 
     let mut cmd = Command::new("pi-go-host");
-    cmd.arg("daemon");
+    cmd.arg("supervisor");
     cmd.env("PI_GO_LISTEN_PORT", target_port.to_string());
     if let Some(url) = relay_url {
         if !url.trim().is_empty() {
@@ -234,11 +412,17 @@ fn main() {
             child: Mutex::new(None),
             active_port: Mutex::new(None),
         })
+        .manage(DesktopUpdateState {
+            staged: Mutex::new(None),
+        })
         .invoke_handler(tauri::generate_handler![
             local_host_status,
             start_local_host,
             stop_local_host,
-            pick_local_directory
+            pick_local_directory,
+            desktop_update_target,
+            download_app_update,
+            install_app_update_and_restart
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {

@@ -4,6 +4,7 @@ import {
   bytesToUtf8,
   type HostDiskUsageResult,
   type HostRpcMessage,
+  type HostUpdateStatus,
   type MagicContextConfigResult,
   type PairingLinkPayload,
   type PiModelEntry,
@@ -11,13 +12,20 @@ import {
   type ProviderHeaderEntry,
   type ProviderTestResult,
   type SlashCommandInfo,
-  type TrustedDeviceSummary
+  type TrustedDeviceSummary,
+  type UpdateTarget
 } from '@pi-go/protocol';
 import { LAYOUT_LIMITS, type LeftPref } from '../lib/layout';
 import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewWidgets';
 import { detectPlatformBridge } from '../lib/platform';
 import { DeliveryUnknownError } from '../lib/delivery';
 import { PiGoTransport } from '../lib/transport';
+import {
+  applyReadyClientUpdate,
+  createInitialClientUpdateStatus,
+  runClientUpdateCheck,
+  type ClientUpdateStatus
+} from '../lib/updater';
 
 export interface TurnUsage {
   input: number;
@@ -754,6 +762,10 @@ export interface AppState {
   diskUsage: HostDiskUsageResult | null;
   diskUsageLoading: boolean;
 
+  // Self-update (Client: Web/Desktop/Mobile + Host daemon via Relay)
+  clientUpdate: ClientUpdateStatus;
+  hostUpdate: HostUpdateStatus | null;
+
   // Modals & toast
   activeSheet: null | 'features' | 'pair' | 'picker' | 'mermaid';
   mermaidModalSvg: string;
@@ -767,6 +779,13 @@ export interface AppState {
 
   // Actions
   bootstrapConnection: () => Promise<void>;
+  checkClientUpdate: (opts?: { silent?: boolean }) => Promise<void>;
+  applyClientUpdate: () => Promise<void>;
+  handleRelayUpdateSignal: (evt: { target: UpdateTarget; version: string; buildId: string }) => void;
+  fetchHostUpdateStatus: () => Promise<HostUpdateStatus | null>;
+  checkHostUpdate: (applyIfAvailable?: boolean) => Promise<HostUpdateStatus | null>;
+  applyHostUpdate: (force?: boolean) => Promise<HostUpdateStatus | null>;
+  setHostAutoUpdate: (enabled: boolean) => Promise<void>;
   connectSavedHost: (hostId: string, newRelayUrl?: string) => Promise<void>;
   pairHostWithShortCode: (params: {
     relayUrl: string;
@@ -936,6 +955,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   magicContextConfig: null,
   diskUsage: null,
   diskUsageLoading: false,
+  clientUpdate: createInitialClientUpdateStatus(platformBridge.kind),
+  hostUpdate: null,
 
   activeSheet: null,
   mermaidModalSvg: '',
@@ -943,6 +964,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingUiRequests: [],
 
   bootstrapConnection: async () => {
+    void platformBridge.notifyAppReady?.().catch(() => {});
+
     // 1. Handle one-click pair link hash `#pair=<base64url>`
     if (typeof window !== 'undefined' && window.location.hash.startsWith('#pair=')) {
       const encoded = window.location.hash.slice('#pair='.length).trim();
@@ -964,6 +987,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // 2. Restore saved paired hosts & auto-reconnect via Ed25519 Challenge-Response
     const saved = loadSavedHosts();
+    void get().checkClientUpdate({ silent: true });
     if (saved.length === 0) return;
 
     const restoredHosts: HostItem[] = saved.map((h) => ({
@@ -984,6 +1008,167 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
 
     await get().connectSavedHost(saved[0]!.hostId);
+  },
+
+  checkClientUpdate: async (opts) => {
+    const prev = get().clientUpdate;
+    if (prev.phase === 'checking' || prev.phase === 'downloading' || prev.phase === 'installing') {
+      return;
+    }
+    const activeHost = get().hosts.find((h) => h.id === get().activeHostId);
+    const targetRelayUrl = activeHost?.relayUrl || get().relayUrl || platformBridge.defaultRelayUrl();
+    const res = await runClientUpdateCheck({
+      relayUrl: targetRelayUrl,
+      bridge: platformBridge,
+      onStatus: (patch) => {
+        set((s) => ({
+          clientUpdate: { ...s.clientUpdate, ...patch }
+        }));
+      }
+    });
+    if (!opts?.silent) {
+      if (res.phase === 'ready') {
+        get().showToast(`发现新版本 v${res.availableVersion}，点击更新图标即可生效`);
+      } else if (res.phase === 'native_required') {
+        get().showToast(`发现新版本 v${res.availableVersion}（需升级原生安装包）`);
+      } else if (res.phase === 'error') {
+        get().showToast(`检查更新失败：${res.lastError || '网络异常'}`);
+      } else {
+        get().showToast(`当前已是最新版本 v${res.currentVersion}`);
+      }
+    }
+  },
+
+  applyClientUpdate: async () => {
+    const cur = get().clientUpdate;
+    if (cur.phase === 'native_required') {
+      if (cur.downloadUrl && typeof window !== 'undefined') {
+        window.open(cur.downloadUrl, '_blank', 'noopener');
+      } else {
+        get().openSettings('about');
+      }
+      return;
+    }
+    if (cur.phase !== 'ready') {
+      await get().checkClientUpdate({ silent: false });
+      return;
+    }
+    try {
+      await applyReadyClientUpdate({
+        status: cur,
+        bridge: platformBridge,
+        onStatus: (patch) => {
+          set((s) => ({
+            clientUpdate: { ...s.clientUpdate, ...patch }
+          }));
+        }
+      });
+    } catch (err) {
+      get().showToast(`安装更新失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  handleRelayUpdateSignal: (evt) => {
+    const kind = platformBridge.kind;
+    if (
+      (evt.target === 'web' && kind === 'web') ||
+      (evt.target === 'desktop' && kind === 'desktop-tauri') ||
+      (evt.target === 'mobile' && kind === 'mobile-capacitor')
+    ) {
+      void get().checkClientUpdate({ silent: true });
+    } else if (evt.target === 'host' && liveTransport.isConnected) {
+      void get().fetchHostUpdateStatus();
+    }
+  },
+
+  fetchHostUpdateStatus: async () => {
+    if (!liveTransport.isConnected) return null;
+    try {
+      const status = await liveTransport.rpc<HostUpdateStatus>({ method: 'host.updateStatus' });
+      set({ hostUpdate: status });
+      return status;
+    } catch {
+      return null;
+    }
+  },
+
+  checkHostUpdate: async (applyIfAvailable = false) => {
+    if (!liveTransport.isConnected) {
+      get().showToast('当前未连接到宿主机');
+      return null;
+    }
+    try {
+      const status = await liveTransport.rpc<HostUpdateStatus>({
+        method: 'host.checkUpdate',
+        params: { applyIfAvailable }
+      });
+      set({ hostUpdate: status });
+      if (status.state === 'staged') {
+        get().showToast(`宿主机新版本 v${status.stagedVersion} 已下载验签就绪`);
+      } else if (status.state === 'waiting_idle') {
+        get().showToast(`宿主机新版本已就绪，将在当前会话空闲后自动重启切换`);
+      } else if (status.state === 'restarting') {
+        get().showToast(`宿主机正在切换到新版本并重启…`);
+      } else if (status.state === 'disabled') {
+        get().showToast(status.lastError || '宿主机未配置离线发布签名公钥');
+      } else if (status.state === 'error') {
+        get().showToast(status.lastError || '检查宿主机更新失败');
+      } else {
+        get().showToast(`宿主机已是最新版本 v${status.currentVersion}`);
+      }
+      return status;
+    } catch (err) {
+      get().showToast(`检查宿主机更新失败：${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  },
+
+  applyHostUpdate: async (force = false) => {
+    if (!liveTransport.isConnected) {
+      get().showToast('当前未连接到宿主机');
+      return null;
+    }
+    try {
+      const status = await liveTransport.rpc<HostUpdateStatus>({
+        method: 'host.applyUpdate',
+        params: { force }
+      });
+      set({ hostUpdate: status });
+      if (status.state === 'restarting') {
+        get().showToast(`宿主机正在切换到 v${status.stagedVersion || status.availableVersion || ''} 并重启…`);
+      } else if (status.state === 'waiting_idle') {
+        get().showToast('当前有运行中的 Pi 会话，空闲后将自动更新重启');
+      } else if (status.lastError) {
+        get().showToast(status.lastError);
+      }
+      return status;
+    } catch (err) {
+      get().showToast(`应用宿主机更新失败：${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  },
+
+  setHostAutoUpdate: async (enabled) => {
+    if (!liveTransport.isConnected) {
+      get().showToast('当前未连接到宿主机');
+      return;
+    }
+    try {
+      const res = await liveTransport.rpc<{ autoUpdate?: boolean; updateStatus?: HostUpdateStatus }>({
+        method: 'host.updateSettings',
+        params: { autoUpdate: enabled }
+      });
+      if (res.updateStatus) {
+        set({ hostUpdate: res.updateStatus });
+      } else {
+        set((s) => ({
+          hostUpdate: s.hostUpdate ? { ...s.hostUpdate, autoUpdate: enabled } : s.hostUpdate
+        }));
+      }
+      get().showToast(enabled ? '已开启宿主机空闲自动更新' : '已关闭宿主机自动更新');
+    } catch (err) {
+      get().showToast(`保存自动更新设置失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   },
 
   connectSavedHost: async (hostId, newRelayUrl) => {
@@ -1040,6 +1225,10 @@ export const useAppStore = create<AppState>((set, get) => ({
               return { ...h, status: 'online', shortStatus: '在线' };
             })
           }));
+        },
+        onRelayUpdate: (evt) => {
+          if (attemptId !== connectAttemptSeq) return;
+          get().handleRelayUpdateSignal(evt);
         },
         onConnected: (hid) => {
           if (attemptId !== connectAttemptSeq) return;
@@ -1128,6 +1317,10 @@ export const useAppStore = create<AppState>((set, get) => ({
               return { ...h, status: 'online', shortStatus: '在线' };
             })
           }));
+        },
+        onRelayUpdate: (evt) => {
+          if (attemptId !== connectAttemptSeq) return;
+          get().handleRelayUpdateSignal(evt);
         },
         onConnected: (hid, hostSignPub) => {
           if (attemptId !== connectAttemptSeq) return;
@@ -2939,6 +3132,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           platform: string;
           relayUrl?: string;
           titleSummaryModel?: string;
+          version?: string;
+          buildId?: string;
+          autoUpdate?: boolean;
+          updateStatus?: HostUpdateStatus;
         }>({
           method: 'host.info'
         }),
@@ -3129,6 +3326,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           hostCommands: cmdRes.commands || [],
           enabledPlugins: nextEnabledPlugins,
           magicContextConfig: mcCfg,
+          hostUpdate: info.updateStatus ?? null,
           settingsOpen: false
         };
       });
@@ -3280,6 +3478,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   handleLiveHostEvent: (msg) => {
+    if (msg.type === 'host_update_status') {
+      const prev = get().hostUpdate;
+      set({ hostUpdate: msg.status });
+      if (msg.status.state === 'restarting' && prev?.state !== 'restarting') {
+        const ver = msg.status.stagedVersion || msg.status.availableVersion || '';
+        get().showToast(`宿主机正在更新至 ${ver ? `v${ver}` : '新版本'} 并重启，稍后将自动重连…`);
+      }
+      return;
+    }
     if (msg.type === 'extension_ui_request') {
       const item: ExtensionUiRequestItem = {
         sessionId: msg.sessionId,

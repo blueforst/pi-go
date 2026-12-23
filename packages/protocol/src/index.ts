@@ -4,3 +4,4 @@ export * from './framing.js';
 export * from './channel.js';
 export * from './types.js';
 export * from './operations.js';
+export * from './updates.js';

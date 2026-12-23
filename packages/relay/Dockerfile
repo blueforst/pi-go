@@ -18,7 +18,7 @@ RUN pnpm --filter @pi-go/protocol build \
 
 FROM node:22-alpine
 WORKDIR /app
-ENV NODE_ENV=production PORT=8787 WEB_DIST_DIR=/app/packages/web/dist
+ENV NODE_ENV=production PORT=8787 WEB_DIST_DIR=/app/packages/web/dist UPDATES_DIR=/app/updates
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages/protocol/package.json ./packages/protocol/package.json
 COPY --from=builder /app/packages/protocol/dist ./packages/protocol/dist
@@ -27,5 +27,6 @@ COPY --from=builder /app/packages/relay/package.json ./packages/relay/package.js
 COPY --from=builder /app/packages/relay/dist ./packages/relay/dist
 COPY --from=builder /app/packages/relay/node_modules ./packages/relay/node_modules
 COPY --from=builder /app/packages/web/dist ./packages/web/dist
+RUN mkdir -p /app/updates
 EXPOSE 8787
 CMD ["node", "packages/relay/dist/cli.js"]

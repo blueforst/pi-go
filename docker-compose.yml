@@ -10,6 +10,9 @@ services:
       HOST: "0.0.0.0"
       RELAY_SECRET: ${RELAY_SECRET:?Set RELAY_SECRET in .env}
       WEB_DIST_DIR: /app/packages/web/dist
+      UPDATES_DIR: /app/updates
+    volumes:
+      - ${PI_GO_UPDATES_DIR:-./updates}:/app/updates:ro
     ports:
       - "127.0.0.1:8787:8787"
 
@@ -27,6 +30,8 @@ services:
       PI_GO_PUBLIC_RELAY_URL: ${PI_GO_PUBLIC_RELAY_URL:-}
       RELAY_SECRET: ${RELAY_SECRET:?Set RELAY_SECRET in .env}
       PI_GO_WORKSPACES: ${PI_GO_WORKSPACES:-/workspace}
+      PI_GO_UPDATE_PUBLIC_KEYS: ${PI_GO_UPDATE_PUBLIC_KEYS:-}
+      PI_GO_AUTO_UPDATE: ${PI_GO_AUTO_UPDATE:-}
       MAGIC_CONTEXT_STORAGE_DIR: /root/.local/share/cortexkit/magic-context
     volumes:
       - pi_go_host_config:/root/.config/pi-go

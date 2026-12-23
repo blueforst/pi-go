@@ -1,4 +1,5 @@
 import type { HandshakeAckMessage, HandshakeInitMessage } from './channel.js';
+import type { HostUpdateStatus, UpdateTarget } from './updates.js';
 
 // ============================================================================
 // 1. Pairing Payload (QR / #pair=<base64url> / 8-char code)
@@ -71,7 +72,8 @@ export type RelayServerToHostMessage =
   | { type: 'host_registered'; hostId: string }
   | { type: 'host_error'; error: string }
   | { type: 'client_connected'; connId: string; clientIp: string; hello: HandshakeInitMessage; viaPairCode?: boolean }
-  | { type: 'client_disconnected'; connId: string };
+  | { type: 'client_disconnected'; connId: string }
+  | { type: 'update_available'; target: 'host'; version: string; buildId: string };
 
 export type RelayServerToClientMessage =
   | { type: 'presence_challenge'; nonce: string }
@@ -79,7 +81,8 @@ export type RelayServerToClientMessage =
   | { type: 'host_presence'; hostId: string; online: boolean }
   | { type: 'relay_signal'; connId: string; payload: HandshakeAckMessage | { type: 'pair_approved' } | { type: 'pair_rejected'; reason?: string } }
   | { type: 'relay_error'; connId?: string; code: string; message: string }
-  | { type: 'peer_disconnected'; connId: string; reason?: 'host_offline' | 'revoked' | 'host_replaced' };
+  | { type: 'peer_disconnected'; connId: string; reason?: 'host_offline' | 'revoked' | 'host_replaced' }
+  | { type: 'update_available'; target: UpdateTarget; version: string; buildId: string };
 
 /**
  * Binary relay envelope wrapping an E2EE wire frame for multiplexing over one Host WS:
@@ -393,7 +396,10 @@ export interface MagicContextConfigResult {
 
 export type ClientRpcRequest =
   | { id: string; method: 'host.info' }
-  | { id: string; method: 'host.updateSettings'; params: { titleSummaryModel?: string } }
+  | { id: string; method: 'host.updateSettings'; params: { titleSummaryModel?: string; autoUpdate?: boolean } }
+  | { id: string; method: 'host.updateStatus' }
+  | { id: string; method: 'host.checkUpdate'; params?: { applyIfAvailable?: boolean } }
+  | { id: string; method: 'host.applyUpdate'; params?: { force?: boolean } }
   | { id: string; method: 'workspaces.list' }
   | { id: string; method: 'workspaces.add'; params: { path: string; name?: string } }
   | { id: string; method: 'workspaces.rename'; params: { id: string; name: string } }
@@ -486,4 +492,5 @@ export type HostRpcMessage =
   | { type: 'extension_ui_request'; sessionId: string; requestId: string; kind: 'select' | 'confirm' | 'input' | 'editor'; payload: Record<string, unknown> }
   | { type: 'ui_request_resolved'; sessionId: string; requestId: string }
   | { type: 'pair_request_incoming'; pendingId: string; deviceName: string; platform: string; clientIp: string; sasCode: string }
-  | { type: 'endpoints_updated'; relayUrl?: string; lanUrls?: string[] };
+  | { type: 'endpoints_updated'; relayUrl?: string; lanUrls?: string[] }
+  | { type: 'host_update_status'; status: HostUpdateStatus };

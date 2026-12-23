@@ -10,3 +10,5 @@ coverage/
 desktop/src-tauri/target/
 mobile/android/
 mobile/ios/
+updates/*
+!updates/.gitkeep

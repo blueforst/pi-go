@@ -40,6 +40,11 @@ import {
   listWorkspaceFiles,
   readWorkspaceFile
 } from './workspace-inspect.js';
+import {
+  HOST_UPDATE_EXIT_CODE,
+  HostUpdater,
+  type HostReleaseIdentity
+} from './updater.js';
 
 export interface PendingPairRequest {
   pendingId: string;
@@ -63,6 +68,12 @@ export interface HostDaemonOptions {
   /** Default false: valid one-time 8-char pairing code auto-approves immediately and is consumed. */
   requireSasConfirm?: boolean;
   onPairRequest?: (req: PendingPairRequest) => void;
+  updatePublicKeys?: string[];
+  updatePollIntervalMs?: number;
+  managedBySupervisor?: boolean;
+  currentReleaseIdentity?: HostReleaseIdentity;
+  onUpdateExit?: () => void;
+  fetchImpl?: typeof fetch;
 }
 
 interface ActivePeer {
@@ -85,6 +96,7 @@ export class PiGoHostDaemon {
   readonly piConfig: PiConfigManager;
   readonly indexer: ReadOnlySessionIndexer;
   readonly pool: SessionPool;
+  readonly updater: HostUpdater;
   config: HostConfig;
 
   private readonly httpServer: http.Server;
@@ -101,6 +113,8 @@ export class PiGoHostDaemon {
   private activePairCode: { code: string; codeHash: string; expiresAt: number } | null = null;
   private readonly requireSasConfirm: boolean;
   private readonly onPairRequest?: (req: PendingPairRequest) => void;
+  private readonly extraUpdatePublicKeys: string[];
+  private readonly onUpdateExit?: () => void;
 
   constructor(opts: HostDaemonOptions = {}) {
     this.store = opts.store ?? new HostStore();
@@ -109,6 +123,8 @@ export class PiGoHostDaemon {
     this.indexer = opts.indexer ?? new ReadOnlySessionIndexer();
     this.requireSasConfirm = opts.requireSasConfirm ?? false;
     this.onPairRequest = opts.onPairRequest;
+    this.extraUpdatePublicKeys = opts.updatePublicKeys ?? [];
+    this.onUpdateExit = opts.onUpdateExit;
     this.pool = new SessionPool({
       maxWorkers: this.config.maxConcurrentWorkers,
       piCommand: this.config.piCommand,
@@ -142,6 +158,30 @@ export class PiGoHostDaemon {
       }
     });
 
+    this.updater = new HostUpdater({
+      configDir: this.store.configDir,
+      getRelayUrl: () => this.config.relayUrl,
+      getTrustedPublicKeys: () => this.getTrustedUpdatePublicKeys(),
+      getAutoUpdate: () => this.isAutoUpdateEnabled(),
+      getActiveWorkerCount: () =>
+        this.pool.getRunningSessionIds().size + this.pool.listPendingUiRequests().length,
+      managedBySupervisor: opts.managedBySupervisor,
+      currentIdentity: opts.currentReleaseIdentity,
+      pollIntervalMs: opts.updatePollIntervalMs,
+      fetchImpl: opts.fetchImpl,
+      onStatusChange: (status) => {
+        this.broadcastToPeers({ type: 'host_update_status', status });
+      },
+      onRequestRestart: async () => {
+        await this.stop();
+        if (this.onUpdateExit) {
+          this.onUpdateExit();
+        } else {
+          process.exit(HOST_UPDATE_EXIT_CODE);
+        }
+      }
+    });
+
     this.httpServer = http.createServer((req, res) => this.handleHttp(req, res));
     this.directWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_FRAME_BYTES + 1024 });
     this.httpServer.on('upgrade', (req, socket, head) => {
@@ -153,6 +193,22 @@ export class PiGoHostDaemon {
         socket.destroy();
       }
     });
+  }
+
+  private getTrustedUpdatePublicKeys(): string[] {
+    const envKeys = (process.env.PI_GO_UPDATE_PUBLIC_KEYS || '')
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const cfgKeys = (this.config.updatePublicKeys || []).map((s) => s.trim()).filter(Boolean);
+    return [...new Set([...this.extraUpdatePublicKeys, ...envKeys, ...cfgKeys])];
+  }
+
+  private isAutoUpdateEnabled(): boolean {
+    if (typeof this.config.autoUpdate === 'boolean') return this.config.autoUpdate;
+    const raw = (process.env.PI_GO_AUTO_UPDATE || '').trim().toLowerCase();
+    if (raw === '0' || raw === 'false' || raw === 'off') return false;
+    return true;
   }
 
   async start(): Promise<{ listenPort: number; listenHost: string; hostId: string }> {
@@ -170,11 +226,21 @@ export class PiGoHostDaemon {
     if (this.config.relayUrl && this.config.relaySecret) {
       this.connectRelay();
     }
+    this.updater.start();
+    if (process.env.PI_GO_SUPERVISED === '1' && typeof process.send === 'function') {
+      const st = this.updater.getStatus();
+      process.send({
+        type: 'pigo_host_healthy',
+        version: st.currentVersion,
+        buildId: st.currentBuildId
+      });
+    }
     return { listenPort, listenHost: this.config.listenHost, hostId: this.config.identity.id };
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.updater.stop();
     if (this.relayReconnectTimer) {
       clearTimeout(this.relayReconnectTimer);
       this.relayReconnectTimer = null;
@@ -343,6 +409,11 @@ export class PiGoHostDaemon {
       if (msg.type === 'host_registered' && msg.hostId === this.config.identity.id) {
         this.relayRegistered = true;
         this.relayFailures = 0;
+        if (this.getTrustedUpdatePublicKeys().length > 0) {
+          void this.updater.checkForUpdate({ applyIfAvailable: this.isAutoUpdateEnabled() });
+        }
+      } else if (msg.type === 'update_available' && msg.target === 'host') {
+        this.updater.onRelayUpdateHint(msg.version, msg.buildId);
       } else if (msg.type === 'client_connected') {
         this.handleIncomingHello({
           connId: msg.connId,
@@ -678,7 +749,8 @@ export class PiGoHostDaemon {
 
   private async runRpc(req: ClientRpcRequest): Promise<unknown> {
     switch (req.method) {
-      case 'host.info':
+      case 'host.info': {
+        const updateStatus = this.updater.getStatus();
         return {
           hostId: this.config.identity.id,
           hostName: this.config.hostName,
@@ -686,19 +758,53 @@ export class PiGoHostDaemon {
           platform: process.platform,
           relayUrl: this.config.relayUrl,
           relayConnected: this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN,
-          titleSummaryModel: this.config.titleSummaryModel || ''
+          titleSummaryModel: this.config.titleSummaryModel || '',
+          version: updateStatus.currentVersion,
+          buildId: updateStatus.currentBuildId,
+          autoUpdate: updateStatus.autoUpdate,
+          updateStatus
         };
+      }
 
       case 'host.updateSettings': {
-        const nextModel = (req.params.titleSummaryModel ?? '').trim();
-        this.config = {
-          ...this.config,
-          ...(nextModel ? { titleSummaryModel: nextModel } : { titleSummaryModel: undefined })
-        };
-        if (!nextModel) delete this.config.titleSummaryModel;
+        const nextConfig: HostConfig = { ...this.config };
+        if (req.params.titleSummaryModel !== undefined) {
+          const nextModel = req.params.titleSummaryModel.trim();
+          if (nextModel) {
+            nextConfig.titleSummaryModel = nextModel;
+          } else {
+            delete nextConfig.titleSummaryModel;
+          }
+        }
+        const autoUpdateChanged =
+          typeof req.params.autoUpdate === 'boolean' && req.params.autoUpdate !== this.config.autoUpdate;
+        if (typeof req.params.autoUpdate === 'boolean') {
+          nextConfig.autoUpdate = req.params.autoUpdate;
+        }
+        this.config = nextConfig;
         this.store.saveConfig(this.config);
-        return { titleSummaryModel: this.config.titleSummaryModel || '' };
+        if (autoUpdateChanged) {
+          queueMicrotask(() => this.updater.onConfigChanged());
+        }
+        return {
+          titleSummaryModel: this.config.titleSummaryModel || '',
+          autoUpdate: this.isAutoUpdateEnabled(),
+          updateStatus: this.updater.getStatus()
+        };
       }
+
+      case 'host.updateStatus':
+        return this.updater.getStatus();
+
+      case 'host.checkUpdate':
+        return this.updater.checkForUpdate({
+          applyIfAvailable: req.params?.applyIfAvailable
+        });
+
+      case 'host.applyUpdate':
+        return this.updater.applyStagedUpdate({
+          force: Boolean(req.params?.force)
+        });
 
       case 'workspaces.list':
         return { workspaces: this.store.listWorkspaces() };

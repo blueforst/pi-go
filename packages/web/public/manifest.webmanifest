@@ -2,9 +2,17 @@
   "name": "Pi-Go",
   "short_name": "Pi-Go",
   "description": "DSH Go-style unified E2EE client for Pi Coding Agent",
-  "start_url": "/",
+  "start_url": ".",
+  "scope": ".",
   "display": "standalone",
   "background_color": "#F2F4FA",
   "theme_color": "#4B67B4",
-  "icons": []
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
 }
