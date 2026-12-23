@@ -1,3 +1,4 @@
+import { DeliveryUnknownError, SessionDelivery } from './delivery';
 import {
   bytesToBase64Url,
   completeClientHandshake,
@@ -29,12 +30,23 @@ export interface TransportCallbacks {
   onPresence?: (onlineHostIds: string[]) => void;
   onHostPresence?: (hostId: string, online: boolean) => void;
   onSasReady?: (sasCode: string, hostId: string) => void;
-  onConnected?: (hostId: string) => void;
+  onConnected?: (hostId: string, hostSignPub?: string) => void;
   onDisconnected?: (reason: string, intentional: boolean) => void;
   onStateChange?: (state: TransportState) => void;
   onEvent?: (msg: HostRpcMessage) => void;
   onError?: (message: string) => void;
 }
+
+interface TrustedRelayParams {
+  relayUrl: string;
+  hostId: string;
+  expectedHostSignPub: string;
+  identity: IdentityKeyPair;
+  watchedHostIds: string[];
+  callbacks: TransportCallbacks;
+}
+
+type RpcRequest = ClientRpcRequest extends infer U ? (U extends ClientRpcRequest ? Omit<U, 'id'> : never) : never;
 
 interface PendingRpcEntry {
   resolve: (data: unknown) => void;
@@ -64,9 +76,15 @@ export class PiGoTransport {
   private currentRelayUrl = '';
   private activeCallbacks: TransportCallbacks | null = null;
   private handshakeInFlight = false;
+  private trusted: TrustedRelayParams | null = null;
+  private retryCount = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private healthTimer: ReturnType<typeof setTimeout> | null = null;
+  private probing: E2EEChannel | null = null;
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly defaultRpcTimeoutMs: number;
   private readonly handshakeTimeoutMs: number;
+  private readonly delivery = new SessionDelivery();
   private readonly pending = new Map<string, PendingRpcEntry>();
 
   constructor(opts: PiGoTransportOptions = {}) {
@@ -109,7 +127,7 @@ export class PiGoTransport {
 
   private rejectAllPending(reason: string): void {
     if (this.pending.size === 0) return;
-    const err = new Error(reason);
+    const err = new DeliveryUnknownError(reason);
     const entries = [...this.pending.values()];
     this.pending.clear();
     for (const entry of entries) {
@@ -122,6 +140,7 @@ export class PiGoTransport {
     const prevState = this.connState;
     const prevCallbacks = this.activeCallbacks;
     this.generation += 1;
+    this.cancelRecovery();
     this.clearHandshakeTimer();
     const prevWs = this.ws;
     this.ws = null;
@@ -150,15 +169,104 @@ export class PiGoTransport {
     }
   }
 
+  private cancelRecovery(): void {
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    if (this.healthTimer !== null) clearTimeout(this.healthTimer);
+    this.retryTimer = this.healthTimer = null;
+    this.probing = null;
+    this.trusted = null;
+    this.retryCount = 0;
+  }
+
+  private scheduleRetry(): void {
+    const target = this.trusted;
+    if (!target || this.retryTimer !== null) return;
+    const delay = Math.min(30_000, 1000 * 2 ** Math.min(this.retryCount++, 5));
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (target === this.trusted) this.openTrusted(target, this.retryCount);
+    }, delay * (0.75 + Math.random() * 0.25));
+  }
+
+  private watchConnection(): void {
+    if (this.healthTimer !== null) clearTimeout(this.healthTimer);
+    this.healthTimer = setTimeout(() => this.checkConnection(), this.isConnected ? 12_000 : 60_000);
+  }
+
+  /** Also called on foreground/network changes. Probe end to end, never replay writes here. */
+  checkConnection(): void {
+    const target = this.trusted;
+    if (!target) return;
+    if (!this.isConnected || !this.channel) {
+      if (!this.handshakeInFlight && this.handshakeTimer === null) this.openTrusted(target, this.retryCount);
+      return;
+    }
+    const channel = this.channel;
+    if (this.probing === channel) return;
+    this.probing = channel;
+    void this.rpc({ method: 'host.info' }, { timeoutMs: 8_000 })
+      .then(() => {
+        if (this.channel === channel) this.watchConnection();
+      })
+      .catch(() => {
+        if (this.channel === channel) this.restart('宿主机连接无响应，正在重连');
+      })
+      .finally(() => {
+        if (this.probing === channel) this.probing = null;
+      });
+  }
+
+  private restart(reason: string): void {
+    const target = this.trusted;
+    if (!target) return;
+    const count = this.retryCount;
+    this.disconnect(reason, { notify: false });
+    this.trusted = target;
+    this.retryCount = count;
+    this.activeTargetHostId = target.hostId;
+    this.currentRelayUrl = target.relayUrl;
+    this.scheduleRetry();
+    target.callbacks.onStateChange?.('disconnected');
+    target.callbacks.onDisconnected?.(reason, false);
+    target.callbacks.onError?.(reason);
+  }
+
+  private armDeadline(ws: WebSocket, callbacks: TransportCallbacks, reported: { value: boolean }): void {
+    this.clearHandshakeTimer();
+    this.handshakeTimer = setTimeout(() => {
+      if (this.ws !== ws) return;
+      if (this.trusted) this.restart('中继连接或握手超时，正在重试');
+      else {
+        this.handleTransportClosed(this.generation, ws, callbacks, '中继连接超时，请重试', reported);
+        ws.close();
+      }
+    }, this.handshakeTimeoutMs);
+  }
+
+  private ready(hostId: string, pub: string, callbacks: TransportCallbacks): void {
+    this.clearHandshakeTimer();
+    this.handshakeInFlight = false;
+    this.retryCount = 0;
+    this.setState('ready', callbacks);
+    this.watchConnection();
+    callbacks.onConnected?.(hostId, pub);
+  }
+
   private handleTransportClosed(
     myGen: number,
     ws: WebSocket,
     callbacks: TransportCallbacks,
     reason: string,
-    reported: { value: boolean }
+    reported: { value: boolean },
+    retry = false
   ): void {
     if (myGen !== this.generation || this.ws !== ws) return;
     this.clearHandshakeTimer();
+    if (this.healthTimer !== null) clearTimeout(this.healthTimer);
+    this.healthTimer = null;
+    this.probing = null;
+    if (retry) this.scheduleRetry();
+    else this.cancelRecovery();
     this.ws = null;
     this.channel = null;
     this.connId = '';
@@ -191,7 +299,14 @@ export class PiGoTransport {
     this.setState('connecting', params.callbacks);
 
     const wsBase = params.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
-    const ws = new WebSocket(`${wsBase}/ws/client`);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(`${wsBase}/ws/client`);
+    } catch {
+      this.disconnect('Relay 地址无效', { notify: false });
+      params.callbacks.onError?.('无法打开中继地址，请检查地址和协议');
+      return;
+    }
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
@@ -208,6 +323,7 @@ export class PiGoTransport {
     });
 
     const reported = { value: false };
+    this.armDeadline(ws, params.callbacks, reported);
     let pairedHostId: string | null = null;
     let pairedHostSignPub: string | null = null;
     let presenceAuthStarted = false;
@@ -223,6 +339,7 @@ export class PiGoTransport {
       this.connId = '';
       this.setState('connecting', params.callbacks);
       this.rejectAllPending(reason);
+      if (this.trusted) this.watchConnection();
       if (notifyDisconnected && hadSession) {
         params.callbacks.onDisconnected?.(reason, false);
       }
@@ -249,9 +366,7 @@ export class PiGoTransport {
       this.handshakeTimer = setTimeout(() => {
         if (myGen !== this.generation || this.ws !== ws || this.channel) return;
         if (activeHandshake?.connId !== nextConnId) return;
-        this.handshakeInFlight = false;
-        activeHandshake = null;
-        params.callbacks.onError?.('宿主机握手超时，等待重试');
+        this.restart('宿主机握手超时，正在重试');
       }, this.handshakeTimeoutMs);
 
       try {
@@ -264,7 +379,7 @@ export class PiGoTransport {
           })
         );
       } catch {
-        teardownHostChannel('发送握手请求失败', true);
+        this.restart('发送握手请求失败');
       }
     };
 
@@ -275,8 +390,12 @@ export class PiGoTransport {
       this.clearHandshakeTimer();
       this.handshakeInFlight = false;
       this.activeTargetHostId = hid;
-      this.setState('ready', params.callbacks);
-      params.callbacks.onConnected?.(hid);
+      this.trusted = {
+        hostId: hid, expectedHostSignPub: hostSignPub, identity: params.identity,
+        relayUrl: this.currentRelayUrl, callbacks: params.callbacks,
+        watchedHostIds: [...new Set([...(params.watchedHostIds ?? []), hid])]
+      };
+      this.ready(hid, hostSignPub, params.callbacks);
 
       // Immediately subscribe to Relay presence on the same open WS so future Host restarts auto-reconnect
       if (!presenceAuthStarted && ws.readyState === WebSocket.OPEN) {
@@ -365,10 +484,7 @@ export class PiGoTransport {
           return;
         }
         if (activeHandshake && msg.connId === activeHandshake.connId) {
-          this.clearHandshakeTimer();
-          this.handshakeInFlight = false;
-          activeHandshake = null;
-          params.callbacks.onError?.(msg.message);
+          this.restart(msg.message);
           return;
         }
         if (!pairedHostId) {
@@ -433,15 +549,12 @@ export class PiGoTransport {
               expectedHostSignPub: pairedHostSignPub
             });
             this.channel = ch;
-            this.handshakeInFlight = false;
             activeHandshake = null;
-            this.clearHandshakeTimer();
-            this.setState('ready', params.callbacks);
-            params.callbacks.onConnected?.(ch.hostId);
+            this.ready(ch.hostId, pairedHostSignPub, params.callbacks);
           } catch (err) {
             const reason = err instanceof Error ? err.message : 'E2EE 握手验证失败';
-            teardownHostChannel(reason, true);
-            params.callbacks.onError?.(reason);
+            this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
+            ws.close();
           }
         }
         return;
@@ -476,19 +589,18 @@ export class PiGoTransport {
 
     ws.onclose = (ev) => {
       const reason = ev?.reason ? `Relay 连接已断开 (${ev.reason})` : 'Relay 连接已断开';
-      this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
+      this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported, true);
     };
   }
 
-  async connectTrustedViaRelay(params: {
-    relayUrl: string;
-    hostId: string;
-    expectedHostSignPub: string;
-    identity: IdentityKeyPair;
-    watchedHostIds: string[];
-    callbacks: TransportCallbacks;
-  }): Promise<void> {
+  async connectTrustedViaRelay(params: TrustedRelayParams): Promise<void> {
+    this.openTrusted(params, 0);
+  }
+
+  private openTrusted(params: TrustedRelayParams, retryCount: number): void {
     this.disconnect('Disconnected: switched host connection', { notify: false });
+    this.trusted = params;
+    this.retryCount = retryCount;
     const myGen = ++this.generation;
     this.viaRelay = true;
     this.activeTargetHostId = params.hostId;
@@ -497,11 +609,19 @@ export class PiGoTransport {
     this.setState('connecting', params.callbacks);
 
     const wsBase = params.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
-    const ws = new WebSocket(`${wsBase}/ws/client`);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(`${wsBase}/ws/client`);
+    } catch {
+      this.disconnect('Relay 地址无效', { notify: false });
+      params.callbacks.onError?.('无法打开中继地址，请检查地址和协议');
+      return;
+    }
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
     const reported = { value: false };
+    this.armDeadline(ws, params.callbacks, reported);
     let activeHandshake: ActiveHandshake | null = null;
 
     const teardownHostChannel = (reason: string, notifyDisconnected: boolean) => {
@@ -514,6 +634,7 @@ export class PiGoTransport {
       this.connId = '';
       this.setState('connecting', params.callbacks);
       this.rejectAllPending(reason);
+      if (this.trusted) this.watchConnection();
       if (notifyDisconnected && hadSession) {
         params.callbacks.onDisconnected?.(reason, false);
       }
@@ -539,15 +660,13 @@ export class PiGoTransport {
       this.handshakeTimer = setTimeout(() => {
         if (myGen !== this.generation || this.ws !== ws || this.channel) return;
         if (activeHandshake?.connId !== nextConnId) return;
-        this.handshakeInFlight = false;
-        activeHandshake = null;
-        params.callbacks.onError?.('宿主机握手超时，等待重试');
+        this.restart('宿主机握手超时，正在重试');
       }, this.handshakeTimeoutMs);
 
       try {
         ws.send(JSON.stringify({ type: 'client_connect_host', connId: nextConnId, hostId: params.hostId, hello }));
       } catch {
-        teardownHostChannel('发送握手请求失败', true);
+        this.restart('发送握手请求失败');
       }
     };
 
@@ -581,6 +700,8 @@ export class PiGoTransport {
         );
         ws.send(JSON.stringify({ type: 'client_presence_auth', signature: sig }));
       } else if (msg.type === 'presence_snapshot') {
+        if (!this.handshakeInFlight) this.clearHandshakeTimer();
+        if (!this.channel) this.watchConnection();
         params.callbacks.onPresence?.(msg.onlineHostIds);
         if (msg.onlineHostIds.includes(params.hostId)) {
           startHostHandshake();
@@ -608,15 +729,12 @@ export class PiGoTransport {
             expectedHostSignPub: params.expectedHostSignPub
           });
           this.channel = ch;
-          this.handshakeInFlight = false;
           activeHandshake = null;
-          this.clearHandshakeTimer();
-          this.setState('ready', params.callbacks);
-          params.callbacks.onConnected?.(ch.hostId);
+          this.ready(ch.hostId, params.expectedHostSignPub, params.callbacks);
         } catch (err) {
           const reason = err instanceof Error ? err.message : 'E2EE 握手验证失败';
-          teardownHostChannel(reason, true);
-          params.callbacks.onError?.(reason);
+          this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
+          ws.close();
         }
       } else if (msg.type === 'peer_disconnected' && (!this.connId || msg.connId === this.connId)) {
         if (msg.reason === 'revoked') {
@@ -641,9 +759,8 @@ export class PiGoTransport {
           return;
         }
         if (msg.connId && activeHandshake && msg.connId === activeHandshake.connId) {
-          this.clearHandshakeTimer();
-          this.handshakeInFlight = false;
-          activeHandshake = null;
+          this.restart(msg.message);
+          return;
         }
         params.callbacks.onError?.(msg.message);
       }
@@ -659,17 +776,33 @@ export class PiGoTransport {
 
     ws.onclose = (ev) => {
       const reason = ev?.reason ? `Relay 连接已断开 (${ev.reason})` : 'Relay 连接已断开';
-      this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
+      this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported, true);
     };
   }
 
   async rpc<T = unknown>(
-    req: ClientRpcRequest extends infer U ? (U extends ClientRpcRequest ? Omit<U, 'id'> : never) : never,
+    req: RpcRequest,
     opts?: { timeoutMs?: number }
   ): Promise<T> {
     if (!this.isConnected || !this.ws || !this.channel) {
       throw new Error('Not connected to a host');
     }
+    if ((req.method === 'sessions.create' || req.method === 'sessions.prompt') && !req.operationId) {
+      const channel = this.channel;
+      return this.delivery.send<T>(
+        [channel.hostId, req.method, req.params],
+        operationId => this.request<T>({ ...req, operationId }, opts),
+        async operationId => {
+          if (this.channel !== channel) throw new DeliveryUnknownError('连接已切换');
+          return this.request({ method: 'sessions.operation', params: { operationId } }, { timeoutMs: 4000 });
+        }
+      );
+    }
+    return this.request<T>(req, opts);
+  }
+
+  private async request<T>(req: RpcRequest, opts?: { timeoutMs?: number }): Promise<T> {
+    if (!this.ws || !this.channel) throw new Error('Not connected to a host');
     const id = `r-${this.rpcSeq++}`;
     const full = { ...req, id } as ClientRpcRequest;
     const frames = this.channel.encryptJson(full);
@@ -683,7 +816,7 @@ export class PiGoTransport {
           const entry = this.pending.get(id);
           if (entry) {
             this.pending.delete(id);
-            entry.reject(new Error(`RPC 请求超时 (${req.method}, ${timeoutMs}ms)`));
+            entry.reject(new DeliveryUnknownError(`RPC 请求超时 (${req.method}, ${timeoutMs}ms)`));
           }
         }, timeoutMs);
       }
@@ -700,7 +833,7 @@ export class PiGoTransport {
         if (entry) {
           this.pending.delete(id);
           if (entry.timer !== null) clearTimeout(entry.timer);
-          entry.reject(err instanceof Error ? err : new Error(String(err)));
+          entry.reject(new DeliveryUnknownError(err instanceof Error ? err.message : String(err)));
         }
       }
     });

@@ -8,7 +8,7 @@ import { Sidebar } from './components/Sidebar';
 import { clampNum, computeTier, LAYOUT_LIMITS, resolveAdaptiveLayout } from './lib/layout';
 import { applyDshThemeToRoot, resolveThemeMode } from './lib/theme';
 import { syncMagicContextPlugin } from './plugins/magicContextPlugin';
-import { useAppStore } from './store/useAppStore';
+import { liveTransport, useAppStore } from './store/useAppStore';
 
 export function App() {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -72,6 +72,22 @@ export function App() {
 
   useEffect(() => {
     void bootstrapConnection();
+    const resume = () => {
+      if (document.visibilityState !== 'hidden') liveTransport.checkConnection();
+    };
+    const network = (navigator as Navigator & { connection?: EventTarget }).connection;
+    window.addEventListener('online', resume);
+    window.addEventListener('pageshow', resume);
+    document.addEventListener('visibilitychange', resume);
+    document.addEventListener('resume', resume);
+    network?.addEventListener('change', resume);
+    return () => {
+      window.removeEventListener('online', resume);
+      window.removeEventListener('pageshow', resume);
+      document.removeEventListener('visibilitychange', resume);
+      document.removeEventListener('resume', resume);
+      network?.removeEventListener('change', resume);
+    };
   }, [bootstrapConnection]);
 
   useEffect(() => {

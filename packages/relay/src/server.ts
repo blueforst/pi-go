@@ -23,6 +23,7 @@ export interface RelayServerOptions {
   host?: string;
   relaySecret: string;
   webDistDir?: string;
+  heartbeatMs?: number;
   shortCodeGuard?: ShortCodeGuard;
 }
 
@@ -168,7 +169,23 @@ export class PiGoRelayServer {
     fs.createReadStream(targetFile).pipe(res);
   }
 
+  // TCP may stay OPEN after a NAT timeout or a suspended phone loses its route.
+  private monitor(ws: WebSocket): void {
+    let waiting = false;
+    const timer = setInterval(() => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (waiting) return ws.terminate();
+      waiting = true;
+      ws.ping();
+    }, this.opts.heartbeatMs ?? 15_000);
+    timer.unref();
+    ws.on('pong', () => { waiting = false; });
+    ws.on('error', () => ws.terminate());
+    ws.once('close', () => clearInterval(timer));
+  }
+
   private onHostSocket(ws: WebSocket): void {
+    this.monitor(ws);
     let session: HostSession | null = null;
 
     ws.on('message', (raw, isBinary) => {
@@ -286,6 +303,7 @@ export class PiGoRelayServer {
   }
 
   private onClientSocket(ws: WebSocket, req: IncomingMessage): void {
+    this.monitor(ws);
     const ip =
       (req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim()) ||
       req.socket.remoteAddress ||

@@ -75,8 +75,27 @@ export class HostStore {
       >
     >
   ): HostConfig {
-    const existing = readJson<HostConfig | null>(this.configPath, null);
-    if (existing && existing.identity?.publicKey && existing.identity?.privateKey) {
+    // Only a missing file means first launch. Never replace an inaccessible
+    // identity or a damaged configuration with a brand new pairing identity.
+    let raw: string | undefined;
+    try {
+      raw = fs.readFileSync(this.configPath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new Error(`HOST_CONFIG_UNREADABLE: 无法读取 ${this.configPath}，请检查文件权限`, { cause: error });
+      }
+    }
+    if (raw !== undefined) {
+      let existing: HostConfig;
+      try {
+        existing = JSON.parse(raw) as HostConfig;
+        const identity = existing?.identity;
+        if (![identity?.id, identity?.publicKey, identity?.privateKey].every(v => typeof v === 'string' && v.trim())) {
+          throw new Error('Missing Host identity');
+        }
+      } catch {
+        throw new Error(`HOST_CONFIG_INVALID: 配置或宿主机身份损坏，请检查或从备份恢复 ${this.configPath}`);
+      }
       if (overrides) {
         const merged: HostConfig = { ...existing, ...overrides };
         writeJsonAtomic(this.configPath, merged, 0o600);
@@ -95,7 +114,15 @@ export class HostStore {
       maxConcurrentWorkers: overrides?.maxConcurrentWorkers ?? 4,
       piCommand: overrides?.piCommand || 'pi'
     };
-    writeJsonAtomic(this.configPath, created, 0o600);
+    // Publish the complete file only if another CLI/daemon did not win first.
+    ensureDir(this.configDir);
+    const temp = `${this.configPath}.init.${process.pid}.${created.identity.id}`;
+    fs.writeFileSync(temp, JSON.stringify(created, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    try {
+      fs.linkSync(temp, this.configPath);
+    } finally {
+      fs.unlinkSync(temp);
+    }
     return created;
   }
 

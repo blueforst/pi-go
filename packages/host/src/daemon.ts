@@ -30,6 +30,7 @@ import {
 } from './jsonl-indexer.js';
 import { getMagicContextConfig, updateMagicContextConfig } from './magic-context.js';
 import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
+import { OperationLog } from './operations.js';
 import { SessionPool } from './session-pool.js';
 import { HostStore, type HostConfig } from './store.js';
 import {
@@ -89,9 +90,12 @@ export class PiGoHostDaemon {
   private readonly httpServer: http.Server;
   private readonly directWss: WebSocketServer;
   private relayWs: WebSocket | null = null;
+  private relayRegistered = false;
+  private relayFailures = 0;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
 
+  private readonly operations = new OperationLog();
   private readonly peers = new Map<string, ActivePeer>();
   private readonly pendingPairs = new Map<string, PendingPairRequest>();
   private activePairCode: { code: string; codeHash: string; expiresAt: number } | null = null;
@@ -175,6 +179,7 @@ export class PiGoHostDaemon {
       clearTimeout(this.relayReconnectTimer);
       this.relayReconnectTimer = null;
     }
+    this.relayRegistered = false;
     this.relayWs?.close();
     this.relayWs = null;
     for (const peer of this.peers.values()) {
@@ -278,10 +283,21 @@ export class PiGoHostDaemon {
     if (this.stopping || !this.config.relayUrl || !this.config.relaySecret) return;
     const wsBase = this.config.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
     const wsUrl = wsBase.endsWith('/ws/host') ? wsBase : `${wsBase}/ws/host`;
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(wsUrl, { handshakeTimeout: 15_000 });
     this.relayWs = ws;
+    this.relayRegistered = false;
+    let waiting = false;
+    const heartbeat = setInterval(() => {
+      if (this.relayWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+      if (!this.relayRegistered || waiting) return ws.terminate();
+      waiting = true;
+      ws.ping();
+    }, 15_000);
+    heartbeat.unref();
+    ws.on('pong', () => { waiting = false; });
 
     ws.on('open', () => {
+      if (this.relayWs !== ws) return ws.terminate();
       const allowedClientPubKeys = this.store.listDevices().map((d) => d.publicKey);
       ws.send(
         JSON.stringify({
@@ -306,6 +322,7 @@ export class PiGoHostDaemon {
     });
 
     ws.on('message', (raw, isBinary) => {
+      if (this.relayWs !== ws) return;
       if (isBinary) {
         try {
           const { connId, e2eeFrame } = unwrapRelayBinary(rawDataToUint8Array(raw));
@@ -323,7 +340,10 @@ export class PiGoHostDaemon {
         return;
       }
 
-      if (msg.type === 'client_connected') {
+      if (msg.type === 'host_registered' && msg.hostId === this.config.identity.id) {
+        this.relayRegistered = true;
+        this.relayFailures = 0;
+      } else if (msg.type === 'client_connected') {
         this.handleIncomingHello({
           connId: msg.connId,
           clientIp: msg.clientIp,
@@ -340,9 +360,19 @@ export class PiGoHostDaemon {
     });
 
     ws.on('close', () => {
-      if (this.relayWs === ws) this.relayWs = null;
+      clearInterval(heartbeat);
+      if (this.relayWs !== ws) return;
+      this.relayWs = null;
+      this.relayRegistered = false;
+      // Relay routes are scoped to this socket. Direct clients survive its loss.
+      for (const [id, peer] of this.peers) if (peer.via === 'relay') this.peers.delete(id);
+      for (const [id, req] of this.pendingPairs) if (req.via === 'relay') this.pendingPairs.delete(id);
       if (!this.stopping) {
-        this.relayReconnectTimer = setTimeout(() => this.connectRelay(), 2000);
+        const delay = Math.min(30_000, 2000 * 2 ** Math.min(this.relayFailures++, 4));
+        this.relayReconnectTimer = setTimeout(() => {
+          this.relayReconnectTimer = null;
+          this.connectRelay();
+        }, delay * (0.75 + Math.random() * 0.25));
       }
     });
 
@@ -381,7 +411,7 @@ export class PiGoHostDaemon {
           ok: true,
           hostId: this.config.identity.id,
           hostName: this.config.hostName,
-          relayConnected: this.relayWs?.readyState === WebSocket.OPEN,
+          relayConnected: this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN,
           trustedDevices: this.store.listDevices().length,
           workspaces: this.store.listWorkspaces().length
         })
@@ -626,7 +656,7 @@ export class PiGoHostDaemon {
     if (!req) return; // partial chunk, waiting for remaining chunks
 
     try {
-      const data = await this.dispatchRpc(req);
+      const data = await this.dispatchRpc(req, peer.clientPubKey);
       this.sendToPeer(peer, { type: 'rpc_response', id: req.id, ok: true, data });
     } catch (err) {
       this.sendToPeer(peer, {
@@ -638,7 +668,15 @@ export class PiGoHostDaemon {
     }
   }
 
-  private async dispatchRpc(req: ClientRpcRequest): Promise<unknown> {
+  private async dispatchRpc(req: ClientRpcRequest, device = 'local'): Promise<unknown> {
+    if (req.method === 'sessions.operation') return this.operations.status(device, req.params.operationId);
+    if (req.method === 'sessions.create' || req.method === 'sessions.prompt') {
+      return this.operations.execute(device, req, () => this.runRpc(req));
+    }
+    return this.runRpc(req);
+  }
+
+  private async runRpc(req: ClientRpcRequest): Promise<unknown> {
     switch (req.method) {
       case 'host.info':
         return {
@@ -647,7 +685,7 @@ export class PiGoHostDaemon {
           hostSignPub: this.config.identity.publicKey,
           platform: process.platform,
           relayUrl: this.config.relayUrl,
-          relayConnected: this.relayWs?.readyState === WebSocket.OPEN,
+          relayConnected: this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN,
           titleSummaryModel: this.config.titleSummaryModel || ''
         };
 

@@ -48,6 +48,9 @@ interface WorkerEntry {
   explicitTitle?: boolean;
   createdAt: string;
   proc: ChildProcessWithoutNullStreams | null;
+  watchdog?: ReturnType<typeof setTimeout>;
+  compacting?: boolean;
+  lastProgressAt?: number;
   mockMode: boolean;
   terminated: boolean;
   running: boolean;
@@ -79,6 +82,8 @@ export class SessionPool {
   private streamSeq = 0;
   private readonly commandCache = new Map<string, SlashCommandInfo[]>();
   private readonly maxWorkers: number;
+  private readonly rpcIdleMs: number;
+  private readonly probeMs: number;
   private readonly piCommand: string;
   private readonly indexer: ReadOnlySessionIndexer;
   private readonly onEvent: SessionEventListener;
@@ -89,6 +94,8 @@ export class SessionPool {
 
   constructor(opts: {
     maxWorkers?: number;
+    rpcIdleMs?: number;
+    probeMs?: number;
     piCommand?: string;
     agentDir?: string;
     indexer: ReadOnlySessionIndexer;
@@ -98,6 +105,8 @@ export class SessionPool {
     forceMock?: boolean;
   }) {
     this.maxWorkers = opts.maxWorkers ?? 4;
+    this.rpcIdleMs = opts.rpcIdleMs ?? 20_000;
+    this.probeMs = opts.probeMs ?? 5_000;
     this.piCommand = opts.piCommand ?? 'pi';
     this.agentDir = opts.agentDir;
     this.indexer = opts.indexer;
@@ -425,6 +434,7 @@ export class SessionPool {
   ): void {
     if (worker.terminated) return;
     worker.terminated = true;
+    clearTimeout(worker.watchdog);
     worker.proc = null;
     const wasRunning = worker.running;
     worker.running = false;
@@ -599,6 +609,7 @@ export class SessionPool {
     } catch {
       return;
     }
+    worker.lastProgressAt = Date.now();
     if (parsed.type === 'response' && typeof parsed.id === 'string') {
       const pending = worker.pendingRpc.get(parsed.id);
       if (pending) {
@@ -612,7 +623,10 @@ export class SessionPool {
       return;
     }
 
-    if (parsed.type === 'agent_start') worker.running = true;
+    if (parsed.type === 'agent_start') {
+      worker.running = true;
+      this.watchWorker(worker);
+    }
     if (parsed.type === 'agent_end' || parsed.type === 'agent_settled') {
       worker.running = false;
       if (worker.unmaterializedFork && worker.sessionFile && fs.existsSync(worker.sessionFile)) {
@@ -830,6 +844,41 @@ export class SessionPool {
     });
   }
 
+  // A quiet model or tool may be healthy for minutes. Ask Pi for its state
+  // before reclaiming a slot, and never time out a user confirmation dialog.
+  private watchWorker(worker: WorkerEntry): void {
+    if (worker.watchdog || !worker.proc || worker.terminated) return;
+    const proc = worker.proc;
+    const active = () => worker.proc === proc && !worker.terminated && this.isWorkerBusy(worker);
+    const check = () => {
+      worker.watchdog = undefined;
+      if (!active()) return;
+      const grace = worker.running || worker.compacting ? Math.max(this.rpcIdleMs, 120_000) : this.rpcIdleMs;
+      const quiet = Date.now() - (worker.lastProgressAt ?? Date.parse(worker.createdAt));
+      if (worker.pendingUiRequests.size || quiet < grace) {
+        worker.watchdog = setTimeout(check, worker.pendingUiRequests.size ? this.rpcIdleMs : grace - quiet);
+      } else {
+        const since = worker.lastProgressAt;
+        const probe = JSON.stringify({ type: 'get_state', id: `health-${worker.rpcSeq++}` });
+        proc.stdin.write(probe + '\n');
+        worker.watchdog = setTimeout(() => {
+          worker.watchdog = undefined;
+          if (!active()) return;
+          if (worker.lastProgressAt !== since || worker.pendingUiRequests.size) {
+            this.watchWorker(worker);
+            return;
+          }
+          this.failAndRemoveWorker(worker, 'PI_WORKER_TIMEOUT: Pi 进程长时间无响应，已释放会话名额', { emitError: true });
+          proc.stdin.end();
+          proc.kill('SIGTERM');
+        }, this.probeMs);
+      }
+      worker.watchdog?.unref();
+    };
+    worker.watchdog = setTimeout(check, this.rpcIdleMs);
+    worker.watchdog.unref();
+  }
+
   async sendRpc(
     sessionId: string,
     cwd: string,
@@ -849,7 +898,19 @@ export class SessionPool {
 
     const id = `rpc-${worker.rpcSeq++}`;
     return new Promise((resolve, reject) => {
-      worker.pendingRpc.set(id, { resolve, reject });
+      if (!this.isWorkerBusy(worker)) worker.lastProgressAt = Date.now();
+      if (payload.type === 'compact') worker.compacting = true;
+      worker.pendingRpc.set(id, {
+        resolve: data => {
+          if (payload.type === 'compact') worker.compacting = false;
+          resolve(data);
+        },
+        reject: err => {
+          if (payload.type === 'compact') worker.compacting = false;
+          reject(err);
+        }
+      });
+      this.watchWorker(worker);
       const raw = JSON.stringify({ ...payload, id }) + '\n';
       proc.stdin.write(raw, (err) => {
         if (err) {

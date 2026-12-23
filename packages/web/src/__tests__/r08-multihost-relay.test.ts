@@ -171,4 +171,48 @@ describe('R08: multi-host Relay URL isolation and stale hydration guard', () => 
     expect(saved.find((h) => h.hostId === 'host-a')?.relayUrl).toBe('https://relay-a.example.com');
     expect(saved.find((h) => h.hostId === 'host-b')?.relayUrl).toBe('https://relay-b.example.com');
   });
+
+  it('saves a new relay only after successful hydration and never migrates another host', async () => {
+    const updated = 'https://remote.example.com';
+    const saved = () => JSON.parse(storageBag.get('pigo_paired_hosts_v1')!) as Array<{ hostId: string; relayUrl: string }>;
+    const urls = () => Object.fromEntries(saved().map(h => [h.hostId, h.relayUrl]));
+    let initial = true;
+    vi.useFakeTimers();
+    vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
+    vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockImplementation(async (params) => {
+      expect(params.relayUrl).toBe(updated);
+      expect(params.watchedHostIds).toEqual(['host-a']);
+      params.callbacks.onConnected?.('host-a', 'pub-a');
+    });
+    vi.spyOn(liveTransport, 'rpc').mockImplementation(async req => {
+      if (req.method === 'host.info') return { hostId: 'host-a', hostName: 'A', hostSignPub: 'pub-a' } as never;
+      if (req.method === 'sessions.list' && initial) {
+        initial = false;
+        throw new Error('Transient read failure');
+      }
+      return { sessions: [], workspaces: [], providers: [], commands: [], devices: [] } as never;
+    });
+    try {
+      await useAppStore.getState().connectSavedHost('host-a', updated);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(urls()['host-a']).toBe('https://relay-a.example.com');
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(urls()).toEqual({ 'host-a': updated, 'host-b': 'https://relay-b.example.com' });
+      expect(useAppStore.getState().connectedHostId).toBe('host-a');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the binding even when the app closes before first hydration finishes', async () => {
+    const hydrate = vi.spyOn(useAppStore.getState(), 'hydrateFromLiveHost').mockResolvedValue(undefined);
+    vi.spyOn(liveTransport, 'pairViaShortCode').mockImplementation(async params => {
+      params.callbacks.onConnected?.('host-c', 'pub-c');
+    });
+    await useAppStore.getState().pairHostWithShortCode({ relayUrl: 'https://relay-c.test', code: 'ABCD-2345' });
+    expect(hydrate).toHaveBeenCalledOnce();
+    expect(JSON.parse(storageBag.get('pigo_paired_hosts_v1')!)[0]).toMatchObject({
+      hostId: 'host-c', hostSignPub: 'pub-c', relayUrl: 'https://relay-c.test'
+    });
+  });
 });

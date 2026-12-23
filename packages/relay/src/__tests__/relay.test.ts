@@ -79,6 +79,20 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     }
   });
 
+  it('terminates a stale client that never responds to heartbeat pings', async () => {
+    relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret: 'test', heartbeatMs: 50 });
+    const { port } = await relay.start();
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/client`, { autoPong: false });
+    openSockets.push(ws);
+    let ping = false;
+    ws.once('ping', () => { ping = true; });
+    await new Promise<void>((resolve, reject) => {
+      ws.once('close', () => resolve());
+      ws.once('error', reject);
+    });
+    expect(ping).toBe(true);
+  });
+
   it('expires short codes after 60s and trips circuit breaker after 3 failed guesses', () => {
     let now = 1_000_000;
     const guard = new ShortCodeGuard({ now: () => now, maxPerMin: 5, maxCodeFails: 3 });

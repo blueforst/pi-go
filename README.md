@@ -110,6 +110,8 @@ pi-go/
 
 ## Quick Start
 
+See [Remote connectivity and task recovery (Chinese)](docs/CONNECTION_RECOVERY.md) for network changes, Relay migration, and lost task responses.
+
 ### Option 1: One-Command Docker Compose Deployment (Relay + Host)
 
 ```bash

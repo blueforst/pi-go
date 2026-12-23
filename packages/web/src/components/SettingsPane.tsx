@@ -145,6 +145,7 @@ export function SettingsPane() {
     toggleSteerMode,
     resetLayoutWidths,
     selectHost,
+    connectSavedHost,
     setRelayUrl,
     togglePinModel,
     setDefaultModel,
@@ -283,6 +284,11 @@ export function SettingsPane() {
   };
 
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
+  const [hostRelayDraft, setHostRelayDraft] = useState('');
+  useEffect(() => {
+    setHostRelayDraft(host?.relayUrl ?? '');
+  }, [host?.id, host?.relayUrl, settingsPage]);
+
   const mode = resolveThemeMode(themePref);
   const isDark = mode === 'dark';
   const activeAccent = getActiveAccent(mode, accentSource, preset, customHue);
@@ -1786,12 +1792,37 @@ export function SettingsPane() {
 
           {settingsPage === 'relay' && (
             <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
-              <div className="text-xs font-semibold">自托管 Relay 地址</div>
+              <div className="text-xs font-semibold">新设备默认 Relay 地址</div>
               <input value={relayDraft} onChange={(e) => setRelayDraft(e.target.value)} className="w-full rounded-xl px-2.5 py-1.5 text-sm font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
               <div className="flex items-center justify-between text-xs dsh-text-ter">
-                <span>Web 端自动同源发现 · 零数据库盲转发</span>
+                <span>只用于新配对，已绑定主机保留各自的地址</span>
                 <button type="button" onClick={() => setRelayUrl(relayDraft.trim())} className="px-3 py-1.5 rounded-full dsh-accent-btn font-semibold">保存</button>
               </div>
+              {host && (
+                <div className="space-y-2 pt-3">
+                  <label htmlFor="host-relay" className="text-xs font-semibold">{host.name} 的 Relay 地址</label>
+                  <input id="host-relay" value={hostRelayDraft} onChange={e => setHostRelayDraft(e.target.value)}
+                    className="w-full rounded-xl px-2.5 py-1.5 text-sm font-mono" style={{ background: 'var(--dsh-pill-bg)' }} />
+                  <div className="flex items-center justify-between gap-2 text-xs dsh-text-ter">
+                    <span>连接并同步成功后才会保存新地址</span>
+                    <button type="button" className="shrink-0 px-3 py-1.5 rounded-full dsh-accent-btn font-semibold"
+                      onClick={() => {
+                        const next = hostRelayDraft.trim().replace(/\/+$/, '');
+                        try {
+                          const url = new URL(next);
+                          if (!['https:', 'wss:', 'http:', 'ws:'].includes(url.protocol) ||
+                              url.username || url.password || url.search || url.hash) throw new Error();
+                        } catch {
+                          showToast('请输入有效的 Relay 地址，例如 https://pi.example.com');
+                          return;
+                        }
+                        void connectSavedHost(host.id, next);
+                      }}>
+                      {hostRelayDraft === host.relayUrl ? '重新连接' : '连接并保存'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

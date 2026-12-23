@@ -314,6 +314,7 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     expect(transport.pendingCount).toBe(0);
     expect(transport.isConnected).toBe(false);
     expect(errors.length).toBeGreaterThanOrEqual(1);
+    transport.disconnect();
   });
 
   it('ignores stale callbacks when switching hosts rapidly and settles old RPCs cleanly', async () => {
@@ -520,5 +521,77 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     await new Promise((r) => setTimeout(r, 20));
     expect(transport.isConnected).toBe(false);
     expect(transport.state).toBe('disconnected');
+  });
+
+  it('recovers a dropped socket, retries a lost handshake, and cancels on disconnect', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const host = generateIdentityKeyPair();
+    const transport = new PiGoTransport({ handshakeTimeoutMs: 500 });
+    const connected = vi.fn();
+    FakeRelaySocket.hosts.set(host.id, {
+      identity: host, online: true, channels: new Map(), rpcHandler: () => ({ ok: true, data: {} })
+    });
+    try {
+      await transport.connectTrustedViaRelay({
+        relayUrl: 'ws://relay.test', hostId: host.id, expectedHostSignPub: host.publicKey,
+        identity: generateIdentityKeyPair(), watchedHostIds: [host.id], callbacks: { onConnected: connected }
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.isConnected).toBe(true);
+      const send = FakeRelaySocket.prototype.send;
+      let skipped = false;
+      vi.spyOn(FakeRelaySocket.prototype, 'send').mockImplementation(function(this: FakeRelaySocket, data) {
+        if (!skipped && typeof data === 'string' && JSON.parse(data).type === 'client_connect_host') {
+          skipped = true;
+          return;
+        }
+        send.call(this, data);
+      });
+      FakeRelaySocket.instances[0]!.serverClose();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(skipped).toBe(true);
+      expect(connected).toHaveBeenCalledTimes(2);
+      expect(FakeRelaySocket.instances).toHaveLength(3);
+      FakeRelaySocket.instances[2]!.serverClose();
+      transport.disconnect();
+      transport.checkConnection();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(FakeRelaySocket.instances).toHaveLength(3);
+    } finally {
+      transport.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it('probes a silent link once on resume and reconnects as a trusted client after pairing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const host = generateIdentityKeyPair();
+    const transport = new PiGoTransport();
+    const connected = vi.fn();
+    FakeRelaySocket.hosts.set(host.id, {
+      identity: host, online: true, channels: new Map(), rpcHandler: () => 'hang'
+    });
+    try {
+      await transport.pairViaShortCode({
+        relayUrl: 'ws://relay.test', code: 'ABCD-2345', identity: generateIdentityKeyPair(),
+        deviceName: 'mobile', platform: 'web', callbacks: { onConnected: connected }
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      transport.checkConnection();
+      transport.checkConnection();
+      expect(transport.pendingCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(9100);
+      expect(connected).toHaveBeenCalledTimes(2);
+      expect(FakeRelaySocket.instances[1]!.connectHostCalls).toHaveLength(1);
+      expect(transport.pendingCount).toBe(0);
+      FakeRelaySocket.revokeHostClients(host.id);
+      transport.checkConnection();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeRelaySocket.instances).toHaveLength(2);
+      expect(transport.isConnected).toBe(false);
+    } finally {
+      transport.disconnect();
+      vi.useRealTimers();
+    }
   });
 });

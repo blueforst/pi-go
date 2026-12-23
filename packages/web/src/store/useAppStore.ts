@@ -16,6 +16,7 @@ import {
 import { LAYOUT_LIMITS, type LeftPref } from '../lib/layout';
 import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewWidgets';
 import { detectPlatformBridge } from '../lib/platform';
+import { DeliveryUnknownError } from '../lib/delivery';
 import { PiGoTransport } from '../lib/transport';
 
 export interface TurnUsage {
@@ -424,12 +425,13 @@ function loadSavedHosts(): SavedPairedHost[] {
   }
 }
 
-function savePairedHost(entry: SavedPairedHost): void {
+function savePairedHost(entry: SavedPairedHost): boolean {
   const existing = loadSavedHosts().filter((h) => h.hostId !== entry.hostId);
   try {
     localStorage.setItem(PAIRED_HOSTS_KEY, JSON.stringify([entry, ...existing]));
+    return true;
   } catch {
-    // ignore quota error
+    return false;
   }
 }
 
@@ -685,6 +687,14 @@ function findMatchingStepIndex(
 export const platformBridge = detectPlatformBridge();
 export const liveTransport = new PiGoTransport();
 let connectAttemptSeq = 0;
+let hydrationSeq = 0;
+let hydrationTimer: ReturnType<typeof setTimeout> | undefined;
+
+function cancelHydration() {
+  clearTimeout(hydrationTimer);
+  activeUiHydrateTracker = null;
+  hydrationSeq++;
+}
 
 export interface AppState {
   // Appearance
@@ -757,7 +767,7 @@ export interface AppState {
 
   // Actions
   bootstrapConnection: () => Promise<void>;
-  connectSavedHost: (hostId: string) => Promise<void>;
+  connectSavedHost: (hostId: string, newRelayUrl?: string) => Promise<void>;
   pairHostWithShortCode: (params: {
     relayUrl: string;
     code: string;
@@ -869,7 +879,7 @@ export interface AppState {
     executeThresholdPct?: number;
   }) => Promise<MagicContextConfigResult | null>;
   addWorkspaceToActiveHost: (name: string, dirPath: string) => void;
-  hydrateFromLiveHost: (hostId: string, opts?: { attemptId?: number; relayUrl?: string }) => Promise<void>;
+  hydrateFromLiveHost: (hostId: string, opts?: { attemptId?: number; relayUrl?: string; retry?: number }) => Promise<void>;
   handleLiveHostEvent: (msg: HostRpcMessage) => void;
 }
 
@@ -976,16 +986,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().connectSavedHost(saved[0]!.hostId);
   },
 
-  connectSavedHost: async (hostId) => {
+  connectSavedHost: async (hostId, newRelayUrl) => {
     const savedList = loadSavedHosts();
     const target = savedList.find((h) => h.hostId === hostId);
     if (!target) return;
 
+    cancelHydration();
     const attemptId = ++connectAttemptSeq;
     const identity = await platformBridge.getOrCreateIdentity();
     if (attemptId !== connectAttemptSeq) return;
 
-    const relay = target.relayUrl || get().relayUrl;
+    const relay = newRelayUrl || target.relayUrl || get().relayUrl;
     set((s) => ({
       connectedHostId: null,
       pendingUiRequests: [],
@@ -999,12 +1010,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       hostId: target.hostId,
       expectedHostSignPub: target.hostSignPub,
       identity,
-      watchedHostIds: savedList.map((h) => h.hostId),
+      watchedHostIds: savedList.filter(h => h.hostId === hostId || h.relayUrl === relay).map(h => h.hostId),
       callbacks: {
         onPresence: (onlineHostIds) => {
           if (attemptId !== connectAttemptSeq) return;
           set((s) => ({
             hosts: s.hosts.map((h) => {
+              if (h.relayUrl && h.relayUrl !== liveTransport.activeRelayUrl && h.id !== hostId) return h;
               if (!onlineHostIds.includes(h.id)) {
                 return { ...h, status: 'offline', shortStatus: '宿主机当前离线' };
               }
@@ -1035,6 +1047,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
         onDisconnected: (reason) => {
           if (attemptId !== connectAttemptSeq) return;
+          cancelHydration();
           set((s) => ({
             connectedHostId: s.connectedHostId === hostId ? null : s.connectedHostId,
             pendingUiRequests: [],
@@ -1063,6 +1076,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   pairHostWithShortCode: async (params) => {
+    cancelHydration();
     const attemptId = ++connectAttemptSeq;
     const identity = await platformBridge.getOrCreateIdentity();
     if (attemptId !== connectAttemptSeq) return;
@@ -1077,7 +1091,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       identity,
       deviceName: platformBridge.deviceName,
       platform: platformBridge.kind,
-      watchedHostIds: savedList.map((h) => h.hostId),
+      watchedHostIds: savedList.filter(h => h.relayUrl === usedRelayUrl).map(h => h.hostId),
       callbacks: {
         onSasReady: (sas, hid) => {
           if (attemptId !== connectAttemptSeq) return;
@@ -1088,6 +1102,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           const targetId = pairedHostId;
           set((s) => ({
             hosts: s.hosts.map((h) => {
+              if (h.relayUrl && h.relayUrl !== usedRelayUrl && h.id !== targetId) return h;
               if (!onlineHostIds.includes(h.id)) {
                 return { ...h, status: 'offline', shortStatus: '宿主机当前离线' };
               }
@@ -1114,17 +1129,23 @@ export const useAppStore = create<AppState>((set, get) => ({
             })
           }));
         },
-        onConnected: (hid) => {
+        onConnected: (hid, hostSignPub) => {
           if (attemptId !== connectAttemptSeq) return;
           const isFirstConnect = pairedHostId === null;
           pairedHostId = hid;
           if (isFirstConnect) {
+            // A trusted pairing must survive even if an unrelated initial read fails.
+            const name = savedList.find(h => h.hostId === hid)?.hostName ?? hid;
+            if (!hostSignPub || !savePairedHost({ hostId: hid, hostName: name, hostSignPub, relayUrl: usedRelayUrl })) {
+              get().showToast('设备已连接，但本地绑定保存失败，请检查浏览器存储');
+            }
             params.onPaired?.(hid);
           }
           void get().hydrateFromLiveHost(hid, { attemptId, relayUrl: usedRelayUrl });
         },
         onDisconnected: (reason, intentional) => {
           if (attemptId !== connectAttemptSeq) return;
+          cancelHydration();
           const targetId = pairedHostId;
           if (!targetId) {
             if (!intentional) {
@@ -1312,14 +1333,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!h) return;
     set({
       activeHostId,
-      activeChatId: h.chats[0]?.id ?? null,
+      connectedHostId: null,
+      activeChatId: s.activeHostId === activeHostId ? s.activeChatId : h.chats[0]?.id ?? null,
       blankWsId: h.workspaces[0]?.id ?? '',
       leftOpenOverlay: false,
       ...(s.activeHostId !== activeHostId ? { pendingUiRequests: [] } : {})
     });
-    if (s.connectedHostId !== activeHostId) {
-      void s.connectSavedHost(activeHostId);
-    }
+    // Explicit re-selection must also recover a half-open socket.
+    void s.connectSavedHost(activeHostId);
   },
 
   selectChat: (activeChatId) => {
@@ -1717,7 +1738,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
 
       void liveTransport
-        .rpc<{ sessionId: string }>({
+        .rpc<{ sessionId: string; recovered?: boolean; retried?: boolean }>({
           method: 'sessions.create',
           params: {
             workspaceId: wsId,
@@ -1728,6 +1749,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         })
         .then((res) => {
           const realSessionId = res.sessionId;
+          // Reconnection may have already loaded the real session before
+          // the user checked a pending request. Never append a duplicate row.
+          const refresh = res.recovered && (res.retried || !earlySessionEvents.has(realSessionId));
           set((cur) => ({
             activeChatId: cur.activeChatId === tempId ? realSessionId : cur.activeChatId,
             hosts: cur.hosts.map((h) =>
@@ -1735,9 +1759,11 @@ export const useAppStore = create<AppState>((set, get) => ({
                 ? h
                 : {
                     ...h,
-                    chats: h.chats.map((c) =>
-                      c.id === tempId ? { ...c, id: realSessionId, createFailed: false } : c
-                    )
+                    chats: h.chats.some(c => c.id === realSessionId)
+                      ? h.chats.filter(c => c.id !== tempId)
+                      : h.chats.map(c => c.id === tempId
+                        ? { ...c, id: realSessionId, createFailed: false, loaded: !refresh }
+                        : c)
                   }
             )
           }));
@@ -1959,6 +1985,10 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           }
 
+          if (refresh && get().activeHostId === host.id && get().activeChatId === realSessionId) {
+            get().selectChat(realSessionId);
+          }
+
           // Drain queued prompts or deferred abort requested while creation was still pending
           const ctrl = pendingCreateControls.get(tempId);
           pendingCreateControls.delete(tempId);
@@ -1983,6 +2013,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         })
         .catch((err) => {
           pendingCreateControls.delete(tempId);
+          const uncertain = err instanceof DeliveryUnknownError;
           const msg = err instanceof Error ? err.message : String(err);
           set((cur) => ({
             pendingDraftRestore: { text, seq: Date.now() },
@@ -2005,8 +2036,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                               {
                                 ...last,
                                 steps: last.steps.map((st) => ({ ...st, running: false })),
-                                reply: `> **宿主机 Pi 执行失败**\n>\n> \`${msg}\`\n\n请检查工作区和模型配置后重新发送。`,
-                                stats: '创建失败（可重试）'
+                                reply: uncertain ? msg : `> **宿主机 Pi 执行失败**\n>\n> \`${msg}\`\n\n请检查工作区和模型配置后重新发送。`,
+                                stats: uncertain ? '结果待确认' : '创建失败（可重试）'
                               }
                             ]
                           : c.turns
@@ -2015,7 +2046,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   }
             )
           }));
-          get().showToast(`宿主机 RPC 失败：${msg}`);
+          get().showToast(uncertain ? msg : `宿主机 RPC 失败：${msg}`);
         });
       return true;
     }
@@ -2084,9 +2115,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
 
     void liveTransport
-      .rpc({ method: 'sessions.prompt', params: { sessionId: curChat.id, text } })
+      .rpc<{ retried?: boolean }>({ method: 'sessions.prompt', params: { sessionId: curChat.id, text } })
+      .then((result) => {
+        if (!result?.retried || get().activeHostId !== host.id) return;
+        // A status check succeeded. No new agent events will be emitted.
+        set(cur => ({
+          hosts: cur.hosts.map(h => h.id !== host.id ? h : {
+            ...h,
+            chats: h.chats.map(c => c.id !== curChat.id ? c : { ...c, loaded: false })
+          })
+        }));
+        if (get().activeChatId === curChat.id) get().selectChat(curChat.id);
+      })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
+        const uncertain = err instanceof DeliveryUnknownError;
         set((cur) => ({
           hosts: cur.hosts.map((h) =>
             h.id !== host.id
@@ -2096,6 +2139,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   chats: h.chats.map((c) => {
                     if (c.id !== curChat.id) return c;
                     const last = c.turns[c.turns.length - 1];
+                    if (last?.id !== nextTurn.id || (uncertain && (last.reply || last.steps.length))) return c;
                     return {
                       ...c,
                       status: 'idle',
@@ -2105,8 +2149,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                             {
                               ...last,
                               steps: last.steps.map((st) => ({ ...st, running: false })),
-                              reply: `> **宿主机 Pi 执行失败**：\`${msg}\``,
-                              stats: '执行失败'
+                              reply: uncertain ? msg : `> **宿主机 Pi 执行失败**：\`${msg}\``,
+                              stats: uncertain ? '结果待确认' : '执行失败'
                             }
                           ]
                         : c.turns
@@ -2115,7 +2159,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 }
           )
         }));
-        get().showToast(`发送失败：${msg}`);
+        get().showToast(uncertain ? msg : `发送失败：${msg}`);
       });
     return true;
   },
@@ -2876,7 +2920,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   hydrateFromLiveHost: async (hostId, opts) => {
+    cancelHydration();
+    const version = hydrationSeq;
     const attemptId = opts?.attemptId;
+    const stale = () => version !== hydrationSeq || (attemptId !== undefined && attemptId !== connectAttemptSeq);
     const requestedRelayUrl = (opts?.relayUrl || liveTransport.activeRelayUrl || '').trim().replace(/\/+$/, '');
     const uiTracker = {
       added: new Map<string, ExtensionUiRequestItem>(),
@@ -2932,7 +2979,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeUiHydrateTracker = null;
       }
 
-      if (attemptId !== undefined && attemptId !== connectAttemptSeq) {
+      if (stale()) {
         return;
       }
 
@@ -3086,7 +3133,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       });
 
-      savePairedHost({
+      const saved = savePairedHost({
         hostId: liveHost.id,
         hostName: liveHost.name,
         hostSignPub: info.hostSignPub,
@@ -3131,7 +3178,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             params
           })
           .then((res) => {
-            if (attemptId !== undefined && attemptId !== connectAttemptSeq) return;
+            if (stale()) return;
             flushPendingStreamDeltas(sid);
             const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
             if (res.mode === 'delta' && Array.isArray(res.events)) {
@@ -3211,15 +3258,24 @@ export const useAppStore = create<AppState>((set, get) => ({
           .catch(() => {});
       }
 
-      get().showToast(`已连接宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`);
+      get().showToast(saved
+        ? `已连接宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`
+        : '宿主机已连接，但绑定保存失败，请检查浏览器存储');
     } catch (err) {
       if (activeUiHydrateTracker === uiTracker) {
         activeUiHydrateTracker = null;
       }
-      if (attemptId !== undefined && attemptId !== connectAttemptSeq) {
+      if (stale()) {
         return;
       }
-      get().showToast(`拉取宿主机数据失败：${err instanceof Error ? err.message : String(err)}`);
+      const retry = opts?.retry ?? 0;
+      if (retry === 0) get().showToast(`拉取宿主机数据失败：${err instanceof Error ? err.message : String(err)}`);
+      if (attemptId !== undefined && liveTransport.isConnected) {
+        hydrationTimer = setTimeout(() => {
+          if (stale() || !liveTransport.isConnected) return;
+          void get().hydrateFromLiveHost(hostId, { ...opts, retry: retry + 1 });
+        }, Math.min(30_000, 1000 * 2 ** Math.min(retry, 5)));
+      }
     }
   },
 

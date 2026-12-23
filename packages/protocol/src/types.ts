@@ -432,8 +432,9 @@ export type ClientRpcRequest =
         executeThresholdPct?: number;
       };
     }
-  | { id: string; method: 'sessions.create'; params: { workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }
-  | { id: string; method: 'sessions.prompt'; params: { sessionId: string; text: string; streamingBehavior?: 'steer' | 'followUp' } }
+  | { id: string; method: 'sessions.operation'; params: { operationId: string } }
+  | { id: string; operationId?: string; method: 'sessions.create'; params: { workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }
+  | { id: string; operationId?: string; method: 'sessions.prompt'; params: { sessionId: string; text: string; streamingBehavior?: 'steer' | 'followUp' } }
   | { id: string; method: 'sessions.abort'; params: { sessionId: string } }
   | { id: string; method: 'sessions.compact'; params: { sessionId: string } }
   | { id: string; method: 'sessions.rename'; params: { sessionId: string; title: string } }

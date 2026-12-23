@@ -110,6 +110,8 @@ pi-go/
 
 ## 快速开始
 
+外网部署、切网重连和任务超时处理请参阅[外网连接和任务恢复](docs/CONNECTION_RECOVERY.md)。
+
 ### 方式一：Docker Compose 一键部署（Relay + Host）
 
 ```bash
