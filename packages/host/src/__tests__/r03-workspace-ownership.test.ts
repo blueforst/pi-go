@@ -152,4 +152,72 @@ describe('R03: strict workspace validation and session ownership (no silent fall
       dispatch({ id: '8', method: 'sessions.prompt', params: { sessionId: created.sessionId, text: 'after delete' } })
     ).rejects.toThrow(/SESSION_DIR_MISSING|目录已不存在/i);
   });
+
+  it('deduplicates workspaces by canonical path (trailing slash and symlink) and supports non-destructive rename/remove', async () => {
+    const { daemon, store } = createIsolatedDaemon();
+    const realDir = makeTempDir('pigo-ws-dedup-');
+    const linkParent = makeTempDir('pigo-ws-link-');
+    const linkDir = path.join(linkParent, 'alias-dir');
+    fs.symlinkSync(realDir, linkDir);
+    cleanups.push(() => {
+      fs.rmSync(realDir, { recursive: true, force: true });
+      fs.rmSync(linkParent, { recursive: true, force: true });
+    });
+
+    const dispatch = (req: Record<string, unknown>) =>
+      (daemon as unknown as { dispatchRpc: (r: Record<string, unknown>) => Promise<unknown> }).dispatchRpc(req);
+
+    const first = (await dispatch({
+      id: 'w1',
+      method: 'workspaces.add',
+      params: { path: realDir, name: 'proj' }
+    })) as { workspace: { id: string; name: string; path: string }; created: boolean };
+    expect(first.created).toBe(true);
+    expect(first.workspace.name).toBe('proj');
+
+    const dupSlash = (await dispatch({
+      id: 'w2',
+      method: 'workspaces.add',
+      params: { path: `${realDir}/`, name: 'proj-slash' }
+    })) as { workspace: { id: string; name: string; path: string }; created: boolean };
+    expect(dupSlash.created).toBe(false);
+    expect(dupSlash.workspace.id).toBe(first.workspace.id);
+
+    const dupLink = (await dispatch({
+      id: 'w3',
+      method: 'workspaces.add',
+      params: { path: linkDir, name: 'proj-link' }
+    })) as { workspace: { id: string; name: string; path: string }; created: boolean };
+    expect(dupLink.created).toBe(false);
+    expect(dupLink.workspace.id).toBe(first.workspace.id);
+    expect(store.listWorkspaces()).toHaveLength(1);
+
+    // Manually inject a legacy duplicate entry into workspaces.json and verify listWorkspaces deduplicates it
+    fs.writeFileSync(
+      store.workspacesPath,
+      JSON.stringify([
+        first.workspace,
+        { id: 'ws-legacy-dup', name: 'dup', path: linkDir, createdAt: new Date().toISOString() }
+      ])
+    );
+    expect(store.listWorkspaces()).toHaveLength(1);
+    expect(store.listWorkspaces()[0]!.id).toBe(first.workspace.id);
+
+    // Rename & remove are non-destructive to the folder on disk
+    const renamed = (await dispatch({
+      id: 'w4',
+      method: 'workspaces.rename',
+      params: { id: first.workspace.id, name: 'Renamed Proj' }
+    })) as { workspace: { id: string; name: string } };
+    expect(renamed.workspace.name).toBe('Renamed Proj');
+
+    const removed = (await dispatch({
+      id: 'w5',
+      method: 'workspaces.remove',
+      params: { id: first.workspace.id }
+    })) as { removed: boolean };
+    expect(removed.removed).toBe(true);
+    expect(store.listWorkspaces()).toHaveLength(0);
+    expect(fs.existsSync(realDir)).toBe(true);
+  });
 });

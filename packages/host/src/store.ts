@@ -200,20 +200,39 @@ export class HostStore {
     return true;
   }
 
-  listWorkspaces(): WorkspaceRecord[] {
-    return readRegistry<WorkspaceRecord[]>(this.workspacesPath, [], workspaces =>
-      Array.isArray(workspaces) && workspaces.every(w => nonEmpty(w?.id) && nonEmpty(w?.path))
-    );
+  private canonicalDirPath(dirPath: string): string {
+    const resolved = path.resolve(dirPath.replace(/^~(?=\/|$)/, os.homedir()));
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
   }
 
-  addWorkspace(dirPath: string, name?: string): WorkspaceRecord {
+  listWorkspaces(): WorkspaceRecord[] {
+    const raw = readRegistry<WorkspaceRecord[]>(this.workspacesPath, [], workspaces =>
+      Array.isArray(workspaces) && workspaces.every(w => nonEmpty(w?.id) && nonEmpty(w?.path))
+    );
+    const seen = new Set<string>();
+    const out: WorkspaceRecord[] = [];
+    for (const w of raw) {
+      const key = this.canonicalDirPath(w.path);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(w);
+    }
+    return out;
+  }
+
+  addWorkspaceDetailed(dirPath: string, name?: string): { workspace: WorkspaceRecord; created: boolean } {
     const resolved = path.resolve(dirPath.replace(/^~(?=\/|$)/, os.homedir()));
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
       throw new Error(`Directory does not exist: ${resolved}`);
     }
+    const canonicalTarget = this.canonicalDirPath(resolved);
     const list = this.listWorkspaces();
-    const existing = list.find((w) => path.resolve(w.path) === resolved);
-    if (existing) return existing;
+    const existing = list.find((w) => this.canonicalDirPath(w.path) === canonicalTarget);
+    if (existing) return { workspace: existing, created: false };
     const rec: WorkspaceRecord = {
       id: `ws-${bytesToBase64Url(randomBytes(6))}`,
       name: name?.trim() || path.basename(resolved) || resolved,
@@ -222,7 +241,11 @@ export class HostStore {
     };
     list.push(rec);
     writeJsonAtomic(this.workspacesPath, list, 0o644);
-    return rec;
+    return { workspace: rec, created: true };
+  }
+
+  addWorkspace(dirPath: string, name?: string): WorkspaceRecord {
+    return this.addWorkspaceDetailed(dirPath, name).workspace;
   }
 
   /** Non-destructive rename: changes display name in registry only, never renames folder on disk */

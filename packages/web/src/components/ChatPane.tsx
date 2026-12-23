@@ -14,6 +14,7 @@ import {
   DotsThree,
   FilePlus,
   FileText,
+  FolderSimple,
   GitDiff,
   GitFork,
   Lightbulb,
@@ -447,6 +448,7 @@ export function ChatPane({
 
   const [inputText, setInputText] = useState('');
   const [modelPopOpen, setModelPopOpen] = useState(false);
+  const [wsPopOpen, setWsPopOpen] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [renderWindow, setRenderWindow] = useState(INITIAL_RENDER_WINDOW);
@@ -458,6 +460,7 @@ export function ChatPane({
   const scrollRafRef = useRef<number | null>(null);
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number; firstTurnId: string } | null>(null);
   const modelPopRef = useRef<HTMLDivElement>(null);
+  const wsPopRef = useRef<HTMLDivElement>(null);
   const slashListRef = useRef<HTMLDivElement>(null);
   const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const activeSheet = useAppStore((s) => s.activeSheet);
@@ -488,8 +491,29 @@ export function ChatPane({
       window.removeEventListener('pointerdown', onPointer);
     };
   }, [modelPopOpen]);
+
+  // Blank-chat workspace selector popover: Escape / outside click closes it
   useEffect(() => {
-    if (activeSheet) setModelPopOpen(false);
+    if (!wsPopOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWsPopOpen(false);
+    };
+    const onPointer = (e: PointerEvent) => {
+      if (wsPopRef.current && !wsPopRef.current.contains(e.target as Node)) setWsPopOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+    };
+  }, [wsPopOpen]);
+
+  useEffect(() => {
+    if (activeSheet) {
+      setModelPopOpen(false);
+      setWsPopOpen(false);
+    }
   }, [activeSheet]);
 
   const pinnedModels = useMemo(
@@ -1084,22 +1108,84 @@ export function ChatPane({
                 <p className="text-xs dsh-text-sec">选择工作区并开始对话</p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs dsh-text-sec">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (host.workspaces.length > 1) {
-                      const idx = host.workspaces.findIndex((w) => w.id === blankWsId);
-                      const next = host.workspaces[(idx + 1) % host.workspaces.length]!;
-                      setBlankWsId(next.id);
-                    } else {
-                      setActiveSheet('picker');
-                    }
-                  }}
-                  className="px-2.5 py-1 rounded-full pressable"
-                  style={{ background: 'var(--dsh-pill-bg)' }}
-                >
-                  工作区：{ws?.name || '选择工作区'} ▾
-                </button>
+                <div ref={wsPopRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (host.workspaces.length === 0) {
+                        setActiveSheet('picker');
+                        return;
+                      }
+                      setWsPopOpen((v) => !v);
+                    }}
+                    className="px-2.5 py-1 rounded-full pressable inline-flex items-center gap-1.5"
+                    style={{ background: 'var(--dsh-pill-bg)' }}
+                    title={ws ? `新对话将绑定目录：${ws.path}` : '选择工作区目录'}
+                  >
+                    <FolderSimple size={13} className="dsh-text-ter shrink-0" />
+                    <span className="truncate max-w-[180px]">工作区：{ws?.name || '选择工作区'}</span>
+                    <CaretDown size={11} className={`dsh-text-ter dsh-chevron shrink-0 ${wsPopOpen ? 'rotate-180' : ''}`} />
+                  </button>
+
+                  <div
+                    aria-hidden={!wsPopOpen}
+                    data-open={wsPopOpen ? 'true' : 'false'}
+                    className="dsh-popover dsh-popover-top-left absolute left-1/2 -translate-x-1/2 top-9 w-64 dsh-composer rounded-[14px] p-1.5 space-y-0.5 text-left z-40"
+                  >
+                    <div className="px-2 py-1 flex items-center justify-between text-[10.5px] dsh-text-ter">
+                      <span>为本次新对话选择工作区</span>
+                      <span className="font-mono">{host.workspaces.length}</span>
+                    </div>
+                    <div className="max-h-48 overflow-y-auto quiet-scroll space-y-0.5">
+                      {host.workspaces.map((w) => {
+                        const selected = w.id === (ws?.id ?? blankWsId);
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() => {
+                              setBlankWsId(w.id);
+                              setWsPopOpen(false);
+                            }}
+                            className="dsh-session-tile w-full px-2 py-1.5 text-xs flex items-center justify-between gap-2 text-left"
+                            data-active={selected ? 'true' : 'false'}
+                            title={w.path}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="font-medium truncate">{w.name}</div>
+                              <div className="text-[10px] font-mono dsh-text-ter truncate">{w.path}</div>
+                            </div>
+                            {selected && <Check size={12} weight="bold" style={{ color: 'var(--dsh-accent)' }} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="mx-1.5 my-1 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWsPopOpen(false);
+                          setActiveSheet('picker');
+                        }}
+                        className="flex-1 py-1.5 px-2 rounded-[9px] text-[11.5px] font-medium pressable hover:bg-[var(--dsh-pill-bg)] text-center"
+                        style={{ color: 'var(--dsh-accent)' }}
+                      >
+                        ＋ 添加主机目录
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWsPopOpen(false);
+                          openSettings('workspaces');
+                        }}
+                        className="py-1.5 px-2.5 rounded-[9px] text-[11.5px] font-medium dsh-text-sec pressable hover:bg-[var(--dsh-pill-bg)]"
+                      >
+                        管理
+                      </button>
+                    </div>
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => setActiveSheet('picker')}
@@ -1260,12 +1346,31 @@ export function ChatPane({
           >
             <button
               type="button"
-              onClick={() => setActiveSheet('picker')}
+              onClick={() => {
+                if (!host) {
+                  setActiveSheet('pair');
+                  return;
+                }
+                if (chat) {
+                  setRightOpen(true);
+                  setRightView('detail');
+                  setDetailTab('files');
+                } else {
+                  setActiveSheet('picker');
+                }
+              }}
               className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 pressable"
               style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-secondary)' }}
-              title="附件 / 工作区"
+              title={
+                chat
+                  ? ws
+                    ? `浏览会话工作区「${ws.name}」文件`
+                    : '浏览工作区文件'
+                  : '选择或添加新对话的工作区目录'
+              }
+              aria-label={chat ? '浏览会话工作区文件' : '选择工作区目录'}
             >
-              <Paperclip size={16} />
+              {chat ? <FolderSimple size={16} /> : <Paperclip size={16} />}
             </button>
 
             <textarea

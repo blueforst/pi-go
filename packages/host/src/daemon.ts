@@ -1084,7 +1084,7 @@ export class PiGoHostDaemon {
         return { workspaces: this.store.listWorkspaces() };
 
       case 'workspaces.add':
-        return { workspace: this.store.addWorkspace(req.params.path, req.params.name) };
+        return this.store.addWorkspaceDetailed(req.params.path, req.params.name);
 
       case 'workspaces.rename':
         return { workspace: this.store.renameWorkspace(req.params.id, req.params.name) };

@@ -5,6 +5,7 @@ import {
   ArrowCircleDown,
   ArrowCircleUp,
   CaretDown,
+  Check,
   ClockCounterClockwise,
   DotsThree,
   FolderSimple,
@@ -12,6 +13,7 @@ import {
   MagnifyingGlass,
   NotePencil,
   PencilSimple,
+  Plus,
   PushPin,
   SidebarSimple,
   SquaresFour,
@@ -40,7 +42,7 @@ export function Sidebar({
   const {
     activeHostId,
     activeChatId,
-    blankWsId,
+    sidebarWorkspaceId,
     sidebarFilter,
     sidebarSearch,
     groupByWorkspace,
@@ -51,10 +53,12 @@ export function Sidebar({
     hostUpdate,
     selectHost,
     selectChat,
+    startNewChatInWorkspace,
     renameChat,
     togglePinChat,
     setArchiveChat,
     deleteChat,
+    setSidebarWorkspaceId,
     setSidebarFilter,
     setSidebarSearch,
     toggleGroupByWorkspace,
@@ -67,7 +71,7 @@ export function Sidebar({
     useShallow((s) => ({
       activeHostId: s.activeHostId,
       activeChatId: s.activeChatId,
-      blankWsId: s.blankWsId,
+      sidebarWorkspaceId: s.sidebarWorkspaceId,
       sidebarFilter: s.sidebarFilter,
       sidebarSearch: s.sidebarSearch,
       groupByWorkspace: s.groupByWorkspace,
@@ -78,10 +82,12 @@ export function Sidebar({
       hostUpdate: s.hostUpdate,
       selectHost: s.selectHost,
       selectChat: s.selectChat,
+      startNewChatInWorkspace: s.startNewChatInWorkspace,
       renameChat: s.renameChat,
       togglePinChat: s.togglePinChat,
       setArchiveChat: s.setArchiveChat,
       deleteChat: s.deleteChat,
+      setSidebarWorkspaceId: s.setSidebarWorkspaceId,
       setSidebarFilter: s.setSidebarFilter,
       setSidebarSearch: s.setSidebarSearch,
       toggleGroupByWorkspace: s.toggleGroupByWorkspace,
@@ -96,18 +102,23 @@ export function Sidebar({
   const hosts = useAppStore(useMemo(createSidebarSelector, []));
 
   const [hostPopoverOpen, setHostPopoverOpen] = useState(false);
+  const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
   const [menuState, setMenuState] = useState<SessionMenuState | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const hostPopoverRef = useRef<HTMLDivElement>(null);
   const hostTriggerRef = useRef<HTMLButtonElement>(null);
+  const wsPopoverRef = useRef<HTMLDivElement>(null);
+  const wsTriggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
-  const activeWs =
-    host?.workspaces.find((w) => w.id === blankWsId) ?? host?.workspaces[0] ?? null;
+  const hostWorkspaces = host?.workspaces ?? [];
+  const filteredWs = sidebarWorkspaceId
+    ? hostWorkspaces.find((w) => w.id === sidebarWorkspaceId) ?? null
+    : null;
   const leftIsDocked = plan.sidebarFits;
   const leftDockedVisible = leftIsDocked && plan.leftMode === 'sidebar';
   const lastDockedWidthRef = useRef(Math.max(LAYOUT_LIMITS.leftMin, leftWidth));
@@ -140,8 +151,35 @@ export function Sidebar({
     };
   }, [hostPopoverOpen]);
 
+  // Close workspace filter popover on Escape or outside pointerdown
   useEffect(() => {
-    if (!leftDockedVisible && !leftOpenOverlay) setHostPopoverOpen(false);
+    if (!wsPopoverOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWsPopoverOpen(false);
+    };
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (
+        wsPopoverRef.current &&
+        !wsPopoverRef.current.contains(target) &&
+        (!wsTriggerRef.current || !wsTriggerRef.current.contains(target))
+      ) {
+        setWsPopoverOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+    };
+  }, [wsPopoverOpen]);
+
+  useEffect(() => {
+    if (!leftDockedVisible && !leftOpenOverlay) {
+      setHostPopoverOpen(false);
+      setWsPopoverOpen(false);
+    }
   }, [leftDockedVisible, leftOpenOverlay]);
 
   // Close session context menu on Escape or outside pointerdown
@@ -177,7 +215,18 @@ export function Sidebar({
     }
   }, [renamingId]);
 
-  const allChats = (host?.chats ?? []).filter((c) => !c.archived);
+  const allUnarchivedChats = (host?.chats ?? []).filter((c) => !c.archived);
+  const wsChatCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of allUnarchivedChats) {
+      if (c.wsId) counts.set(c.wsId, (counts.get(c.wsId) ?? 0) + 1);
+    }
+    return counts;
+  }, [allUnarchivedChats]);
+
+  const allChats = filteredWs
+    ? allUnarchivedChats.filter((c) => c.wsId === filteredWs.id)
+    : allUnarchivedChats;
   const runningCount = allChats.filter((c) => c.status === 'running').length;
   const unreadCount = allChats.filter((c) => c.unread).length;
 
@@ -194,19 +243,57 @@ export function Sidebar({
     return true;
   });
 
-  const groups = new Map<string, typeof visibleChats>();
+  type SidebarGroup = {
+    key: string;
+    label: string;
+    wsId?: string;
+    pinned?: boolean;
+    chats: typeof visibleChats;
+  };
+  const groupList: SidebarGroup[] = [];
   const pinnedChats = visibleChats.filter((c) => c.pinned);
   const regularChats = visibleChats.filter((c) => !c.pinned);
   if (pinnedChats.length > 0) {
-    groups.set('已置顶', pinnedChats);
+    groupList.push({ key: '__pinned__', label: '已置顶', pinned: true, chats: pinnedChats });
   }
-  for (const chat of regularChats) {
-    const ws = host?.workspaces.find((w) => w.id === chat.wsId);
-    const key = groupByWorkspace ? ws?.name || '未分组' : chat.group;
-    const arr = groups.get(key) ?? [];
-    arr.push(chat);
-    groups.set(key, arr);
+  if (groupByWorkspace) {
+    const byWs = new Map<string, SidebarGroup>();
+    const targetWorkspaces = filteredWs ? [filteredWs] : hostWorkspaces;
+    // Preserve registered workspace order when grouping by workspace
+    for (const w of targetWorkspaces) {
+      byWs.set(w.id, { key: `ws:${w.id}`, label: w.name, wsId: w.id, chats: [] });
+    }
+    for (const chat of regularChats) {
+      const ws = hostWorkspaces.find((w) => w.id === chat.wsId);
+      const bucketId = ws?.id ?? '__unassigned__';
+      let g = byWs.get(bucketId);
+      if (!g) {
+        g = { key: `ws:${bucketId}`, label: ws?.name || '未绑定工作区', wsId: ws?.id, chats: [] };
+        byWs.set(bucketId, g);
+      }
+      g.chats.push(chat);
+    }
+    for (const g of byWs.values()) {
+      const showEmptyWorkspace =
+        !q && sidebarFilter === 'all' && Boolean(g.wsId) && (targetWorkspaces.length > 1 || visibleChats.length > 0);
+      if (g.chats.length > 0 || showEmptyWorkspace) {
+        groupList.push(g);
+      }
+    }
+  } else {
+    const byTime = new Map<string, SidebarGroup>();
+    for (const chat of regularChats) {
+      let g = byTime.get(chat.group);
+      if (!g) {
+        g = { key: `time:${chat.group}`, label: chat.group, chats: [] };
+        byTime.set(chat.group, g);
+      }
+      g.chats.push(chat);
+    }
+    groupList.push(...byTime.values());
   }
+
+  const showInlineWsTag = !groupByWorkspace && !filteredWs && hostWorkspaces.length > 1;
 
   const openSessionMenu = (chatId: string, anchor: HTMLElement) => {
     if (menuState?.chatId === chatId) {
@@ -229,14 +316,14 @@ export function Sidebar({
 
   const commitRename = (chatId: string) => {
     const trimmed = renameDraft.trim();
-    const orig = allChats.find((c) => c.id === chatId)?.title;
+    const orig = allUnarchivedChats.find((c) => c.id === chatId)?.title;
     setRenamingId(null);
     if (trimmed && trimmed !== orig) {
       renameChat(chatId, trimmed);
     }
   };
 
-  const menuChat = menuState ? allChats.find((c) => c.id === menuState.chatId) ?? null : null;
+  const menuChat = menuState ? allUnarchivedChats.find((c) => c.id === menuState.chatId) ?? null : null;
   const leftVisible = leftIsDocked ? leftDockedVisible : leftOpenOverlay;
 
   return (
@@ -272,9 +359,9 @@ export function Sidebar({
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => selectChat(null)}
+              onClick={() => startNewChatInWorkspace(filteredWs?.id)}
               className="dsh-key-btn w-8 h-8 flex items-center justify-center"
-              title="新对话"
+              title={filteredWs ? `在「${filteredWs.name}」中新建对话` : '新对话'}
               aria-label="新对话"
             >
               <NotePencil size={17} />
@@ -320,20 +407,45 @@ export function Sidebar({
           </div>
         </div>
 
-        {/* 3. Workspace Row + Group Switcher + Filter Capsules (DSH Go DrawerFilterBar) */}
-        <div className="px-2.5 pb-1.5 space-y-1.5 shrink-0">
+        {/* 3. Workspace Scope Filter + Group Switcher + Filter Capsules (DSH Go / ZCode) */}
+        <div className="px-2.5 pb-1.5 space-y-1.5 shrink-0 relative">
           <div className="flex items-center justify-between gap-1">
             <button
+              ref={wsTriggerRef}
               type="button"
-              onClick={() => setActiveSheet(host ? 'picker' : 'pair')}
+              onClick={() => {
+                if (!host) {
+                  setActiveSheet('pair');
+                  return;
+                }
+                setWsPopoverOpen((v) => !v);
+              }}
               className="dsh-key-btn h-7 px-2 flex items-center gap-1.5 min-w-0 max-w-[185px] text-left"
-              title={activeWs ? `工作区：${activeWs.path}` : '选择工作区目录'}
+              style={
+                filteredWs
+                  ? { background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }
+                  : undefined
+              }
+              title={filteredWs ? `筛选工作区：${filteredWs.path}` : '按工作区筛选会话'}
+              aria-haspopup="menu"
+              aria-expanded={wsPopoverOpen}
             >
-              <FolderSimple size={14} className="dsh-text-ter shrink-0" />
-              <span className="text-[12px] font-medium truncate" style={{ color: 'var(--dsh-text-secondary)' }}>
-                {activeWs ? activeWs.name : '最近对话'}
+              <FolderSimple
+                size={14}
+                className="shrink-0"
+                style={{ color: filteredWs ? 'var(--dsh-accent)' : 'var(--dsh-text-tertiary)' }}
+              />
+              <span
+                className="text-[12px] font-medium truncate"
+                style={{ color: filteredWs ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)' }}
+              >
+                {filteredWs ? filteredWs.name : '全部工作区'}
               </span>
-              <CaretDown size={11} className="dsh-text-ter shrink-0" />
+              <CaretDown
+                size={11}
+                className={`shrink-0 dsh-chevron ${wsPopoverOpen ? 'rotate-180' : ''}`}
+                style={{ color: filteredWs ? 'var(--dsh-accent)' : 'var(--dsh-text-tertiary)' }}
+              />
             </button>
             <button
               type="button"
@@ -344,6 +456,94 @@ export function Sidebar({
               {groupByWorkspace ? <FolderSimple size={13} /> : <ClockCounterClockwise size={13} />}
               <span>{groupByWorkspace ? '工作区' : '时间'}</span>
             </button>
+          </div>
+
+          {/* Workspace Filter Popover */}
+          <div
+            ref={wsPopoverRef}
+            aria-hidden={!wsPopoverOpen}
+            data-open={wsPopoverOpen ? 'true' : 'false'}
+            className="dsh-popover dsh-popover-top-left absolute left-2.5 right-2.5 top-8 dsh-composer rounded-[14px] p-1.5 space-y-0.5 z-40"
+          >
+            <div className="px-2 py-1 flex items-center justify-between text-[10.5px] font-medium dsh-text-ter">
+              <span>工作区筛选</span>
+              <span className="font-mono">{hostWorkspaces.length} 个目录</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarWorkspaceId(null);
+                setWsPopoverOpen(false);
+              }}
+              className="dsh-session-tile w-full text-left px-2 py-1.5 text-xs flex items-center justify-between gap-2"
+              data-active={!filteredWs ? 'true' : 'false'}
+            >
+              <span className="font-medium truncate">全部工作区</span>
+              <span className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10.5px] font-mono dsh-text-ter tabular">{allUnarchivedChats.length}</span>
+                {!filteredWs && <Check size={12} weight="bold" style={{ color: 'var(--dsh-accent)' }} />}
+              </span>
+            </button>
+
+            <div className="max-h-48 overflow-y-auto quiet-scroll space-y-0.5">
+              {hostWorkspaces.map((w) => {
+                const active = filteredWs?.id === w.id;
+                const cnt = wsChatCounts.get(w.id) ?? 0;
+                return (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={() => {
+                      setSidebarWorkspaceId(w.id);
+                      setWsPopoverOpen(false);
+                    }}
+                    className="dsh-session-tile w-full text-left px-2 py-1.5 text-xs flex items-center justify-between gap-2"
+                    data-active={active ? 'true' : 'false'}
+                    title={w.path}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium truncate flex items-center gap-1.5">
+                        <FolderSimple size={13} className="shrink-0 dsh-text-ter" />
+                        <span className="truncate">{w.name}</span>
+                      </div>
+                      <div className="text-[10px] font-mono dsh-text-ter truncate pl-[19px]">{w.path}</div>
+                    </div>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10.5px] font-mono dsh-text-ter tabular">{cnt}</span>
+                      {active && <Check size={12} weight="bold" style={{ color: 'var(--dsh-accent)' }} />}
+                    </span>
+                  </button>
+                );
+              })}
+              {hostWorkspaces.length === 0 && (
+                <div className="px-2 py-2 text-[11px] dsh-text-ter text-center">暂无已添加工作区</div>
+              )}
+            </div>
+
+            <div className="mx-1.5 my-1 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setWsPopoverOpen(false);
+                  setActiveSheet('picker');
+                }}
+                className="flex-1 py-1.5 px-2 rounded-[9px] text-[11.5px] font-medium pressable hover:bg-[var(--dsh-pill-bg)] text-center"
+                style={{ color: 'var(--dsh-accent)' }}
+              >
+                ＋ 添加目录
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWsPopoverOpen(false);
+                  openSettings('workspaces');
+                }}
+                className="py-1.5 px-2.5 rounded-[9px] text-[11.5px] font-medium dsh-text-sec pressable hover:bg-[var(--dsh-pill-bg)]"
+              >
+                管理
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-1 overflow-x-auto quiet-scroll">
@@ -378,7 +578,7 @@ export function Sidebar({
         {/* Whisper-thin inset divider */}
         <div className="mx-2.5 h-[0.5px] shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
 
-        {/* 4. Scrollable Session List (DSH Go SessionTile + ScrollEdgeFade) */}
+        {/* 4. Scrollable Session List (DSH Go SessionTile + ZCode Project Grouping) */}
         <div
           onScroll={() => {
             if (menuState) {
@@ -388,17 +588,43 @@ export function Sidebar({
           }}
           className="flex-1 overflow-y-auto quiet-scroll dsh-scroll-fade px-2.5 py-2 space-y-2.5"
         >
-          {[...groups.entries()].map(([gLabel, list]) => (
-            <div key={gLabel} className="space-y-0.5">
-              <div className="px-2.5 pb-0.5 text-[11px] font-medium dsh-text-ter select-none flex items-center gap-1">
-                {gLabel === '已置顶' && <PushPin size={10} weight="fill" className="opacity-70" />}
-                <span>{gLabel}</span>
+          {groupList.map((group) => (
+            <div key={group.key} className="space-y-0.5">
+              <div className="px-2 pb-0.5 text-[11px] font-medium dsh-text-ter select-none flex items-center justify-between gap-1">
+                <span className="flex items-center gap-1 min-w-0">
+                  {group.pinned && <PushPin size={10} weight="fill" className="opacity-70 shrink-0" />}
+                  {group.wsId && <FolderSimple size={11} className="opacity-75 shrink-0" />}
+                  <span className="truncate">{group.label}</span>
+                  {group.wsId && (
+                    <span className="font-mono text-[10px] opacity-65 shrink-0">{group.chats.length}</span>
+                  )}
+                </span>
+                {group.wsId && (
+                  <button
+                    type="button"
+                    onClick={() => startNewChatInWorkspace(group.wsId)}
+                    className="dsh-key-btn w-5 h-5 rounded-[6px] flex items-center justify-center shrink-0"
+                    title={`在「${group.label}」中新建对话`}
+                    aria-label={`在「${group.label}」中新建对话`}
+                  >
+                    <Plus size={12} weight="bold" />
+                  </button>
+                )}
               </div>
-              {list.map((c) => {
+              {group.chats.length === 0 && group.wsId && (
+                <button
+                  type="button"
+                  onClick={() => startNewChatInWorkspace(group.wsId)}
+                  className="w-full px-2.5 py-1.5 rounded-[9px] text-left text-[11.5px] dsh-text-ter hover:bg-[var(--dsh-pill-bg)] pressable"
+                >
+                  暂无对话，点击在此新建…
+                </button>
+              )}
+              {group.chats.map((c) => {
                 const active = c.id === activeChatId && !settingsOpen;
                 const isMenuOpen = menuState?.chatId === c.id;
                 const isRenaming = renamingId === c.id;
-                const ws = host?.workspaces.find((w) => w.id === c.wsId);
+                const ws = hostWorkspaces.find((w) => w.id === c.wsId);
                 return (
                   <div
                     key={c.id}
@@ -433,15 +659,23 @@ export function Sidebar({
                         <button
                           type="button"
                           onClick={() => selectChat(c.id)}
-                          title={ws ? `${c.title} · ${ws.name}` : c.title}
+                          title={ws ? `${c.title} · ${ws.name} (${ws.path})` : c.title}
                           className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left"
                         >
                           <span
-                            className={`text-[13px] truncate ${active ? 'font-medium' : ''}`}
+                            className={`text-[13px] truncate flex-1 min-w-0 ${active ? 'font-medium' : ''}`}
                             style={{ color: active ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)' }}
                           >
                             {c.title}
                           </span>
+                          {showInlineWsTag && ws && (
+                            <span
+                              className="dsh-session-dot px-1.5 py-0.5 rounded-md text-[10px] dsh-text-ter truncate max-w-[68px] shrink-0"
+                              style={{ background: 'var(--dsh-pill-bg)' }}
+                            >
+                              {ws.name}
+                            </span>
+                          )}
                         </button>
 
                         {/* Status indicator (hidden on hover/focus/menu-open while actions take over) */}
@@ -496,13 +730,27 @@ export function Sidebar({
               })}
             </div>
           ))}
-          {visibleChats.length === 0 && (
-            <div className="py-8 px-3 text-center text-xs dsh-text-ter leading-relaxed">
-              {q
-                ? `未找到匹配「${sidebarSearch.trim()}」的对话`
-                : host
-                  ? '暂无历史对话'
-                  : '连接宿主机后，对话会显示在这里'}
+          {groupList.length === 0 && (
+            <div className="py-8 px-3 text-center text-xs dsh-text-ter leading-relaxed space-y-2">
+              <div>
+                {q
+                  ? `未找到匹配「${sidebarSearch.trim()}」的对话`
+                  : filteredWs
+                    ? `工作区「${filteredWs.name}」暂无对话`
+                    : host
+                      ? '暂无历史对话'
+                      : '连接宿主机后，对话会显示在这里'}
+              </div>
+              {filteredWs && !q && (
+                <button
+                  type="button"
+                  onClick={() => startNewChatInWorkspace(filteredWs.id)}
+                  className="px-3 py-1 rounded-full text-[11.5px] font-medium pressable"
+                  style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+                >
+                  在「{filteredWs.name}」新建对话
+                </button>
+              )}
             </div>
           )}
         </div>

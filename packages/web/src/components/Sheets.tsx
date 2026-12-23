@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X } from '@phosphor-icons/react';
+import { ArrowUp, Check, FolderPlus, FolderSimple, X } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
 import { liveTransport, useAppStore } from '../store/useAppStore';
 
@@ -11,14 +11,19 @@ export function Sheets() {
     prefillPairCode,
     motionLevel,
     pendingUiRequests,
+    hosts,
+    activeHostId,
+    blankWsId,
     setActiveSheet,
+    setBlankWsId,
     setRightOpen,
     setRightView,
     setDetailTab,
     addWorkspaceToActiveHost,
     pairHostWithShortCode,
     clearPrefillPairCode,
-    respondExtensionUi
+    respondExtensionUi,
+    showToast
   } = useAppStore(
     useShallow((s) => ({
       activeSheet: s.activeSheet,
@@ -27,14 +32,19 @@ export function Sheets() {
       prefillPairCode: s.prefillPairCode,
       motionLevel: s.motionLevel,
       pendingUiRequests: s.pendingUiRequests,
+      hosts: s.hosts,
+      activeHostId: s.activeHostId,
+      blankWsId: s.blankWsId,
       setActiveSheet: s.setActiveSheet,
+      setBlankWsId: s.setBlankWsId,
       setRightOpen: s.setRightOpen,
       setRightView: s.setRightView,
       setDetailTab: s.setDetailTab,
       addWorkspaceToActiveHost: s.addWorkspaceToActiveHost,
       pairHostWithShortCode: s.pairHostWithShortCode,
       clearPrefillPairCode: s.clearPrefillPairCode,
-      respondExtensionUi: s.respondExtensionUi
+      respondExtensionUi: s.respondExtensionUi,
+      showToast: s.showToast
     }))
   );
 
@@ -43,12 +53,21 @@ export function Sheets() {
   const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
   const [pickerPath, setPickerPath] = useState('/workspace');
+  const [pickerParent, setPickerParent] = useState<string | null>(null);
+  const [pickerName, setPickerName] = useState('');
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const [creatingDir, setCreatingDir] = useState(false);
+  const [newDirName, setNewDirName] = useState('');
   const [remoteDirs, setRemoteDirs] = useState<Array<{ name: string; path: string }>>([]);
   const [mmdZoom, setMmdZoom] = useState(1.1);
   const [renderedSheet, setRenderedSheet] = useState(activeSheet);
   const [closing, setClosing] = useState(false);
   const [extDraft, setExtDraft] = useState('');
 
+  const activeHost = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
+  const hostWorkspaces = activeHost?.workspaces ?? [];
   const activeExtReq = pendingUiRequests[0] ?? null;
   useEffect(() => {
     if (!activeExtReq) return;
@@ -120,18 +139,49 @@ export function Sheets() {
     return () => window.removeEventListener('keydown', onKey);
   }, [activeSheet, setActiveSheet, activeExtReq?.requestId, respondExtensionUi]);
 
+  // Initialize picker path to active workspace when opening
+  useEffect(() => {
+    if (activeSheet !== 'picker') return;
+    const curWs = hostWorkspaces.find((w) => w.id === blankWsId) ?? hostWorkspaces[0];
+    setPickerPath(curWs?.path || '/workspace');
+    setPickerName('');
+    setPickerError(null);
+    setCreatingDir(false);
+    setNewDirName('');
+  }, [activeSheet]);
+
   useEffect(() => {
     if (activeSheet !== 'picker' || !liveTransport.isConnected) return;
-    void liveTransport
-      .rpc<{ path: string; directories: Array<{ name: string; path: string }> }>({
-        method: 'directoryPicker.list',
-        params: { path: pickerPath }
-      })
-      .then((res) => {
-        if (res.path) setPickerPath(res.path);
-        setRemoteDirs(res.directories || []);
-      })
-      .catch(() => setRemoteDirs([]));
+    const queryPath = pickerPath.trim();
+    if (!queryPath) return;
+    let cancelled = false;
+    const norm = (p: string) => p.replace(/\/+$/, '') || '/';
+    const timer = window.setTimeout(() => {
+      setPickerLoading(true);
+      setPickerError(null);
+      void liveTransport
+        .rpc<{ path: string; parent?: string; directories: Array<{ name: string; path: string }> }>({
+          method: 'directoryPicker.list',
+          params: { path: queryPath }
+        })
+        .then((res) => {
+          if (cancelled) return;
+          setPickerLoading(false);
+          if (res.path && norm(res.path) !== norm(queryPath)) setPickerPath(res.path);
+          setPickerParent(res.parent && res.parent !== res.path ? res.parent : null);
+          setRemoteDirs(res.directories || []);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setPickerLoading(false);
+          setRemoteDirs([]);
+          setPickerError(err instanceof Error ? err.message : '无法读取该目录');
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [activeSheet, pickerPath]);
 
   if (!renderedSheet && activeExtReq) {
@@ -435,6 +485,29 @@ export function Sheets() {
     );
   }
 
+  const normPath = (p: string) => p.replace(/\/+$/, '') || '/';
+  const matchedExistingWs = hostWorkspaces.find((w) => normPath(w.path) === normPath(pickerPath)) ?? null;
+
+  const createRemoteSubdir = async () => {
+    const clean = newDirName.trim();
+    if (!clean) return;
+    setPickerBusy(true);
+    try {
+      const res = await liveTransport.rpc<{ path: string; name: string }>({
+        method: 'directoryPicker.createDirectory',
+        params: { parentPath: pickerPath, name: clean }
+      });
+      setCreatingDir(false);
+      setNewDirName('');
+      if (res.path) setPickerPath(res.path);
+      showToast(`已新建目录「${res.name || clean}」`);
+    } catch (err) {
+      showToast(`新建目录失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setPickerBusy(false);
+    }
+  };
+
   return (
     <div
       onClick={(e) => e.target === e.currentTarget && close()}
@@ -442,43 +515,206 @@ export function Sheets() {
       style={{ background: 'rgba(16, 22, 36, 0.34)', backdropFilter: 'blur(4px)' }}
     >
       <div className="dsh-modal-sheet dsh-composer rounded-t-[20px] sm:rounded-[20px] w-full max-w-md p-3.5 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[14px] font-semibold">选择宿主机工作区目录</span>
-          <button type="button" onClick={close} className="w-7 h-7 rounded-full flex items-center justify-center pressable" style={{ background: 'var(--dsh-pill-bg)' }}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold truncate">浏览宿主机目录</div>
+            <div className="text-[11px] dsh-text-ter truncate">
+              {activeHost ? `主机：${activeHost.name}` : '选择一个目录注册为工作区'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={close}
+            className="w-7 h-7 rounded-full flex items-center justify-center pressable shrink-0"
+            style={{ background: 'var(--dsh-pill-bg)' }}
+          >
             <X size={14} />
           </button>
         </div>
-        <input
-          value={pickerPath}
-          onChange={(e) => setPickerPath(e.target.value)}
-          className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none"
-          style={{ background: 'var(--dsh-pill-bg)' }}
-        />
-        {remoteDirs.length > 0 && (
-          <div className="max-h-44 overflow-y-auto quiet-scroll space-y-0.5">
-            {remoteDirs.map((d) => (
-              <button
-                key={d.path}
-                type="button"
-                onClick={() => setPickerPath(d.path)}
-                className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-mono hover:bg-[var(--dsh-pill-bg)] truncate pressable"
-              >
-                📁 {d.name}
-              </button>
-            ))}
+
+        {/* Existing workspaces quick-select strip */}
+        {hostWorkspaces.length > 0 && (
+          <div className="space-y-1">
+            <div className="text-[10.5px] dsh-text-ter">已添加的工作区（点击直接选用）</div>
+            <div className="flex flex-wrap gap-1">
+              {hostWorkspaces.map((w) => {
+                const isSelected = normPath(w.path) === normPath(pickerPath);
+                return (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={() => {
+                      setBlankWsId(w.id);
+                      close();
+                      showToast(`已选中工作区「${w.name}」`);
+                    }}
+                    className="px-2.5 py-1 rounded-full text-[11.5px] font-medium pressable inline-flex items-center gap-1 max-w-full"
+                    style={{
+                      background: isSelected ? 'var(--dsh-active-row)' : 'var(--dsh-pill-bg)',
+                      color: isSelected ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)'
+                    }}
+                    title={w.path}
+                  >
+                    <FolderSimple size={12} className="shrink-0" />
+                    <span className="truncate max-w-[140px]">{w.name}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
-        <div className="flex justify-end gap-1.5">
-          <button type="button" onClick={close} className="px-3 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+
+        {/* Path input + parent / mkdir controls */}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => {
-              const name = pickerPath.split('/').filter(Boolean).pop() || pickerPath;
-              addWorkspaceToActiveHost(name, pickerPath);
-            }}
-            className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+            disabled={!pickerParent || pickerLoading}
+            onClick={() => pickerParent && setPickerPath(pickerParent)}
+            className="w-8 h-8 rounded-xl flex items-center justify-center pressable shrink-0 disabled:opacity-40"
+            style={{ background: 'var(--dsh-pill-bg)' }}
+            title={pickerParent ? `返回上级：${pickerParent}` : '已在根目录'}
+            aria-label="返回上级目录"
           >
-            设为工作区
+            <ArrowUp size={14} />
+          </button>
+          <input
+            value={pickerPath}
+            onChange={(e) => setPickerPath(e.target.value)}
+            placeholder="/path/to/project"
+            className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none"
+            style={{ background: 'var(--dsh-pill-bg)' }}
+          />
+          <button
+            type="button"
+            onClick={() => setCreatingDir((v) => !v)}
+            className="w-8 h-8 rounded-xl flex items-center justify-center pressable shrink-0"
+            style={{
+              background: creatingDir ? 'var(--dsh-active-row)' : 'var(--dsh-pill-bg)',
+              color: creatingDir ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)'
+            }}
+            title="在当前目录新建子文件夹"
+            aria-label="新建子文件夹"
+          >
+            <FolderPlus size={15} />
+          </button>
+        </div>
+
+        {/* Inline mkdir row */}
+        {creatingDir && (
+          <div className="flex items-center gap-1.5">
+            <input
+              value={newDirName}
+              onChange={(e) => setNewDirName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void createRemoteSubdir();
+                } else if (e.key === 'Escape') {
+                  setCreatingDir(false);
+                }
+              }}
+              placeholder="输入新文件夹名称…"
+              className="flex-1 min-w-0 rounded-xl px-3 py-1.5 text-xs focus:outline-none"
+              style={{ background: 'var(--dsh-pill-bg)' }}
+            />
+            <button
+              type="button"
+              disabled={!newDirName.trim() || pickerBusy}
+              onClick={() => void createRemoteSubdir()}
+              className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-medium disabled:opacity-50"
+            >
+              创建
+            </button>
+          </div>
+        )}
+
+        {/* Directory list */}
+        <div
+          className="rounded-xl p-1 max-h-48 overflow-y-auto quiet-scroll space-y-0.5"
+          style={{ background: 'color-mix(in srgb, var(--dsh-pill-bg) 55%, transparent)' }}
+        >
+          {pickerLoading ? (
+            <div className="py-5 text-center text-xs dsh-text-ter">正在读取宿主机目录…</div>
+          ) : pickerError ? (
+            <div className="py-4 px-2 text-center text-xs" style={{ color: 'var(--dsh-err)' }}>
+              {pickerError}
+            </div>
+          ) : remoteDirs.length === 0 ? (
+            <div className="py-5 text-center text-xs dsh-text-ter">该目录下没有子文件夹</div>
+          ) : (
+            remoteDirs.map((d) => {
+              const alreadyAdded = hostWorkspaces.some((w) => normPath(w.path) === normPath(d.path));
+              return (
+                <button
+                  key={d.path}
+                  type="button"
+                  onClick={() => setPickerPath(d.path)}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-mono hover:bg-[var(--dsh-pill-bg)] flex items-center justify-between gap-2 pressable"
+                >
+                  <span className="truncate flex items-center gap-1.5 min-w-0">
+                    <FolderSimple size={13} className="shrink-0 dsh-text-ter" />
+                    <span className="truncate">{d.name}</span>
+                  </span>
+                  {alreadyAdded && (
+                    <span
+                      className="px-1.5 py-0.5 rounded-full text-[10px] font-sans shrink-0"
+                      style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+                    >
+                      已添加
+                    </span>
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {/* Optional custom display name when adding a brand new workspace */}
+        {matchedExistingWs ? (
+          <div
+            className="px-2.5 py-1.5 rounded-xl text-[11.5px] flex items-center gap-1.5"
+            style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+          >
+            <Check size={13} weight="bold" className="shrink-0" />
+            <span className="truncate">该目录已注册为工作区「{matchedExistingWs.name}」，不会重复添加</span>
+          </div>
+        ) : (
+          <input
+            value={pickerName}
+            onChange={(e) => setPickerName(e.target.value)}
+            placeholder={`显示名称（选填，默认：${pickerPath.split('/').filter(Boolean).pop() || pickerPath}）`}
+            className="w-full rounded-xl px-3 py-1.5 text-xs focus:outline-none"
+            style={{ background: 'var(--dsh-pill-bg)' }}
+          />
+        )}
+
+        <div className="flex justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={close}
+            className="px-3 py-1.5 rounded-full text-xs dsh-text-sec pressable"
+            style={{ background: 'var(--dsh-pill-bg)' }}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={!pickerPath.trim() || pickerBusy}
+            onClick={async () => {
+              if (matchedExistingWs) {
+                setBlankWsId(matchedExistingWs.id);
+                close();
+                showToast(`已选中工作区「${matchedExistingWs.name}」`);
+                return;
+              }
+              setPickerBusy(true);
+              const fallbackName = pickerPath.split('/').filter(Boolean).pop() || pickerPath;
+              await addWorkspaceToActiveHost(pickerName.trim() || fallbackName, pickerPath.trim());
+              setPickerBusy(false);
+            }}
+            className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold disabled:opacity-50"
+          >
+            {matchedExistingWs ? '选中此工作区' : '添加工作区'}
           </button>
         </div>
       </div>

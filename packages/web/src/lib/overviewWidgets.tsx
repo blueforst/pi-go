@@ -252,10 +252,23 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
         <div className="dsh-glass-card rounded-[14px] overflow-hidden text-[12px]">
           <button
             type="button"
-            onClick={() => ctx.actions.openSheet(ctx.host ? 'picker' : 'pair')}
+            onClick={() =>
+              !ctx.host
+                ? ctx.actions.openSheet('pair')
+                : ctx.sessionId
+                  ? ctx.actions.openDetailTab('files')
+                  : ctx.actions.openSettings('workspaces')
+            }
+            title={
+              ctx.workspace
+                ? ctx.sessionId
+                  ? `会话绑定目录：${ctx.workspace.path}（点击浏览文件）`
+                  : `新对话工作区：${ctx.workspace.path}`
+                : '管理工作区目录'
+            }
             className="w-full px-3.5 h-[38px] flex items-center justify-between gap-2 dsh-row"
           >
-            <span className="dsh-text-sec shrink-0">工作区</span>
+            <span className="dsh-text-sec shrink-0">{ctx.sessionId ? '会话工作区' : '工作区'}</span>
             <span className="flex items-center gap-1 min-w-0">
               <span className="truncate font-medium" style={{ color: ctx.workspace ? 'var(--dsh-text)' : 'var(--dsh-text-tertiary)' }}>
                 {ctx.workspace?.name || '未绑定'}

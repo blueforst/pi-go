@@ -108,4 +108,126 @@ describe('R03 (Web): blocks creating a session without a valid workspace and ope
       params: { workspaceId: 'ws-2', prompt: 'use second workspace' }
     });
   });
+
+  it('deduplicates addWorkspaceToActiveHost calls, updates host detail, and preserves activeChatId by default', async () => {
+    const toasts: string[] = [];
+    useAppStore.setState({
+      hosts: [
+        {
+          id: 'h1',
+          name: 'Host 1',
+          status: 'online',
+          shortStatus: '在线',
+          detail: 'linux · 1 个工作区',
+          workspaces: [{ id: 'ws-1', name: 'workspace', path: '/workspace', branch: 'main', files: [] }],
+          chats: [
+            {
+              id: 'chat-1',
+              wsId: 'ws-1',
+              group: '今天',
+              title: 'Existing chat',
+              model: 'Pi RPC',
+              status: 'idle',
+              unread: false,
+              queuedMsg: null,
+              turns: []
+            }
+          ]
+        }
+      ],
+      activeChatId: 'chat-1',
+      blankWsId: 'ws-1',
+      showToast: (msg: string) => toasts.push(msg)
+    });
+
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation(async (req) => {
+      const r = req as { method: string; params?: { path?: string; name?: string } };
+      if (r.method === 'workspaces.add' && r.params?.path?.replace(/\/+$/, '') === '/workspace') {
+        return {
+          workspace: { id: 'ws-1', name: 'workspace', path: '/workspace' },
+          created: false
+        } as never;
+      }
+      if (r.method === 'workspaces.add' && r.params?.path === '/workspace/api') {
+        return {
+          workspace: { id: 'ws-2', name: r.params.name || 'api', path: '/workspace/api' },
+          created: true
+        } as never;
+      }
+      return {} as never;
+    });
+
+    // Repeated add of existing directory must NOT duplicate workspaces or kick user out of active chat
+    await useAppStore.getState().addWorkspaceToActiveHost('workspace', '/workspace/');
+    let st = useAppStore.getState();
+    expect(st.hosts[0]!.workspaces).toHaveLength(1);
+    expect(st.activeChatId).toBe('chat-1');
+    expect(toasts.at(-1)).toContain('已存在');
+
+    // Adding a brand new directory appends once, updates host detail, and opens blank chat when requested
+    await useAppStore.getState().addWorkspaceToActiveHost('api', '/workspace/api', { openBlankChat: true });
+    st = useAppStore.getState();
+    expect(st.hosts[0]!.workspaces).toHaveLength(2);
+    expect(st.hosts[0]!.detail).toContain('2 个工作区');
+    expect(st.blankWsId).toBe('ws-2');
+    expect(st.activeChatId).toBeNull();
+    expect(toasts.at(-1)).toContain('已添加');
+
+    // Even if server omits `created: false`, client still deduplicates by id/path
+    await useAppStore.getState().addWorkspaceToActiveHost('api', '/workspace/api');
+    expect(useAppStore.getState().hosts[0]!.workspaces).toHaveLength(2);
+  });
+
+  it('supports startNewChatInWorkspace, renameWorkspace, and removeWorkspace with filter/blankWsId cleanup', async () => {
+    useAppStore.setState({
+      hosts: [
+        {
+          id: 'h1',
+          name: 'Host 1',
+          status: 'online',
+          shortStatus: '在线',
+          detail: 'linux · 2 个工作区',
+          workspaces: [
+            { id: 'ws-1', name: 'first', path: '/tmp/ws1', branch: 'main', files: [] },
+            { id: 'ws-2', name: 'second', path: '/tmp/ws2', branch: 'main', files: [] }
+          ],
+          chats: []
+        }
+      ],
+      activeChatId: 'chat-existing',
+      blankWsId: 'ws-2',
+      sidebarWorkspaceId: 'ws-2',
+      settingsOpen: true
+    });
+
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation(async (req) => {
+      const r = req as { method: string; params?: { id?: string; name?: string } };
+      if (r.method === 'workspaces.rename') {
+        return { workspace: { id: r.params?.id, name: r.params?.name, path: '/tmp/ws1' } } as never;
+      }
+      if (r.method === 'workspaces.remove') {
+        return { removed: true } as never;
+      }
+      return {} as never;
+    });
+
+    useAppStore.getState().startNewChatInWorkspace('ws-1');
+    let st = useAppStore.getState();
+    expect(st.activeChatId).toBeNull();
+    expect(st.blankWsId).toBe('ws-1');
+    expect(st.settingsOpen).toBe(false);
+
+    const renamedOk = await useAppStore.getState().renameWorkspace('ws-1', 'Core Repo');
+    expect(renamedOk).toBe(true);
+    expect(useAppStore.getState().hosts[0]!.workspaces[0]!.name).toBe('Core Repo');
+
+    useAppStore.setState({ blankWsId: 'ws-2', sidebarWorkspaceId: 'ws-2' });
+    const removedOk = await useAppStore.getState().removeWorkspace('ws-2');
+    expect(removedOk).toBe(true);
+    st = useAppStore.getState();
+    expect(st.hosts[0]!.workspaces).toHaveLength(1);
+    expect(st.hosts[0]!.detail).toContain('1 个工作区');
+    expect(st.sidebarWorkspaceId).toBeNull();
+    expect(st.blankWsId).toBe('ws-1');
+  });
 });

@@ -323,6 +323,7 @@ export type SettingsPage =
   | 'title-summary'
   | 'provider-detail'
   | 'model-detail'
+  | 'workspaces'
   | 'appearance'
   | 'data'
   | 'local-env'
@@ -800,6 +801,7 @@ export interface AppState {
   activeHostId: string;
   activeChatId: string | null;
   blankWsId: string;
+  sidebarWorkspaceId: string | null;
   sidebarFilter: 'all' | 'running' | 'unread';
   sidebarSearch: string;
   groupByWorkspace: boolean;
@@ -918,8 +920,10 @@ export interface AppState {
   setSettingsPage: (page: SettingsPage, providerId?: string | null, modelId?: string | null) => void;
   selectHost: (hostId: string) => void;
   selectChat: (chatId: string | null) => void;
+  startNewChatInWorkspace: (wsId?: string) => void;
   loadOlderTurns: (chatId: string) => Promise<void>;
   setBlankWsId: (wsId: string) => void;
+  setSidebarWorkspaceId: (wsId: string | null) => void;
   setSidebarFilter: (f: 'all' | 'running' | 'unread') => void;
   setSidebarSearch: (q: string) => void;
   toggleGroupByWorkspace: () => void;
@@ -992,7 +996,13 @@ export interface AppState {
     dreamerModel?: string;
     executeThresholdPct?: number;
   }) => Promise<MagicContextConfigResult | null>;
-  addWorkspaceToActiveHost: (name: string, dirPath: string) => void;
+  addWorkspaceToActiveHost: (
+    name: string,
+    dirPath: string,
+    opts?: { openBlankChat?: boolean }
+  ) => Promise<WorkspaceItem | null>;
+  renameWorkspace: (wsId: string, name: string) => Promise<boolean>;
+  removeWorkspace: (wsId: string) => Promise<boolean>;
   hydrateFromLiveHost: (hostId: string, opts?: { attemptId?: number; relayUrl?: string; retry?: number }) => Promise<void>;
   handleLiveHostEvent: (msg: HostRpcMessage) => void;
 }
@@ -1029,6 +1039,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeHostId: '',
   activeChatId: null,
   blankWsId: '',
+  sidebarWorkspaceId: null,
   sidebarFilter: 'all',
   sidebarSearch: '',
   groupByWorkspace: false,
@@ -1815,6 +1826,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       connectedHostId: null,
       activeChatId: s.activeHostId === activeHostId ? s.activeChatId : h.chats[0]?.id ?? null,
       blankWsId: h.workspaces[0]?.id ?? '',
+      sidebarWorkspaceId: null,
       leftOpenOverlay: false,
       ...(s.activeHostId !== activeHostId ? { pendingUiRequests: [] } : {})
     });
@@ -1936,6 +1948,30 @@ export const useAppStore = create<AppState>((set, get) => ({
       .catch(() => {});
   },
 
+  startNewChatInWorkspace: (wsId) => {
+    const s = get();
+    const host = s.hosts.find((h) => h.id === s.activeHostId);
+    const candidate = wsId || s.sidebarWorkspaceId || s.blankWsId || host?.workspaces[0]?.id || '';
+    const validWsId =
+      candidate && host?.workspaces.some((w) => w.id === candidate)
+        ? candidate
+        : host?.workspaces[0]?.id ?? '';
+    const nextModelKey = s.defaultModelKey || s.activeModelKey;
+    const defEntry = resolveModelEntry(s.providers, nextModelKey);
+    const nextThinking = defEntry
+      ? clampThinkingLevel(defEntry.model.thinkingLevels, s.activeThinking)
+      : s.activeThinking;
+    set({
+      activeChatId: null,
+      blankWsId: validWsId,
+      activeModelKey: defEntry?.key || nextModelKey,
+      activeThinking: nextThinking,
+      settingsOpen: false,
+      leftOpenOverlay: false,
+      activeSheet: null
+    });
+  },
+
   loadOlderTurns: async (chatId) => {
     if (!chatId || isPendingChatId(chatId) || !liveTransport.isConnected) return;
     const s = get();
@@ -2015,6 +2051,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setBlankWsId: (blankWsId) => set({ blankWsId }),
+  setSidebarWorkspaceId: (sidebarWorkspaceId) =>
+    set((s) => ({
+      sidebarWorkspaceId,
+      ...(sidebarWorkspaceId ? { blankWsId: sidebarWorkspaceId } : {})
+    })),
   setSidebarFilter: (sidebarFilter) => set({ sidebarFilter }),
   setSidebarSearch: (sidebarSearch) => set({ sidebarSearch }),
   toggleGroupByWorkspace: () => set((s) => ({ groupByWorkspace: !s.groupByWorkspace })),
@@ -3455,35 +3496,131 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  addWorkspaceToActiveHost: (name, dirPath) => {
+  addWorkspaceToActiveHost: async (name, dirPath, opts) => {
     const s = get();
     if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
       s.showToast('请先连接宿主机');
-      return;
+      return null;
     }
-    void liveTransport
-      .rpc<{ workspace: { id: string; name: string; path: string } }>({
+    const normalizePath = (p: string) => p.replace(/\/+$/, '') || '/';
+    try {
+      const res = await liveTransport.rpc<{
+        workspace: { id: string; name: string; path: string };
+        created?: boolean;
+      }>({
         method: 'workspaces.add',
         params: { path: dirPath, name }
-      })
-      .then((res) => {
-        const w = res.workspace;
-        set((cur) => ({
-          blankWsId: w.id,
-          activeChatId: null,
-          activeSheet: null,
-          hosts: cur.hosts.map((h) =>
-            h.id !== cur.activeHostId
-              ? h
-              : {
-                  ...h,
-                  workspaces: [...h.workspaces, { id: w.id, name: w.name, path: w.path, branch: 'main', files: [] }]
-                }
-          )
-        }));
+      });
+      const w = res.workspace;
+      const targetPath = normalizePath(w.path);
+      let existedLocally = false;
+      const nextItem: WorkspaceItem = { id: w.id, name: w.name, path: w.path, branch: 'main', files: [] };
+
+      set((cur) => ({
+        blankWsId: w.id,
+        ...(opts?.openBlankChat ? { activeChatId: null, settingsOpen: false } : {}),
+        activeSheet: null,
+        hosts: cur.hosts.map((h) => {
+          if (h.id !== cur.activeHostId) return h;
+          const idx = h.workspaces.findIndex(
+            (x) => x.id === w.id || normalizePath(x.path) === targetPath
+          );
+          let nextWorkspaces: WorkspaceItem[];
+          if (idx >= 0) {
+            existedLocally = true;
+            nextWorkspaces = h.workspaces.map((x, i) =>
+              i === idx ? { ...x, id: w.id, name: w.name, path: w.path } : x
+            );
+          } else {
+            nextWorkspaces = [...h.workspaces, nextItem];
+          }
+          const nextDetail = /\d+\s*个工作区/.test(h.detail)
+            ? h.detail.replace(/\d+\s*个工作区/, `${nextWorkspaces.length} 个工作区`)
+            : h.detail;
+          return { ...h, detail: nextDetail, workspaces: nextWorkspaces };
+        })
+      }));
+      if (res.created === false || existedLocally) {
+        get().showToast(`工作区「${w.name}」已存在，已选中`);
+      } else {
         get().showToast(`已添加工作区「${w.name}」`);
-      })
-      .catch((err) => get().showToast(`添加工作区失败：${err instanceof Error ? err.message : String(err)}`));
+      }
+      return nextItem;
+    } catch (err) {
+      get().showToast(`添加工作区失败：${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  },
+
+  renameWorkspace: async (wsId, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      get().showToast('工作区名称不能为空');
+      return false;
+    }
+    const s = get();
+    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
+      s.showToast('请先连接宿主机');
+      return false;
+    }
+    try {
+      const res = await liveTransport.rpc<{ workspace: { id: string; name: string; path: string } }>({
+        method: 'workspaces.rename',
+        params: { id: wsId, name: trimmed }
+      });
+      const updatedName = res.workspace?.name || trimmed;
+      set((cur) => ({
+        hosts: cur.hosts.map((h) =>
+          h.id !== cur.activeHostId
+            ? h
+            : {
+                ...h,
+                workspaces: h.workspaces.map((w) => (w.id === wsId ? { ...w, name: updatedName } : w))
+              }
+        )
+      }));
+      get().showToast(`已重命名工作区「${updatedName}」`);
+      return true;
+    } catch (err) {
+      get().showToast(`重命名失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  },
+
+  removeWorkspace: async (wsId) => {
+    const s = get();
+    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
+      s.showToast('请先连接宿主机');
+      return false;
+    }
+    try {
+      await liveTransport.rpc<{ removed: boolean }>({
+        method: 'workspaces.remove',
+        params: { id: wsId }
+      });
+      set((cur) => {
+        let fallbackWsId = '';
+        const hosts = cur.hosts.map((h) => {
+          if (h.id !== cur.activeHostId) return h;
+          const nextWorkspaces = h.workspaces.filter((w) => w.id !== wsId);
+          fallbackWsId = nextWorkspaces[0]?.id ?? '';
+          const nextDetail = /\d+\s*个工作区/.test(h.detail)
+            ? h.detail.replace(/\d+\s*个工作区/, `${nextWorkspaces.length} 个工作区`)
+            : h.detail;
+          return { ...h, detail: nextDetail, workspaces: nextWorkspaces };
+        });
+        return {
+          hosts,
+          ...(cur.sidebarWorkspaceId === wsId ? { sidebarWorkspaceId: null } : {}),
+          ...(cur.blankWsId === wsId ? { blankWsId: fallbackWsId } : {})
+        };
+      });
+      get().showToast('已从列表移除工作区（磁盘目录与历史对话已保留）');
+      return true;
+    } catch (err) {
+      get().showToast(`移除工作区失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
   },
 
   hydrateFromLiveHost: async (hostId, opts) => {
@@ -3573,13 +3710,22 @@ export const useAppStore = create<AppState>((set, get) => ({
         .trim()
         .replace(/\/+$/, '');
 
-      const workspaces: WorkspaceItem[] = (wsRes.workspaces || []).map((w) => ({
-        id: w.id,
-        name: w.name,
-        path: w.path,
-        branch: 'main',
-        files: []
-      }));
+      const seenWsIds = new Set<string>();
+      const seenWsPaths = new Set<string>();
+      const workspaces: WorkspaceItem[] = [];
+      for (const w of wsRes.workspaces || []) {
+        const normPath = w.path.replace(/\/+$/, '') || '/';
+        if (seenWsIds.has(w.id) || seenWsPaths.has(normPath)) continue;
+        seenWsIds.add(w.id);
+        seenWsPaths.add(normPath);
+        workspaces.push({
+          id: w.id,
+          name: w.name,
+          path: w.path,
+          branch: 'main',
+          files: []
+        });
+      }
 
       const formatGroup = (iso?: string): string => {
         if (!iso) return '今天';
@@ -3714,12 +3860,23 @@ export const useAppStore = create<AppState>((set, get) => ({
               resumedChat?.thinkingLevel || provRes.defaultThinkingLevel || s.activeThinking
             )
           : provRes.defaultThinkingLevel || s.activeThinking;
+        const nextSidebarWs =
+          s.activeHostId === liveHost.id &&
+          s.sidebarWorkspaceId &&
+          workspaces.some((w) => w.id === s.sidebarWorkspaceId)
+            ? s.sidebarWorkspaceId
+            : null;
+        const nextBlankWs =
+          s.activeHostId === liveHost.id && s.blankWsId && workspaces.some((w) => w.id === s.blankWsId)
+            ? s.blankWsId
+            : workspaces[0]?.id ?? '';
         return {
           connectedHostId: liveHost.id,
           activeHostId: liveHost.id,
           activeChatId: resumedChatId,
           pendingUiRequests: restoredUiRequests,
-          blankWsId: workspaces[0]?.id ?? '',
+          blankWsId: nextBlankWs,
+          sidebarWorkspaceId: nextSidebarWs,
           hosts: [mergedLiveHost, ...others],
           providers,
           defaultModelKey: nextDefault,
