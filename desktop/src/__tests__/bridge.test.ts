@@ -87,4 +87,59 @@ describe('@pi-go/desktop bridge', () => {
     await bridge.installAppUpdateAndRestart();
     expect(invoke).toHaveBeenCalledWith('install_app_update_and_restart');
   });
+
+  it('forwards local environment probe, Host install, and Pi kernel install/update commands to Tauri IPC', async () => {
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd === 'desktop_env_status') {
+        return {
+          runtimeDir: '/Users/dev/.pi-go/runtime',
+          nodeInstalled: true,
+          nodeVersion: '22.12.0',
+          npmInstalled: true,
+          npmVersion: '10.9.0',
+          hostInstalled: false,
+          hostManaged: false,
+          hostRunning: false,
+          piInstalled: true,
+          piManaged: true,
+          piPackage: '@earendil-works/pi-coding-agent',
+          piVersion: '1.10.0',
+          piLatestVersion: '1.11.0',
+          piUpdateAvailable: true,
+          checkedAt: '1700000000'
+        };
+      }
+      if (cmd === 'install_local_host') {
+        return { ok: true, source: 'relay', version: '0.2.0', path: '/Users/dev/.pi-go/runtime/host/packages/host/dist/cli.js', output: 'ok' };
+      }
+      if (cmd === 'install_or_update_local_pi') {
+        return { ok: true, source: 'npm-managed', version: '1.11.0', path: '/Users/dev/.pi-go/runtime/pi/node_modules/.bin/pi', output: 'updated' };
+      }
+      return null;
+    });
+
+    const bridge = createDesktopBridge(invoke as never, 'MacBook');
+    const env = await bridge.getDesktopEnvStatus({ checkLatest: true });
+    expect(env.piUpdateAvailable).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('desktop_env_status', { checkLatest: true });
+
+    const hostRes = await bridge.installLocalHost({ relayUrl: 'https://43.133.239.138/pi-go' });
+    expect(hostRes.ok).toBe(true);
+    expect(hostRes.source).toBe('relay');
+    expect(invoke).toHaveBeenCalledWith('install_local_host', {
+      relayUrl: 'https://43.133.239.138/pi-go',
+      packageSpec: null
+    });
+
+    const piRes = await bridge.installOrUpdateLocalPi({
+      packageSpec: '@earendil-works/pi-coding-agent@latest',
+      globalInstall: false
+    });
+    expect(piRes.ok).toBe(true);
+    expect(piRes.version).toBe('1.11.0');
+    expect(invoke).toHaveBeenCalledWith('install_or_update_local_pi', {
+      packageSpec: '@earendil-works/pi-coding-agent@latest',
+      globalInstall: false
+    });
+  });
 });

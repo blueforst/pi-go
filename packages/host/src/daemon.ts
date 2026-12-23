@@ -45,6 +45,7 @@ import {
   HostUpdater,
   type HostReleaseIdentity
 } from './updater.js';
+import { PiRuntimeManager, type ExecRunner } from './pi-runtime.js';
 
 export interface PendingPairRequest {
   pendingId: string;
@@ -74,6 +75,7 @@ export interface HostDaemonOptions {
   currentReleaseIdentity?: HostReleaseIdentity;
   onUpdateExit?: () => void;
   fetchImpl?: typeof fetch;
+  piExecRunner?: ExecRunner;
 }
 
 interface ActivePeer {
@@ -95,6 +97,7 @@ export class PiGoHostDaemon {
   readonly store: HostStore;
   readonly piConfig: PiConfigManager;
   readonly indexer: ReadOnlySessionIndexer;
+  readonly piRuntime: PiRuntimeManager;
   readonly pool: SessionPool;
   readonly updater: HostUpdater;
   config: HostConfig;
@@ -125,9 +128,14 @@ export class PiGoHostDaemon {
     this.onPairRequest = opts.onPairRequest;
     this.extraUpdatePublicKeys = opts.updatePublicKeys ?? [];
     this.onUpdateExit = opts.onUpdateExit;
+    this.piRuntime = new PiRuntimeManager({
+      configDir: this.store.configDir,
+      execRunner: opts.piExecRunner
+    });
     this.pool = new SessionPool({
       maxWorkers: this.config.maxConcurrentWorkers,
       piCommand: this.config.piCommand,
+      resolvePiCommand: () => this.piRuntime.resolveExecutable(this.config.piCommand)?.path ?? null,
       agentDir: this.piConfig.agentDir,
       indexer: this.indexer,
       forceMock: opts.forceMockPi,
@@ -804,6 +812,17 @@ export class PiGoHostDaemon {
       case 'host.applyUpdate':
         return this.updater.applyStagedUpdate({
           force: Boolean(req.params?.force)
+        });
+
+      case 'host.piInfo':
+        return this.piRuntime.inspect(this.config.piCommand, {
+          checkLatest: Boolean(req.params?.checkLatest),
+          packageName: req.params?.packageName
+        });
+
+      case 'host.updatePi':
+        return this.piRuntime.installOrUpdate(this.config.piCommand, {
+          packageSpec: req.params?.packageSpec
         });
 
       case 'workspaces.list':

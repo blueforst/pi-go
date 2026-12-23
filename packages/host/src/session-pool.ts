@@ -85,6 +85,7 @@ export class SessionPool {
   private readonly rpcIdleMs: number;
   private readonly probeMs: number;
   private readonly piCommand: string;
+  private readonly resolvePiCommand?: () => string | null;
   private readonly indexer: ReadOnlySessionIndexer;
   private readonly onEvent: SessionEventListener;
   private readonly onUiRequest?: (req: ExtensionUiDialogRequest) => void;
@@ -97,6 +98,7 @@ export class SessionPool {
     rpcIdleMs?: number;
     probeMs?: number;
     piCommand?: string;
+    resolvePiCommand?: () => string | null;
     agentDir?: string;
     indexer: ReadOnlySessionIndexer;
     onEvent: SessionEventListener;
@@ -108,6 +110,7 @@ export class SessionPool {
     this.rpcIdleMs = opts.rpcIdleMs ?? 20_000;
     this.probeMs = opts.probeMs ?? 5_000;
     this.piCommand = opts.piCommand ?? 'pi';
+    this.resolvePiCommand = opts.resolvePiCommand;
     this.agentDir = opts.agentDir;
     this.indexer = opts.indexer;
     this.onEvent = opts.onEvent;
@@ -484,7 +487,11 @@ export class SessionPool {
       }
     }
 
-    if (!this.forceMock && !this.isCommandAvailable(this.piCommand)) {
+    const effectivePiCommand = !this.forceMock
+      ? (this.resolvePiCommand?.() ?? (this.isCommandAvailable(this.piCommand) ? this.piCommand : null))
+      : this.piCommand;
+
+    if (!this.forceMock && !effectivePiCommand) {
       throw new Error(`PI_UNAVAILABLE: 未找到 Pi 可执行文件 "${this.piCommand}"，请先安装或检查 PATH 配置`);
     }
 
@@ -538,7 +545,7 @@ export class SessionPool {
       let proc: ChildProcessWithoutNullStreams;
       try {
         // Magic Context guardrail §4.4: inherit MAGIC_CONTEXT_STORAGE_DIR and do NOT force auto_compaction
-        proc = spawn(this.piCommand, ['--mode', 'rpc', '--session', sessionFile], {
+        proc = spawn(effectivePiCommand!, ['--mode', 'rpc', '--session', sessionFile], {
           cwd: effectiveCwd,
           env: {
             ...process.env,

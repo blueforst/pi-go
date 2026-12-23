@@ -196,4 +196,15 @@ describe('@pi-go/protocol E2EE & framing', () => {
       'https://r2.example.com/a.tar.gz'
     );
   });
+
+  it('strictly validates Pi coding agent package specs against allowlist', async () => {
+    const { extractPiPackageName, isValidPiPackageSpec } = await import('../index.js');
+    expect(isValidPiPackageSpec('@earendil-works/pi-coding-agent')).toBe(true);
+    expect(isValidPiPackageSpec('@earendil-works/pi-coding-agent@latest')).toBe(true);
+    expect(isValidPiPackageSpec('@earendil-works/pi-coding-agent@1.11.0')).toBe(true);
+    expect(isValidPiPackageSpec('@mariozechner/pi-coding-agent@0.73.1')).toBe(true);
+    expect(isValidPiPackageSpec('@evil/pkg')).toBe(false);
+    expect(isValidPiPackageSpec('@earendil-works/pi-coding-agent@latest; rm -rf /')).toBe(false);
+    expect(extractPiPackageName('@mariozechner/pi-coding-agent@0.73.1')).toBe('@mariozechner/pi-coding-agent');
+  });
 });

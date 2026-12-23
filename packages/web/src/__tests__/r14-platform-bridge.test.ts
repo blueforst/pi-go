@@ -57,6 +57,29 @@ describe('R14: lazy native bridge detection, Tauri auto-bootstrap, and plain Web
         const port = typeof args?.port === 'number' ? args.port : 7788;
         return { running: true, managedByDesktop: true, pid: 1001, directUrl: `http://127.0.0.1:${port}` };
       }
+      if (cmd === 'desktop_env_status') {
+        return {
+          runtimeDir: '/home/u/.pi-go/runtime',
+          nodeInstalled: true,
+          nodeVersion: '22.0.0',
+          npmInstalled: true,
+          npmVersion: '10.9.0',
+          hostInstalled: false,
+          hostManaged: false,
+          hostRunning: false,
+          piInstalled: false,
+          piManaged: false,
+          piPackage: '@earendil-works/pi-coding-agent',
+          piUpdateAvailable: false,
+          checkedAt: '1'
+        };
+      }
+      if (cmd === 'install_local_host') {
+        return { ok: true, source: 'relay', version: '0.2.0', output: 'ok' };
+      }
+      if (cmd === 'install_or_update_local_pi') {
+        return { ok: true, source: 'npm-managed', version: '1.11.0', output: 'ok' };
+      }
       return null;
     });
     const fakeWin: Record<string, unknown> = {
@@ -73,6 +96,27 @@ describe('R14: lazy native bridge detection, Tauri auto-bootstrap, and plain Web
     expect(invoke).toHaveBeenCalledWith('start_local_host', {
       relayUrl: 'https://relay.example.com',
       port: 7890
+    });
+
+    const env = await bridge.getDesktopEnvStatus?.({ checkLatest: true });
+    expect(env?.nodeInstalled).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('desktop_env_status', { checkLatest: true });
+
+    const hostInstall = await bridge.installLocalHost?.({ relayUrl: 'https://relay.example.com' });
+    expect(hostInstall?.ok).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('install_local_host', {
+      relayUrl: 'https://relay.example.com',
+      packageSpec: null
+    });
+
+    const piInstall = await bridge.installOrUpdateLocalPi?.({
+      packageSpec: '@earendil-works/pi-coding-agent@latest',
+      globalInstall: false
+    });
+    expect(piInstall?.version).toBe('1.11.0');
+    expect(invoke).toHaveBeenCalledWith('install_or_update_local_pi', {
+      packageSpec: '@earendil-works/pi-coding-agent@latest',
+      globalInstall: false
     });
   });
 });

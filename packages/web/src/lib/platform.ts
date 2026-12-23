@@ -16,6 +16,39 @@ export interface LocalHostStatus {
   directUrl?: string;
 }
 
+export interface DesktopEnvStatus {
+  runtimeDir: string;
+  nodeInstalled: boolean;
+  nodeVersion?: string;
+  nodePath?: string;
+  npmInstalled: boolean;
+  npmVersion?: string;
+  hostInstalled: boolean;
+  hostManaged: boolean;
+  hostVersion?: string;
+  hostPath?: string;
+  hostRunning: boolean;
+  hostPid?: number;
+  hostDirectUrl?: string;
+  piInstalled: boolean;
+  piManaged: boolean;
+  piPackage: string;
+  piVersion?: string;
+  piLatestVersion?: string;
+  piUpdateAvailable: boolean;
+  piPath?: string;
+  checkedAt: string;
+}
+
+export interface DesktopInstallResult {
+  ok: boolean;
+  source: string;
+  version?: string;
+  path?: string;
+  output: string;
+  error?: string;
+}
+
 export interface NativeAppUpdateInfo {
   available: boolean;
   version: string;
@@ -39,9 +72,19 @@ export interface PlatformBridge {
   pickLocalDirectory?: () => Promise<string | null>;
   scanQrCode?: () => Promise<string | null>;
   hapticTap?: () => void;
-  startLocalHost?: (relayUrl?: string, port?: number) => Promise<LocalHostStatus>;
+  startLocalHost?: (
+    relayUrl?: string,
+    port?: number,
+    opts?: { relaySecret?: string; hostName?: string }
+  ) => Promise<LocalHostStatus>;
   stopLocalHost?: () => Promise<LocalHostStatus>;
   localHostStatus?: () => Promise<LocalHostStatus>;
+  getDesktopEnvStatus?: (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
+  installLocalHost?: (opts?: { relayUrl?: string; packageSpec?: string }) => Promise<DesktopInstallResult>;
+  installOrUpdateLocalPi?: (opts?: {
+    packageSpec?: string;
+    globalInstall?: boolean;
+  }) => Promise<DesktopInstallResult>;
   checkAppUpdate?: (relayUrl: string) => Promise<NativeAppUpdateInfo | null>;
   downloadAppUpdate?: (info: NativeAppUpdateInfo, onProgress?: (pct: number) => void) => Promise<void>;
   installAppUpdateAndRestart?: (info?: NativeAppUpdateInfo) => Promise<void>;
@@ -105,13 +148,30 @@ export function initNativeBridge(): void {
       deviceName: 'Pi-Go Desktop',
       appVersion,
       pickLocalDirectory: () => tauriInvoke<string | null>('pick_local_directory'),
-      startLocalHost: (relayUrl?: string, port?: number) =>
+      startLocalHost: (relayUrl?: string, port?: number, opts?: { relaySecret?: string; hostName?: string }) =>
         tauriInvoke<LocalHostStatus>('start_local_host', {
           relayUrl: relayUrl ?? null,
-          ...(typeof port === 'number' ? { port } : {})
+          ...(typeof port === 'number' ? { port } : {}),
+          ...(opts?.relaySecret ? { relaySecret: opts.relaySecret } : {}),
+          ...(opts?.hostName ? { hostName: opts.hostName } : {})
         }),
       stopLocalHost: () => tauriInvoke<LocalHostStatus>('stop_local_host'),
       localHostStatus: () => tauriInvoke<LocalHostStatus>('local_host_status'),
+      getDesktopEnvStatus: (opts?: { checkLatest?: boolean; piPackage?: string }) =>
+        tauriInvoke<DesktopEnvStatus>('desktop_env_status', {
+          checkLatest: Boolean(opts?.checkLatest),
+          ...(opts?.piPackage ? { piPackage: opts.piPackage } : {})
+        }),
+      installLocalHost: (opts?: { relayUrl?: string; packageSpec?: string }) =>
+        tauriInvoke<DesktopInstallResult>('install_local_host', {
+          relayUrl: opts?.relayUrl ?? null,
+          packageSpec: opts?.packageSpec ?? null
+        }),
+      installOrUpdateLocalPi: (opts?: { packageSpec?: string; globalInstall?: boolean }) =>
+        tauriInvoke<DesktopInstallResult>('install_or_update_local_pi', {
+          packageSpec: opts?.packageSpec ?? null,
+          globalInstall: Boolean(opts?.globalInstall)
+        }),
       checkAppUpdate: async (relayUrl: string): Promise<NativeAppUpdateInfo | null> => {
         const target = await tauriInvoke<string>('desktop_update_target').catch(() => '');
         const res = await fetch(resolveRelayUpdateUrl(relayUrl, '/updates/desktop/manifest.json'), {
@@ -289,7 +349,13 @@ export function detectPlatformBridge(): PlatformBridge {
       return resolveNative()?.hapticTap;
     },
 
-    get startLocalHost(): ((relayUrl?: string, port?: number) => Promise<LocalHostStatus>) | undefined {
+    get startLocalHost():
+      | ((
+          relayUrl?: string,
+          port?: number,
+          opts?: { relaySecret?: string; hostName?: string }
+        ) => Promise<LocalHostStatus>)
+      | undefined {
       return resolveNative()?.startLocalHost;
     },
 
@@ -299,6 +365,24 @@ export function detectPlatformBridge(): PlatformBridge {
 
     get localHostStatus(): (() => Promise<LocalHostStatus>) | undefined {
       return resolveNative()?.localHostStatus;
+    },
+
+    get getDesktopEnvStatus():
+      | ((opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>)
+      | undefined {
+      return resolveNative()?.getDesktopEnvStatus;
+    },
+
+    get installLocalHost():
+      | ((opts?: { relayUrl?: string; packageSpec?: string }) => Promise<DesktopInstallResult>)
+      | undefined {
+      return resolveNative()?.installLocalHost;
+    },
+
+    get installOrUpdateLocalPi():
+      | ((opts?: { packageSpec?: string; globalInstall?: boolean }) => Promise<DesktopInstallResult>)
+      | undefined {
+      return resolveNative()?.installOrUpdateLocalPi;
     },
 
     get checkAppUpdate(): ((relayUrl: string) => Promise<NativeAppUpdateInfo | null>) | undefined {

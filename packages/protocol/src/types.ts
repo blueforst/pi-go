@@ -400,6 +400,8 @@ export type ClientRpcRequest =
   | { id: string; method: 'host.updateStatus' }
   | { id: string; method: 'host.checkUpdate'; params?: { applyIfAvailable?: boolean } }
   | { id: string; method: 'host.applyUpdate'; params?: { force?: boolean } }
+  | { id: string; method: 'host.piInfo'; params?: { checkLatest?: boolean; packageName?: string } }
+  | { id: string; method: 'host.updatePi'; params?: { packageSpec?: string } }
   | { id: string; method: 'workspaces.list' }
   | { id: string; method: 'workspaces.add'; params: { path: string; name?: string } }
   | { id: string; method: 'workspaces.rename'; params: { id: string; name: string } }

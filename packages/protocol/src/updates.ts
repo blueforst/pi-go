@@ -78,6 +78,50 @@ export interface HostUpdateStatus {
   activeWorkerCount: number;
 }
 
+export const DEFAULT_PI_PACKAGE = '@earendil-works/pi-coding-agent';
+export const ALLOWED_PI_PACKAGES: readonly string[] = [
+  '@earendil-works/pi-coding-agent',
+  '@mariozechner/pi-coding-agent'
+] as const;
+
+export interface PiRuntimeInfo {
+  installed: boolean;
+  packageName: string;
+  currentVersion?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  binaryPath?: string;
+  managed: boolean;
+  managedDir?: string;
+  checkedAt: string;
+  error?: string;
+}
+
+export interface PiUpdateResult {
+  ok: boolean;
+  previousVersion?: string;
+  currentVersion?: string;
+  packageSpec: string;
+  binaryPath?: string;
+  output: string;
+  error?: string;
+}
+
+const VALID_PI_SPEC_RE =
+  /^@(?:earendil-works|mariozechner)\/pi-coding-agent(?:@[0-9A-Za-z][0-9A-Za-z._-]{0,63})?$/;
+
+export function isValidPiPackageSpec(spec: string): boolean {
+  return VALID_PI_SPEC_RE.test(spec.trim());
+}
+
+export function extractPiPackageName(spec?: string): string {
+  const trimmed = (spec || '').trim();
+  if (!trimmed) return DEFAULT_PI_PACKAGE;
+  const atIdx = trimmed.indexOf('@', 1);
+  const pkg = atIdx > 0 ? trimmed.slice(0, atIdx) : trimmed;
+  return (ALLOWED_PI_PACKAGES as readonly string[]).includes(pkg) ? pkg : DEFAULT_PI_PACKAGE;
+}
+
 export type VerifyUpdateManifestResult =
   | { ok: true; manifest: SignedUpdateManifest; keyId: string; publicKey: string }
   | { ok: false; code: 'INVALID_FORMAT' | 'TARGET_MISMATCH' | 'NO_TRUSTED_KEYS' | 'UNTRUSTED_KEY' | 'INVALID_SIGNATURE'; error: string };

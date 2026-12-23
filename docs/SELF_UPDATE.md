@@ -68,3 +68,15 @@ node scripts/release-update.mjs publish-mobile \
 ```
 
 把 `./updates/` 同步到 Relay 服务器挂载目录（[`docker-compose.yml`](../docker-compose.yml) 默认只读挂载 `./updates:/app/updates:ro`），Relay 会在 15 秒内检测到清单更新并通过 WebSocket 主动推送 `update_available` 给在线的 Host 和客户端。
+
+---
+
+## 桌面端一键安装本机 Host / Pi 与更新 Pi 内核
+
+- **桌面端「设置 → 本机 Host 与 Pi 内核」**：
+  - 自动探测本机 Node.js、npm、`pi-go-host` 与 `pi` 内核版本及 npm 最新版本。
+  - **一键安装本机 Host**：优先从已配置 Relay 的 `/updates/host/manifest.json` 极速下载校验版独立包到 `~/.pi-go/runtime/host/`，若 Relay 未托管则自动回退 `npm install --prefix`，无需 `sudo`；并支持直接启停本机 Host（Supervisor 托管模式）。
+  - **一键安装 / 更新本机 Pi 内核**：默认免 `sudo` 安装/更新 `@earendil-works/pi-coding-agent@latest` 到 `~/.pi-go/runtime/pi/`（可选指定版本、切换 `@mariozechner/pi-coding-agent` 或全局 `-g` 安装），桌面端启动本机 Host 时自动注入 `PATH` 与 `PI_BIN`。
+- **任意已连接宿主机「设置 → 关于与更新 → 宿主机 Pi 内核更新」**：
+  - 通过 E2EE RPC（`host.piInfo` / `host.updatePi`）查询宿主机当前 `pi` 版本与 npm 最新版，一键安装/更新到 `<configDir>/pi-runtime`（Docker 部署下位于持久化卷 `pi_go_host_config`，重启容器不丢失，且新会话立即使用新内核，不打断进行中的任务）。
+

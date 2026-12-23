@@ -9,6 +9,8 @@ import {
   type PairingLinkPayload,
   type PiModelEntry,
   type PiProviderEntry,
+  type PiRuntimeInfo,
+  type PiUpdateResult,
   type ProviderHeaderEntry,
   type ProviderTestResult,
   type SlashCommandInfo,
@@ -17,7 +19,11 @@ import {
 } from '@pi-go/protocol';
 import { LAYOUT_LIMITS, type LeftPref } from '../lib/layout';
 import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewWidgets';
-import { detectPlatformBridge } from '../lib/platform';
+import {
+  detectPlatformBridge,
+  type DesktopEnvStatus,
+  type DesktopInstallResult
+} from '../lib/platform';
 import { DeliveryUnknownError } from '../lib/delivery';
 import { PiGoTransport } from '../lib/transport';
 import {
@@ -315,6 +321,7 @@ export type SettingsPage =
   | 'model-detail'
   | 'appearance'
   | 'data'
+  | 'local-env'
   | 'hosts'
   | 'relay'
   | 'devices'
@@ -766,6 +773,17 @@ export interface AppState {
   clientUpdate: ClientUpdateStatus;
   hostUpdate: HostUpdateStatus | null;
 
+  // Desktop local environment (Host + Pi install/update) & connected Host Pi kernel updater
+  desktopEnv: DesktopEnvStatus | null;
+  desktopEnvLoading: boolean;
+  desktopHostBusy: boolean;
+  desktopPiBusy: boolean;
+  desktopInstallLog: string;
+  hostPiInfo: PiRuntimeInfo | null;
+  hostPiLoading: boolean;
+  hostPiUpdating: boolean;
+  hostPiOutput: string;
+
   // Modals & toast
   activeSheet: null | 'features' | 'pair' | 'picker' | 'mermaid';
   mermaidModalSvg: string;
@@ -786,6 +804,29 @@ export interface AppState {
   checkHostUpdate: (applyIfAvailable?: boolean) => Promise<HostUpdateStatus | null>;
   applyHostUpdate: (force?: boolean) => Promise<HostUpdateStatus | null>;
   setHostAutoUpdate: (enabled: boolean) => Promise<void>;
+  fetchDesktopEnvStatus: (opts?: {
+    checkLatest?: boolean;
+    piPackage?: string;
+    silent?: boolean;
+  }) => Promise<DesktopEnvStatus | null>;
+  installDesktopLocalHost: (opts?: { relayUrl?: string; packageSpec?: string }) => Promise<DesktopInstallResult | null>;
+  installOrUpdateDesktopPi: (opts?: {
+    packageSpec?: string;
+    globalInstall?: boolean;
+  }) => Promise<DesktopInstallResult | null>;
+  startDesktopLocalHost: (opts?: {
+    relayUrl?: string;
+    port?: number;
+    relaySecret?: string;
+    hostName?: string;
+  }) => Promise<void>;
+  stopDesktopLocalHost: () => Promise<void>;
+  fetchHostPiInfo: (opts?: {
+    checkLatest?: boolean;
+    packageName?: string;
+    silent?: boolean;
+  }) => Promise<PiRuntimeInfo | null>;
+  updateHostPi: (packageSpec?: string) => Promise<PiUpdateResult | null>;
   connectSavedHost: (hostId: string, newRelayUrl?: string) => Promise<void>;
   pairHostWithShortCode: (params: {
     relayUrl: string;
@@ -957,6 +998,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   diskUsageLoading: false,
   clientUpdate: createInitialClientUpdateStatus(platformBridge.kind),
   hostUpdate: null,
+  desktopEnv: null,
+  desktopEnvLoading: false,
+  desktopHostBusy: false,
+  desktopPiBusy: false,
+  desktopInstallLog: '',
+  hostPiInfo: null,
+  hostPiLoading: false,
+  hostPiUpdating: false,
+  hostPiOutput: '',
 
   activeSheet: null,
   mermaidModalSvg: '',
@@ -988,6 +1038,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     // 2. Restore saved paired hosts & auto-reconnect via Ed25519 Challenge-Response
     const saved = loadSavedHosts();
     void get().checkClientUpdate({ silent: true });
+    if (platformBridge.kind === 'desktop-tauri') {
+      void get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
+    }
     if (saved.length === 0) return;
 
     const restoredHosts: HostItem[] = saved.map((h) => ({
@@ -1168,6 +1221,185 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().showToast(enabled ? '已开启宿主机空闲自动更新' : '已关闭宿主机自动更新');
     } catch (err) {
       get().showToast(`保存自动更新设置失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  fetchDesktopEnvStatus: async (opts) => {
+    if (!platformBridge.getDesktopEnvStatus) return null;
+    set({ desktopEnvLoading: true });
+    try {
+      const status = await platformBridge.getDesktopEnvStatus({
+        checkLatest: Boolean(opts?.checkLatest),
+        piPackage: opts?.piPackage
+      });
+      set({ desktopEnv: status, desktopEnvLoading: false });
+      if (!opts?.silent && opts?.checkLatest) {
+        if (status.piUpdateAvailable && status.piLatestVersion) {
+          get().showToast(`发现 Pi 内核新版本 v${status.piLatestVersion}`);
+        } else if (status.piInstalled) {
+          get().showToast(`本机 Pi 内核已是最新${status.piVersion ? ` (v${status.piVersion})` : ''}`);
+        }
+      }
+      return status;
+    } catch (err) {
+      set({ desktopEnvLoading: false });
+      if (!opts?.silent) {
+        get().showToast(`检测本机环境失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+      return null;
+    }
+  },
+
+  installDesktopLocalHost: async (opts) => {
+    if (!platformBridge.installLocalHost) {
+      get().showToast('仅桌面端支持安装本机 Host');
+      return null;
+    }
+    set({ desktopHostBusy: true });
+    try {
+      const targetRelay = opts?.relayUrl?.trim() || get().relayUrl || platformBridge.defaultRelayUrl();
+      const res = await platformBridge.installLocalHost({
+        relayUrl: targetRelay,
+        packageSpec: opts?.packageSpec?.trim() || undefined
+      });
+      set({ desktopHostBusy: false, desktopInstallLog: res.output || res.error || '' });
+      if (res.ok) {
+        get().showToast(`本机 Host 安装成功${res.version ? ` (v${res.version})` : ''}`);
+        await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
+      } else {
+        get().showToast(res.error || '安装本机 Host 失败');
+      }
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ desktopHostBusy: false, desktopInstallLog: msg });
+      get().showToast(`安装本机 Host 失败：${msg}`);
+      return null;
+    }
+  },
+
+  installOrUpdateDesktopPi: async (opts) => {
+    if (!platformBridge.installOrUpdateLocalPi) {
+      get().showToast('仅桌面端支持安装本机 Pi 内核');
+      return null;
+    }
+    set({ desktopPiBusy: true });
+    try {
+      const res = await platformBridge.installOrUpdateLocalPi({
+        packageSpec: opts?.packageSpec?.trim() || undefined,
+        globalInstall: Boolean(opts?.globalInstall)
+      });
+      set({ desktopPiBusy: false, desktopInstallLog: res.output || res.error || '' });
+      if (res.ok) {
+        get().showToast(`Pi 内核已就绪${res.version ? ` (v${res.version})` : ''}`);
+        await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
+      } else {
+        get().showToast(res.error || '安装/更新 Pi 内核失败');
+      }
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ desktopPiBusy: false, desktopInstallLog: msg });
+      get().showToast(`安装/更新 Pi 内核失败：${msg}`);
+      return null;
+    }
+  },
+
+  startDesktopLocalHost: async (opts) => {
+    if (!platformBridge.startLocalHost) {
+      get().showToast('仅桌面端支持启动本机 Host');
+      return;
+    }
+    set({ desktopHostBusy: true });
+    try {
+      const st = await platformBridge.startLocalHost(opts?.relayUrl, opts?.port, {
+        relaySecret: opts?.relaySecret,
+        hostName: opts?.hostName
+      });
+      set({ desktopHostBusy: false });
+      get().showToast(st.running ? `本机 Host 已启动 (${st.directUrl || '7788'})` : '本机 Host 未能启动');
+      await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
+    } catch (err) {
+      set({ desktopHostBusy: false });
+      get().showToast(`启动本机 Host 失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  stopDesktopLocalHost: async () => {
+    if (!platformBridge.stopLocalHost) return;
+    set({ desktopHostBusy: true });
+    try {
+      await platformBridge.stopLocalHost();
+      set({ desktopHostBusy: false });
+      get().showToast('已停止本机 Host');
+      await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
+    } catch (err) {
+      set({ desktopHostBusy: false });
+      get().showToast(`停止本机 Host 失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  fetchHostPiInfo: async (opts) => {
+    if (!liveTransport.isConnected) return null;
+    set({ hostPiLoading: true });
+    try {
+      const info = await liveTransport.rpc<PiRuntimeInfo>(
+        {
+          method: 'host.piInfo',
+          params: {
+            checkLatest: Boolean(opts?.checkLatest),
+            ...(opts?.packageName ? { packageName: opts.packageName } : {})
+          }
+        },
+        { timeoutMs: 25_000 }
+      );
+      set({ hostPiInfo: info, hostPiLoading: false });
+      if (!opts?.silent && opts?.checkLatest) {
+        if (info.error) {
+          get().showToast(info.error);
+        } else if (info.updateAvailable && info.latestVersion) {
+          get().showToast(`宿主机 Pi 内核发现新版 v${info.latestVersion}`);
+        } else {
+          get().showToast(`宿主机 Pi 内核已是最新${info.currentVersion ? ` (v${info.currentVersion})` : ''}`);
+        }
+      }
+      return info;
+    } catch (err) {
+      set({ hostPiLoading: false });
+      if (!opts?.silent) {
+        get().showToast(`读取宿主机 Pi 版本失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+      return null;
+    }
+  },
+
+  updateHostPi: async (packageSpec) => {
+    if (!liveTransport.isConnected) {
+      get().showToast('当前未连接到宿主机');
+      return null;
+    }
+    set({ hostPiUpdating: true });
+    try {
+      const res = await liveTransport.rpc<PiUpdateResult>(
+        {
+          method: 'host.updatePi',
+          params: { ...(packageSpec?.trim() ? { packageSpec: packageSpec.trim() } : {}) }
+        },
+        { timeoutMs: 185_000 }
+      );
+      set({ hostPiUpdating: false, hostPiOutput: res.output || res.error || '' });
+      if (res.ok) {
+        get().showToast(`宿主机 Pi 内核已更新至 v${res.currentVersion || '最新'}，新会话将自动生效`);
+        await get().fetchHostPiInfo({ checkLatest: false, silent: true });
+      } else {
+        get().showToast(res.error || '更新宿主机 Pi 内核失败');
+      }
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ hostPiUpdating: false, hostPiOutput: msg });
+      get().showToast(`更新宿主机 Pi 内核失败：${msg}`);
+      return null;
     }
   },
 

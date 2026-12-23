@@ -17,6 +17,39 @@ export interface LocalHostStatus {
   directUrl?: string;
 }
 
+export interface DesktopEnvStatus {
+  runtimeDir: string;
+  nodeInstalled: boolean;
+  nodeVersion?: string;
+  nodePath?: string;
+  npmInstalled: boolean;
+  npmVersion?: string;
+  hostInstalled: boolean;
+  hostManaged: boolean;
+  hostVersion?: string;
+  hostPath?: string;
+  hostRunning: boolean;
+  hostPid?: number;
+  hostDirectUrl?: string;
+  piInstalled: boolean;
+  piManaged: boolean;
+  piPackage: string;
+  piVersion?: string;
+  piLatestVersion?: string;
+  piUpdateAvailable: boolean;
+  piPath?: string;
+  checkedAt: string;
+}
+
+export interface DesktopInstallResult {
+  ok: boolean;
+  source: string;
+  version?: string;
+  path?: string;
+  output: string;
+  error?: string;
+}
+
 export interface DesktopUpdateInfo {
   available: boolean;
   version: string;
@@ -46,9 +79,16 @@ export interface DesktopNativeBridge {
   readonly appVersion: string;
   getOrCreateIdentity?: () => Promise<IdentityKeyPair>;
   pickLocalDirectory: () => Promise<string | null>;
-  startLocalHost: (relayUrl?: string, port?: number) => Promise<LocalHostStatus>;
+  startLocalHost: (
+    relayUrl?: string,
+    port?: number,
+    opts?: { relaySecret?: string; hostName?: string }
+  ) => Promise<LocalHostStatus>;
   stopLocalHost: () => Promise<LocalHostStatus>;
   localHostStatus: () => Promise<LocalHostStatus>;
+  getDesktopEnvStatus: (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
+  installLocalHost: (opts?: { relayUrl?: string; packageSpec?: string }) => Promise<DesktopInstallResult>;
+  installOrUpdateLocalPi: (opts?: { packageSpec?: string; globalInstall?: boolean }) => Promise<DesktopInstallResult>;
   checkAppUpdate: (relayUrl: string) => Promise<DesktopUpdateInfo | null>;
   downloadAppUpdate: (info: DesktopUpdateInfo, onProgress?: (pct: number) => void) => Promise<void>;
   installAppUpdateAndRestart: () => Promise<void>;
@@ -56,9 +96,9 @@ export interface DesktopNativeBridge {
 
 /**
  * Installs Tauri v2 native capabilities onto window.__PIGO_NATIVE_BRIDGE__
- * so the shared @pi-go/web frontend can seamlessly pick local folders,
- * manage a local pi-go-host daemon, and auto-download + install desktop
- * updates distributed directly by the self-hosted Relay.
+ * so the shared @pi-go/web frontend can pick local folders, install/update
+ * local pi-go-host & Pi kernel, manage the local Host supervisor, and
+ * auto-download + install desktop updates distributed directly by Relay.
  */
 export function createDesktopBridge(
   invoke: TauriInvoke,
@@ -78,10 +118,16 @@ export function createDesktopBridge(
     async pickLocalDirectory(): Promise<string | null> {
       return invoke<string | null>('pick_local_directory');
     },
-    async startLocalHost(relayUrl?: string, port?: number): Promise<LocalHostStatus> {
+    async startLocalHost(
+      relayUrl?: string,
+      port?: number,
+      extra?: { relaySecret?: string; hostName?: string }
+    ): Promise<LocalHostStatus> {
       return invoke<LocalHostStatus>('start_local_host', {
         relayUrl: relayUrl ?? null,
-        ...(typeof port === 'number' ? { port } : {})
+        ...(typeof port === 'number' ? { port } : {}),
+        ...(extra?.relaySecret ? { relaySecret: extra.relaySecret } : {}),
+        ...(extra?.hostName ? { hostName: extra.hostName } : {})
       });
     },
     async stopLocalHost(): Promise<LocalHostStatus> {
@@ -89,6 +135,27 @@ export function createDesktopBridge(
     },
     async localHostStatus(): Promise<LocalHostStatus> {
       return invoke<LocalHostStatus>('local_host_status');
+    },
+    async getDesktopEnvStatus(params?: { checkLatest?: boolean; piPackage?: string }): Promise<DesktopEnvStatus> {
+      return invoke<DesktopEnvStatus>('desktop_env_status', {
+        checkLatest: Boolean(params?.checkLatest),
+        ...(params?.piPackage ? { piPackage: params.piPackage } : {})
+      });
+    },
+    async installLocalHost(params?: { relayUrl?: string; packageSpec?: string }): Promise<DesktopInstallResult> {
+      return invoke<DesktopInstallResult>('install_local_host', {
+        relayUrl: params?.relayUrl ?? null,
+        packageSpec: params?.packageSpec ?? null
+      });
+    },
+    async installOrUpdateLocalPi(params?: {
+      packageSpec?: string;
+      globalInstall?: boolean;
+    }): Promise<DesktopInstallResult> {
+      return invoke<DesktopInstallResult>('install_or_update_local_pi', {
+        packageSpec: params?.packageSpec ?? null,
+        globalInstall: Boolean(params?.globalInstall)
+      });
     },
     async checkAppUpdate(relayUrl: string): Promise<DesktopUpdateInfo | null> {
       const target = await invoke<string>('desktop_update_target').catch(() => '');

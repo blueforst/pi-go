@@ -10,25 +10,30 @@ import {
   CaretRight,
   Check,
   CloudArrowUp,
+  Cpu,
   Database,
   Desktop,
   DeviceMobile,
+  DownloadSimple,
   FolderSimple,
   HardDrives,
   Info,
   Layout,
   MagnifyingGlass,
   Palette,
+  Play,
   PuzzlePiece,
   ShieldCheck,
   SlidersHorizontal,
   Sparkle,
+  Stop,
+  TerminalWindow,
   TextAa,
   Trash,
   WarningCircle,
   X
 } from '@phosphor-icons/react';
-import type { ProviderHeaderEntry, ProviderTestResult } from '@pi-go/protocol';
+import { DEFAULT_PI_PACKAGE, type ProviderHeaderEntry, type ProviderTestResult } from '@pi-go/protocol';
 import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
 import { platformBridge, THINKING_LABELS, useAppStore } from '../store/useAppStore';
 
@@ -176,6 +181,22 @@ export function SettingsPane() {
     checkHostUpdate,
     applyHostUpdate,
     setHostAutoUpdate,
+    desktopEnv,
+    desktopEnvLoading,
+    desktopHostBusy,
+    desktopPiBusy,
+    desktopInstallLog,
+    hostPiInfo,
+    hostPiLoading,
+    hostPiUpdating,
+    hostPiOutput,
+    fetchDesktopEnvStatus,
+    installDesktopLocalHost,
+    installOrUpdateDesktopPi,
+    startDesktopLocalHost,
+    stopDesktopLocalHost,
+    fetchHostPiInfo,
+    updateHostPi,
     setArchiveChat,
     deleteChat,
     restoreAllArchivedChats,
@@ -185,6 +206,15 @@ export function SettingsPane() {
     showToast
   } = useAppStore();
 
+  const isDesktop = platformBridge.kind === 'desktop-tauri';
+  const [desktopPiSpecDraft, setDesktopPiSpecDraft] = useState(`${DEFAULT_PI_PACKAGE}@latest`);
+  const [desktopPiGlobal, setDesktopPiGlobal] = useState(false);
+  const [desktopHostSpecDraft, setDesktopHostSpecDraft] = useState('');
+  const [desktopHostPortDraft, setDesktopHostPortDraft] = useState('7788');
+  const [desktopHostRelayDraft, setDesktopHostRelayDraft] = useState('');
+  const [desktopHostSecretDraft, setDesktopHostSecretDraft] = useState('');
+  const [desktopAdvancedOpen, setDesktopAdvancedOpen] = useState(false);
+  const [hostPiSpecDraft, setHostPiSpecDraft] = useState(`${DEFAULT_PI_PACKAGE}@latest`);
   const [confirmArchiveDeleteId, setConfirmArchiveDeleteId] = useState<string | null>(null);
   const [confirmClearArchived, setConfirmClearArchived] = useState(false);
 
@@ -349,6 +379,7 @@ export function SettingsPane() {
     'model-detail': activeModel?.name || '模型详情',
     appearance: '主题',
     data: '数据管理',
+    'local-env': '本机 Host 与 Pi 内核',
     hosts: '远程主机',
     relay: '自托管 Relay',
     devices: '已信任设备',
@@ -358,10 +389,14 @@ export function SettingsPane() {
   };
 
   useEffect(() => {
+    if (settingsPage === 'local-env' && isDesktop) {
+      void fetchDesktopEnvStatus({ checkLatest: false, silent: true });
+    }
     if (settingsPage === 'about' && connectedHostId) {
       void fetchHostUpdateStatus();
+      void fetchHostPiInfo({ checkLatest: false, silent: true });
     }
-  }, [settingsPage, connectedHostId, fetchHostUpdateStatus]);
+  }, [settingsPage, isDesktop, connectedHostId, fetchDesktopEnvStatus, fetchHostUpdateStatus, fetchHostPiInfo]);
 
   const archivedChats = useMemo(() => (host?.chats ?? []).filter((c) => c.archived), [host?.chats]);
 
@@ -540,6 +575,8 @@ export function SettingsPane() {
     models: 1,
     'title-summary': 1,
     appearance: 1,
+    data: 1,
+    'local-env': 1,
     hosts: 1,
     relay: 1,
     devices: 1,
@@ -683,6 +720,24 @@ export function SettingsPane() {
                   label: '连接与安全',
                   hue: HUE.hosts,
                   rows: [
+                    ...(isDesktop
+                      ? [
+                          {
+                            title: '本机 Host 与 Pi 内核',
+                            val: desktopEnv
+                              ? desktopEnv.piUpdateAvailable && desktopEnv.piLatestVersion
+                                ? `Pi 有新版 v${desktopEnv.piLatestVersion}`
+                                : desktopEnv.hostRunning
+                                  ? `Host 运行中${desktopEnv.piVersion ? ` · Pi v${desktopEnv.piVersion}` : ''}`
+                                  : desktopEnv.hostInstalled && desktopEnv.piInstalled
+                                    ? `已安装 · Pi v${desktopEnv.piVersion || '?'}`
+                                    : '一键安装 Host 与 Pi'
+                              : '安装与更新',
+                            icon: <Cpu size={18} />,
+                            onClick: () => setSettingsPage('local-env')
+                          }
+                        ]
+                      : []),
                     { title: '远程主机', val: `${hosts.filter((h) => h.status === 'online').length} 台在线`, icon: <Desktop size={18} />, onClick: () => setSettingsPage('hosts') },
                     { title: '自托管 Relay', val: relayUrl.replace(/^https?:\/\//, ''), icon: <CloudArrowUp size={18} />, onClick: () => setSettingsPage('relay') },
                     { title: '已信任设备', val: `${trustedDevices.length} 台`, icon: <DeviceMobile size={18} />, onClick: () => setSettingsPage('devices') }
@@ -1792,9 +1847,385 @@ export function SettingsPane() {
             </>
           )}
 
-          {/* 5. HOSTS / RELAY / DEVICES / PLUGINS / ABOUT */}
+          {/* 5. LOCAL-ENV (Desktop) / HOSTS / RELAY / DEVICES / PLUGINS / ABOUT */}
+          {settingsPage === 'local-env' && (
+            <div className="space-y-3">
+              {/* Runtime Prerequisites */}
+              <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold">本机运行环境</div>
+                    <div className="text-[11.5px] dsh-text-ter mt-0.5 truncate font-mono">
+                      托管目录：{desktopEnv?.runtimeDir || '~/.pi-go/runtime'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void fetchDesktopEnvStatus({
+                        checkLatest: true,
+                        piPackage: desktopPiSpecDraft.trim() || undefined
+                      })
+                    }
+                    disabled={desktopEnvLoading}
+                    className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                  >
+                    <ArrowClockwise size={13} className={desktopEnvLoading ? 'animate-spin' : ''} />
+                    <span>重新检测</span>
+                  </button>
+                </div>
+
+                {!isDesktop ? (
+                  <div className="text-xs dsh-text-ter">
+                    当前运行在 {platformBridge.kind} 环境下，本机 Host 与 Pi 一键安装仅在桌面端（Tauri v2）可用；若需更新已连接远程宿主机的 Pi 内核，请前往「关于与更新」。
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 flex-wrap text-[11.5px]">
+                    <span
+                      className="px-2 py-0.5 rounded-full font-mono"
+                      style={{
+                        background: desktopEnv?.nodeInstalled
+                          ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                          : 'color-mix(in srgb, var(--dsh-err) 12%, transparent)',
+                        color: desktopEnv?.nodeInstalled ? 'var(--dsh-ok)' : 'var(--dsh-err)'
+                      }}
+                    >
+                      Node {desktopEnv?.nodeInstalled ? `v${desktopEnv.nodeVersion || '?'}` : '未检测到'}
+                    </span>
+                    <span
+                      className="px-2 py-0.5 rounded-full font-mono"
+                      style={{
+                        background: desktopEnv?.npmInstalled
+                          ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                          : 'color-mix(in srgb, var(--dsh-err) 12%, transparent)',
+                        color: desktopEnv?.npmInstalled ? 'var(--dsh-ok)' : 'var(--dsh-err)'
+                      }}
+                    >
+                      npm {desktopEnv?.npmInstalled ? `v${desktopEnv.npmVersion || '?'}` : '未检测到'}
+                    </span>
+                  </div>
+                )}
+
+                {isDesktop && desktopEnv && !desktopEnv.nodeInstalled && (
+                  <div
+                    className="text-xs rounded-xl px-3 py-2 flex items-start gap-1.5"
+                    style={{
+                      color: 'var(--dsh-warn)',
+                      background: 'color-mix(in srgb, var(--dsh-warn) 12%, transparent)'
+                    }}
+                  >
+                    <WarningCircle size={14} className="shrink-0 mt-0.5" />
+                    <span>未检测到 Node.js，请先安装 Node.js 22+（nodejs.org 或 Homebrew / nvm）后再点击安装。</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Local Host Card */}
+              {isDesktop && (
+                <div className="space-y-1.5">
+                  <div className="px-3 text-[12.5px] font-medium dsh-text-sec">本机 Host（pi-go-host）</div>
+                  <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-semibold flex items-center gap-1.5 flex-wrap">
+                          <span>Pi-Go Host</span>
+                          <span
+                            className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
+                            style={{
+                              background: desktopEnv?.hostRunning
+                                ? 'color-mix(in srgb, var(--dsh-ok) 14%, transparent)'
+                                : desktopEnv?.hostInstalled
+                                  ? 'color-mix(in srgb, var(--dsh-accent) 13%, transparent)'
+                                  : 'var(--dsh-pill-bg)',
+                              color: desktopEnv?.hostRunning
+                                ? 'var(--dsh-ok)'
+                                : desktopEnv?.hostInstalled
+                                  ? 'var(--dsh-accent)'
+                                  : 'var(--dsh-text-tertiary)'
+                            }}
+                          >
+                            {desktopEnv?.hostRunning
+                              ? `运行中${desktopEnv.hostPid ? ` · PID ${desktopEnv.hostPid}` : ''}`
+                              : desktopEnv?.hostInstalled
+                                ? `已安装${desktopEnv.hostVersion ? ` v${desktopEnv.hostVersion}` : ''}`
+                                : '未安装'}
+                          </span>
+                        </div>
+                        <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
+                          {desktopEnv?.hostPath
+                            ? `${desktopEnv.hostManaged ? '托管安装 · ' : '系统 PATH · '}${desktopEnv.hostPath}`
+                            : '优先从已配置 Relay 极速下载校验版 Host 包，若 Relay 未托管则自动回退 npm 安装（免 sudo）。'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={desktopHostBusy}
+                        onClick={() =>
+                          void installDesktopLocalHost({
+                            relayUrl: desktopHostRelayDraft.trim() || relayUrl,
+                            packageSpec: desktopHostSpecDraft.trim() || undefined
+                          })
+                        }
+                        className="flex-1 min-w-[140px] h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
+                        style={{ background: 'var(--dsh-accent)' }}
+                      >
+                        <DownloadSimple size={14} className={desktopHostBusy ? 'animate-pulse' : ''} />
+                        <span>
+                          {desktopHostBusy
+                            ? '正在处理 Host…'
+                            : desktopEnv?.hostInstalled
+                              ? '重新安装 / 更新 Host'
+                              : '一键安装 Host'}
+                        </span>
+                      </button>
+
+                      {desktopEnv?.hostInstalled && (
+                        <button
+                          type="button"
+                          disabled={desktopHostBusy}
+                          onClick={() => {
+                            if (desktopEnv.hostRunning) {
+                              void stopDesktopLocalHost();
+                            } else {
+                              const parsedPort = Number(desktopHostPortDraft);
+                              void startDesktopLocalHost({
+                                relayUrl: desktopHostRelayDraft.trim() || relayUrl || undefined,
+                                port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 7788,
+                                relaySecret: desktopHostSecretDraft.trim() || undefined
+                              });
+                            }
+                          }}
+                          className="dsh-key-btn h-9 px-3.5 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                          style={{
+                            color: desktopEnv.hostRunning ? 'var(--dsh-err)' : 'var(--dsh-ok)',
+                            background: desktopEnv.hostRunning
+                              ? 'color-mix(in srgb, var(--dsh-err) 11%, transparent)'
+                              : 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                          }}
+                        >
+                          {desktopEnv.hostRunning ? <Stop size={13} weight="fill" /> : <Play size={13} weight="fill" />}
+                          <span>{desktopEnv.hostRunning ? '停止 Host' : '启动本机 Host'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Local Pi Kernel Card */}
+              {isDesktop && (
+                <div className="space-y-1.5">
+                  <div className="px-3 text-[12.5px] font-medium dsh-text-sec">本机 Pi 内核（pi-coding-agent）</div>
+                  <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-semibold flex items-center gap-1.5 flex-wrap">
+                          <span>Pi 内核</span>
+                          <span
+                            className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
+                            style={{
+                              background: desktopEnv?.piUpdateAvailable
+                                ? 'color-mix(in srgb, var(--dsh-accent) 14%, transparent)'
+                                : desktopEnv?.piInstalled
+                                  ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                                  : 'var(--dsh-pill-bg)',
+                              color: desktopEnv?.piUpdateAvailable
+                                ? 'var(--dsh-accent)'
+                                : desktopEnv?.piInstalled
+                                  ? 'var(--dsh-ok)'
+                                  : 'var(--dsh-text-tertiary)'
+                            }}
+                          >
+                            {desktopEnv?.piInstalled
+                              ? desktopEnv.piUpdateAvailable && desktopEnv.piLatestVersion
+                                ? `v${desktopEnv.piVersion || '?'} → 可更新至 v${desktopEnv.piLatestVersion}`
+                                : `已安装 v${desktopEnv.piVersion || '?'}`
+                              : '未安装'}
+                          </span>
+                        </div>
+                        <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
+                          {desktopEnv?.piPath
+                            ? `${desktopEnv.piManaged ? '托管目录 · ' : '系统 PATH · '}${desktopEnv.piPath}`
+                            : '默认免 sudo 安装到 ~/.pi-go/runtime/pi，启动本机 Host 时自动注入 PATH。'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={desktopEnvLoading || desktopPiBusy}
+                        onClick={() =>
+                          void fetchDesktopEnvStatus({
+                            checkLatest: true,
+                            piPackage: desktopPiSpecDraft.trim() || undefined
+                          })
+                        }
+                        className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                      >
+                        <ArrowClockwise size={13} className={desktopEnvLoading ? 'animate-spin' : ''} />
+                        <span>查新版</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={desktopPiBusy || !desktopEnv?.npmInstalled}
+                        onClick={() =>
+                          void installOrUpdateDesktopPi({
+                            packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
+                            globalInstall: desktopPiGlobal
+                          })
+                        }
+                        className="flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
+                        style={{ background: 'var(--dsh-accent)' }}
+                      >
+                        {desktopEnv?.piInstalled ? (
+                          <ArrowCircleUp size={15} weight="fill" className={desktopPiBusy ? 'animate-pulse' : ''} />
+                        ) : (
+                          <DownloadSimple size={14} className={desktopPiBusy ? 'animate-pulse' : ''} />
+                        )}
+                        <span>
+                          {desktopPiBusy
+                            ? '正在安装/更新 Pi 内核…'
+                            : desktopEnv?.piInstalled
+                              ? desktopEnv.piUpdateAvailable && desktopEnv.piLatestVersion
+                                ? `更新 Pi 内核至 v${desktopEnv.piLatestVersion}`
+                                : '更新 Pi 内核至最新版'
+                              : '一键安装 Pi 内核'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* Advanced options toggle */}
+                    <button
+                      type="button"
+                      onClick={() => setDesktopAdvancedOpen((v) => !v)}
+                      className="text-[11.5px] dsh-text-ter hover:underline inline-flex items-center gap-1"
+                    >
+                      <CaretRight size={11} className={`dsh-chevron ${desktopAdvancedOpen ? 'rotate-90' : ''}`} />
+                      <span>高级安装与启动选项（内核包源 / 版本 / Relay 绑定）</span>
+                    </button>
+
+                    {desktopAdvancedOpen && (
+                      <div className="space-y-2.5 pt-1 text-xs">
+                        <div className="space-y-1">
+                          <label className="dsh-text-sec font-medium">Pi 内核包与版本</label>
+                          <input
+                            type="text"
+                            value={desktopPiSpecDraft}
+                            onChange={(e) => setDesktopPiSpecDraft(e.target.value)}
+                            placeholder={`${DEFAULT_PI_PACKAGE}@latest`}
+                            className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+                            style={{ background: 'var(--dsh-pill-bg)' }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setDesktopPiGlobal((v) => !v)}
+                          className="w-full flex items-center justify-between gap-2 py-1 text-left"
+                        >
+                          <span className="dsh-text-sec">使用 npm 全局安装（-g，默认免 sudo 安装到用户托管目录）</span>
+                          <ToggleSwitch on={desktopPiGlobal} />
+                        </button>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <label className="dsh-text-sec font-medium">本机 Host 监听端口</label>
+                            <input
+                              type="text"
+                              value={desktopHostPortDraft}
+                              onChange={(e) => setDesktopHostPortDraft(e.target.value)}
+                              placeholder="7788"
+                              className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+                              style={{ background: 'var(--dsh-pill-bg)' }}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="dsh-text-sec font-medium">自定义 Host 包源（留空优先 Relay）</label>
+                            <input
+                              type="text"
+                              value={desktopHostSpecDraft}
+                              onChange={(e) => setDesktopHostSpecDraft(e.target.value)}
+                              placeholder="@pi-go/host@latest"
+                              className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+                              style={{ background: 'var(--dsh-pill-bg)' }}
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <label className="dsh-text-sec font-medium">本机 Host 连接的 Relay 地址（可选）</label>
+                            <input
+                              type="text"
+                              value={desktopHostRelayDraft}
+                              onChange={(e) => setDesktopHostRelayDraft(e.target.value)}
+                              placeholder={relayUrl || 'https://pi.example.com'}
+                              className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+                              style={{ background: 'var(--dsh-pill-bg)' }}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="dsh-text-sec font-medium">RELAY_SECRET（可选）</label>
+                            <input
+                              type="password"
+                              value={desktopHostSecretDraft}
+                              onChange={(e) => setDesktopHostSecretDraft(e.target.value)}
+                              placeholder="仅需向 Relay 注册时填写"
+                              className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+                              style={{ background: 'var(--dsh-pill-bg)' }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Installation Log */}
+              {desktopInstallLog && (
+                <div className="dsh-glass-card rounded-[16px] p-3 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11.5px] font-medium dsh-text-sec">
+                    <TerminalWindow size={13} />
+                    <span>最近一次安装/更新输出</span>
+                  </div>
+                  <pre
+                    className="text-[11px] font-mono dsh-text-sec whitespace-pre-wrap break-all max-h-40 overflow-y-auto quiet-scroll rounded-xl p-2.5 select-text"
+                    style={{ background: 'var(--dsh-pill-bg)' }}
+                  >
+                    {desktopInstallLog}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
           {settingsPage === 'hosts' && (
             <>
+              {isDesktop && (
+                <button
+                  type="button"
+                  onClick={() => setSettingsPage('local-env')}
+                  className="w-full dsh-glass-card rounded-[14px] px-3 py-2.5 flex items-center justify-between gap-2 text-left pressable dsh-row"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                      style={{ background: HUE.hosts.bg, color: HUE.hosts.fg }}
+                    >
+                      <Cpu size={17} />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[13.5px] font-medium truncate">本机 Host 与 Pi 内核管理</div>
+                      <div className="text-[11.5px] dsh-text-ter truncate">
+                        一键安装/启停本机 pi-go-host，安装或更新 Pi 内核
+                      </div>
+                    </div>
+                  </div>
+                  <CaretRight size={15} className="dsh-text-ter shrink-0" />
+                </button>
+              )}
               <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                 {hosts.map((h, i) => (
                   <React.Fragment key={h.id}>
@@ -2801,6 +3232,101 @@ export function SettingsPane() {
                           </div>
                           <ToggleSwitch on={hostUpdate.autoUpdate} />
                         </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Connected Host Pi Kernel Update Card */}
+                <div className="space-y-1.5">
+                  <div className="px-3 text-[12.5px] font-medium dsh-text-sec">宿主机 Pi 内核更新</div>
+                  <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-2.5">
+                    {!connectedHostId ? (
+                      <div className="text-xs dsh-text-ter">连接宿主机后可查看并一键更新宿主机 Pi 内核</div>
+                    ) : (
+                      <>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[13.5px] font-semibold flex items-center gap-1.5 flex-wrap">
+                              <span>
+                                Pi {hostPiInfo?.currentVersion ? `v${hostPiInfo.currentVersion}` : hostPiInfo?.installed ? '已安装' : '未检测到'}
+                              </span>
+                              {hostPiInfo?.updateAvailable && hostPiInfo.latestVersion && (
+                                <span
+                                  className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
+                                  style={{
+                                    background: 'color-mix(in srgb, var(--dsh-accent) 14%, transparent)',
+                                    color: 'var(--dsh-accent)'
+                                  }}
+                                >
+                                  可更新至 v{hostPiInfo.latestVersion}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11.5px] dsh-text-ter mt-0.5 break-all font-mono">
+                              {hostPiInfo?.binaryPath
+                                ? `${hostPiInfo.managed ? '宿主机持久化托管 · ' : '系统路径 · '}${hostPiInfo.binaryPath}`
+                                : `包源：${hostPiInfo?.packageName || DEFAULT_PI_PACKAGE}`}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={hostPiLoading || hostPiUpdating}
+                            onClick={() =>
+                              void fetchHostPiInfo({
+                                checkLatest: true,
+                                packageName: hostPiSpecDraft.trim() || undefined
+                              })
+                            }
+                            className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                          >
+                            <ArrowClockwise size={13} className={hostPiLoading ? 'animate-spin' : ''} />
+                            <span>查新版</span>
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={hostPiSpecDraft}
+                            onChange={(e) => setHostPiSpecDraft(e.target.value)}
+                            placeholder={`${DEFAULT_PI_PACKAGE}@latest`}
+                            className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+                            style={{ background: 'var(--dsh-pill-bg)' }}
+                          />
+                          <button
+                            type="button"
+                            disabled={hostPiUpdating}
+                            onClick={() => void updateHostPi(hostPiSpecDraft.trim() || undefined)}
+                            className="h-8 px-3 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 shrink-0 pressable disabled:opacity-50"
+                            style={{ background: 'var(--dsh-accent)' }}
+                          >
+                            <ArrowCircleUp size={14} weight="fill" className={hostPiUpdating ? 'animate-pulse' : ''} />
+                            <span>{hostPiUpdating ? '更新中…' : '更新 Pi 内核'}</span>
+                          </button>
+                        </div>
+
+                        {hostPiInfo?.error && (
+                          <div
+                            className="text-xs rounded-xl px-3 py-2 flex items-start gap-1.5"
+                            style={{
+                              color: 'var(--dsh-err)',
+                              background: 'color-mix(in srgb, var(--dsh-err) 10%, transparent)'
+                            }}
+                          >
+                            <WarningCircle size={14} className="shrink-0 mt-0.5" />
+                            <span className="break-all">{hostPiInfo.error}</span>
+                          </div>
+                        )}
+
+                        {hostPiOutput && (
+                          <pre
+                            className="text-[11px] font-mono dsh-text-sec whitespace-pre-wrap break-all max-h-32 overflow-y-auto quiet-scroll rounded-xl p-2 select-text"
+                            style={{ background: 'var(--dsh-pill-bg)' }}
+                          >
+                            {hostPiOutput}
+                          </pre>
+                        )}
                       </>
                     )}
                   </div>

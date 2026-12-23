@@ -7,4 +7,5 @@ export * from './workspace-inspect.js';
 export * from './tarball.js';
 export * from './updater.js';
 export * from './supervisor.js';
+export * from './pi-runtime.js';
 export * from './daemon.js';

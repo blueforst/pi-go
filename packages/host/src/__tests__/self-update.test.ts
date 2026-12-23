@@ -258,4 +258,57 @@ process.exit(1);
     expect(finalState.pending).toBeUndefined();
     expect(finalState.rollbackFrom).toBe('0.3.0-b3');
   });
+
+  it('PiRuntimeManager inspects, installs/updates managed Pi kernel, and rejects disallowed packages', async () => {
+    const { PiRuntimeManager } = await import('../pi-runtime.js');
+    const root = makeTempDir('pigo-pi-rt-');
+    const configDir = path.join(root, 'cfg');
+    const desktopPiDir = path.join(root, 'desktop-pi');
+
+    let installedVersion = '1.10.0';
+    const mgr = new PiRuntimeManager({
+      configDir,
+      desktopRuntimeDir: desktopPiDir,
+      execRunner: async (cmd, args) => {
+        if (args[0] === '--version') {
+          return { stdout: `pi ${installedVersion}\n`, stderr: '' };
+        }
+        if (args[0] === 'view') {
+          return { stdout: '1.12.0\n', stderr: '' };
+        }
+        if (args[0] === 'install') {
+          const binDir = path.join(mgr.managedDir, 'node_modules', '.bin');
+          fs.mkdirSync(binDir, { recursive: true });
+          const binPath = path.join(binDir, process.platform === 'win32' ? 'pi.cmd' : 'pi');
+          fs.writeFileSync(binPath, '#!/bin/sh\necho 1.12.0\n', { mode: 0o755 });
+          fs.writeFileSync(
+            path.join(mgr.managedDir, 'package.json'),
+            JSON.stringify({ dependencies: { '@earendil-works/pi-coding-agent': '^1.12.0' } })
+          );
+          installedVersion = '1.12.0';
+          return { stdout: `added 42 packages (${cmd})`, stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      }
+    });
+
+    // Rejects arbitrary/unsafe package spec
+    const bad = await mgr.installOrUpdate('pi', { packageSpec: 'malicious-pkg@1.0.0' });
+    expect(bad.ok).toBe(false);
+    expect(bad.error).toMatch(/不允许/);
+
+    // Installs managed Pi kernel cleanly
+    const res = await mgr.installOrUpdate('pi', { packageSpec: '@earendil-works/pi-coding-agent@latest' });
+    expect(res.ok).toBe(true);
+    expect(res.currentVersion).toBe('1.12.0');
+    expect(res.binaryPath).toContain(path.join('pi-runtime', 'node_modules', '.bin'));
+
+    // Subsequent inspect resolves managed binary and detects up-to-date version
+    const info = await mgr.inspect('pi', { checkLatest: true });
+    expect(info.installed).toBe(true);
+    expect(info.managed).toBe(true);
+    expect(info.currentVersion).toBe('1.12.0');
+    expect(info.latestVersion).toBe('1.12.0');
+    expect(info.updateAvailable).toBe(false);
+  });
 });
