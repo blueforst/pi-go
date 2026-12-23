@@ -249,6 +249,7 @@ export class PiGoRelayServer {
     return {
       relayTime: new Date().toISOString(),
       policy: this.hub.getPolicy(),
+      piDefaults: this.hub.getPiDefaults(),
       catalog: this.updates.getIndex(),
       hosts: this.hub.toHostInfos(views),
       activeRollout: this.hub.getActiveRollout()
@@ -259,6 +260,14 @@ export class PiGoRelayServer {
     const policy = this.hub.getPolicy();
     for (const host of this.hosts.values()) {
       sendJson(host.ws, { type: 'hub_policy', policy });
+    }
+  }
+
+  private broadcastPiDefaults(): void {
+    const defaults = this.hub.getPiDefaults();
+    if (!defaults) return;
+    for (const host of this.hosts.values()) {
+      sendJson(host.ws, { type: 'hub_pi_defaults', defaults });
     }
   }
 
@@ -399,6 +408,25 @@ export class PiGoRelayServer {
         this.broadcastHubPolicy();
         this.scheduleHubActions();
         writeHubJson(res, 200, { ok: true, policy, snapshot: this.getHubSnapshot() });
+        return;
+      }
+
+      if (pathname === '/api/hub/pi-defaults' && method === 'GET') {
+        writeHubJson(res, 200, { ok: true, piDefaults: this.hub.getPiDefaults() });
+        return;
+      }
+
+      if (pathname === '/api/hub/pi-defaults' && (method === 'PATCH' || method === 'PUT')) {
+        const raw = await readRequestBody(req, MAX_HUB_JSON_BYTES);
+        const body = raw.byteLength > 0 ? (JSON.parse(raw.toString('utf8')) as Record<string, unknown>) : {};
+        const profileInput =
+          body && typeof body.profile === 'object' && body.profile !== null ? body.profile : body;
+        const piDefaults = this.hub.updatePiDefaults({
+          profile: profileInput as Parameters<RelayHostHub['updatePiDefaults']>[0]['profile'],
+          updatedByHostName: 'Relay Hub Admin'
+        });
+        this.broadcastPiDefaults();
+        writeHubJson(res, 200, { ok: true, piDefaults, snapshot: this.getHubSnapshot() });
         return;
       }
 
@@ -640,6 +668,10 @@ export class PiGoRelayServer {
         this.hosts.set(msg.hostId, session);
         sendJson(ws, { type: 'host_registered', hostId: msg.hostId });
         sendJson(ws, { type: 'hub_policy', policy: this.hub.getPolicy() });
+        const piDefaults = this.hub.getPiDefaults();
+        if (piDefaults) {
+          sendJson(ws, { type: 'hub_pi_defaults', defaults: piDefaults });
+        }
         const hostUpdate = this.updates.getTargetSummary('host');
         if (hostUpdate) {
           sendJson(ws, {
@@ -666,6 +698,23 @@ export class PiGoRelayServer {
       if (msg.type === 'host_telemetry') {
         session.telemetry = msg.telemetry;
         this.scheduleHubActions();
+        return;
+      }
+
+      if (msg.type === 'host_pi_defaults_update') {
+        try {
+          this.hub.updatePiDefaults({
+            profile: msg.profile,
+            updatedByHostId: session.hostId,
+            updatedByHostName: session.hostName
+          });
+          this.broadcastPiDefaults();
+        } catch (err) {
+          sendJson(ws, {
+            type: 'host_error',
+            error: err instanceof Error ? err.message : 'Failed to update global Pi defaults'
+          });
+        }
         return;
       }
 

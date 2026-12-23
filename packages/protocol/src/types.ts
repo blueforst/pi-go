@@ -1,4 +1,5 @@
 import type { HandshakeAckMessage, HandshakeInitMessage } from './channel.js';
+import type { PiProfileEnvelope, PiRuntimeProfile, PiSettingsState } from './pi-settings.js';
 import type {
   HostHubTelemetry,
   HostUpdateStatus,
@@ -37,6 +38,11 @@ export type RelayHostToServerMessage =
   | {
       type: 'host_telemetry';
       telemetry: HostHubTelemetry;
+    }
+  | {
+      type: 'host_pi_defaults_update';
+      profile: PiRuntimeProfile;
+      baseRevision?: number;
     }
   | {
       type: 'hub_command_result';
@@ -94,6 +100,7 @@ export type RelayServerToHostMessage =
   | { type: 'client_disconnected'; connId: string }
   | { type: 'update_available'; target: 'host'; version: string; buildId: string }
   | { type: 'hub_policy'; policy: RelayHubPolicy }
+  | { type: 'hub_pi_defaults'; defaults: PiProfileEnvelope }
   | { type: 'hub_command'; commandId: string; command: RelayHubCommand };
 
 export type RelayServerToClientMessage =
@@ -505,6 +512,13 @@ export type ClientRpcRequest =
   | { id: string; method: 'devices.revoke'; params: { deviceId: string } }
   | { id: string; method: 'pair.startWindow'; params?: { ttlSec?: number } }
   | { id: string; method: 'pair.decide'; params: { pendingId: string; approve: boolean } }
+  | { id: string; method: 'piSettings.get' }
+  | { id: string; method: 'piSettings.updateGlobal'; params: { profile: PiRuntimeProfile } }
+  | {
+      id: string;
+      method: 'piSettings.updateHostOverride';
+      params: { overrideEnabled: boolean; profile?: PiRuntimeProfile | null };
+    }
   | { id: string; method: 'extensionUi.list'; params?: { sessionId?: string } }
   | {
       id: string;
@@ -520,4 +534,5 @@ export type HostRpcMessage =
   | { type: 'ui_request_resolved'; sessionId: string; requestId: string }
   | { type: 'pair_request_incoming'; pendingId: string; deviceName: string; platform: string; clientIp: string; sasCode: string }
   | { type: 'endpoints_updated'; relayUrl?: string; lanUrls?: string[] }
-  | { type: 'host_update_status'; status: HostUpdateStatus };
+  | { type: 'host_update_status'; status: HostUpdateStatus }
+  | { type: 'pi_settings_updated'; state: PiSettingsState };

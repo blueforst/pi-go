@@ -12,6 +12,9 @@ import {
   type PiModelEntry,
   type PiProviderEntry,
   type PiRuntimeInfo,
+  type PiRuntimeProfile,
+  type PiSettingsApplyResult,
+  type PiSettingsState,
   type PiUpdateResult,
   type ProviderHeaderEntry,
   type ProviderTestResult,
@@ -321,6 +324,7 @@ export type SettingsPage =
   | 'hub'
   | 'models'
   | 'title-summary'
+  | 'pi-settings'
   | 'provider-detail'
   | 'model-detail'
   | 'workspaces'
@@ -821,6 +825,9 @@ export interface AppState {
   trustedDevices: TrustedDeviceSummary[];
   enabledPlugins: Record<string, boolean>;
   magicContextConfig: MagicContextConfigResult | null;
+  piSettings: PiSettingsState | null;
+  piSettingsLoading: boolean;
+  piSettingsSaving: boolean;
   diskUsage: HostDiskUsageResult | null;
   diskUsageLoading: boolean;
 
@@ -996,6 +1003,12 @@ export interface AppState {
     dreamerModel?: string;
     executeThresholdPct?: number;
   }) => Promise<MagicContextConfigResult | null>;
+  fetchPiSettings: (opts?: { silent?: boolean }) => Promise<PiSettingsState | null>;
+  updateGlobalPiSettings: (profile: PiRuntimeProfile) => Promise<PiSettingsApplyResult | null>;
+  updateHostPiOverride: (
+    overrideEnabled: boolean,
+    profile?: PiRuntimeProfile | null
+  ) => Promise<PiSettingsApplyResult | null>;
   addWorkspaceToActiveHost: (
     name: string,
     dirPath: string,
@@ -1059,6 +1072,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   trustedDevices: [],
   enabledPlugins: loadEnabledPlugins(),
   magicContextConfig: null,
+  piSettings: null,
+  piSettingsLoading: false,
+  piSettingsSaving: false,
   diskUsage: null,
   diskUsageLoading: false,
   clientUpdate: createInitialClientUpdateStatus(platformBridge.kind),
@@ -1828,7 +1844,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       blankWsId: h.workspaces[0]?.id ?? '',
       sidebarWorkspaceId: null,
       leftOpenOverlay: false,
-      ...(s.activeHostId !== activeHostId ? { pendingUiRequests: [] } : {})
+      ...(s.activeHostId !== activeHostId ? { pendingUiRequests: [], piSettings: null } : {})
     });
     // Explicit re-selection must also recover a half-open socket.
     void s.connectSavedHost(activeHostId);
@@ -3496,6 +3512,86 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  fetchPiSettings: async (opts) => {
+    const s = get();
+    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
+      return s.piSettings;
+    }
+    if (!opts?.silent) set({ piSettingsLoading: true });
+    try {
+      const state = await liveTransport.rpc<PiSettingsState>({ method: 'piSettings.get' });
+      set({ piSettings: state, piSettingsLoading: false });
+      return state;
+    } catch (err) {
+      set({ piSettingsLoading: false });
+      if (!opts?.silent) {
+        get().showToast(`读取 Pi 配置失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+      return get().piSettings;
+    }
+  },
+
+  updateGlobalPiSettings: async (profile) => {
+    const s = get();
+    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
+      s.showToast('请先连接宿主机后再保存 Pi 配置');
+      return null;
+    }
+    set({ piSettingsSaving: true });
+    try {
+      const res = await liveTransport.rpc<PiSettingsApplyResult>({
+        method: 'piSettings.updateGlobal',
+        params: { profile }
+      });
+      set({ piSettings: res.state, piSettingsSaving: false });
+      const syncPart = res.syncedToRelay ? '并同步至所有宿主机' : '（当前直连模式，仅保存在本机）';
+      const workerNote =
+        res.activeRunningWorkers > 0
+          ? `；${res.activeRunningWorkers} 个运行中会话将于本轮结束后生效`
+          : res.recycledIdleWorkers > 0
+            ? `；已刷新 ${res.recycledIdleWorkers} 个空闲会话`
+            : '';
+      get().showToast(`已保存全局默认 Pi 配置${syncPart}${workerNote}`);
+      return res;
+    } catch (err) {
+      set({ piSettingsSaving: false });
+      get().showToast(`保存全局 Pi 配置失败：${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  },
+
+  updateHostPiOverride: async (overrideEnabled, profile) => {
+    const s = get();
+    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
+      s.showToast('请先连接宿主机后再修改本机 Pi 配置');
+      return null;
+    }
+    set({ piSettingsSaving: true });
+    try {
+      const res = await liveTransport.rpc<PiSettingsApplyResult>({
+        method: 'piSettings.updateHostOverride',
+        params: { overrideEnabled, ...(profile !== undefined ? { profile } : {}) }
+      });
+      set({ piSettings: res.state, piSettingsSaving: false });
+      const workerNote =
+        res.activeRunningWorkers > 0
+          ? `（${res.activeRunningWorkers} 个运行中会话将于本轮结束后生效）`
+          : res.recycledIdleWorkers > 0
+            ? `（已刷新 ${res.recycledIdleWorkers} 个空闲会话）`
+            : '';
+      get().showToast(
+        overrideEnabled
+          ? `已应用当前宿主机独立 Pi 配置${workerNote}`
+          : `已恢复跟随所有宿主机默认 Pi 配置${workerNote}`
+      );
+      return res;
+    } catch (err) {
+      set({ piSettingsSaving: false });
+      get().showToast(`保存当前宿主机 Pi 配置失败：${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  },
+
   addWorkspaceToActiveHost: async (name, dirPath, opts) => {
     const s = get();
     if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
@@ -3635,7 +3731,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
     activeUiHydrateTracker = uiTracker;
     try {
-      const [info, wsRes, provRes, devRes, sessRes, cmdRes, mcCfg, uiRes] = await Promise.all([
+      const [info, wsRes, provRes, devRes, sessRes, cmdRes, mcCfg, uiRes, piSettingsRes] = await Promise.all([
         liveTransport.rpc<{
           hostId: string;
           hostName: string;
@@ -3687,7 +3783,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           .catch(() => null),
         liveTransport
           .rpc<{ requests?: ExtensionUiRequestItem[] }>({ method: 'extensionUi.list', params: {} })
-          .catch(() => ({ requests: [] }))
+          .catch(() => ({ requests: [] })),
+        liveTransport
+          .rpc<PiSettingsState>({ method: 'piSettings.get' })
+          .catch(() => null)
       ]);
 
       if (activeUiHydrateTracker === uiTracker) {
@@ -3887,6 +3986,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           hostCommands: cmdRes.commands || [],
           enabledPlugins: nextEnabledPlugins,
           magicContextConfig: mcCfg,
+          piSettings: piSettingsRes,
           hostUpdate: info.updateStatus ?? null,
           settingsOpen: false
         };
@@ -4064,6 +4164,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         const ver = msg.status.stagedVersion || msg.status.availableVersion || '';
         get().showToast(`宿主机正在更新至 ${ver ? `v${ver}` : '新版本'} 并重启，稍后将自动重连…`);
       }
+      return;
+    }
+    if (msg.type === 'pi_settings_updated') {
+      set({ piSettings: msg.state });
       return;
     }
     if (msg.type === 'extension_ui_request') {

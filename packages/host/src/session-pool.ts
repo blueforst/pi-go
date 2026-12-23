@@ -93,6 +93,7 @@ export class SessionPool {
   private readonly onUiRequestResolved?: (info: { sessionId: string; requestId: string }) => void;
   private readonly forceMock: boolean;
   private readonly agentDir?: string;
+  private readonly getPiSpawnArgs?: () => string[];
 
   constructor(opts: {
     maxWorkers?: number;
@@ -101,6 +102,7 @@ export class SessionPool {
     piCommand?: string;
     resolvePiCommand?: () => string | null;
     agentDir?: string;
+    getPiSpawnArgs?: () => string[];
     indexer: ReadOnlySessionIndexer;
     onEvent: SessionEventListener;
     onPendingRpcChange?: () => void;
@@ -114,6 +116,7 @@ export class SessionPool {
     this.piCommand = opts.piCommand ?? 'pi';
     this.resolvePiCommand = opts.resolvePiCommand;
     this.agentDir = opts.agentDir;
+    this.getPiSpawnArgs = opts.getPiSpawnArgs;
     this.indexer = opts.indexer;
     this.onEvent = opts.onEvent;
     this.onPendingRpcChange = opts.onPendingRpcChange;
@@ -557,7 +560,8 @@ export class SessionPool {
       let proc: ChildProcessWithoutNullStreams;
       try {
         // Magic Context guardrail §4.4: inherit MAGIC_CONTEXT_STORAGE_DIR and do NOT force auto_compaction
-        proc = spawn(effectivePiCommand!, ['--mode', 'rpc', '--session', sessionFile], {
+        const extraArgs = this.getPiSpawnArgs?.() ?? [];
+        proc = spawn(effectivePiCommand!, ['--mode', 'rpc', '--session', sessionFile, ...extraArgs], {
           cwd: effectiveCwd,
           env: {
             ...process.env,
@@ -1061,6 +1065,26 @@ export class SessionPool {
         // ignore already-exited process
       }
     }
+  }
+
+  /**
+   * Gracefully stop all idle Pi workers so the next message respawns Pi with updated
+   * settings.json / CLI flags, without interrupting currently running turns.
+   */
+  recycleIdleWorkers(): { recycled: number; activeRunning: number } {
+    this.commandCache.clear();
+    let recycled = 0;
+    let activeRunning = 0;
+    for (const worker of [...this.workers.values()]) {
+      if (worker.terminated) continue;
+      if (this.isWorkerBusy(worker)) {
+        activeRunning += 1;
+        continue;
+      }
+      this.stopWorkerGracefully(worker.sessionId);
+      recycled += 1;
+    }
+    return { recycled, activeRunning };
   }
 
   stopAll(): void {

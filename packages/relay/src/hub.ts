@@ -4,9 +4,13 @@ import {
   bytesToBase64Url,
   isNewerVersion,
   isValidPiPackageSpec,
+  normalizePiProfileEnvelope,
+  normalizePiRuntimeProfile,
   randomBytes,
   sanitizeUpdateReleaseId,
   type HostHubTelemetry,
+  type PiProfileEnvelope,
+  type PiRuntimeProfile,
   type RelayHostUpdateMode,
   type RelayHubCommand,
   type RelayHubCommandResult,
@@ -110,14 +114,18 @@ function extractPinnedPiVersion(spec: string): string | null {
 /**
  * Centralized Host Control Hub running inside Pi-Go Relay.
  *
- * Manages persisted fleet update policy, rolling/parallel Host update scheduling,
- * rollback circuit-breaking, Pi kernel fleet synchronization, and request/response
- * tracking for admin commands dispatched over `/ws/host`.
+ * Manages persisted fleet update policy, global default Pi profile sync,
+ * rolling/parallel Host update scheduling, rollback circuit-breaking,
+ * Pi kernel fleet synchronization, and request/response tracking for
+ * admin commands dispatched over `/ws/host`.
  */
 export class RelayHostHub {
   readonly policyPath?: string;
+  readonly piDefaultsPath?: string;
   private policy: RelayHubPolicy;
   private policyLoadFailed = false;
+  private piDefaults: PiProfileEnvelope | null = null;
+  private piDefaultsLoadFailed = false;
   private rollout: InternalRollout | null = null;
   private readonly pendingCommands = new Map<string, PendingHubCommand>();
   private readonly piSyncAttemptedAt = new Map<string, number>();
@@ -129,7 +137,49 @@ export class RelayHostHub {
         ? path.join(path.resolve(opts.updatesDir), '.hub')
         : undefined;
     this.policyPath = baseDir ? path.join(baseDir, 'policy.json') : undefined;
+    this.piDefaultsPath = baseDir ? path.join(baseDir, 'pi-defaults.json') : undefined;
     this.policy = this.loadPolicy();
+    this.piDefaults = this.loadPiDefaults();
+  }
+
+  private loadPiDefaults(): PiProfileEnvelope | null {
+    if (!this.piDefaultsPath) return null;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.piDefaultsPath, 'utf8')) as unknown;
+      const env = normalizePiProfileEnvelope(raw);
+      if (!env) throw new Error('Invalid persisted pi-defaults.json');
+      return env;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      this.piDefaultsLoadFailed = true;
+      console.error(`[pi-go-relay] HUB_PI_DEFAULTS_UNAVAILABLE: ${this.piDefaultsPath}`, err);
+      return null;
+    }
+  }
+
+  getPiDefaults(): PiProfileEnvelope | null {
+    if (!this.piDefaults) return null;
+    return normalizePiProfileEnvelope(this.piDefaults);
+  }
+
+  updatePiDefaults(input: {
+    profile: PiRuntimeProfile;
+    updatedByHostId?: string;
+    updatedByHostName?: string;
+  }): PiProfileEnvelope {
+    if (this.piDefaultsLoadFailed) {
+      throw new Error('HUB_PI_DEFAULTS_UNAVAILABLE: 请检查或恢复 pi-defaults.json 后重启 Relay');
+    }
+    const next: PiProfileEnvelope = {
+      profile: normalizePiRuntimeProfile(input.profile),
+      revision: (this.piDefaults?.revision ?? 0) + 1,
+      updatedAt: new Date().toISOString(),
+      ...(input.updatedByHostId?.trim() ? { updatedByHostId: input.updatedByHostId.trim() } : {}),
+      ...(input.updatedByHostName?.trim() ? { updatedByHostName: input.updatedByHostName.trim() } : {})
+    };
+    if (this.piDefaultsPath) writeJsonAtomic(this.piDefaultsPath, next);
+    this.piDefaults = next;
+    return this.getPiDefaults()!;
   }
 
   private loadPolicy(): RelayHubPolicy {

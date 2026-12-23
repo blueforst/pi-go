@@ -4,8 +4,12 @@ import path from 'node:path';
 import {
   bytesToBase64Url,
   generateIdentityKeyPair,
+  normalizePiProfileEnvelope,
+  normalizePiRuntimeProfile,
   randomBytes,
   type IdentityKeyPair,
+  type PiProfileEnvelope,
+  type PiRuntimeProfile,
   type TrustedDeviceSummary,
   type WorkspaceRecord
 } from '@pi-go/protocol';
@@ -23,6 +27,12 @@ export interface HostConfig {
   titleSummaryModel?: string;
   autoUpdate?: boolean;
   updatePublicKeys?: string[];
+}
+
+export interface HostPiProfileRecord {
+  globalDefaults: PiProfileEnvelope | null;
+  overrideEnabled: boolean;
+  hostOverride: PiRuntimeProfile | null;
 }
 
 function ensureDir(dir: string): void {
@@ -76,6 +86,7 @@ export class HostStore {
   readonly devicesPath: string;
   readonly workspacesPath: string;
   readonly sessionMetaPath: string;
+  readonly piProfilePath: string;
 
   constructor(configDir?: string) {
     this.configDir =
@@ -86,6 +97,7 @@ export class HostStore {
     this.devicesPath = path.join(this.configDir, 'devices.json');
     this.workspacesPath = path.join(this.configDir, 'workspaces.json');
     this.sessionMetaPath = path.join(this.configDir, 'session-meta.json');
+    this.piProfilePath = path.join(this.configDir, 'pi-profile.json');
   }
 
   readConfig(): HostConfig | undefined {
@@ -308,5 +320,30 @@ export class HostStore {
     if (!(sessionId in map)) return;
     delete map[sessionId];
     writeJsonAtomic(this.sessionMetaPath, map, 0o644);
+  }
+
+  getPiProfileRecord(): HostPiProfileRecord {
+    const raw = readRegistry<Record<string, unknown>>(
+      this.piProfilePath,
+      {},
+      (val) => val !== null && typeof val === 'object' && !Array.isArray(val)
+    );
+    const globalDefaults = raw.globalDefaults ? normalizePiProfileEnvelope(raw.globalDefaults) : null;
+    const overrideEnabled = Boolean(raw.overrideEnabled);
+    const hostOverride =
+      raw.hostOverride && typeof raw.hostOverride === 'object' && !Array.isArray(raw.hostOverride)
+        ? normalizePiRuntimeProfile(raw.hostOverride)
+        : null;
+    return { globalDefaults, overrideEnabled, hostOverride };
+  }
+
+  savePiProfileRecord(record: HostPiProfileRecord): HostPiProfileRecord {
+    const clean: HostPiProfileRecord = {
+      globalDefaults: record.globalDefaults ? normalizePiProfileEnvelope(record.globalDefaults) : null,
+      overrideEnabled: Boolean(record.overrideEnabled),
+      hostOverride: record.hostOverride ? normalizePiRuntimeProfile(record.hostOverride) : null
+    };
+    writeJsonAtomic(this.piProfilePath, clean, 0o644);
+    return clean;
   }
 }

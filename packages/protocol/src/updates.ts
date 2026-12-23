@@ -183,6 +183,7 @@ export interface RelayHubTargetSummary {
 export interface RelayHubSnapshot {
   relayTime: string;
   policy: RelayHubPolicy;
+  piDefaults?: import('./pi-settings.js').PiProfileEnvelope | null;
   catalog: {
     web: WebVersionInfo | null;
     targets: Partial<Record<UpdateTarget, RelayHubTargetSummary>>;

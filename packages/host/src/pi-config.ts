@@ -4,11 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  DEFAULT_PI_RUNTIME_PROFILE,
   DEFAULT_REASONING_THINKING_LEVELS,
   getSupportedThinkingLevels,
+  normalizePiRuntimeProfile,
   normalizeThinkingLevels,
+  PI_BUILTIN_EXTENSION_NAMES,
+  PI_BUILTIN_TOOL_NAMES,
+  PI_DEFAULT_ENABLED_TOOLS,
+  type PiBuiltinToolName,
   type PiModelEntry,
   type PiProviderEntry,
+  type PiRuntimeProfile,
   type ProviderHeaderEntry,
   type ProviderTestResult,
   type ThinkingLevelMap
@@ -970,6 +977,183 @@ export class PiConfigManager {
       settings.defaultModel = defaultModel.slice(idx + 1);
     }
     writeJsonSafe(this.settingsPath, settings, 0o644);
+  }
+
+  /**
+   * Read the current Pi runtime profile view from `~/.pi/agent/settings.json`
+   * without mutating the file. Used as the initial baseline before any Pi-Go
+   * global default or per-host override has been explicitly saved.
+   */
+  readRuntimeProfile(fallback: PiRuntimeProfile = DEFAULT_PI_RUNTIME_PROFILE): PiRuntimeProfile {
+    const settings = readJsonSafe<PiSettingsFile>(this.settingsPath, {});
+    const draft = normalizePiRuntimeProfile(fallback);
+
+    if (Array.isArray(settings.defaultTools)) {
+      const entries = settings.defaultTools.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+      if (entries.length === 0) {
+        draft.enabledTools = [];
+      } else {
+        const plainNames = entries.filter((e) => !e.startsWith('+') && !e.startsWith('-'));
+        const active = new Set<string>(plainNames.length > 0 ? plainNames : PI_DEFAULT_ENABLED_TOOLS);
+        for (const e of entries) {
+          if (e.startsWith('+')) active.add(e.slice(1));
+          else if (e.startsWith('-')) active.delete(e.slice(1));
+        }
+        draft.enabledTools = PI_BUILTIN_TOOL_NAMES.filter((t) => active.has(t));
+      }
+    }
+
+    if (Array.isArray(settings.extensions)) {
+      const extEntries = settings.extensions.filter((x): x is string => typeof x === 'string');
+      for (const ext of PI_BUILTIN_EXTENSION_NAMES) {
+        let enabled = draft.builtinExtensions[ext];
+        for (const entry of extEntries) {
+          if (entry === `-builtin:${ext}`) enabled = false;
+          else if (entry === `+builtin:${ext}` || entry === `builtin:${ext}`) enabled = true;
+        }
+        draft.builtinExtensions[ext] = enabled;
+      }
+    }
+
+    if (typeof settings.enableSkillCommands === 'boolean') {
+      draft.enableSkillCommands = settings.enableSkillCommands;
+    }
+
+    const compaction =
+      settings.compaction && typeof settings.compaction === 'object' && !Array.isArray(settings.compaction)
+        ? (settings.compaction as Record<string, unknown>)
+        : null;
+    if (typeof compaction?.enabled === 'boolean') {
+      draft.autoCompaction = compaction.enabled;
+    }
+
+    const retry =
+      settings.retry && typeof settings.retry === 'object' && !Array.isArray(settings.retry)
+        ? (settings.retry as Record<string, unknown>)
+        : null;
+    if (typeof retry?.enabled === 'boolean') draft.autoRetry = retry.enabled;
+    if (typeof retry?.maxRetries === 'number' && Number.isFinite(retry.maxRetries)) {
+      draft.maxRetries = Math.max(0, Math.min(10, Math.round(retry.maxRetries)));
+    }
+
+    if (
+      settings.cacheWarming === 'off' ||
+      settings.cacheWarming === 'streaming' ||
+      settings.cacheWarming === 'idle'
+    ) {
+      draft.cacheWarming = settings.cacheWarming;
+    }
+
+    if (
+      settings.transport === 'auto' ||
+      settings.transport === 'sse' ||
+      settings.transport === 'websocket' ||
+      settings.transport === 'websocket-cached'
+    ) {
+      draft.transport = settings.transport;
+    }
+
+    if (settings.steeringMode === 'one-at-a-time' || settings.steeringMode === 'all') {
+      draft.steeringMode = settings.steeringMode;
+    }
+    if (settings.followUpMode === 'one-at-a-time' || settings.followUpMode === 'all') {
+      draft.followUpMode = settings.followUpMode;
+    }
+
+    const images =
+      settings.images && typeof settings.images === 'object' && !Array.isArray(settings.images)
+        ? (settings.images as Record<string, unknown>)
+        : null;
+    if (typeof images?.blockImages === 'boolean') draft.blockImages = images.blockImages;
+    if (typeof images?.autoResize === 'boolean') draft.autoResizeImages = images.autoResize;
+
+    const codemode =
+      settings.codemode && typeof settings.codemode === 'object' && !Array.isArray(settings.codemode)
+        ? (settings.codemode as Record<string, unknown>)
+        : null;
+    if (codemode?.mode === 'on' || codemode?.mode === 'only') {
+      draft.codemodeMode = codemode.mode;
+    }
+
+    if (
+      settings.defaultProjectTrust === 'ask' ||
+      settings.defaultProjectTrust === 'always' ||
+      settings.defaultProjectTrust === 'never'
+    ) {
+      draft.defaultProjectTrust = settings.defaultProjectTrust;
+    }
+
+    return normalizePiRuntimeProfile(draft);
+  }
+
+  /**
+   * Merge a normalized Pi runtime profile into `~/.pi/agent/settings.json` while
+   * preserving all unrelated Pi settings (models, packages, theme, compaction budgets, custom extensions).
+   */
+  applyRuntimeProfile(profile: PiRuntimeProfile): PiRuntimeProfile {
+    const normalized = normalizePiRuntimeProfile(profile);
+    const settings = readJsonSafe<PiSettingsFile>(this.settingsPath, {});
+
+    settings.defaultTools = normalized.toolsEnabled ? ([...normalized.enabledTools] as PiBuiltinToolName[]) : [];
+
+    const managedBuiltinExtRe = /^[+-]?builtin:(mcp|codemode|tool-search|llama\.cpp)$/;
+    const existingExts = Array.isArray(settings.extensions)
+      ? settings.extensions.filter((x): x is string => typeof x === 'string' && !managedBuiltinExtRe.test(x))
+      : [];
+    const disabledBuiltins = PI_BUILTIN_EXTENSION_NAMES.filter((ext) => !normalized.builtinExtensions[ext]).map(
+      (ext) => `-builtin:${ext}`
+    );
+    const nextExts = [...existingExts, ...disabledBuiltins];
+    if (nextExts.length > 0 || Array.isArray(settings.extensions)) {
+      settings.extensions = nextExts;
+    }
+
+    settings.enableSkillCommands = normalized.enableSkillCommands;
+
+    const existingCompaction =
+      settings.compaction && typeof settings.compaction === 'object' && !Array.isArray(settings.compaction)
+        ? (settings.compaction as Record<string, unknown>)
+        : {};
+    settings.compaction = { ...existingCompaction, enabled: normalized.autoCompaction };
+
+    const existingRetry =
+      settings.retry && typeof settings.retry === 'object' && !Array.isArray(settings.retry)
+        ? (settings.retry as Record<string, unknown>)
+        : {};
+    settings.retry = {
+      ...existingRetry,
+      enabled: normalized.autoRetry,
+      maxRetries: normalized.maxRetries
+    };
+
+    settings.cacheWarming = normalized.cacheWarming;
+    settings.transport = normalized.transport;
+    settings.steeringMode = normalized.steeringMode;
+    settings.followUpMode = normalized.followUpMode;
+
+    const existingImages =
+      settings.images && typeof settings.images === 'object' && !Array.isArray(settings.images)
+        ? (settings.images as Record<string, unknown>)
+        : {};
+    settings.images = {
+      ...existingImages,
+      blockImages: normalized.blockImages,
+      autoResize: normalized.autoResizeImages
+    };
+
+    const existingCodemode =
+      settings.codemode && typeof settings.codemode === 'object' && !Array.isArray(settings.codemode)
+        ? (settings.codemode as Record<string, unknown>)
+        : {};
+    settings.codemode = {
+      ...existingCodemode,
+      mode: normalized.codemodeMode
+    };
+
+    settings.defaultProjectTrust = normalized.defaultProjectTrust;
+
+    writeJsonSafe(this.settingsPath, settings, 0o644);
+    return normalized;
   }
 
   async testProvider(params: {

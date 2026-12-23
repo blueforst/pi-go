@@ -5,11 +5,16 @@ import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import {
   acceptClientHello,
+  arePiRuntimeProfilesEqual,
+  buildPiSpawnArgs,
   bytesToBase64Url,
+  clonePiRuntimeProfile,
   E2EEChannel,
   generateShortCode,
   hashShortCode,
   MAX_WIRE_FRAME_BYTES,
+  normalizePiProfileEnvelope,
+  normalizePiRuntimeProfile,
   randomBytes,
   unwrapRelayBinary,
   utf8ToBytes,
@@ -21,7 +26,11 @@ import {
   type HostHubTelemetry,
   type HostRpcMessage,
   type PairingLinkPayload,
+  type PiProfileEnvelope,
   type PiRuntimeInfo,
+  type PiRuntimeProfile,
+  type PiSettingsApplyResult,
+  type PiSettingsState,
   type RelayHubCommand,
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
@@ -144,6 +153,7 @@ export class PiGoHostDaemon {
       piCommand: this.config.piCommand,
       resolvePiCommand: () => this.piRuntime.resolveExecutable(this.config.piCommand)?.path ?? null,
       agentDir: this.piConfig.agentDir,
+      getPiSpawnArgs: () => buildPiSpawnArgs(this.getEffectivePiProfile()),
       indexer: this.indexer,
       forceMock: opts.forceMockPi,
       onPendingRpcChange: () => this.syncWorkerTelemetryIfChanged(),
@@ -623,6 +633,8 @@ export class PiGoHostDaemon {
         });
       } else if (msg.type === 'hub_policy') {
         this.updater.setRelayPolicy(msg.policy);
+      } else if (msg.type === 'hub_pi_defaults') {
+        this.handleHubPiDefaults(msg.defaults);
       } else if (msg.type === 'hub_command') {
         void this.handleRelayHubCommand(msg.commandId, msg.command, ws);
       } else if (msg.type === 'update_available' && msg.target === 'host') {
@@ -1601,6 +1613,15 @@ export class PiGoHostDaemon {
       case 'plugins.magicContext.updateConfig':
         return updateMagicContextConfig(req.params, this.piConfig.agentDir);
 
+      case 'piSettings.get':
+        return this.getPiSettingsState();
+
+      case 'piSettings.updateGlobal':
+        return this.updateGlobalPiSettings(req.params.profile);
+
+      case 'piSettings.updateHostOverride':
+        return this.updateHostPiOverride(req.params.overrideEnabled, req.params.profile);
+
       case 'extensionUi.list': {
         return {
           requests: this.pool.listPendingUiRequests(req.params?.sessionId)
@@ -1615,6 +1636,163 @@ export class PiGoHostDaemon {
         });
       }
     }
+  }
+
+  private getEffectivePiProfile(): PiRuntimeProfile {
+    const rec = this.store.getPiProfileRecord();
+    if (rec.overrideEnabled && rec.hostOverride) {
+      return normalizePiRuntimeProfile(rec.hostOverride);
+    }
+    if (rec.globalDefaults) {
+      return normalizePiRuntimeProfile(rec.globalDefaults.profile);
+    }
+    return this.piConfig.readRuntimeProfile();
+  }
+
+  private getPiSettingsState(): PiSettingsState {
+    const rec = this.store.getPiProfileRecord();
+    const diskBaseline = this.piConfig.readRuntimeProfile();
+    const globalConfigured = Boolean(rec.globalDefaults);
+    const globalDefaults: PiProfileEnvelope = rec.globalDefaults
+      ? {
+          ...rec.globalDefaults,
+          profile: normalizePiRuntimeProfile(rec.globalDefaults.profile)
+        }
+      : {
+          profile: diskBaseline,
+          revision: 0,
+          updatedAt: ''
+        };
+    const hostOverride = rec.hostOverride ? normalizePiRuntimeProfile(rec.hostOverride) : null;
+    const effective =
+      rec.overrideEnabled && hostOverride
+        ? clonePiRuntimeProfile(hostOverride)
+        : clonePiRuntimeProfile(globalDefaults.profile);
+    const relaySynced = Boolean(this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN);
+    let magicContextInstalled = false;
+    try {
+      magicContextInstalled = getMagicContextConfig(this.piConfig.agentDir).installed;
+    } catch {
+      magicContextInstalled = false;
+    }
+    return {
+      hostId: this.config.identity.id,
+      hostName: this.config.hostName,
+      platform: process.platform,
+      relaySynced,
+      globalConfigured,
+      globalDefaults,
+      overrideEnabled: rec.overrideEnabled,
+      hostOverride,
+      effective,
+      magicContextInstalled
+    };
+  }
+
+  private handleHubPiDefaults(incoming: PiProfileEnvelope): void {
+    const normalized = normalizePiProfileEnvelope(incoming);
+    if (!normalized) return;
+    const prevRec = this.store.getPiProfileRecord();
+    const prevEffective = this.getEffectivePiProfile();
+    const hadGlobal = Boolean(prevRec.globalDefaults);
+    const prevRev = prevRec.globalDefaults?.revision ?? 0;
+
+    this.store.savePiProfileRecord({
+      ...prevRec,
+      globalDefaults: normalized
+    });
+
+    if (!prevRec.overrideEnabled) {
+      if (!hadGlobal || !arePiRuntimeProfilesEqual(prevEffective, normalized.profile)) {
+        this.piConfig.applyRuntimeProfile(normalized.profile);
+        this.pool.recycleIdleWorkers();
+      }
+    }
+
+    if (prevRev !== normalized.revision || !arePiRuntimeProfilesEqual(prevEffective, normalized.profile)) {
+      this.broadcastToPeers({
+        type: 'pi_settings_updated',
+        state: this.getPiSettingsState()
+      });
+    }
+  }
+
+  private updateGlobalPiSettings(profileInput: PiRuntimeProfile): PiSettingsApplyResult {
+    const normalized = normalizePiRuntimeProfile(profileInput);
+    const prevRec = this.store.getPiProfileRecord();
+    const nextEnvelope: PiProfileEnvelope = {
+      profile: normalized,
+      revision: (prevRec.globalDefaults?.revision ?? 0) + 1,
+      updatedAt: new Date().toISOString(),
+      updatedByHostId: this.config.identity.id,
+      updatedByHostName: this.config.hostName
+    };
+
+    this.store.savePiProfileRecord({
+      ...prevRec,
+      globalDefaults: nextEnvelope
+    });
+
+    let syncedToRelay = false;
+    if (this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN) {
+      this.relayWs.send(
+        JSON.stringify({
+          type: 'host_pi_defaults_update',
+          profile: normalized,
+          baseRevision: prevRec.globalDefaults?.revision ?? 0
+        })
+      );
+      syncedToRelay = true;
+    }
+
+    let recycledIdleWorkers = 0;
+    let activeRunningWorkers = this.pool.busyWorkerCount;
+    if (!prevRec.overrideEnabled) {
+      this.piConfig.applyRuntimeProfile(normalized);
+      const res = this.pool.recycleIdleWorkers();
+      recycledIdleWorkers = res.recycled;
+      activeRunningWorkers = res.activeRunning;
+    }
+
+    const state = this.getPiSettingsState();
+    this.broadcastToPeers({ type: 'pi_settings_updated', state });
+    return { state, recycledIdleWorkers, activeRunningWorkers, syncedToRelay };
+  }
+
+  private updateHostPiOverride(
+    overrideEnabled: boolean,
+    profileInput?: PiRuntimeProfile | null
+  ): PiSettingsApplyResult {
+    const prevRec = this.store.getPiProfileRecord();
+    const nextOverrideEnabled = Boolean(overrideEnabled);
+    let nextHostOverride: PiRuntimeProfile | null = prevRec.hostOverride;
+
+    if (profileInput !== undefined) {
+      nextHostOverride = profileInput ? normalizePiRuntimeProfile(profileInput) : null;
+    }
+    if (nextOverrideEnabled && !nextHostOverride) {
+      const base = prevRec.globalDefaults?.profile ?? this.piConfig.readRuntimeProfile();
+      nextHostOverride = clonePiRuntimeProfile(base);
+    }
+
+    this.store.savePiProfileRecord({
+      ...prevRec,
+      overrideEnabled: nextOverrideEnabled,
+      hostOverride: nextHostOverride
+    });
+
+    const effective = this.getEffectivePiProfile();
+    this.piConfig.applyRuntimeProfile(effective);
+    const { recycled, activeRunning } = this.pool.recycleIdleWorkers();
+
+    const state = this.getPiSettingsState();
+    this.broadcastToPeers({ type: 'pi_settings_updated', state });
+    return {
+      state,
+      recycledIdleWorkers: recycled,
+      activeRunningWorkers: activeRunning,
+      syncedToRelay: false
+    };
   }
 
   private async maybeAutoSummarizeTitle(sessionId: string, cwd: string, prompt: string): Promise<void> {

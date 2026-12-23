@@ -49,6 +49,7 @@ import {
 import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
 import { platformBridge, THINKING_LABELS, useAppStore } from '../store/useAppStore';
 import { PiGoLogo } from './PiGoLogo';
+import { PiSettingsSubpage } from './PiSettingsSubpage';
 
 const ALL_THINKING_LEVELS = EXTENDED_THINKING_LEVELS;
 
@@ -183,6 +184,12 @@ export function SettingsPane() {
     togglePlugin,
     fetchMagicContextConfig,
     updateMagicContextConfig,
+    piSettings,
+    piSettingsLoading,
+    piSettingsSaving,
+    fetchPiSettings,
+    updateGlobalPiSettings,
+    updateHostPiOverride,
     diskUsage,
     diskUsageLoading,
     fetchDiskUsage,
@@ -456,10 +463,21 @@ export function SettingsPane() {
     return found?.name || titleSummaryModel.split('/').slice(1).join('/') || titleSummaryModel;
   }, [providers, titleSummaryModel]);
 
+  const piSettingsLabel = useMemo(() => {
+    if (!connectedHostId) return '连接宿主机后配置';
+    if (!piSettings) return '开关与工具配置';
+    const scopeTag = piSettings.overrideEnabled ? '本机覆盖' : '全局默认';
+    if (!piSettings.effective.toolsEnabled) {
+      return `纯对话 · ${scopeTag}`;
+    }
+    return `${piSettings.effective.enabledTools.length} 项工具 · ${scopeTag}`;
+  }, [connectedHostId, piSettings]);
+
   const PAGE_TITLES: Record<string, string> = {
     hub: '设置',
     models: '模型与供应商',
     'title-summary': '标题总结模型',
+    'pi-settings': 'Pi 配置',
     'provider-detail': activeProv?.name || '供应商详情',
     'model-detail': activeModel?.name || '模型详情',
     workspaces: '工作区目录',
@@ -478,11 +496,14 @@ export function SettingsPane() {
     if (settingsPage === 'local-env' && isDesktop) {
       void fetchDesktopEnvStatus({ checkLatest: false, silent: true });
     }
+    if (settingsPage === 'pi-settings' && connectedHostId) {
+      void fetchPiSettings({ silent: Boolean(piSettings) });
+    }
     if (settingsPage === 'about' && connectedHostId) {
       void fetchHostUpdateStatus();
       void fetchHostPiInfo({ checkLatest: false, silent: true });
     }
-  }, [settingsPage, isDesktop, connectedHostId, fetchDesktopEnvStatus, fetchHostUpdateStatus, fetchHostPiInfo]);
+  }, [settingsPage, isDesktop, connectedHostId, fetchDesktopEnvStatus, fetchPiSettings, fetchHostUpdateStatus, fetchHostPiInfo]);
 
   const archivedChats = useMemo(() => (host?.chats ?? []).filter((c) => c.archived), [host?.chats]);
 
@@ -660,6 +681,7 @@ export function SettingsPane() {
     hub: 0,
     models: 1,
     'title-summary': 1,
+    'pi-settings': 1,
     workspaces: 1,
     appearance: 1,
     data: 1,
@@ -770,6 +792,7 @@ export function SettingsPane() {
                   hue: HUE.ai,
                   rows: [
                     { title: '模型与供应商', val: `已勾 ${pinnedModels.length} 个`, icon: <Sparkle size={18} />, onClick: () => setSettingsPage('models') },
+                    { title: 'Pi 配置', val: piSettingsLabel, icon: <TerminalWindow size={18} />, onClick: () => setSettingsPage('pi-settings') },
                     { title: '标题总结模型', val: titleSummaryLabel, icon: <TextAa size={18} />, onClick: () => setSettingsPage('title-summary') },
                     { title: '运行中发消息策略', val: steerMode === 'steer' ? '插话' : '排队', icon: <SlidersHorizontal size={18} />, onClick: toggleSteerMode },
                     {
@@ -3369,6 +3392,20 @@ export function SettingsPane() {
                 </div>
               </div>
             </>
+          )}
+
+          {settingsPage === 'pi-settings' && (
+            <PiSettingsSubpage
+              hostName={host?.name || piSettings?.hostName || '宿主机'}
+              connected={Boolean(connectedHostId)}
+              piSettings={piSettings}
+              loading={piSettingsLoading}
+              saving={piSettingsSaving}
+              onRefresh={() => void fetchPiSettings()}
+              onConnectHost={() => setActiveSheet('pair')}
+              onSaveGlobal={updateGlobalPiSettings}
+              onSaveHostOverride={updateHostPiOverride}
+            />
           )}
 
           {settingsPage === 'data' && (() => {
