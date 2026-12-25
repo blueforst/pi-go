@@ -1448,17 +1448,54 @@ export class PiGoHostDaemon {
         const oldSid = req.params.sessionId;
         const cwd = this.resolveSessionCwd(oldSid);
         let entryId = typeof req.params.entryId === 'string' ? req.params.entryId.trim() : '';
+        const hasIndexFromEnd =
+          typeof req.params.userIndexFromEnd === 'number' &&
+          Number.isInteger(req.params.userIndexFromEnd) &&
+          req.params.userIndexFromEnd >= 0;
+        const expectedText = typeof req.params.expectedText === 'string' ? req.params.expectedText.trim() : '';
 
         if (!entryId) {
           const fmRes = (await this.pool.sendRpc(oldSid, cwd, { type: 'get_fork_messages' })) as
             | { messages?: Array<{ entryId?: string; text?: string }> }
             | undefined;
-          const msgs = Array.isArray(fmRes?.messages) ? fmRes.messages : [];
-          const latest = [...msgs].reverse().find((m) => typeof m?.entryId === 'string' && m.entryId.trim());
-          if (!latest?.entryId) {
-            throw new Error('FORK_NO_MESSAGES: 当前会话没有可供分叉的历史消息');
+          const msgs = (Array.isArray(fmRes?.messages) ? fmRes.messages : []).filter(
+            (m): m is { entryId: string; text?: string } => typeof m?.entryId === 'string' && Boolean(m.entryId.trim())
+          );
+
+          if (hasIndexFromEnd) {
+            const idx = msgs.length - 1 - req.params.userIndexFromEnd!;
+            let picked = idx >= 0 && idx < msgs.length ? msgs[idx] : undefined;
+            if (expectedText && picked && typeof picked.text === 'string' && picked.text.trim() !== expectedText) {
+              picked = undefined;
+              for (let i = Math.min(idx, msgs.length - 1); i >= 0; i--) {
+                if (typeof msgs[i]?.text === 'string' && msgs[i]!.text!.trim() === expectedText) {
+                  picked = msgs[i];
+                  break;
+                }
+              }
+            }
+            if (picked?.entryId) {
+              entryId = picked.entryId.trim();
+            } else {
+              try {
+                const diskMatch = this.indexer.findUserMessageEntry(oldSid, {
+                  userIndexFromEnd: req.params.userIndexFromEnd,
+                  expectedText: req.params.expectedText
+                });
+                if (diskMatch?.entryId) entryId = diskMatch.entryId;
+              } catch {
+                // fall through to latest check below
+              }
+            }
           }
-          entryId = latest.entryId.trim();
+
+          if (!entryId) {
+            const latest = msgs[msgs.length - 1];
+            if (!latest?.entryId) {
+              throw new Error('FORK_NO_MESSAGES: 当前会话没有可供分叉的历史消息');
+            }
+            entryId = latest.entryId.trim();
+          }
         }
 
         const forkRes = (await this.pool.sendRpc(oldSid, cwd, {
@@ -1514,6 +1551,22 @@ export class PiGoHostDaemon {
           sessionFile: newSessionFile,
           entryId,
           text: forkRes?.text
+        };
+      }
+
+      case 'sessions.rewind': {
+        const sid = req.params.sessionId;
+        this.resolveSessionCwd(sid);
+        await this.pool.stopWorkerAndWait(sid);
+        const res = this.indexer.rewindSessionFile(sid, {
+          entryId: req.params.entryId,
+          userIndexFromEnd: req.params.userIndexFromEnd,
+          expectedText: req.params.expectedText
+        });
+        return {
+          ok: true,
+          sessionId: sid,
+          ...res
         };
       }
 

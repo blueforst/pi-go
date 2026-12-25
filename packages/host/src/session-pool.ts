@@ -1200,6 +1200,38 @@ export class SessionPool {
   }
 
   /**
+   * Gracefully stops a worker and waits for its child process to close before
+   * performing on-disk JSONL mutations (such as session rewind).
+   */
+  async stopWorkerAndWait(sessionId: string, timeoutMs = 2000): Promise<void> {
+    const worker = this.workers.get(sessionId);
+    if (!worker) return;
+    const proc = worker.proc;
+    if (worker.running) {
+      worker.running = false;
+      this.emitEvent(worker, { type: 'agent_end', aborted: true });
+    }
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const exited = new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        proc.once('close', finish);
+        proc.once('exit', finish);
+      });
+      this.stopWorkerGracefully(sessionId);
+      await exited;
+      return;
+    }
+    this.stopWorkerGracefully(sessionId);
+  }
+
+  /**
    * Gracefully stop all idle Pi workers so the next message respawns Pi with updated
    * settings.json / CLI flags, without interrupting currently running turns.
    */

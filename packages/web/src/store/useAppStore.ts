@@ -76,6 +76,7 @@ export interface ChangedFileItem {
 
 export interface ChatTurn {
   id: string;
+  userEntryId?: string;
   userText: string;
   thinking?: string;
   thinkingDuration?: string;
@@ -668,8 +669,10 @@ function parseSessionEntries(
     const { text, thinking } = extractTextContent(msg.content);
     if (role === 'user') {
       const range = opts?.turnRanges?.[userTurnIdx++];
+      const userEntryId = typeof e.id === 'string' && e.id.trim() ? e.id.trim() : undefined;
       current = {
         id: nextTurnId(e.id),
+        ...(userEntryId ? { userEntryId } : {}),
         userText: text,
         steps: [],
         reply: '',
@@ -990,10 +993,12 @@ export interface AppState {
   setRelayUrl: (url: string) => void;
   clearPrefillPairCode: () => void;
   // Chat interactions
-  pendingDraftRestore: { text: string; seq: number } | null;
+  pendingDraftRestore: { text: string; seq: number; force?: boolean; focus?: boolean } | null;
   clearPendingDraftRestore: () => void;
   sendMessageOrCommand: (text: string) => boolean;
   abortActiveChat: () => void;
+  rewindTurn: (turnId: string, opts?: { resendText?: string }) => Promise<{ ok: boolean; text?: string }>;
+  forkFromTurn: (turnId: string) => Promise<boolean>;
   renameActiveChat: (title: string) => void;
   renameChat: (chatId: string, title: string) => void;
   togglePinChat: (chatId: string) => void;
@@ -3267,6 +3272,224 @@ export const useAppStore = create<AppState>((set, get) => ({
       )
     });
     s.showToast('已发送中止指令（RPC abort）');
+  },
+
+  rewindTurn: async (turnId, opts) => {
+    const s = get();
+    if (!liveTransport.isConnected || !s.connectedHostId || s.activeHostId !== s.connectedHostId) {
+      s.showToast('请先连接到宿主机');
+      return { ok: false };
+    }
+    const hostId = s.activeHostId;
+    const chatId = s.activeChatId;
+    if (!chatId || isPendingChatId(chatId)) {
+      s.showToast('新对话正在创建中，请稍候再撤回');
+      return { ok: false };
+    }
+    const host = s.hosts.find((h) => h.id === hostId);
+    const chat = host?.chats.find((c) => c.id === chatId);
+    if (!chat) return { ok: false };
+    const turnIndex = chat.turns.findIndex((t) => t.id === turnId);
+    if (turnIndex < 0) return { ok: false };
+    const targetTurn = chat.turns[turnIndex]!;
+
+    let locator: { entryId?: string; userIndexFromEnd?: number; expectedText?: string };
+    if (targetTurn.userEntryId) {
+      locator = {
+        entryId: targetTurn.userEntryId,
+        ...(targetTurn.userText ? { expectedText: targetTurn.userText } : {})
+      };
+    } else if (!chat.hasNewerTurns) {
+      let countAfter = 0;
+      for (let i = turnIndex + 1; i < chat.turns.length; i++) {
+        if (chat.turns[i]!.userText) countAfter += 1;
+      }
+      locator = {
+        userIndexFromEnd: countAfter,
+        ...(targetTurn.userText ? { expectedText: targetTurn.userText } : {})
+      };
+    } else {
+      s.showToast('请先滚动至最新消息或刷新历史后再撤回此条消息');
+      return { ok: false };
+    }
+
+    try {
+      const res = await liveTransport.rpc<{
+        ok?: boolean;
+        rewound?: boolean;
+        inMemoryOnly?: boolean;
+        rewoundEntryId?: string;
+        text?: string;
+        remainingEntries?: number;
+        remainingTurns?: number;
+      }>({
+        method: 'sessions.rewind',
+        params: { sessionId: chatId, ...locator }
+      });
+
+      const restoredText = typeof res?.text === 'string' && res.text ? res.text : targetTurn.userText;
+
+      set((cur) => ({
+        ...(opts?.resendText === undefined
+          ? { pendingDraftRestore: { text: restoredText, seq: Date.now(), force: true, focus: true } }
+          : {}),
+        hosts: cur.hosts.map((h) =>
+          h.id !== hostId
+            ? h
+            : {
+                ...h,
+                chats: h.chats.map((c) => {
+                  if (c.id !== chatId) return c;
+                  const idxNow = c.turns.findIndex((t) => t.id === turnId);
+                  const cutIdx = idxNow >= 0 ? idxNow : Math.min(turnIndex, c.turns.length);
+                  return {
+                    ...c,
+                    turns: c.turns.slice(0, cutIdx),
+                    status: 'idle',
+                    queuedMsg: null,
+                    hasNewerTurns: false,
+                    newestEntryIndex:
+                      typeof res?.remainingEntries === 'number' ? res.remainingEntries : c.newestEntryIndex,
+                    totalTurns: typeof res?.remainingTurns === 'number' ? res.remainingTurns : c.totalTurns,
+                    lastEventSeq: undefined,
+                    lastEventStreamId: undefined,
+                    seenStreamIds: undefined
+                  };
+                })
+              }
+        )
+      }));
+
+      if (opts?.resendText !== undefined) {
+        get().sendMessageOrCommand(opts.resendText);
+      } else {
+        get().showToast('已撤回到输入框，修改后可重新发送');
+      }
+      return { ok: true, text: restoredText };
+    } catch (err) {
+      get().showToast(`撤回失败：${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false };
+    }
+  },
+
+  forkFromTurn: async (turnId) => {
+    const s = get();
+    if (!liveTransport.isConnected || !s.connectedHostId || s.activeHostId !== s.connectedHostId) {
+      s.showToast('请先连接到宿主机');
+      return false;
+    }
+    const sourceHostId = s.activeHostId;
+    const oldSessionId = s.activeChatId;
+    if (!oldSessionId || isPendingChatId(oldSessionId)) {
+      s.showToast('新对话正在创建中，请稍候再分叉');
+      return false;
+    }
+    const sourceChat = s.hosts.find((h) => h.id === sourceHostId)?.chats.find((c) => c.id === oldSessionId);
+    if (!sourceChat) return false;
+    const turnIndex = sourceChat.turns.findIndex((t) => t.id === turnId);
+    if (turnIndex < 0) return false;
+    const targetTurn = sourceChat.turns[turnIndex]!;
+
+    const forkParams: {
+      sessionId: string;
+      entryId?: string;
+      userIndexFromEnd?: number;
+      expectedText?: string;
+    } = { sessionId: oldSessionId };
+
+    if (targetTurn.userEntryId) {
+      forkParams.entryId = targetTurn.userEntryId;
+    } else if (!sourceChat.hasNewerTurns) {
+      let countAfter = 0;
+      for (let i = turnIndex + 1; i < sourceChat.turns.length; i++) {
+        if (sourceChat.turns[i]!.userText) countAfter += 1;
+      }
+      forkParams.userIndexFromEnd = countAfter;
+      if (targetTurn.userText) forkParams.expectedText = targetTurn.userText;
+    }
+
+    try {
+      const res = await liveTransport.rpc<{
+        ok?: boolean;
+        cancelled?: boolean;
+        sessionId?: string;
+        oldSessionId?: string;
+        workspaceId?: string;
+        text?: string;
+      }>({
+        method: 'sessions.fork',
+        params: forkParams
+      });
+      if (res?.cancelled) {
+        get().showToast('分叉操作已取消');
+        return false;
+      }
+      const newSid = res?.sessionId;
+      if (!newSid || newSid === oldSessionId) {
+        get().showToast('已分叉当前会话');
+        return true;
+      }
+
+      let listedSessions: Array<{
+        id: string;
+        workspaceId: string;
+        title: string;
+        updatedAt?: string;
+        running?: boolean;
+        pinned?: boolean;
+        archived?: boolean;
+        sizeBytes?: number;
+      }> = [];
+      try {
+        const listRes = await liveTransport.rpc<{ sessions: typeof listedSessions }>({
+          method: 'sessions.list',
+          params: {}
+        });
+        listedSessions = listRes.sessions || [];
+      } catch {
+        // fallback to synthesizing entry below
+      }
+
+      const restoredText = typeof res?.text === 'string' && res.text.trim() ? res.text : targetTurn.userText;
+
+      set((cur) => ({
+        ...(restoredText
+          ? { pendingDraftRestore: { text: restoredText, seq: Date.now(), force: true, focus: true } }
+          : {}),
+        hosts: cur.hosts.map((h) => {
+          if (h.id !== sourceHostId) return h;
+          const existingById = new Map(h.chats.map((c) => [c.id, c]));
+          const listedNew = listedSessions.find((x) => x.id === newSid);
+          const forkedItem: ChatItem = existingById.get(newSid) ?? {
+            id: newSid,
+            wsId: listedNew?.workspaceId || res?.workspaceId || sourceChat?.wsId || h.workspaces[0]?.id || '',
+            group: '今天',
+            title: listedNew?.title || `${sourceChat?.title || '分叉对话'} (分支)`,
+            status: 'idle',
+            unread: false,
+            model: sourceChat?.model || 'Pi RPC',
+            loaded: false,
+            pinned: Boolean(listedNew?.pinned),
+            archived: Boolean(listedNew?.archived),
+            updatedAt: listedNew?.updatedAt || new Date().toISOString(),
+            sizeBytes: listedNew?.sizeBytes,
+            turns: [],
+            queuedMsg: null
+          };
+          const nextChats = existingById.has(newSid)
+            ? h.chats.map((c) => (c.id === newSid ? forkedItem : c))
+            : [forkedItem, ...h.chats];
+          return { ...h, chats: nextChats };
+        })
+      }));
+
+      get().selectChat(newSid);
+      get().showToast('已从该消息分叉并切换到新对话');
+      return true;
+    } catch (err) {
+      get().showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
   },
 
   renameActiveChat: (title) => {

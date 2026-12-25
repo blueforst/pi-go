@@ -5,10 +5,12 @@ import {
   ArrowCircleUp,
   ArrowCounterClockwise,
   ArrowDown,
+  ArrowUUpLeft,
   ArrowUp,
   Bug,
   CaretDown,
   CaretRight,
+  ChartBar,
   Check,
   CheckCircle,
   Compass,
@@ -29,7 +31,8 @@ import {
   Stop,
   TerminalWindow,
   TestTube,
-  WarningCircle
+  WarningCircle,
+  X
 } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
 import { clampThinkingLevel } from '@pi-go/protocol';
@@ -118,9 +121,12 @@ interface ChatTurnRowProps {
   foldCompletedSteps: boolean;
   replyFontClass: string;
   onOpenChanges: () => void;
-  onOpenTree: () => void;
+  onOpenTrajectory: () => void;
   onOpenUsage: () => void;
-  onSendCommand: (text: string) => boolean | void;
+  onRecallTurn: (turn: ChatTurn) => void;
+  onRegenerateTurn: (turn: ChatTurn) => void;
+  onForkTurn: (turn: ChatTurn) => void;
+  onShowToast: (msg: string) => void;
 }
 
 const ChatTurnRow = memo(function ChatTurnRow({
@@ -131,9 +137,12 @@ const ChatTurnRow = memo(function ChatTurnRow({
   foldCompletedSteps,
   replyFontClass,
   onOpenChanges,
-  onOpenTree,
+  onOpenTrajectory,
   onOpenUsage,
-  onSendCommand
+  onRecallTurn,
+  onRegenerateTurn,
+  onForkTurn,
+  onShowToast
 }: ChatTurnRowProps) {
   const row = useRef<HTMLDivElement>(null);
   const [hiddenHeight, setHiddenHeight] = useState<number | null>(null);
@@ -153,6 +162,30 @@ const ChatTurnRow = memo(function ChatTurnRow({
   const [openSteps, setOpenSteps] = useState<Record<number, boolean>>({});
   const [mountedSteps, setMountedSteps] = useState<Record<number, boolean>>({});
   const [copied, setCopied] = useState(false);
+  const [userCopied, setUserCopied] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMoreOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [moreOpen]);
 
   const traceOpen = traceOverride ?? !foldCompletedSteps;
   const shouldShowTrace = turnRunning || traceOpen;
@@ -180,9 +213,43 @@ const ChatTurnRow = memo(function ChatTurnRow({
   return (
     <div ref={row} data-turn-id={turn.id} className="space-y-2 min-w-0 dsh-turn-enter">
       {turn.userText && (
-        <div className="flex justify-end">
+        <div className="group/user flex flex-col items-end gap-1">
           <div className="dsh-user-bubble rounded-[16px] rounded-br-[5px] px-3 py-1.5 text-[14px] max-w-[85%] sm:max-w-[78%] leading-[1.55] whitespace-pre-wrap break-words select-text">
             {turn.userText}
+          </div>
+          <div className="flex items-center gap-0.5 mr-0.5 opacity-75 sm:opacity-0 sm:group-hover/user:opacity-100 focus-within:opacity-100 transition-opacity">
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(turn.userText).catch(() => {});
+                setUserCopied(true);
+                window.setTimeout(() => setUserCopied(false), 1400);
+              }}
+              className="dsh-act-btn"
+              style={{ color: userCopied ? 'var(--dsh-ok)' : undefined }}
+              title="复制消息"
+              aria-label="复制消息"
+            >
+              {userCopied ? <Check size={13} weight="bold" /> : <Copy size={13} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => onRecallTurn(turn)}
+              className="dsh-act-btn"
+              title="撤回并编辑"
+              aria-label="撤回并编辑"
+            >
+              <ArrowUUpLeft size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onForkTurn(turn)}
+              className="dsh-act-btn"
+              title="从此处分叉新对话"
+              aria-label="从此处分叉新对话"
+            >
+              <GitFork size={13} />
+            </button>
           </div>
         </div>
       )}
@@ -399,35 +466,157 @@ const ChatTurnRow = memo(function ChatTurnRow({
                 className="dsh-act-btn"
                 style={{ color: copied ? 'var(--dsh-ok)' : undefined }}
                 title="复制回答"
+                aria-label="复制回答"
               >
                 {copied ? <Check size={14} weight="bold" /> : <Copy size={14} />}
               </button>
-              <button
-                type="button"
-                onClick={() => onSendCommand('/fork')}
-                className="dsh-act-btn"
-                title="从这里分叉"
-              >
-                <GitFork size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (turn.userText) onSendCommand(turn.userText);
-                }}
-                className="dsh-act-btn"
-                title="重新回答"
-              >
-                <ArrowCounterClockwise size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={onOpenTree}
-                className="dsh-act-btn"
-                title="查看分支"
-              >
-                <DotsThree size={16} weight="bold" />
-              </button>
+              {turn.userText && (
+                <button
+                  type="button"
+                  onClick={() => onForkTurn(turn)}
+                  className="dsh-act-btn"
+                  title="从此处分叉新对话"
+                  aria-label="从此处分叉新对话"
+                >
+                  <GitFork size={14} />
+                </button>
+              )}
+              {turn.userText && (
+                <button
+                  type="button"
+                  onClick={() => onRegenerateTurn(turn)}
+                  className="dsh-act-btn"
+                  title="重新回答"
+                  aria-label="重新回答"
+                >
+                  <ArrowCounterClockwise size={14} />
+                </button>
+              )}
+              <div ref={moreMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMoreOpen((v) => !v)}
+                  className="dsh-act-btn"
+                  style={moreOpen ? { background: 'var(--dsh-pill-bg)', color: 'var(--dsh-text-primary)' } : undefined}
+                  title="更多操作"
+                  aria-label="更多操作"
+                  aria-expanded={moreOpen}
+                >
+                  <DotsThree size={16} weight="bold" />
+                </button>
+                {moreOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 bottom-full mb-1.5 z-30 min-w-[176px] dsh-composer rounded-[13px] p-1 space-y-0.5"
+                    style={{ background: 'var(--dsh-popover-bg)', boxShadow: 'var(--dsh-popover-shadow)' }}
+                  >
+                    {turn.userText && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onRecallTurn(turn);
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-[9px] text-xs text-left flex items-center gap-2 hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                      >
+                        <ArrowUUpLeft size={13} className="dsh-text-sec shrink-0" />
+                        <span>撤回并编辑提问</span>
+                      </button>
+                    )}
+                    {turn.userText && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onForkTurn(turn);
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-[9px] text-xs text-left flex items-center gap-2 hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                      >
+                        <GitFork size={13} className="dsh-text-sec shrink-0" />
+                        <span>从此处分叉新对话</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        const full = turn.userText
+                          ? `User:\n${turn.userText}\n\nAssistant:\n${turn.reply}`
+                          : turn.reply;
+                        void navigator.clipboard?.writeText(full).catch(() => {});
+                        onShowToast('已复制本轮问答');
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-[9px] text-xs text-left flex items-center gap-2 hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                    >
+                      <Copy size={13} className="dsh-text-sec shrink-0" />
+                      <span>复制问答全文</span>
+                    </button>
+                    {turn.thinking && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          void navigator.clipboard?.writeText(turn.thinking || '').catch(() => {});
+                          onShowToast('已复制思考过程');
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-[9px] text-xs text-left flex items-center gap-2 hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                      >
+                        <Lightbulb size={13} className="dsh-text-sec shrink-0" />
+                        <span>复制思考过程</span>
+                      </button>
+                    )}
+                    {(turn.steps.length > 0 || turn.changedFiles.length > 0 || Boolean(turn.stats)) && (
+                      <div className="my-0.5 dsh-hair-t" />
+                    )}
+                    {turn.steps.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onOpenTrajectory();
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-[9px] text-xs text-left flex items-center gap-2 hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                      >
+                        <Sparkle size={13} className="dsh-text-sec shrink-0" />
+                        <span>查看执行轨迹</span>
+                      </button>
+                    )}
+                    {turn.changedFiles.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onOpenChanges();
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-[9px] text-xs text-left flex items-center gap-2 hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                      >
+                        <GitDiff size={13} className="dsh-text-sec shrink-0" />
+                        <span>查看代码改动</span>
+                      </button>
+                    )}
+                    {turn.stats && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onOpenUsage();
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-[9px] text-xs text-left flex items-center gap-2 hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                      >
+                        <ChartBar size={13} className="dsh-text-sec shrink-0" />
+                        <span>查看用量详情</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
             {turn.stats && (
               <button
@@ -490,6 +679,8 @@ export function ChatPane({
     jumpToLatestTurns,
     sendMessageOrCommand,
     abortActiveChat,
+    rewindTurn,
+    forkFromTurn,
     openSettings,
     setRightOpen,
     setRightView,
@@ -515,6 +706,8 @@ export function ChatPane({
       jumpToLatestTurns: s.jumpToLatestTurns,
       sendMessageOrCommand: s.sendMessageOrCommand,
       abortActiveChat: s.abortActiveChat,
+      rewindTurn: s.rewindTurn,
+      forkFromTurn: s.forkFromTurn,
       openSettings: s.openSettings,
       setRightOpen: s.setRightOpen,
       setRightView: s.setRightView,
@@ -536,6 +729,13 @@ export function ChatPane({
   const [slashIdx, setSlashIdx] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [renderWindow, setRenderWindow] = useState(INITIAL_RENDER_WINDOW);
+  const [turnActionConfirm, setTurnActionConfirm] = useState<{
+    mode: 'recall' | 'regenerate';
+    turnId: string;
+    userText: string;
+    laterTurnCount: number;
+    busy: boolean;
+  } | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const observe = useMemo(createTurnObserver, []);
@@ -562,9 +762,34 @@ export function ChatPane({
   const applyClientUpdate = useAppStore((s) => s.applyClientUpdate);
 
   useEffect(() => {
+    setTurnActionConfirm(null);
+  }, [chat?.id]);
+
+  useEffect(() => {
+    if (!turnActionConfirm) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !turnActionConfirm.busy) {
+        e.preventDefault();
+        setTurnActionConfirm(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [turnActionConfirm]);
+
+  useEffect(() => {
     if (!pendingDraftRestore) return;
-    setInputText((cur) => (cur.trim() ? cur : pendingDraftRestore.text));
+    setInputText((cur) => (pendingDraftRestore.force || !cur.trim() ? pendingDraftRestore.text : cur));
     clearPendingDraftRestore();
+    if (pendingDraftRestore.focus) {
+      requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      });
+    }
   }, [pendingDraftRestore, clearPendingDraftRestore]);
 
   // Model popover: Escape / outside click / any sheet opening closes it
@@ -980,10 +1205,10 @@ export function ChatPane({
     if (plan.tier !== 'phone') setRightExpanded(true);
   }, [plan.tier, setDetailTab, setRightExpanded, setRightOpen, setRightView]);
 
-  const openTreeTab = useCallback(() => {
+  const openTrajectoryTab = useCallback(() => {
     setRightOpen(true);
     setRightView('detail');
-    setDetailTab('tree');
+    setDetailTab('trajectory');
   }, [setDetailTab, setRightOpen, setRightView]);
 
   const openUsageTab = useCallback(() => {
@@ -992,11 +1217,95 @@ export function ChatPane({
     setDetailTab('usage');
   }, [setDetailTab, setRightOpen, setRightView]);
 
-  const rowOptions = useMemo<RowOptions>(() => ({
-    observe, chatId: chat?.id ?? '', foldCompletedSteps, replyFontClass,
-    onOpenChanges: openChangesTab, onOpenTree: openTreeTab, onOpenUsage: openUsageTab,
-    onSendCommand: sendMessageOrCommand
-  }), [observe, chat?.id, foldCompletedSteps, replyFontClass, openChangesTab, openTreeTab, openUsageTab, sendMessageOrCommand]);
+  const getLaterTurnCount = useCallback(
+    (turnId: string): number => {
+      if (!chat) return 0;
+      const idx = chat.turns.findIndex((t) => t.id === turnId);
+      if (idx < 0) return 0;
+      const inWindowAfter = chat.turns.length - 1 - idx;
+      if (!chat.hasNewerTurns) return inWindowAfter;
+      if (typeof chat.totalTurns === 'number') {
+        const approxRemaining = Math.max(inWindowAfter + 1, chat.totalTurns - 1 - idx);
+        return approxRemaining;
+      }
+      return inWindowAfter + 1;
+    },
+    [chat]
+  );
+
+  const handleRecallTurn = useCallback(
+    (turn: ChatTurn) => {
+      if (!turn.userText) return;
+      const later = getLaterTurnCount(turn.id);
+      if (later === 0 && !chat?.hasNewerTurns) {
+        void rewindTurn(turn.id);
+        return;
+      }
+      setTurnActionConfirm({
+        mode: 'recall',
+        turnId: turn.id,
+        userText: turn.userText,
+        laterTurnCount: later,
+        busy: false
+      });
+    },
+    [chat?.hasNewerTurns, getLaterTurnCount, rewindTurn]
+  );
+
+  const handleRegenerateTurn = useCallback(
+    (turn: ChatTurn) => {
+      if (!turn.userText) return;
+      const later = getLaterTurnCount(turn.id);
+      if (later === 0 && !chat?.hasNewerTurns) {
+        void rewindTurn(turn.id, { resendText: turn.userText });
+        return;
+      }
+      setTurnActionConfirm({
+        mode: 'regenerate',
+        turnId: turn.id,
+        userText: turn.userText,
+        laterTurnCount: later,
+        busy: false
+      });
+    },
+    [chat?.hasNewerTurns, getLaterTurnCount, rewindTurn]
+  );
+
+  const handleForkTurn = useCallback(
+    (turn: ChatTurn) => {
+      void forkFromTurn(turn.id);
+    },
+    [forkFromTurn]
+  );
+
+  const rowOptions = useMemo<RowOptions>(
+    () => ({
+      observe,
+      chatId: chat?.id ?? '',
+      foldCompletedSteps,
+      replyFontClass,
+      onOpenChanges: openChangesTab,
+      onOpenTrajectory: openTrajectoryTab,
+      onOpenUsage: openUsageTab,
+      onRecallTurn: handleRecallTurn,
+      onRegenerateTurn: handleRegenerateTurn,
+      onForkTurn: handleForkTurn,
+      onShowToast: showToast
+    }),
+    [
+      observe,
+      chat?.id,
+      foldCompletedSteps,
+      replyFontClass,
+      openChangesTab,
+      openTrajectoryTab,
+      openUsageTab,
+      handleRecallTurn,
+      handleRegenerateTurn,
+      handleForkTurn,
+      showToast
+    ]
+  );
 
   const isMultiLine = inputText.includes('\n') || inputText.length > 48;
 
@@ -1648,6 +1957,104 @@ export function ChatPane({
           </div>
         </div>
       </div>
+
+      {turnActionConfirm && (
+        <div
+          className="dsh-modal-backdrop fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3"
+          style={{ background: 'rgba(16, 22, 36, 0.34)', backdropFilter: 'blur(4px)' }}
+          onClick={() => {
+            if (!turnActionConfirm.busy) setTurnActionConfirm(null);
+          }}
+        >
+          <div
+            className="dsh-modal-sheet dsh-composer rounded-[20px] w-full max-w-[390px] p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="turn-action-confirm-title"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <WarningCircle size={18} weight="fill" className="shrink-0" style={{ color: 'var(--dsh-warn)' }} />
+                <span id="turn-action-confirm-title" className="text-[14.5px] font-semibold truncate">
+                  {turnActionConfirm.mode === 'recall' ? '撤回并编辑此条消息？' : '从本轮重新回答？'}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={turnActionConfirm.busy}
+                onClick={() => setTurnActionConfirm(null)}
+                className="w-7 h-7 rounded-full flex items-center justify-center pressable disabled:opacity-45 shrink-0"
+                style={{ background: 'var(--dsh-pill-bg)' }}
+                aria-label="取消"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="text-[12.5px] dsh-text-sec leading-relaxed">
+              {turnActionConfirm.mode === 'recall'
+                ? `将撤回本条提问及其后的 ${turnActionConfirm.laterTurnCount} 轮对话，并把原内容填回输入框。如需保留当前对话，可选择「分叉并编辑」。`
+                : `将撤回本轮及其后的 ${turnActionConfirm.laterTurnCount} 轮对话并重新生成回答。如需保留当前对话，可选择「从此处分叉」。`}
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
+              <button
+                type="button"
+                disabled={turnActionConfirm.busy}
+                onClick={() => setTurnActionConfirm(null)}
+                className="h-8 px-3 rounded-full text-xs font-medium dsh-text-sec pressable disabled:opacity-50"
+                style={{ background: 'var(--dsh-pill-bg)' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={turnActionConfirm.busy}
+                onClick={() => {
+                  const target = turnActionConfirm;
+                  setTurnActionConfirm({ ...target, busy: true });
+                  void forkFromTurn(target.turnId).finally(() => setTurnActionConfirm(null));
+                }}
+                className="h-8 px-3 rounded-full text-xs font-medium pressable disabled:opacity-50"
+                style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}
+              >
+                {turnActionConfirm.mode === 'recall' ? '分叉并编辑' : '从此处分叉'}
+              </button>
+              <button
+                type="button"
+                disabled={turnActionConfirm.busy}
+                onClick={() => {
+                  const target = turnActionConfirm;
+                  setTurnActionConfirm({ ...target, busy: true });
+                  void rewindTurn(
+                    target.turnId,
+                    target.mode === 'regenerate' ? { resendText: target.userText } : undefined
+                  ).finally(() => setTurnActionConfirm(null));
+                }}
+                className="h-8 px-3.5 rounded-full dsh-accent-btn text-xs font-semibold inline-flex items-center gap-1.5 pressable disabled:opacity-50"
+              >
+                {turnActionConfirm.busy && (
+                  <span
+                    className="quiet-arc"
+                    style={{
+                      width: 12,
+                      height: 12,
+                      borderColor: 'color-mix(in srgb, currentColor 28%, transparent)',
+                      borderTopColor: 'currentColor'
+                    }}
+                  />
+                )}
+                <span>
+                  {turnActionConfirm.busy
+                    ? '处理中…'
+                    : turnActionConfirm.mode === 'recall'
+                      ? '撤回并编辑'
+                      : '撤回并重答'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

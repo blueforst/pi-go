@@ -479,7 +479,16 @@ export type ClientRpcRequest =
   | { id: string; method: 'sessions.rename'; params: { sessionId: string; title: string } }
   | { id: string; method: 'sessions.setMeta'; params: { sessionId: string; pinned?: boolean; archived?: boolean } }
   | { id: string; method: 'sessions.delete'; params: { sessionId: string } }
-  | { id: string; method: 'sessions.fork'; params: { sessionId: string; entryId?: string } }
+  | {
+      id: string;
+      method: 'sessions.fork';
+      params: { sessionId: string; entryId?: string; userIndexFromEnd?: number; expectedText?: string };
+    }
+  | {
+      id: string;
+      method: 'sessions.rewind';
+      params: { sessionId: string; entryId?: string; userIndexFromEnd?: number; expectedText?: string };
+    }
   | { id: string; method: 'sessions.setModel'; params: { sessionId: string; providerId: string; modelId: string; thinkingLevel?: string } }
   | { id: string; method: 'host.diskUsage'; params?: Record<string, never> }
   | { id: string; method: 'commands.list'; params: { workspaceId?: string; sessionId?: string } }
