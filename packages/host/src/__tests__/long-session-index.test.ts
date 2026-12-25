@@ -24,6 +24,54 @@ describe('Long session resource bounds', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('ignores non-event stdout without advancing the replay cursor or worker progress', () => {
+    const events: unknown[] = [];
+    const pool = new SessionPool({ indexer, forceMock: true, onEvent: (_, e) => events.push(e.event) });
+    try {
+      const worker = pool.ensureWorker('s', dir, { create: true });
+      const feed = (line: string) =>
+        (pool as unknown as { handleWorkerLine(w: unknown, s: string): void }).handleWorkerLine(worker, line);
+      const before = worker.lastProgressAt;
+      for (const line of ['ordinary output', 'null', '1', '"hello"', '[]', '{}', '{"type":0}', '{"type":"  "}']) {
+        feed(line);
+      }
+      expect(worker.lastProgressAt).toBe(before);
+      expect(events).toEqual([]);
+      feed('{"type":"agent_start"}');
+      feed('{"type":"agent_end"}');
+      expect(worker.ring.maxSeq).toBe(2);
+      expect(worker.running).toBe(false);
+    } finally {
+      pool.stopAll();
+    }
+  });
+
+  it('keeps malformed JSON values out of history without shifting cursors or authorizing a rewind', () => {
+    const original = ['null', header, '[]', user('first'), '3', user('second'), ''].join('\n');
+    fs.writeFileSync(file, original);
+    expect(indexer.resolveSessionFile('s').status).toBe('found');
+    expect(indexer.readSessionEntries('s').map(e => e.type)).toEqual(['session', 'message', 'message']);
+    for (const compactToolResults of [true, false]) {
+      const page = indexer.readSessionPage('s', { tailTurns: 1, compactToolResults });
+      expect(page).toMatchObject({ totalEntries: 6, totalTurns: 2, startEntryIndex: 5 });
+      const older = indexer.readSessionPage('s', { beforeEntryIndex: 5, tailTurns: 1, compactToolResults });
+      expect(older.entries.map(e => e.type)).toEqual(['session', 'message']);
+    }
+    expect(() => indexer.prepareRewind('s', { entryId: 'first' })).toThrow('REWIND_INVALID_JSONL');
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+
+  it('bounds nested tool previews without dropping the event, the whole page or original details', () => {
+    const depth = 500;
+    const nested = '['.repeat(depth) + '"payload"' + ']'.repeat(depth);
+    const message = '{"type":"message","message":{"role":"toolResult","details":' + nested + '}}';
+    fs.writeFileSync(file, [header, user('first'), message, ''].join('\n'));
+    const compact = indexer.readSessionPage('s', { tailTurns: 1, compactToolResults: true });
+    expect(compact.entries).toHaveLength(3);
+    expect(JSON.stringify(compact.entries.at(-1))).toContain('omitted deeply nested');
+    expect(JSON.stringify(indexer.readSessionEntries('s').at(-1))).toContain(nested);
+  });
+
   it('keeps byte offsets and raw cursors across malformed lines, large UTF-8, CRLF and incomplete appends', () => {
     const big = '好\u2028\u2029'.repeat(60000);
     const status = JSON.stringify({ type: 'custom', customType: 'ctx-status', data: { text: 'ok' } });

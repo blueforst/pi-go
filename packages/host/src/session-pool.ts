@@ -763,6 +763,10 @@ export class SessionPool {
     } catch {
       return;
     }
+    // Some extensions write diagnostics to stdout. Valid JSON alone does
+    // not indicate a Pi event or progress on an outstanding request.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        typeof parsed.type !== 'string' || !parsed.type.trim()) return;
     worker.hasResponded = true;
     worker.lastProgressAt = Date.now();
     if (parsed.type === 'response' && typeof parsed.id === 'string') {

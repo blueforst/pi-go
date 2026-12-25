@@ -110,6 +110,17 @@ export interface ParsedSessionEntry {
   [key: string]: unknown;
 }
 
+// A malformed line still occupies a physical cursor position. Skip its
+// contents in previews and pages, but keep the invalid count for safe edits.
+function parseEntry(line: string): ParsedSessionEntry | undefined {
+  try {
+    const value = JSON.parse(line);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface ResolvedSessionFile {
   filePath: string;
   id: string;
@@ -419,7 +430,10 @@ function setBounded<K, V>(map: Map<K, V>, key: K, val: V, limit: number): void {
   map.set(key, val);
 }
 
-export function compactToolArgValue(val: unknown, limit = COMPACT_TOOL_ARG_STRING_LIMIT): unknown {
+export function compactToolArgValue(val: unknown, limit = COMPACT_TOOL_ARG_STRING_LIMIT, depth = 0): unknown {
+  // Extension-provided structures can exceed the call stack. Only truncate
+  // nested previews. The raw JSONL data remains accessible in full.
+  if (depth >= 64 && val && typeof val === 'object') return '[omitted deeply nested tool data]';
   if (typeof val === 'string') {
     if (val.length > limit) {
       return `${previewOf(val, limit)}\n… (truncated ${val.length - limit} chars)`;
@@ -429,7 +443,7 @@ export function compactToolArgValue(val: unknown, limit = COMPACT_TOOL_ARG_STRIN
   if (Array.isArray(val)) {
     let changed = false;
     const next = val.map((item) => {
-      const c = compactToolArgValue(item, limit);
+      const c = compactToolArgValue(item, limit, depth + 1);
       if (c !== item) changed = true;
       return c;
     });
@@ -443,7 +457,7 @@ export function compactToolArgValue(val: unknown, limit = COMPACT_TOOL_ARG_STRIN
       const c =
         k === 'data' && typeof v === 'string' && v.length > COMPACT_BINARY_DATA_LIMIT
           ? `[omitted binary payload: ${v.length} chars]`
-          : compactToolArgValue(v, limit);
+          : compactToolArgValue(v, limit, depth + 1);
       if (c !== v) changed = true;
       out[k] = c;
     }
@@ -708,15 +722,14 @@ export class ReadOnlySessionIndexer {
     this.dropSummary(file);
     for (const { offset, line } of jsonlLines(file, prev?.sizeBytes ?? 0, stat.size)) {
       const entryIndex = result.totalEntries++;
-      let entry: ParsedSessionEntry;
-      try { entry = JSON.parse(line) as ParsedSessionEntry; } catch { continue; }
-      if (!entry || typeof entry !== 'object') continue;
+      const entry = parseEntry(line);
+      if (!entry) continue;
       result.validEntries++;
       if (entry.type === 'session') {
-        if (entry.id) result.id = entry.id;
-        if (entry.cwd) result.cwd = entry.cwd;
+        if (typeof entry.id === 'string' && entry.id) result.id = entry.id;
+        if (typeof entry.cwd === 'string' && entry.cwd) result.cwd = entry.cwd;
         if (entry.isSubagent) result.isSubagent = true;
-      } else if (entry.type === 'session_info' && entry.name) {
+      } else if (entry.type === 'session_info' && typeof entry.name === 'string' && entry.name) {
         result.title = entry.name;
       } else if (entry.type === 'compaction') {
         result.totalCompactions++;
@@ -746,7 +759,7 @@ export class ReadOnlySessionIndexer {
         const txt = extractPreviewFromContent(entry.message.content, 120, false);
         if (!result.title && isUser && txt) result.title = previewOf(txt, 48);
         if (txt) result.preview = txt;
-        if (entry.message.model) {
+        if (typeof entry.message.model === 'string' && entry.message.model) {
           const msgProv = typeof entry.message.provider === 'string' ? entry.message.provider.trim() : '';
           if (msgProv) {
             result.model = `${msgProv}/${entry.message.model}`;
@@ -877,13 +890,8 @@ export class ReadOnlySessionIndexer {
           let inspected = 0;
           for (const { line } of jsonlLines(absPath, 0, 256 * 1024, 8192)) {
             if (inspected++ >= 8) break;
-            let entry: ParsedSessionEntry;
-            try {
-              entry = JSON.parse(line) as ParsedSessionEntry;
-            } catch {
-              continue;
-            }
-            if (entry.type === 'session') {
+            const entry = parseEntry(line);
+            if (entry?.type === 'session') {
               if (typeof entry.id === 'string' && entry.id) headerId = entry.id;
               if (typeof entry.cwd === 'string' && entry.cwd) headerCwd = entry.cwd;
               if (entry.isSubagent) isSubagent = true;
@@ -1087,7 +1095,8 @@ export class ReadOnlySessionIndexer {
     if (target) {
       const lines = jsonlLines(filePath, target.offset, info.sizeBytes, 8192);
       for (const { line, offset } of lines) {
-        const entry = JSON.parse(line) as ParsedSessionEntry;
+        const entry = parseEntry(line);
+        if (!entry) throw new Error('SESSION_CHANGED: 消息已变化，请刷新后重试');
         const entryId = typeof entry.id === 'string' ? entry.id.trim() || undefined : undefined;
         if (offset !== target.offset || entry.type !== 'message' || entry.message?.role !== 'user' ||
             entryId !== target.id) throw new Error('SESSION_CHANGED: 消息位置已变化，请刷新后重试');
@@ -1185,11 +1194,8 @@ export class ReadOnlySessionIndexer {
     if (!match) return [];
     const entries: ParsedSessionEntry[] = [];
     for (const { line } of jsonlLines(match)) {
-      try {
-        entries.push(JSON.parse(line) as ParsedSessionEntry);
-      } catch {
-        // skip corrupted line
-      }
+      const parsed = parseEntry(line);
+      if (parsed) entries.push(parsed);
     }
     return entries;
   }
@@ -1305,12 +1311,8 @@ export class ReadOnlySessionIndexer {
         const curIdx = index++;
         if (curIdx < rawStart) continue;
         if (curIdx >= rawEnd) break;
-        try {
-          const parsed = JSON.parse(line) as ParsedSessionEntry;
-          entries.push(compact ? compactSessionEntry(parsed) : parsed);
-        } catch {
-          // skip corrupted line
-        }
+        const parsed = parseEntry(line);
+        if (parsed) entries.push(compact ? compactSessionEntry(parsed) : parsed);
       }
 
       const turnRanges: Array<{ start: number; end: number; userEntryId?: string }> = [];
@@ -1377,12 +1379,8 @@ export class ReadOnlySessionIndexer {
     let index = startEntryIndex;
     for (const { line } of opts?.rangesOnly ? [] : jsonlLines(match, start?.offset ?? 0, endOffset)) {
       if (index++ >= rawEnd) break;
-      try {
-        const parsed = JSON.parse(line) as ParsedSessionEntry;
-        entries.push(compact ? compactSessionEntry(parsed) : parsed);
-      } catch {
-        // skip corrupted line
-      }
+      const parsed = parseEntry(line);
+      if (parsed) entries.push(compact ? compactSessionEntry(parsed) : parsed);
     }
 
     const turnRanges: Array<{ start: number; end: number; userEntryId?: string }> = [];
@@ -1554,9 +1552,8 @@ export class ReadOnlySessionIndexer {
     const readStart = prev?.sizeBytes ?? 0;
     const readEnd = stat ? stat.size : Infinity;
     for (const { line } of jsonlLines(absPath, readStart, readEnd)) {
-      let e: ParsedSessionEntry;
-      try { e = JSON.parse(line) as ParsedSessionEntry; } catch { continue; }
-      if (!e || typeof e !== 'object') continue;
+      const e = parseEntry(line);
+      if (!e) continue;
       const entryIdx = validEntries++;
       if (e.type === 'session' || e.type === 'session_info') continue;
       const nodeId = typeof e.id === 'string' && e.id ? e.id : `entry-${entryIdx}`;
