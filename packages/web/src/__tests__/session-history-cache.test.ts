@@ -121,4 +121,44 @@ describe('Session history cache and request ordering', () => {
     await app.getState().jumpToLatestTurns('a');
     expect(rpc).toHaveBeenCalledTimes(2);
   });
+
+  it('reclaims an unbroken live conversation only at a confirmed on-disk cursor', async () => {
+    const turns = Array.from({ length: 121 }, (_, i) => turn('local-' + i));
+    const chat = item('a', { loaded: true, turns, totalTurns: 121, status: 'running' });
+    app.setState({ activeChatId: 'a', hosts: [host([chat])] });
+    const turnRanges = Array.from({ length: 60 }, (_, i) => ({
+      start: 123 + 2 * i, end: 125 + 2 * i, userEntryId: 'u' + (61 + i)
+    }));
+    const rpc = vi.spyOn(liveTransport, 'rpc')
+      .mockResolvedValueOnce({ totalTurns: 120, startEntryIndex: 123, turnRanges, hasMore: true })
+      .mockResolvedValue({ totalTurns: 121, startEntryIndex: 123, turnRanges, hasMore: true });
+    const settle = async (seq: number) => {
+      app.getState().handleLiveHostEvent({ type: 'session_event', sessionId: 'a', seq, event: { type: 'agent_end' } });
+      await new Promise(r => setTimeout(r, 0));
+    };
+    await settle(1);
+    expect(first().turns).toHaveLength(121);
+    await settle(2);
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'sessions.get', params: expect.objectContaining({ rangesOnly: true, tailTurns: 60 })
+    }));
+    expect(first().turns).toHaveLength(60);
+    expect(first().turns.at(-1)).toMatchObject({ id: 'local-120', userEntryId: 'u120', reply: 'answer' });
+    expect(first()).toMatchObject({ oldestEntryIndex: 123, hasOlderTurns: true, totalTurns: 121 });
+    await settle(3);
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not release anything if a new prompt arrives during a persistence check', async () => {
+    const turns = Array.from({ length: 130 }, (_, i) => turn('t' + i));
+    app.setState({ activeChatId: 'a', hosts: [host([item('a', { loaded: true, turns, totalTurns: 130 })])] });
+    vi.spyOn(liveTransport, 'rpc').mockResolvedValue({
+      totalTurns: 130, hasMore: true, startEntryIndex: 259, turnRanges: [{ start: 259, end: 261 }]
+    });
+    app.getState().handleLiveHostEvent({ type: 'session_event', sessionId: 'a', seq: 5, event: { type: 'agent_end' } });
+    app.getState().sendMessageOrCommand('new prompt');
+    await new Promise(r => setTimeout(r, 0));
+    expect(first().turns).toHaveLength(131);
+    expect(first().turns.at(-1)?.userText).toBe('new prompt');
+  });
 });

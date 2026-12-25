@@ -461,6 +461,8 @@ export type ClientRpcRequest =
         beforeEntryIndex?: number;
         afterEntryIndex?: number;
         compactToolResults?: boolean;
+        /** Return pagination boundaries without decoding or sending message bodies. */
+        rangesOnly?: boolean;
       };
     }
   | { id: string; method: 'sessions.tree'; params: { sessionId: string } }

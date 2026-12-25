@@ -1240,6 +1240,7 @@ export class PiGoHostDaemon {
           maxEntries: req.params.maxEntries,
           beforeEntryIndex: req.params.beforeEntryIndex,
           afterEntryIndex: req.params.afterEntryIndex,
+          rangesOnly: req.params.rangesOnly,
           compactToolResults: req.params.compactToolResults
         });
         return {

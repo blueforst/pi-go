@@ -287,7 +287,7 @@ export interface SessionEntriesPage {
   endEntryIndex: number;
   hasMore: boolean;
   hasNewer?: boolean;
-  turnRanges?: Array<{ start: number; end: number }>;
+  turnRanges?: Array<{ start: number; end: number; userEntryId?: string }>;
   totalTurns: number;
   totalCompactions: number;
   model?: string;
@@ -1197,6 +1197,7 @@ export class ReadOnlySessionIndexer {
       beforeEntryIndex?: number;
       afterEntryIndex?: number;
       compactToolResults?: boolean;
+      rangesOnly?: boolean;
     }
   ): SessionEntriesPage {
     const match = this.findSessionFile(sessionId);
@@ -1292,7 +1293,7 @@ export class ReadOnlySessionIndexer {
             : undefined;
       const entries: ParsedSessionEntry[] = [];
       let index = seekTurn?.entry ?? 0;
-      for (const { line } of jsonlLines(match, seekTurn?.offset ?? 0, endOffset)) {
+      for (const { line } of opts?.rangesOnly ? [] : jsonlLines(match, seekTurn?.offset ?? 0, endOffset)) {
         const curIdx = index++;
         if (curIdx < rawStart) continue;
         if (curIdx >= rawEnd) break;
@@ -1304,10 +1305,11 @@ export class ReadOnlySessionIndexer {
         }
       }
 
-      const turnRanges: Array<{ start: number; end: number }> = [];
+      const turnRanges: Array<{ start: number; end: number; userEntryId?: string }> = [];
       for (let t = lo; t < endTurnIdx; t++) {
         turnRanges.push({
           start: turnStarts[t]!.entry,
+          ...(opts?.rangesOnly ? { userEntryId: turnStarts[t]!.id } : {}),
           end: t + 1 < endTurnIdx ? turnStarts[t + 1]!.entry : rawEnd
         });
       }
@@ -1364,7 +1366,7 @@ export class ReadOnlySessionIndexer {
     const endOffset = rawEnd === 0 ? 0 : turnStarts[lo]?.offset ?? info.sizeBytes;
     const entries: ParsedSessionEntry[] = [];
     let index = startEntryIndex;
-    for (const { line } of jsonlLines(match, start?.offset ?? 0, endOffset)) {
+    for (const { line } of opts?.rangesOnly ? [] : jsonlLines(match, start?.offset ?? 0, endOffset)) {
       if (index++ >= rawEnd) break;
       try {
         const parsed = JSON.parse(line) as ParsedSessionEntry;
@@ -1374,10 +1376,11 @@ export class ReadOnlySessionIndexer {
       }
     }
 
-    const turnRanges: Array<{ start: number; end: number }> = [];
+    const turnRanges: Array<{ start: number; end: number; userEntryId?: string }> = [];
     for (let t = chosenTurnIdx; t < lo; t++) {
       turnRanges.push({
         start: turnStarts[t]!.entry,
+        ...(opts?.rangesOnly ? { userEntryId: turnStarts[t]!.id } : {}),
         end: t + 1 < lo ? turnStarts[t + 1]!.entry : rawEnd
       });
     }

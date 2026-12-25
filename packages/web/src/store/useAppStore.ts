@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { mergeHistoryPage, trimInactiveHistories, type HistoryRequest, type HistorySnapshot } from './sessionHistory';
+import { liveTailSize, mergeHistoryPage, trimInactiveHistories, type HistoryRequest, type HistorySnapshot } from './sessionHistory';
 export {
   MAX_LOADED_TURNS_IN_MEMORY, MAX_LOADED_STEPS_IN_MEMORY, MAX_INACTIVE_CHAT_TURNS, MAX_INACTIVE_CHAT_STEPS,
   countTurnSteps, turnStepWeight
@@ -169,6 +169,7 @@ interface PendingStreamDelta {
 }
 
 let pendingCreateSeq = 0;
+let liveTurnSeq = 0;
 const MAX_EARLY_EVENT_SESSIONS = 32;
 const MAX_EARLY_EVENTS_PER_SESSION = 200;
 const MAX_SEEN_STREAM_IDS = 16;
@@ -1270,7 +1271,7 @@ async function forkChat(source: ChatItem, locator: ForkLocator, targetText?: str
   }
 }
 
-function rewindKey(hostId: string, chatId: string): string {
+function sessionOperationKey(hostId: string, chatId: string): string {
   return JSON.stringify([hydrationSeq, hostId, chatId]);
 }
 const pendingRewinds = new Set<string>();
@@ -2277,7 +2278,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const generation = hydrationSeq;
-    if (s.activeChatId && pendingRewinds.has(rewindKey(s.activeHostId, s.activeChatId))) {
+    if (s.activeChatId && pendingRewinds.has(sessionOperationKey(s.activeHostId, s.activeChatId))) {
       s.showToast('对话正在撤回，请稍后再发');
       return false;
     }
@@ -2801,7 +2802,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const hadReclaimedBottom = Boolean(curChat.hasNewerTurns);
     const nextTurn: ChatTurn = {
-      id: `t-${Date.now().toString(36)}`,
+      id: `t-${Date.now().toString(36)}-live-${++liveTurnSeq}`,
       userText: text,
       steps: [],
       reply: '',
@@ -2990,7 +2991,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (turnIndex < 0) return { ok: false };
     const targetTurn = chat.turns[turnIndex]!;
 
-    const key = rewindKey(hostId, chatId);
+    const key = sessionOperationKey(hostId, chatId);
     if (pendingRewinds.has(key)) return { ok: false };
     let locator: ForkLocator & { expectedUserTurns?: number };
     if (targetTurn.userEntryId) {
@@ -4573,7 +4574,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (evType === 'session_rewound') {
-      if (pendingRewinds.has(rewindKey(connectedId, sessionId))) return;
+      if (pendingRewinds.has(sessionOperationKey(connectedId, sessionId))) return;
       clearPendingStreamDeltas(sessionId);
       earlySessionEvents.delete(sessionId);
       resyncingSessions.delete(sessionId);
@@ -4916,8 +4917,71 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       })
     }));
+    if ((evType === 'agent_end' || evType === 'agent_settled') && !ev.aborted) {
+      void trimSettledHistory(connectedId, sessionId);
+    }
   }
 }));
+
+const checkingLiveTails = new Set<string>();
+
+// Optimistic turns do not have disk offsets. Obtain a small list of persisted
+// ranges before releasing a prefix. This is intentionally off the delta path.
+async function trimSettledHistory(hostId: string, chatId: string) {
+  const { getState, setState } = useAppStore;
+  const generation = hydrationSeq;
+  const state = getState();
+  const host = state.hosts.find(h => h.id === hostId);
+  if (!host || !currentHostConnection(hostId, generation)) return;
+  if (state.activeChatId !== chatId) {
+    const chats = trimInactiveHistories(host.chats, state.activeChatId, state.pendingUiRequests);
+    if (chats !== host.chats) setState({ hosts: state.hosts.map(h => h === host ? { ...h, chats } : h) });
+    return;
+  }
+  const chat = host.chats.find(c => c.id === chatId);
+  if (!chat?.loaded || chat.totalTurns === undefined || chat.status !== 'idle' || chat.queuedMsg ||
+      chat.historyRequest || chat.hasNewerTurns || chat.turns.length < 2 || isPendingChatId(chatId)) return;
+  const keep = liveTailSize(chat.turns);
+  if (keep >= chat.turns.length) return;
+  const key = sessionOperationKey(hostId, chatId);
+  if (pendingRewinds.has(key) || checkingLiveTails.has(key)) return;
+  checkingLiveTails.add(key);
+  try {
+    const page = await liveTransport.rpc<HistorySnapshot>({
+      method: 'sessions.get',
+      params: { sessionId: chatId, tailTurns: keep, rangesOnly: true, compactToolResults: true,
+        maxEntries: DEFAULT_SESSION_PAGE_ENTRIES }
+    });
+    const ranges = page.turnRanges;
+    if (!currentHostConnection(hostId, generation) || pendingRewinds.has(key) ||
+        page.running || page.hasNewer || !page.hasMore || page.totalTurns !== chat.totalTurns ||
+        !ranges?.length || ranges.length > keep || !page.startEntryIndex ||
+        page.startEntryIndex !== ranges[0]?.start) return;
+    const retained = chat.turns.slice(-ranges.length);
+    if (retained.some((t, i) => t.userEntryId && ranges[i]?.userEntryId && t.userEntryId !== ranges[i]?.userEntryId)) return;
+    const turns = retained.map((t, i) => {
+      const range = ranges[i]!;
+      return { ...t, userEntryId: t.userEntryId ?? range.userEntryId, entryStart: range.start, entryEnd: range.end };
+    });
+    const now = getState();
+    const current = now.hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId);
+    if (now.activeChatId !== chatId || current?.turns !== chat.turns || current.status !== 'idle' ||
+        current.historyRequest || current.hasNewerTurns || current.queuedMsg) return;
+    setState({
+      hosts: now.hosts.map(h => h.id !== hostId ? h : {
+        ...h,
+        chats: h.chats.map(c => c !== current ? c : {
+          ...c, turns, oldestEntryIndex: page.startEntryIndex, hasOlderTurns: true
+        })
+      })
+    });
+  } catch {
+    // On disconnect, an older host, or an incomplete write, retain the local
+    // turns and check again at the next terminal event.
+  } finally {
+    checkingLiveTails.delete(key);
+  }
+}
 
 function cancelScheduledStreamDeltaFlush(): void {
   if (streamDeltaRafId !== null && typeof cancelAnimationFrame === 'function') {

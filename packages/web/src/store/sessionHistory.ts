@@ -85,7 +85,7 @@ export interface HistorySnapshot {
   endEntryIndex?: number;
   hasMore?: boolean;
   hasNewer?: boolean;
-  turnRanges?: Array<{ start: number; end: number }>;
+  turnRanges?: Array<{ start: number; end: number; userEntryId?: string }>;
   totalTurns?: number;
   totalCompactions?: number;
   model?: string;
@@ -139,4 +139,19 @@ export function mergeHistoryPage(
     newestEntryIndex: hasNewerTurns ? end : undefined,
     ...(cursor !== undefined ? { hasOlderTurns: true, oldestEntryIndex: cursor } : {})
   };
+}
+
+/** High and low water marks prevent one host request per completed message. */
+export function liveTailSize(turns: ChatTurn[]): number {
+  let steps = 0;
+  let chars = 0;
+  let keep = 0;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]!;
+    steps += turnStepWeight(turn);
+    chars += turnChars(turn);
+    if (steps <= 320 && chars <= 8 * 1024 * 1024 && keep < 60) keep++;
+    if (steps > MAX_LOADED_STEPS_IN_MEMORY || chars > MAX_LOADED_CHARS) return Math.max(1, keep);
+  }
+  return turns.length > MAX_LOADED_TURNS_IN_MEMORY ? Math.max(1, keep) : turns.length;
 }

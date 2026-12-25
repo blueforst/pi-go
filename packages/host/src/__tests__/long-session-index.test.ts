@@ -61,6 +61,23 @@ describe('Long session resource bounds', () => {
     expect(indexer.readLatestCtxStatus('s').entry).toBeNull();
   });
 
+  it('serves persisted turn ids and cursors without loading message bodies from a warm index', () => {
+    const content = 'x'.repeat(1024 * 1024);
+    const large = JSON.stringify({ type: 'message', message: { role: 'assistant', content } });
+    fs.writeFileSync(file, [header, user('a'), user('b'), large, user('c'), ''].join('\n'));
+    indexer.listSessions([], new Set());
+    const reads = vi.spyOn(fs, 'readSync');
+    const page = indexer.readSessionPage('s', { tailTurns: 2, rangesOnly: true });
+    expect(page).toMatchObject({
+      entries: [], totalTurns: 3, hasMore: true, startEntryIndex: 2, endEntryIndex: 5,
+      turnRanges: [{ start: 2, end: 4, userEntryId: 'b' }, { start: 4, end: 5, userEntryId: 'c' }]
+    });
+    const forward = indexer.readSessionPage('s', { afterEntryIndex: 2, rangesOnly: true });
+    expect(forward.turnRanges).toEqual(page.turnRanges);
+    expect(reads).not.toHaveBeenCalled();
+    expect(indexer.readSessionPage('s', { tailTurns: 2 }).entries[1]?.message?.content).toBe(content);
+  });
+
   it('reads only the requested range on a warm index and reuses the existing prefix on append', () => {
     const data = JSON.stringify({
       type: 'message',
