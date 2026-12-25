@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowCircleDown,
@@ -516,7 +516,8 @@ export function SettingsPane() {
     return `${bytes} B`;
   };
 
-  const handleBack = () => {
+  const handleBack = useCallback(() => {
+    setRenamingWsId(null);
     if (settingsPage === 'model-detail') {
       setSettingsPage('provider-detail');
     } else if (settingsPage === 'provider-detail') {
@@ -531,7 +532,31 @@ export function SettingsPane() {
     } else {
       closeSettings();
     }
-  };
+  }, [settingsPage, setSettingsPage, closeSettings]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const st = useAppStore.getState();
+      if (st.activeSheet || st.pendingUiRequests.length > 0) return;
+      if (st.leftOpenOverlay) {
+        e.preventDefault();
+        st.setLeftOpenOverlay(false);
+        return;
+      }
+      if (renamingWsId) {
+        e.preventDefault();
+        setRenamingWsId(null);
+        return;
+      }
+      e.preventDefault();
+      handleBack();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleBack, renamingWsId]);
 
   const HUE = {
     ai: isDark ? { bg: 'rgba(130, 152, 224, 0.18)', fg: '#A3B8F5' } : { bg: 'rgba(75, 103, 180, 0.13)', fg: '#415BA3' },
@@ -714,6 +739,8 @@ export function SettingsPane() {
           <button
             type="button"
             onClick={handleBack}
+            title={settingsPage === 'hub' ? '关闭设置 (Esc)' : '返回上一页 (Esc)'}
+            aria-label={settingsPage === 'hub' ? '关闭设置' : '返回上一页'}
             className="w-8 h-8 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
           >
             <ArrowLeft size={18} />
@@ -728,6 +755,7 @@ export function SettingsPane() {
           <button
             type="button"
             onClick={closeSettings}
+            title="关闭设置 (Esc)"
             className="dsh-glass-pill rounded-full px-2.5 py-1.5 text-xs font-medium pointer-events-auto pressable"
           >
             完成
@@ -1052,6 +1080,8 @@ export function SettingsPane() {
                                                 e.preventDefault();
                                                 void commitWsRename();
                                               } else if (e.key === 'Escape') {
+                                                e.preventDefault();
+                                                e.stopPropagation();
                                                 setRenamingWsId(null);
                                               }
                                             }}

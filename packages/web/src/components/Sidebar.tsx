@@ -131,7 +131,11 @@ export function Sidebar({
   useEffect(() => {
     if (!hostPopoverOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setHostPopoverOpen(false);
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        setHostPopoverOpen(false);
+      }
     };
     const onPointer = (e: PointerEvent) => {
       const target = e.target as Node;
@@ -143,10 +147,10 @@ export function Sidebar({
         setHostPopoverOpen(false);
       }
     };
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     window.addEventListener('pointerdown', onPointer);
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('pointerdown', onPointer);
     };
   }, [hostPopoverOpen]);
@@ -155,7 +159,11 @@ export function Sidebar({
   useEffect(() => {
     if (!wsPopoverOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setWsPopoverOpen(false);
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        setWsPopoverOpen(false);
+      }
     };
     const onPointer = (e: PointerEvent) => {
       const target = e.target as Node;
@@ -167,10 +175,10 @@ export function Sidebar({
         setWsPopoverOpen(false);
       }
     };
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     window.addEventListener('pointerdown', onPointer);
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('pointerdown', onPointer);
     };
   }, [wsPopoverOpen]);
@@ -186,7 +194,9 @@ export function Sidebar({
   useEffect(() => {
     if (!menuState) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
         setMenuState(null);
         setConfirmDeleteId(null);
       }
@@ -197,10 +207,10 @@ export function Sidebar({
         setConfirmDeleteId(null);
       }
     };
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     window.addEventListener('pointerdown', onPointer);
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('pointerdown', onPointer);
     };
   }, [menuState]);
@@ -645,6 +655,7 @@ export function Sidebar({
                             commitRename(c.id);
                           } else if (e.key === 'Escape') {
                             e.preventDefault();
+                            e.stopPropagation();
                             setRenamingId(null);
                           }
                         }}

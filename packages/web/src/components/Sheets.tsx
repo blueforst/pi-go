@@ -126,7 +126,8 @@ export function Sheets() {
   useEffect(() => {
     if (!activeSheet && !activeExtReq) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
         if (activeExtReq && !activeSheet) {
           void respondExtensionUi(activeExtReq.requestId, { cancelled: true });
           return;
@@ -610,6 +611,8 @@ export function Sheets() {
                   e.preventDefault();
                   void createRemoteSubdir();
                 } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
                   setCreatingDir(false);
                 }
               }}
