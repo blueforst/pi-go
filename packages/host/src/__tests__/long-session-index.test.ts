@@ -260,4 +260,91 @@ describe('Long session resource bounds', () => {
     const page = indexer.readSessionPage('s-img', { tailTurns: 1, compactToolResults: true });
     expect(Buffer.byteLength(JSON.stringify(page.entries))).toBeLessThan(2048);
   });
+
+  it('budgets readSessionPage by maxEntries (agent steps) and supports bidirectional afterEntryIndex round-trip', () => {
+    const agentFile = path.join(dir, 'agent.jsonl');
+    const lines: string[] = [JSON.stringify({ type: 'session', id: 'agent' })];
+
+    // 10 multi-step turns: each turn has 1 user + 10*(assistant toolCall + toolResult) + 1 final assistant = 22 entries
+    for (let t = 1; t <= 10; t++) {
+      lines.push(JSON.stringify({ type: 'message', id: `u-${t}`, message: { role: 'user', content: `Task ${t}` } }));
+      for (let s = 1; s <= 10; s++) {
+        lines.push(
+          JSON.stringify({
+            type: 'message',
+            id: `tc-${t}-${s}`,
+            message: {
+              role: 'assistant',
+              content: [{ type: 'toolCall', id: `call-${t}-${s}`, name: 'read', arguments: { path: `f${s}.ts` } }]
+            }
+          })
+        );
+        lines.push(
+          JSON.stringify({
+            type: 'message',
+            id: `tr-${t}-${s}`,
+            message: { role: 'toolResult', toolCallId: `call-${t}-${s}`, content: [{ type: 'text', text: 'ok' }] }
+          })
+        );
+      }
+      lines.push(JSON.stringify({ type: 'message', id: `a-${t}`, message: { role: 'assistant', content: `Done ${t}` } }));
+    }
+    fs.writeFileSync(agentFile, lines.join('\n') + '\n');
+
+    // Budget 70 entries -> should return 3 complete turns (66 entries), NOT all 10 turns
+    const tail = indexer.readSessionPage('agent', { tailTurns: 40, maxEntries: 70 });
+    expect(tail.entries.length).toBeLessThanOrEqual(70);
+    expect(tail.turnRanges).toHaveLength(3);
+    expect(tail.hasMore).toBe(true);
+    expect(tail.hasNewer).toBe(false);
+    expect(tail.entries.filter((e) => e.message?.role === 'user').map((e) => e.id)).toEqual(['u-8', 'u-9', 'u-10']);
+
+    // Walk backward all the way to the beginning using beforeEntryIndex
+    const backwardUserIds: string[] = [];
+    let cursor: number | undefined = undefined;
+    let guard = 0;
+    while (guard++ < 20) {
+      const p = indexer.readSessionPage('agent', { tailTurns: 40, maxEntries: 70, beforeEntryIndex: cursor });
+      const uIds = p.entries.filter((e) => e.message?.role === 'user').map((e) => e.id!);
+      backwardUserIds.unshift(...uIds);
+      expect(p.turnRanges).toHaveLength(uIds.length);
+      if (!p.hasMore) break;
+      cursor = p.startEntryIndex;
+    }
+    expect(backwardUserIds).toEqual(['u-1', 'u-2', 'u-3', 'u-4', 'u-5', 'u-6', 'u-7', 'u-8', 'u-9', 'u-10']);
+
+    // Walk forward from the first turn's entryStart all the way to totalEntries using afterEntryIndex
+    const forwardUserIds: string[] = [];
+    let fwdCursor = 1; // entry 0 is session header, entry 1 is u-1
+    guard = 0;
+    while (guard++ < 20) {
+      const p = indexer.readSessionPage('agent', { tailTurns: 40, maxEntries: 70, afterEntryIndex: fwdCursor });
+      const uIds = p.entries.filter((e) => e.message?.role === 'user').map((e) => e.id!);
+      forwardUserIds.push(...uIds);
+      expect(p.entries.length).toBeLessThanOrEqual(70);
+      expect(p.turnRanges).toHaveLength(uIds.length);
+      if (!p.hasNewer) {
+        expect(p.endEntryIndex).toBe(p.totalEntries);
+        break;
+      }
+      expect(p.endEntryIndex).toBeGreaterThan(fwdCursor);
+      fwdCursor = p.endEntryIndex;
+    }
+    expect(forwardUserIds).toEqual(['u-1', 'u-2', 'u-3', 'u-4', 'u-5', 'u-6', 'u-7', 'u-8', 'u-9', 'u-10']);
+
+    // Past-end cursor returns empty cleanly
+    const pastEnd = indexer.readSessionPage('agent', { afterEntryIndex: 999999, maxEntries: 70 });
+    expect(pastEnd.entries).toEqual([]);
+    expect(pastEnd.hasNewer).toBe(false);
+
+    // Mega-turn larger than maxEntries still returns at least 1 complete turn in both directions
+    const megaBack = indexer.readSessionPage('agent', { tailTurns: 40, maxEntries: 5 });
+    expect(megaBack.turnRanges).toHaveLength(1);
+    expect(megaBack.entries.filter((e) => e.message?.role === 'user').map((e) => e.id)).toEqual(['u-10']);
+    const megaFwd = indexer.readSessionPage('agent', { tailTurns: 40, maxEntries: 5, afterEntryIndex: 1 });
+    expect(megaFwd.turnRanges).toHaveLength(1);
+    expect(megaFwd.entries.filter((e) => e.message?.role === 'user').map((e) => e.id)).toEqual(['u-1']);
+    expect(megaFwd.hasNewer).toBe(true);
+  });
 });
+

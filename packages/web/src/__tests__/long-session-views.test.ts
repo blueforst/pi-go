@@ -1,14 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createInspectorSelector, createSidebarSelector, selectActiveChat } from '../store/sessionSelectors';
 import {
+  countTurnSteps,
+  DEFAULT_SESSION_PAGE_ENTRIES,
   liveTransport,
+  MAX_INACTIVE_CHAT_STEPS,
   MAX_INACTIVE_CHAT_TURNS,
+  MAX_LOADED_STEPS_IN_MEMORY,
   useAppStore,
   type AppState,
   type ChatItem,
   type ChatTurn
 } from '../store/useAppStore';
-import { createTurnObserver } from '../components/turnVisibility';
+import {
+  captureVisibleTurnAnchor,
+  createTurnObserver,
+  historyPrefetchTriggerPx,
+  restoreVisibleTurnAnchor
+} from '../components/turnVisibility';
 import {
   parseMarkdownBlocks,
   parseMarkdownBlocksIncremental,
@@ -175,7 +184,7 @@ describe('long session rendering', () => {
     }
   });
 
-  it('evicts loaded history from oversized idle background sessions on selectChat while keeping running and small chats', () => {
+  it('evicts loaded history from oversized idle background sessions (by turns OR agent steps) on selectChat', () => {
     const connectedSpy = vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
     const rpcSpy = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ mode: 'snapshot', entries: [] } as never);
     try {
@@ -183,6 +192,15 @@ describe('long session rendering', () => {
         ...first,
         id: `big-${i}`,
         userText: `msg ${i}`
+      }));
+      const heavyStepTurns = Array.from({ length: 12 }, (_, i) => ({
+        ...first,
+        id: `heavy-${i}`,
+        userText: `heavy ${i}`,
+        steps: Array.from({ length: Math.ceil((MAX_INACTIVE_CHAT_STEPS + 40) / 12) }, (_, s) => ({
+          kind: 'read' as const,
+          text: `step ${s}`
+        }))
       }));
       const smallTurns = Array.from({ length: 10 }, (_, i) => ({
         ...first,
@@ -204,6 +222,7 @@ describe('long session rendering', () => {
             workspaces: workspace,
             chats: [
               { id: 'idle-big', wsId: 'w', group: 'today', title: 'Big Idle', status: 'idle', unread: false, model: 'm', loaded: true, turns: bigTurns, queuedMsg: null },
+              { id: 'idle-heavy-steps', wsId: 'w', group: 'today', title: 'Heavy Steps Idle', status: 'idle', unread: false, model: 'm', loaded: true, turns: heavyStepTurns, queuedMsg: null },
               { id: 'running-big', wsId: 'w', group: 'today', title: 'Big Running', status: 'running', unread: false, model: 'm', loaded: true, turns: bigTurns, queuedMsg: null },
               { id: 'idle-small', wsId: 'w', group: 'today', title: 'Small Idle', status: 'idle', unread: false, model: 'm', loaded: true, turns: smallTurns, queuedMsg: null },
               { id: 'target', wsId: 'w', group: 'today', title: 'Target', status: 'idle', unread: false, model: 'm', loaded: true, turns: [first], queuedMsg: null }
@@ -215,11 +234,14 @@ describe('long session rendering', () => {
       useAppStore.getState().selectChat('target');
       const chats = useAppStore.getState().hosts[0]!.chats;
       const idleBig = chats.find((c) => c.id === 'idle-big')!;
+      const idleHeavy = chats.find((c) => c.id === 'idle-heavy-steps')!;
       const runningBig = chats.find((c) => c.id === 'running-big')!;
       const idleSmall = chats.find((c) => c.id === 'idle-small')!;
 
       expect(idleBig.loaded).toBe(false);
       expect(idleBig.turns).toHaveLength(0);
+      expect(idleHeavy.loaded).toBe(false);
+      expect(idleHeavy.turns).toHaveLength(0);
       expect(runningBig.loaded).toBe(true);
       expect(runningBig.turns).toHaveLength(MAX_INACTIVE_CHAT_TURNS + 10);
       expect(idleSmall.loaded).toBe(true);
@@ -229,4 +251,234 @@ describe('long session rendering', () => {
       rpcSpy.mockRestore();
     }
   });
+
+  it('reclaims lower turns when scrolling up, protects historical turns from live deltas, and reloads downwards via loadNewerTurns / jumpToLatestTurns', async () => {
+    const connectedSpy = vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
+
+    // Build a 36-turn session where each turn has 20 agent steps (= 22 entries: 1 user + 20 toolCalls + 1 final)
+    // Total steps = 720 (> MAX_LOADED_STEPS_IN_MEMORY = 480)
+    const STEPS_PER_TURN = 20;
+    const ENTRIES_PER_TURN = STEPS_PER_TURN + 2;
+    const TOTAL_TURNS = 36;
+    const makeTurnEntries = (turnIdx: number) => {
+      const out: Array<Record<string, unknown>> = [
+        { type: 'message', id: `u-${turnIdx}`, message: { role: 'user', content: `Turn ${turnIdx}` } }
+      ];
+      for (let s = 0; s < STEPS_PER_TURN; s++) {
+        out.push({
+          type: 'message',
+          id: `tc-${turnIdx}-${s}`,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'toolCall', id: `c-${turnIdx}-${s}`, name: 'read', arguments: { path: `f${s}.ts` } }]
+          }
+        });
+      }
+      out.push({ type: 'message', id: `a-${turnIdx}`, message: { role: 'assistant', content: `Reply ${turnIdx}` } });
+      return out;
+    };
+
+    const totalEntries = TOTAL_TURNS * ENTRIES_PER_TURN;
+    const buildPage = (startTurn: number, endTurn: number) => {
+      const entries: Array<Record<string, unknown>> = [];
+      const turnRanges: Array<{ start: number; end: number }> = [];
+      for (let t = startTurn; t < endTurn; t++) {
+        entries.push(...makeTurnEntries(t));
+        turnRanges.push({ start: t * ENTRIES_PER_TURN, end: (t + 1) * ENTRIES_PER_TURN });
+      }
+      const startEntryIndex = startTurn * ENTRIES_PER_TURN;
+      const endEntryIndex = endTurn * ENTRIES_PER_TURN;
+      return {
+        mode: 'snapshot',
+        entries,
+        totalEntries,
+        startEntryIndex,
+        endEntryIndex,
+        hasMore: startEntryIndex > 0,
+        hasNewer: endEntryIndex < totalEntries,
+        turnRanges,
+        totalTurns: TOTAL_TURNS,
+        totalCompactions: 0,
+        running: false
+      };
+    };
+
+    const rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation((req: { method: string; params?: Record<string, unknown> }) => {
+      if (req.method !== 'sessions.get') return Promise.resolve({ ok: true }) as Promise<never>;
+      const maxEntries = Number(req.params?.maxEntries ?? DEFAULT_SESSION_PAGE_ENTRIES);
+      const turnsPerPage = Math.max(1, Math.floor(maxEntries / ENTRIES_PER_TURN));
+      if (typeof req.params?.afterEntryIndex === 'number') {
+        const startTurn = Math.floor(req.params.afterEntryIndex / ENTRIES_PER_TURN);
+        const endTurn = Math.min(TOTAL_TURNS, startTurn + turnsPerPage);
+        return Promise.resolve(buildPage(startTurn, endTurn)) as Promise<never>;
+      }
+      const endTurn =
+        typeof req.params?.beforeEntryIndex === 'number'
+          ? Math.floor(req.params.beforeEntryIndex / ENTRIES_PER_TURN)
+          : TOTAL_TURNS;
+      const startTurn = Math.max(0, endTurn - turnsPerPage);
+      return Promise.resolve(buildPage(startTurn, endTurn)) as Promise<never>;
+    });
+
+    try {
+      useAppStore.setState({
+        connectedHostId: 'h1',
+        activeHostId: 'h1',
+        activeChatId: null,
+        hosts: [
+          {
+            id: 'h1',
+            name: 'Host',
+            detail: '',
+            shortStatus: '',
+            status: 'online',
+            workspaces: workspace,
+            chats: [
+              {
+                id: 's-heavy',
+                wsId: 'w',
+                group: 'today',
+                title: 'Heavy Agent',
+                status: 'running',
+                unread: false,
+                model: 'm',
+                loaded: false,
+                turns: [],
+                queuedMsg: null
+              }
+            ]
+          }
+        ]
+      });
+
+      useAppStore.getState().selectChat('s-heavy');
+      await new Promise((r) => setTimeout(r, 15));
+
+      let chat = useAppStore.getState().hosts[0]!.chats[0]!;
+      expect(chat.loaded).toBe(true);
+      expect(chat.hasOlderTurns).toBe(true);
+      expect(chat.hasNewerTurns).toBe(false);
+      expect(chat.turns.at(-1)?.userText).toBe(`Turn ${TOTAL_TURNS - 1}`);
+
+      // Scroll up repeatedly until reaching the top — bottom turns must be reclaimed to bound step memory
+      for (let i = 0; i < 6; i++) {
+        if (!useAppStore.getState().hosts[0]!.chats[0]!.hasOlderTurns) break;
+        await useAppStore.getState().loadOlderTurns('s-heavy');
+      }
+      chat = useAppStore.getState().hosts[0]!.chats[0]!;
+      expect(chat.hasOlderTurns).toBe(false);
+      expect(chat.turns[0]?.userText).toBe('Turn 0');
+      expect(chat.hasNewerTurns).toBe(true);
+      expect(typeof chat.newestEntryIndex).toBe('number');
+      expect(countTurnSteps(chat.turns)).toBeLessThanOrEqual(MAX_LOADED_STEPS_IN_MEMORY);
+
+      // Live streaming deltas while hasNewerTurns === true must NOT corrupt the historical bottom turn
+      const historicalTailId = chat.turns.at(-1)!.id;
+      const historicalTailReply = chat.turns.at(-1)!.reply;
+      useAppStore.setState((s) => ({
+        hosts: s.hosts.map((h) => ({
+          ...h,
+          chats: h.chats.map((c) => (c.id === 's-heavy' ? { ...c, status: 'running' as const } : c))
+        }))
+      }));
+      useAppStore.getState().handleLiveHostEvent({
+        type: 'session_event',
+        sessionId: 's-heavy',
+        seq: 1,
+        event: { type: 'message_delta', delta: 'SHOULD_NOT_APPEND' }
+      });
+      useAppStore.getState().handleLiveHostEvent({
+        type: 'session_event',
+        sessionId: 's-heavy',
+        seq: 2,
+        event: { type: 'agent_end', messages: [] }
+      });
+      chat = useAppStore.getState().hosts[0]!.chats[0]!;
+      expect(chat.turns.at(-1)!.id).toBe(historicalTailId);
+      expect(chat.turns.at(-1)!.reply).toBe(historicalTailReply);
+      expect(chat.status).toBe('idle');
+
+      // Scroll back down via loadNewerTurns — should reclaim top turns and reach live tail cleanly
+      for (let i = 0; i < 6; i++) {
+        if (!useAppStore.getState().hosts[0]!.chats[0]!.hasNewerTurns) break;
+        await useAppStore.getState().loadNewerTurns('s-heavy');
+      }
+      chat = useAppStore.getState().hosts[0]!.chats[0]!;
+      expect(chat.hasNewerTurns).toBe(false);
+      expect(chat.newestEntryIndex).toBeUndefined();
+      expect(chat.hasOlderTurns).toBe(true);
+      expect(chat.turns.at(-1)?.userText).toBe(`Turn ${TOTAL_TURNS - 1}`);
+      expect(countTurnSteps(chat.turns)).toBeLessThanOrEqual(MAX_LOADED_STEPS_IN_MEMORY);
+
+      // Scroll up again to reclaim bottom, then jumpToLatestTurns directly restores live tail
+      for (let i = 0; i < 4; i++) {
+        if (useAppStore.getState().hosts[0]!.chats[0]!.hasNewerTurns) break;
+        await useAppStore.getState().loadOlderTurns('s-heavy');
+      }
+      expect(useAppStore.getState().hosts[0]!.chats[0]!.hasNewerTurns).toBe(true);
+      await useAppStore.getState().jumpToLatestTurns('s-heavy');
+      chat = useAppStore.getState().hosts[0]!.chats[0]!;
+      expect(chat.hasNewerTurns).toBe(false);
+      expect(chat.turns.at(-1)?.userText).toBe(`Turn ${TOTAL_TURNS - 1}`);
+    } finally {
+      connectedSpy.mockRestore();
+      rpcSpy.mockRestore();
+    }
+  });
+
+  it('computes 2-viewport prefetch distance and preserves visible turn anchor across prepends and top trims', () => {
+    expect(historyPrefetchTriggerPx(0)).toBe(240);
+    expect(historyPrefetchTriggerPx(800)).toBe(1600);
+
+    // Mock a scroll container with turn rows at known document offsets
+    let scrollTop = 500;
+    let rows = [
+      { id: 't-1', top: 0, height: 300 },
+      { id: 't-2', top: 300, height: 300 },
+      { id: 't-3', top: 600, height: 300 }
+    ];
+    const makeScroller = () =>
+      ({
+        get scrollTop() {
+          return scrollTop;
+        },
+        set scrollTop(v: number) {
+          scrollTop = v;
+        },
+        getBoundingClientRect: () => ({ top: 100 }),
+        querySelectorAll: () =>
+          rows.map((r) => ({
+            getAttribute: (k: string) => (k === 'data-turn-id' ? r.id : null),
+            getBoundingClientRect: () => ({
+              top: 100 + r.top - scrollTop,
+              bottom: 100 + r.top + r.height - scrollTop
+            })
+          }))
+      }) as unknown as HTMLElement;
+
+    const scroller = makeScroller();
+    // At scrollTop=500, t-2 spans [300..600], so viewportTop = -200, bottom = 100 > 0 -> first visible row is t-2
+    const anchor = captureVisibleTurnAnchor(scroller);
+    expect(anchor).toEqual({ turnId: 't-2', viewportTop: -200 });
+
+    // Prepend 2 turns (600px) above AND reclaim t-3 from bottom -> t-2 moves from doc top 300 to 900
+    rows = [
+      { id: 't-p1', top: 0, height: 300 },
+      { id: 't-p2', top: 300, height: 300 },
+      { id: 't-1', top: 600, height: 300 },
+      { id: 't-2', top: 900, height: 300 }
+    ];
+    expect(restoreVisibleTurnAnchor(scroller, anchor!)).toBe(true);
+    expect(scrollTop).toBe(1100); // shifted by exact +600px despite bottom reclaim!
+
+    // Now reclaim top 2 turns (-600px) while appending newer turns below -> t-2 moves back to doc top 300
+    rows = [
+      { id: 't-1', top: 0, height: 300 },
+      { id: 't-2', top: 300, height: 300 },
+      { id: 't-3', top: 600, height: 300 }
+    ];
+    expect(restoreVisibleTurnAnchor(scroller, anchor!)).toBe(true);
+    expect(scrollTop).toBe(500); // shifted by exact -600px!
+  });
 });
+

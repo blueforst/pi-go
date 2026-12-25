@@ -453,7 +453,9 @@ export type ClientRpcRequest =
         lastSeq?: number;
         streamId?: string;
         tailTurns?: number;
+        maxEntries?: number;
         beforeEntryIndex?: number;
+        afterEntryIndex?: number;
         compactToolResults?: boolean;
       };
     }

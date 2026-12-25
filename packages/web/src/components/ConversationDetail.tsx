@@ -206,6 +206,7 @@ export function ConversationDetail({
   const [treeData, setTreeData] = useState<SessionTreeResult | null>(null);
   const lastTreeFetchedRef = useRef<{ sessionId: string; compactionCount: number } | null>(null);
   const [trajectoryLimit, setTrajectoryLimit] = useState(30);
+  const [turnStepLimits, setTurnStepLimits] = useState<Record<string, number>>({});
   const [contextLimit, setContextLimit] = useState(40);
   const [usageLimit, setUsageLimit] = useState(40);
 
@@ -215,6 +216,7 @@ export function ConversationDetail({
 
   useEffect(() => {
     setTrajectoryLimit(30);
+    setTurnStepLimits({});
     setContextLimit(40);
     setUsageLimit(40);
   }, [chat?.id]);
@@ -487,6 +489,9 @@ export function ConversationDetail({
             const isTurnOpen = turnOpenMap[turn.id] ?? isLatest;
             const hasRunning = steps.some(({ st }) => st.running);
             const hasError = steps.some(({ st }) => st.isError);
+            const stepLimit = turnStepLimits[turn.id] ?? 30;
+            const hiddenTurnSteps = Math.max(0, steps.length - stepLimit);
+            const visibleTurnSteps = hiddenTurnSteps > 0 ? steps.slice(hiddenTurnSteps) : steps;
             return (
               <div key={turn.id} className="dsh-glass-card rounded-[14px] overflow-hidden">
                 <button
@@ -511,7 +516,19 @@ export function ConversationDetail({
                   <div className="dsh-collapse-inner">
                     {isTurnOpen && (
                       <div className="divide-y divide-[var(--dsh-hairline)]">
-                        {steps.map(({ st, sIdx }) => {
+                        {hiddenTurnSteps > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTurnStepLimits((prev) => ({ ...prev, [turn.id]: (prev[turn.id] ?? 30) + 30 }))
+                            }
+                            className="w-full px-2.5 py-1.5 text-center text-[11px] font-medium hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                            style={{ color: 'var(--dsh-accent)' }}
+                          >
+                            显示更早 {Math.min(30, hiddenTurnSteps)} 步（还有 {hiddenTurnSteps} 步）
+                          </button>
+                        )}
+                        {visibleTurnSteps.map(({ st, sIdx }) => {
                           const key = `${turn.id}:${sIdx}`;
                           const open = openStepKey === key;
                           const hasMeta = Boolean(st.toolName || st.running || st.durationMs !== undefined || st.isError);

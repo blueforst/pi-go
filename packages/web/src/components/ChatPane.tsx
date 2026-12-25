@@ -37,7 +37,13 @@ import {
   type ChatStep,
   type ChatTurn
 } from '../store/useAppStore';
-import { createTurnObserver } from './turnVisibility';
+import {
+  captureVisibleTurnAnchor,
+  createTurnObserver,
+  historyPrefetchTriggerPx,
+  restoreVisibleTurnAnchor,
+  type VisibleTurnAnchor
+} from './turnVisibility';
 import { AssistantMarkdown } from './AssistantMarkdown';
 import { PiGoLogo } from './PiGoLogo';
 
@@ -50,6 +56,8 @@ const STEP_LABELS: Record<ChatStep['kind'], string> = {
 
 const INITIAL_RENDER_WINDOW = 60;
 const RENDER_WINDOW_STEP = 40;
+const INITIAL_STEP_WINDOW = 24;
+const STEP_WINDOW_STEP = 30;
 
 function renderStepIcon(kind: ChatStep['kind']) {
   if (kind === 'read') return <FileText size={15} style={{ color: 'var(--dsh-accent)' }} />;
@@ -97,6 +105,7 @@ const ChatTurnRow = memo(function ChatTurnRow({
   const [thinkingMounted, setThinkingMounted] = useState(false);
   const [traceOverride, setTraceOverride] = useState<boolean | null>(null);
   const [traceMounted, setTraceMounted] = useState(() => turnRunning || !foldCompletedSteps);
+  const [stepWindow, setStepWindow] = useState(INITIAL_STEP_WINDOW);
   const [openSteps, setOpenSteps] = useState<Record<number, boolean>>({});
   const [mountedSteps, setMountedSteps] = useState<Record<number, boolean>>({});
   const [copied, setCopied] = useState(false);
@@ -119,10 +128,13 @@ const ChatTurnRow = memo(function ChatTurnRow({
   }, [turn.changedFiles]);
 
   if (!turnRunning && hiddenHeight !== null) {
-    return <div ref={row} aria-hidden="true" style={{ height: hiddenHeight }} />;
+    return <div ref={row} data-turn-id={turn.id} aria-hidden="true" style={{ height: hiddenHeight }} />;
   }
+  const hiddenStepCount = Math.max(0, turn.steps.length - stepWindow);
+  const visibleSteps = hiddenStepCount > 0 ? turn.steps.slice(hiddenStepCount) : turn.steps;
+
   return (
-    <div ref={row} className="space-y-2 min-w-0 dsh-turn-enter">
+    <div ref={row} data-turn-id={turn.id} className="space-y-2 min-w-0 dsh-turn-enter">
       {turn.userText && (
         <div className="flex justify-end">
           <div className="dsh-user-bubble rounded-[16px] rounded-br-[5px] px-3 py-1.5 text-[14px] max-w-[85%] sm:max-w-[78%] leading-[1.55] whitespace-pre-wrap break-words select-text">
@@ -191,7 +203,23 @@ const ChatTurnRow = memo(function ChatTurnRow({
             {turn.steps.length > 0 && traceMounted && (
               <div className="dsh-collapse" data-open={shouldShowTrace ? 'true' : 'false'}>
                 <div className="dsh-collapse-inner space-y-0.5">
-                  {turn.steps.map((st, idx) => {
+                  {hiddenStepCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStepWindow((w) => w + STEP_WINDOW_STEP)}
+                      className="dsh-stream-row inline-flex items-center gap-1.5 text-left text-[11.5px] font-medium"
+                      style={{ color: 'var(--dsh-accent)' }}
+                    >
+                      <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                        <ArrowUp size={12} />
+                      </span>
+                      <span>
+                        展开更早 {Math.min(STEP_WINDOW_STEP, hiddenStepCount)} 步（上方还有 {hiddenStepCount} 步）
+                      </span>
+                    </button>
+                  )}
+                  {visibleSteps.map((st, offset) => {
+                    const idx = hiddenStepCount + offset;
                     const key = `${chatId}:${turn.id}:${idx}`;
                     const open = Boolean(openSteps[idx]);
                     const detailMounted = Boolean(mountedSteps[idx]);
@@ -406,6 +434,8 @@ export function ChatPane({
     setBlankWsId,
     selectModel,
     loadOlderTurns,
+    loadNewerTurns,
+    jumpToLatestTurns,
     sendMessageOrCommand,
     abortActiveChat,
     openSettings,
@@ -429,6 +459,8 @@ export function ChatPane({
       setBlankWsId: s.setBlankWsId,
       selectModel: s.selectModel,
       loadOlderTurns: s.loadOlderTurns,
+      loadNewerTurns: s.loadNewerTurns,
+      jumpToLatestTurns: s.jumpToLatestTurns,
       sendMessageOrCommand: s.sendMessageOrCommand,
       abortActiveChat: s.abortActiveChat,
       openSettings: s.openSettings,
@@ -458,7 +490,15 @@ export function ChatPane({
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
-  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number; firstTurnId: string } | null>(null);
+  const readingAnchorRef = useRef<VisibleTurnAnchor | null>(null);
+  const prevWindowEdgesRef = useRef<{ chatId: string; firstId: string; lastId: string }>({
+    chatId: '',
+    firstId: '',
+    lastId: ''
+  });
+  const lastScrollTopRef = useRef(0);
+  const suppressScrollTriggerRef = useRef(false);
+  const jumpToBottomPendingRef = useRef(false);
   const modelPopRef = useRef<HTMLDivElement>(null);
   const wsPopRef = useRef<HTMLDivElement>(null);
   const slashListRef = useRef<HTMLDivElement>(null);
@@ -607,54 +647,96 @@ export function ChatPane({
   }, [inputText]);
 
   const allTurns = chat?.turns ?? [];
-  const hiddenLocalTurns = Math.max(0, allTurns.length - renderWindow);
+  const hasNewerTurns = Boolean(chat?.hasNewerTurns);
+  const hiddenLocalTurns = hasNewerTurns ? 0 : Math.max(0, allTurns.length - renderWindow);
   const visibleTurns = useMemo(
     () => (hiddenLocalTurns > 0 ? allTurns.slice(hiddenLocalTurns) : allTurns),
     [allTurns, hiddenLocalTurns]
   );
   const firstVisibleTurnId = visibleTurns[0]?.id ?? '';
+  const tailVisibleTurn = visibleTurns[visibleTurns.length - 1];
+  const lastVisibleTurnId = tailVisibleTurn?.id ?? '';
+  const tailTurnRunning = Boolean(
+    isRunning && !hasNewerTurns && tailVisibleTurn && tailVisibleTurn.id === allTurns[allTurns.length - 1]?.id
+  );
   const hasMoreAbove = hiddenLocalTurns > 0 || Boolean(chat?.hasOlderTurns);
 
   const handleLoadOlder = useCallback(() => {
     if (!chat) return;
     const el = scrollRef.current;
-    if (el && firstVisibleTurnId) {
-      prependAnchorRef.current = {
-        scrollHeight: el.scrollHeight,
-        scrollTop: el.scrollTop,
-        firstTurnId: firstVisibleTurnId
-      };
+    if (el) {
+      const anchor = captureVisibleTurnAnchor(el);
+      if (anchor) readingAnchorRef.current = anchor;
     }
     if (hiddenLocalTurns > 0) {
       setRenderWindow((w) => w + RENDER_WINDOW_STEP);
       return;
     }
-    if (chat.hasOlderTurns && !chat.loadingOlderTurns) {
-      setRenderWindow((w) => w + RENDER_WINDOW_STEP);
+    if (chat.hasOlderTurns && !chat.loadingOlderTurns && !chat.loadingNewerTurns) {
+      setRenderWindow((w) => Math.max(w + RENDER_WINDOW_STEP, allTurns.length + RENDER_WINDOW_STEP));
       void loadOlderTurns(chat.id);
     }
-  }, [chat, firstVisibleTurnId, hiddenLocalTurns, loadOlderTurns]);
+  }, [allTurns.length, chat, hiddenLocalTurns, loadOlderTurns]);
 
-  // Preserve viewport scroll anchor when older turns are prepended above
-  useLayoutEffect(() => {
-    const anchor = prependAnchorRef.current;
+  const handleLoadNewer = useCallback(() => {
+    if (!chat || !chat.hasNewerTurns || chat.loadingNewerTurns || chat.loadingOlderTurns) return;
     const el = scrollRef.current;
-    if (!anchor || !el) return;
-    if (firstVisibleTurnId && firstVisibleTurnId !== anchor.firstTurnId) {
-      const delta = el.scrollHeight - anchor.scrollHeight;
-      if (delta > 0) {
-        el.scrollTop = anchor.scrollTop + delta;
-      }
-      prependAnchorRef.current = null;
+    if (el) {
+      const anchor = captureVisibleTurnAnchor(el);
+      if (anchor) readingAnchorRef.current = anchor;
     }
-  }, [firstVisibleTurnId, visibleTurns.length]);
+    void loadNewerTurns(chat.id);
+  }, [chat, loadNewerTurns]);
 
-  // Keep stream scrolled to bottom (rAF-coalesced) when pinned and new content arrives
+  // Preserve exact visual reading anchor across bidirectional prepends, appends,
+  // and opposite-end memory reclamation (ZCode / DeepSeek Harness pattern).
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const chatId = chat?.id ?? '';
+    const prev = prevWindowEdgesRef.current;
+    prevWindowEdgesRef.current = { chatId, firstId: firstVisibleTurnId, lastId: lastVisibleTurnId };
+    if (!el || !chatId || prev.chatId !== chatId) return;
+
+    if (jumpToBottomPendingRef.current && !hasNewerTurns) {
+      jumpToBottomPendingRef.current = false;
+      readingAnchorRef.current = null;
+      pinnedToBottomRef.current = true;
+      setShowScrollBottom(false);
+      const before = el.scrollTop;
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      if (Math.abs(el.scrollTop - before) >= 0.5) {
+        suppressScrollTriggerRef.current = true;
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            suppressScrollTriggerRef.current = false;
+          });
+        }
+      }
+      return;
+    }
+
+    if (firstVisibleTurnId && prev.firstId && firstVisibleTurnId !== prev.firstId && readingAnchorRef.current) {
+      const before = el.scrollTop;
+      restoreVisibleTurnAnchor(el, readingAnchorRef.current);
+      lastScrollTopRef.current = el.scrollTop;
+      if (Math.abs(el.scrollTop - before) >= 0.5) {
+        suppressScrollTriggerRef.current = true;
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            suppressScrollTriggerRef.current = false;
+          });
+        }
+      }
+    }
+  }, [chat?.id, firstVisibleTurnId, lastVisibleTurnId, visibleTurns.length, hasNewerTurns]);
+
+  // Keep stream scrolled to bottom (rAF-coalesced) when pinned at the real live tail
   const lastTurn = allTurns[allTurns.length - 1];
   const streamSignature = `${chat?.id ?? ''}:${lastTurn?.id ?? ''}:${lastTurn?.reply.length ?? 0}:${lastTurn?.thinking?.length ?? 0}:${lastTurn?.steps.length ?? 0}:${chat?.queuedMsg ?? ''}`;
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !chat || !pinnedToBottomRef.current) return;
+    if (!el || !chat || hasNewerTurns || !pinnedToBottomRef.current) return;
     if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(scrollRafRef.current);
     }
@@ -663,10 +745,12 @@ export function ChatPane({
         scrollRafRef.current = null;
         if (scrollRef.current && pinnedToBottomRef.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+          lastScrollTopRef.current = scrollRef.current.scrollTop;
         }
       });
     } else {
       el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
     }
     return () => {
       if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
@@ -674,33 +758,89 @@ export function ChatPane({
         scrollRafRef.current = null;
       }
     };
-  }, [streamSignature, chat?.id]);
+  }, [streamSignature, chat?.id, hasNewerTurns]);
 
   useEffect(() => {
-    pinnedToBottomRef.current = true;
-    prependAnchorRef.current = null;
-    setShowScrollBottom(false);
+    if (hasNewerTurns) {
+      pinnedToBottomRef.current = false;
+      setShowScrollBottom(true);
+    }
+  }, [hasNewerTurns]);
+
+  useEffect(() => {
+    pinnedToBottomRef.current = !hasNewerTurns;
+    readingAnchorRef.current = null;
+    jumpToBottomPendingRef.current = false;
+    suppressScrollTriggerRef.current = false;
+    setShowScrollBottom(hasNewerTurns);
     setRenderWindow(INITIAL_RENDER_WINDOW);
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && !hasNewerTurns) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+    }
   }, [chat?.id]);
 
   const handleStreamScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isNearBottom = distanceFromBottom < 80;
+    if (suppressScrollTriggerRef.current) {
+      suppressScrollTriggerRef.current = false;
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+    const curTop = el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = curTop;
+
+    const distanceFromBottom = el.scrollHeight - curTop - el.clientHeight;
+    const isNearBottom = !hasNewerTurns && distanceFromBottom < 80;
     pinnedToBottomRef.current = isNearBottom;
-    setShowScrollBottom(!isNearBottom && Boolean(chat));
-    if (el.scrollTop < 100 && hasMoreAbove && !chat?.loadingOlderTurns) {
+    setShowScrollBottom(Boolean(chat) && (!isNearBottom || hasNewerTurns));
+
+    if (!isNearBottom) {
+      const anchor = captureVisibleTurnAnchor(el);
+      if (anchor) readingAnchorRef.current = anchor;
+    } else {
+      readingAnchorRef.current = null;
+    }
+
+    if (!chat) return;
+    const prefetchPx = historyPrefetchTriggerPx(el.clientHeight);
+    const scrollingUp = curTop < prevTop;
+    const scrollingDown = curTop > prevTop;
+
+    if (
+      (scrollingUp || curTop < 100) &&
+      curTop < prefetchPx &&
+      hasMoreAbove &&
+      !chat.loadingOlderTurns &&
+      !chat.loadingNewerTurns
+    ) {
       handleLoadOlder();
+    } else if (
+      (scrollingDown || distanceFromBottom < 120) &&
+      distanceFromBottom < prefetchPx &&
+      hasNewerTurns &&
+      !chat.loadingNewerTurns &&
+      !chat.loadingOlderTurns
+    ) {
+      handleLoadNewer();
     }
   };
 
   const scrollToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (chat?.hasNewerTurns) {
+      jumpToBottomPendingRef.current = true;
+      pinnedToBottomRef.current = true;
+      setRenderWindow(INITIAL_RENDER_WINDOW);
+      void jumpToLatestTurns(chat.id);
+      return;
+    }
     pinnedToBottomRef.current = true;
+    readingAnchorRef.current = null;
     setShowScrollBottom(false);
     if (renderWindow > INITIAL_RENDER_WINDOW) {
       setRenderWindow(INITIAL_RENDER_WINDOW);
@@ -721,6 +861,8 @@ export function ChatPane({
       return;
     }
     pinnedToBottomRef.current = true;
+    readingAnchorRef.current = null;
+    jumpToBottomPendingRef.current = Boolean(chat?.hasNewerTurns);
     if (renderWindow > INITIAL_RENDER_WINDOW) {
       setRenderWindow(INITIAL_RENDER_WINDOW);
     }
@@ -1254,7 +1396,9 @@ export function ChatPane({
                     <span>
                       加载更早的对话
                       {typeof chat.totalTurns === 'number' && chat.totalTurns > visibleTurns.length
-                        ? `（已显示最近 ${visibleTurns.length} / ${chat.totalTurns} 轮）`
+                        ? hasNewerTurns
+                          ? `（当前窗口 ${visibleTurns.length} / 共 ${chat.totalTurns} 轮）`
+                          : `（已显示最近 ${visibleTurns.length} / ${chat.totalTurns} 轮）`
                         : hiddenLocalTurns > 0
                           ? `（还有 ${hiddenLocalTurns} 轮）`
                           : ''}
@@ -1265,10 +1409,37 @@ export function ChatPane({
             )}
 
             <CompletedTurns turns={visibleTurns} options={rowOptions} />
-            {lastTurn && <ChatTurnRow key={lastTurn.id} {...rowOptions} turn={lastTurn} turnRunning={isRunning} />}
+            {tailVisibleTurn && (
+              <ChatTurnRow
+                key={tailVisibleTurn.id}
+                {...rowOptions}
+                turn={tailVisibleTurn}
+                turnRunning={tailTurnRunning}
+              />
+            )}
+
+            {(hasNewerTurns || chat.loadingNewerTurns) && (
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(chat.loadingNewerTurns)}
+                  onClick={handleLoadNewer}
+                  className="h-7 px-3 rounded-full dsh-glass-pill text-[11.5px] font-medium dsh-text-sec inline-flex items-center gap-1.5 pressable disabled:opacity-60"
+                >
+                  {chat.loadingNewerTurns ? (
+                    <>
+                      <span className="quiet-arc" style={{ width: 11, height: 11 }} />
+                      <span>正在加载后续对话…</span>
+                    </>
+                  ) : (
+                    <span>继续加载后续对话（下方已自动回收）</span>
+                  )}
+                </button>
+              </div>
+            )}
 
             {/* Queued Follow-up Strip */}
-            {chat.queuedMsg && (
+            {!hasNewerTurns && chat.queuedMsg && (
               <div className="pt-1 space-y-1">
                 <div className="flex justify-end">
                   <div className="dsh-user-bubble rounded-[16px] rounded-br-[5px] px-3 py-1.5 text-[14px] max-w-[85%] sm:max-w-[78%] whitespace-pre-wrap break-words opacity-85">
@@ -1296,10 +1467,10 @@ export function ChatPane({
               type="button"
               onClick={scrollToBottom}
               className="absolute -top-9 left-1/2 -translate-x-1/2 h-7 px-2.5 rounded-full dsh-glass-pill text-[11.5px] font-medium inline-flex items-center gap-1 pressable"
-              title="回到底部"
+              title={hasNewerTurns ? '回到最新对话' : '回到底部'}
             >
               <ArrowDown size={12} />
-              <span>回到底部</span>
+              <span>{hasNewerTurns ? '回到最新对话' : '回到底部'}</span>
             </button>
           )}
 

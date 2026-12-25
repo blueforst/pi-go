@@ -111,10 +111,77 @@ try {
     pool.handleWorkerLine(worker, JSON.stringify(ev));
   }
   pool.stopAll();
+
+  // Heavy multi-step Agent workload: 200 turns x 20 tool steps = 4,000 agent steps
+  const agentId = 'bench-agent';
+  const agentFile = join(root, agentId + '.jsonl');
+  const afd = openSync(agentFile, 'w');
+  const agentTurns = 200;
+  const stepsPerTurn = 20;
+  try {
+    const writeA = (entry) => writeSync(afd, JSON.stringify(entry) + '\n');
+    writeA({ type: 'session', id: agentId, cwd: root, version: 3 });
+    const toolOut = 'y'.repeat(8 * 1024);
+    for (let t = 1; t <= agentTurns; t++) {
+      writeA({ type: 'message', id: 'au' + t, message: { role: 'user', content: 'agent task ' + t } });
+      for (let s = 1; s <= stepsPerTurn; s++) {
+        writeA({
+          type: 'message',
+          id: `atc-${t}-${s}`,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'toolCall', id: `c-${t}-${s}`, name: 'read', arguments: { path: `src/f${s}.ts` } }]
+          }
+        });
+        writeA({
+          type: 'message',
+          id: `atr-${t}-${s}`,
+          message: { role: 'toolResult', toolCallId: `c-${t}-${s}`, content: [{ type: 'text', text: toolOut }] }
+        });
+      }
+      writeA({ type: 'message', id: 'aa' + t, message: { role: 'assistant', content: 'done ' + t } });
+    }
+  } finally {
+    closeSync(afd);
+  }
+  const agentMib = +(statSync(agentFile).size / 2 ** 20).toFixed(1);
+  let aPage = time('agentTail240', () =>
+    indexer.readSessionPage(agentId, { tailTurns: 40, maxEntries: 240, compactToolResults: true })
+  );
+  assert(aPage.entries.length <= 240);
+  assert.equal(aPage.hasNewer, false);
+  time('agentOlder5', () => {
+    for (let i = 0; i < 5; i++) {
+      aPage = indexer.readSessionPage(agentId, {
+        tailTurns: 40,
+        maxEntries: 240,
+        beforeEntryIndex: aPage.startEntryIndex,
+        compactToolResults: true
+      });
+      assert(aPage.entries.length <= 240);
+    }
+  });
+  let fwdCursor = aPage.endEntryIndex;
+  time('agentNewer5', () => {
+    for (let i = 0; i < 5; i++) {
+      const fPage = indexer.readSessionPage(agentId, {
+        tailTurns: 40,
+        maxEntries: 240,
+        afterEntryIndex: fwdCursor,
+        compactToolResults: true
+      });
+      assert(fPage.entries.length <= 240);
+      fwdCursor = fPage.endEntryIndex;
+    }
+  });
+  assert.equal(fwdCursor, aPage.totalEntries);
+
   console.log(
     JSON.stringify({
       turns,
       mib,
+      agentSteps: agentTurns * stepsPerTurn,
+      agentMib,
       ms: timings,
       eventBytes,
       lifecycleBytes,
@@ -124,3 +191,4 @@ try {
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
+

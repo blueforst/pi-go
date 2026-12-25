@@ -259,6 +259,8 @@ export interface SessionEntriesPage {
   startEntryIndex: number;
   endEntryIndex: number;
   hasMore: boolean;
+  hasNewer?: boolean;
+  turnRanges?: Array<{ start: number; end: number }>;
   totalTurns: number;
   totalCompactions: number;
   model?: string;
@@ -990,7 +992,9 @@ export class ReadOnlySessionIndexer {
     sessionId: string,
     opts?: {
       tailTurns?: number;
+      maxEntries?: number;
       beforeEntryIndex?: number;
+      afterEntryIndex?: number;
       compactToolResults?: boolean;
     }
   ): SessionEntriesPage {
@@ -1002,6 +1006,8 @@ export class ReadOnlySessionIndexer {
         startEntryIndex: 0,
         endEntryIndex: 0,
         hasMore: false,
+        hasNewer: false,
+        turnRanges: [],
         totalTurns: 0,
         totalCompactions: 0
       };
@@ -1009,14 +1015,122 @@ export class ReadOnlySessionIndexer {
     const info = this.metadata(match, fs.statSync(match), true);
     const { totalEntries, totalCompactions } = info;
     const turnStarts = info.turnStarts!;
-    const rawEnd =
-      typeof opts?.beforeEntryIndex === 'number' && Number.isFinite(opts.beforeEntryIndex)
-        ? Math.max(0, Math.min(totalEntries, Math.floor(opts.beforeEntryIndex)))
-        : totalEntries;
     const tailTurns =
       typeof opts?.tailTurns === 'number' && Number.isFinite(opts.tailTurns) && opts.tailTurns > 0
         ? Math.floor(opts.tailTurns)
         : 0;
+    const maxEntries =
+      typeof opts?.maxEntries === 'number' && Number.isFinite(opts.maxEntries) && opts.maxEntries > 0
+        ? Math.floor(opts.maxEntries)
+        : 0;
+    const compact = Boolean(opts?.compactToolResults);
+
+    // Forward pagination: load turns starting at or after afterEntryIndex
+    // (used when scrolling back down after reclaiming lower turns).
+    if (typeof opts?.afterEntryIndex === 'number' && Number.isFinite(opts.afterEntryIndex)) {
+      const rawStart = Math.max(0, Math.min(totalEntries, Math.floor(opts.afterEntryIndex)));
+      if (rawStart >= totalEntries) {
+        return {
+          entries: [],
+          totalEntries,
+          startEntryIndex: totalEntries,
+          endEntryIndex: totalEntries,
+          hasMore: totalEntries > 0,
+          hasNewer: false,
+          turnRanges: [],
+          totalTurns: turnStarts.length,
+          totalCompactions,
+          ...(info.model ? { model: info.model } : {}),
+          ...(info.thinkingLevel ? { thinkingLevel: info.thinkingLevel } : {})
+        };
+      }
+
+      let lo = 0;
+      let hi = turnStarts.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (turnStarts[mid]!.entry < rawStart) lo = mid + 1;
+        else hi = mid;
+      }
+
+      let endTurnIdx = turnStarts.length;
+      let rawEnd = totalEntries;
+      let endOffset = info.sizeBytes;
+      if (lo < turnStarts.length) {
+        const maxTurnIdx = tailTurns > 0 ? Math.min(turnStarts.length, lo + tailTurns) : turnStarts.length;
+        endTurnIdx = maxTurnIdx;
+        if (maxEntries > 0 && endTurnIdx > lo + 1) {
+          // Always include at least one complete user turn, then advance while
+          // total raw entries fit within the step/entry budget.
+          let budgetedEnd = lo + 1;
+          for (let t = lo + 1; t < maxTurnIdx; t++) {
+            const nextTurnEnd = t + 1 < turnStarts.length ? turnStarts[t + 1]!.entry : totalEntries;
+            if (nextTurnEnd - rawStart <= maxEntries) {
+              budgetedEnd = t + 1;
+            } else {
+              break;
+            }
+          }
+          endTurnIdx = budgetedEnd;
+        }
+        if (endTurnIdx < turnStarts.length) {
+          rawEnd = turnStarts[endTurnIdx]!.entry;
+          endOffset = turnStarts[endTurnIdx]!.offset;
+        }
+      } else if (maxEntries > 0) {
+        rawEnd = Math.min(totalEntries, rawStart + maxEntries);
+      }
+
+      const exactBoundary = lo < turnStarts.length && turnStarts[lo]!.entry === rawStart;
+      const seekTurn = exactBoundary
+        ? turnStarts[lo]
+        : rawStart === 0
+          ? undefined
+          : lo > 0
+            ? turnStarts[lo - 1]
+            : undefined;
+      const entries: ParsedSessionEntry[] = [];
+      let index = seekTurn?.entry ?? 0;
+      for (const { line } of jsonlLines(match, seekTurn?.offset ?? 0, endOffset)) {
+        const curIdx = index++;
+        if (curIdx < rawStart) continue;
+        if (curIdx >= rawEnd) break;
+        try {
+          const parsed = JSON.parse(line) as ParsedSessionEntry;
+          entries.push(compact ? compactSessionEntry(parsed) : parsed);
+        } catch {
+          // skip corrupted line
+        }
+      }
+
+      const turnRanges: Array<{ start: number; end: number }> = [];
+      for (let t = lo; t < endTurnIdx; t++) {
+        turnRanges.push({
+          start: turnStarts[t]!.entry,
+          end: t + 1 < endTurnIdx ? turnStarts[t + 1]!.entry : rawEnd
+        });
+      }
+
+      return {
+        entries,
+        totalEntries,
+        startEntryIndex: rawStart,
+        endEntryIndex: rawEnd,
+        hasMore: rawStart > 0,
+        hasNewer: rawEnd < totalEntries,
+        turnRanges,
+        totalTurns: turnStarts.length,
+        totalCompactions,
+        ...(info.model ? { model: info.model } : {}),
+        ...(info.thinkingLevel ? { thinkingLevel: info.thinkingLevel } : {})
+      };
+    }
+
+    // Backward pagination / initial tail snapshot
+    const rawEnd =
+      typeof opts?.beforeEntryIndex === 'number' && Number.isFinite(opts.beforeEntryIndex)
+        ? Math.max(0, Math.min(totalEntries, Math.floor(opts.beforeEntryIndex)))
+        : totalEntries;
 
     // Lower bound by raw entry index. Normally beforeEntryIndex is exactly
     // a previous turn boundary, but arbitrary legacy cursors remain supported.
@@ -1027,10 +1141,26 @@ export class ReadOnlySessionIndexer {
       if (turnStarts[mid]!.entry < rawEnd) lo = mid + 1;
       else hi = mid;
     }
-    const start = tailTurns > 0 && lo > tailTurns ? turnStarts[lo - tailTurns] : undefined;
+
+    let chosenTurnIdx = tailTurns > 0 && lo > tailTurns ? lo - tailTurns : 0;
+    if (maxEntries > 0 && lo > chosenTurnIdx) {
+      // Always include at least the most recent turn before rawEnd, then walk
+      // backwards while total raw entries (user + agent steps + tool results)
+      // fit within the page budget.
+      let budgetedIdx = lo - 1;
+      for (let t = lo - 2; t >= chosenTurnIdx; t--) {
+        if (rawEnd - turnStarts[t]!.entry <= maxEntries) {
+          budgetedIdx = t;
+        } else {
+          break;
+        }
+      }
+      chosenTurnIdx = budgetedIdx;
+    }
+
+    const start = chosenTurnIdx > 0 ? turnStarts[chosenTurnIdx] : undefined;
     const startEntryIndex = start?.entry ?? 0;
     const endOffset = rawEnd === 0 ? 0 : turnStarts[lo]?.offset ?? info.sizeBytes;
-    const compact = Boolean(opts?.compactToolResults);
     const entries: ParsedSessionEntry[] = [];
     let index = startEntryIndex;
     for (const { line } of jsonlLines(match, start?.offset ?? 0, endOffset)) {
@@ -1043,12 +1173,22 @@ export class ReadOnlySessionIndexer {
       }
     }
 
+    const turnRanges: Array<{ start: number; end: number }> = [];
+    for (let t = chosenTurnIdx; t < lo; t++) {
+      turnRanges.push({
+        start: turnStarts[t]!.entry,
+        end: t + 1 < lo ? turnStarts[t + 1]!.entry : rawEnd
+      });
+    }
+
     return {
       entries,
       totalEntries,
       startEntryIndex,
       endEntryIndex: rawEnd,
       hasMore: startEntryIndex > 0,
+      hasNewer: rawEnd < totalEntries,
+      turnRanges,
       totalTurns: turnStarts.length,
       totalCompactions,
       ...(info.model ? { model: info.model } : {}),
