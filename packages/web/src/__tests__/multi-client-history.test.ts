@@ -119,4 +119,70 @@ describe('two clients on the same session', () => {
     expect(current().totalTurns).toBe(3);
     expect(rpc).toHaveBeenCalledOnce();
   });
+
+  async function resume() {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v)
+    });
+    let resolve!: (v: unknown) => void;
+    let reject!: (e: unknown) => void;
+    const loading = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockImplementation(req => {
+      switch (req.method) {
+        case 'host.info': return Promise.resolve({ hostId: 'h', hostName: 'h', hostSignPub: 'pub', platform: 'linux' });
+        case 'workspaces.list': return Promise.resolve({ workspaces: [{ id: 'w', name: 'repo', path: '/repo' }] });
+        case 'providers.list': return Promise.resolve({ providers: [] });
+        case 'devices.list': return Promise.resolve({ devices: [] });
+        case 'sessions.list': return Promise.resolve({ sessions: [{ id: 'a', title: 'chat', workspaceId: 'w' }] });
+        case 'sessions.get': return loading;
+        default: return Promise.resolve({ ok: true });
+      }
+    });
+    await state().hydrateFromLiveHost('h', { relayUrl: 'http://relay.local' });
+    expect(rpc.mock.calls.some(([req]) => req.method === 'sessions.get')).toBe(true);
+    return { rpc, resolve, reject };
+  }
+
+  it('preserves a new local turn if a pre-prompt reconnect snapshot arrives later', async () => {
+    const { resolve } = await resume();
+    expect(state().sendMessageOrCommand('new during reconnect')).toBe(true);
+    emit(5, 'agent_start');
+    emit(6, 'message_delta', { delta: 'just streamed' });
+    resolve({ mode: 'snapshot', ...snapshot });
+    await new Promise(r => setTimeout(r, 0));
+    expect(current().turns.map(t => t.userText)).toEqual(['first', 'second', 'new during reconnect']);
+    expect(current().turns.at(-1)?.reply).toBe('just streamed');
+    expect(current()).toMatchObject({ lastEventSeq: 6, status: 'running', totalTurns: 3 });
+  });
+
+  it('flushes replayed frame deltas before advancing the reconnect cursor', async () => {
+    setup({ status: 'running', lastEventSeq: 4, lastEventStreamId: 'stream' });
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    const { resolve, rpc } = await resume();
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'sessions.get', params: expect.objectContaining({ lastSeq: 4, streamId: 'stream' })
+    }));
+    resolve({ mode: 'delta', streamId: 'stream', events: [
+      { seq: 5, event: { type: 'message_delta', delta: ' after' } },
+      { seq: 6, event: { type: 'message_delta', delta: ' reconnect' } }
+    ], maxSeq: 6, running: true });
+    await new Promise(r => setTimeout(r, 0));
+    flushPendingStreamDeltas();
+    expect(current().turns[0]?.reply).toBe('saved after reconnect');
+    expect(current()).toMatchObject({ status: 'running', lastEventSeq: 6 });
+  });
+
+  it('keeps a failed resumed snapshot visible and retryable', async () => {
+    const { reject, rpc } = await resume();
+    reject(new Error('interrupted link'));
+    await new Promise(r => setTimeout(r, 0));
+    expect(current()).toMatchObject({ loaded: false, historyError: 'interrupted link' });
+    expect(current().turns[0]?.reply).toBe('saved');
+    rpc.mockResolvedValueOnce(snapshot);
+    state().selectChat('a');
+    await new Promise(r => setTimeout(r, 0));
+    expect(current()).toMatchObject({ loaded: true, totalTurns: 2, historyError: undefined });
+  });
 });

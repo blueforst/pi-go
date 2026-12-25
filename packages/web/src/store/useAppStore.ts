@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { rebindComposerDraft, restoreComposerDraft, setComposerDraft } from './composerDrafts';
-import { liveTailSize, mergeHistoryPage, trimInactiveHistories, type HistoryRequest, type HistorySnapshot } from './sessionHistory';
+import { liveTailSize, mergeHistoryPage, trimInactiveHistories, type HistoryRequest, type HistorySnapshot, type HistoryDelta } from './sessionHistory';
 export {
   MAX_LOADED_TURNS_IN_MEMORY, MAX_LOADED_STEPS_IN_MEMORY, MAX_INACTIVE_CHAT_TURNS, MAX_INACTIVE_CHAT_STEPS,
   countTurnSteps, turnStepWeight
@@ -1090,6 +1090,9 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
   if (pending?.generation === generation && (kind !== 'latest' || pending.kind === 'latest')) return;
   const older = kind === 'older';
   const newer = kind === 'newer';
+  const opening = kind === 'open' || kind === 'resume';
+  const resumeSeq = kind === 'resume' && original.loaded && !original.hasNewerTurns
+    ? original.lastEventSeq : undefined;
   const beforeEntryIndex = original.oldestEntryIndex;
   const afterEntryIndex = original.newestEntryIndex;
   if (older && (!original.hasOlderTurns || beforeEntryIndex === undefined || beforeEntryIndex <= 0)) return;
@@ -1132,11 +1135,12 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
   };
 
   try {
-    const res = await liveTransport.rpc<HistorySnapshot>({
+    const res = await liveTransport.rpc<HistorySnapshot | HistoryDelta>({
       method: 'sessions.get',
       params: {
         sessionId: chatId, tailTurns: DEFAULT_SESSION_TAIL_TURNS, maxEntries: DEFAULT_SESSION_PAGE_ENTRIES,
         compactToolResults: true,
+        ...(resumeSeq && resumeSeq > 0 ? { lastSeq: resumeSeq, streamId: original.lastEventStreamId } : {}),
         ...(older ? { beforeEntryIndex } : {}),
         ...(newer ? { afterEntryIndex } : {})
       }
@@ -1144,6 +1148,35 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
     const requestedChat = current();
     if (!requestedChat) return;
     if (!currentHostConnection(hostId, generation)) return finish(requestedChat, {});
+    if (res.mode === 'delta') {
+      if (!resumeSeq || !Array.isArray(res.events)) throw new Error('宿主机未返回增量记录');
+      flushPendingStreamDeltas(chatId);
+      const before = current();
+      if (!before) return;
+      // Late replay must not append to a newer optimistic prompt, rewind a
+      // live stream cursor, or clear the running state of the next request.
+      if (before.turns !== original.turns || before.lastEventSeq !== original.lastEventSeq ||
+          before.lastEventStreamId !== original.lastEventStreamId) return finish(before, {});
+      for (const item of res.events) {
+        getState().handleLiveHostEvent({
+          type: 'session_event', sessionId: chatId, seq: item.seq,
+          streamId: item.streamId || res.streamId, event: item.event
+        });
+        // A terminal event from a second client can request a new snapshot.
+        if (!current()) return;
+      }
+      // Coalesced deltas use the sequence for deduplication. Advancing it
+      // before flushing would discard the final frame of a running reply.
+      flushPendingStreamDeltas(chatId);
+      const resumed = current();
+      if (!resumed) return;
+      const seq = evaluateStreamSeq(resumed, res.maxSeq ?? 0, res.streamId);
+      return finish(resumed, {
+        ...(seq.accept ? seq.patch : {}),
+        ...(res.running !== undefined ? { status: res.running ? 'running' : 'idle' } : {}),
+        ...(res.running === false ? { awaitingRemoteTurn: undefined } : {})
+      });
+    }
     if (!Array.isArray(res.entries)) throw new Error('宿主机未返回会话记录');
     const start = res.startEntryIndex ?? (newer ? afterEntryIndex! : 0);
     const end = res.endEntryIndex ?? (older ? beforeEntryIndex : newer ? afterEntryIndex : undefined);
@@ -1156,7 +1189,10 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
     if (!chat) return;
     if ((older && chat.oldestEntryIndex !== beforeEntryIndex) ||
         (newer && chat.newestEntryIndex !== afterEntryIndex) ||
-        (kind === 'latest' && chat.turns !== original.turns)) return finish(chat, {});
+        (kind === 'latest' && chat.turns !== original.turns) ||
+        (opening && chat.turns !== original.turns && chat.turns.length <= original.turns.length)) {
+      return finish(chat, {});
+    }
 
     let patch: Partial<ChatItem>;
     if (older || newer) {
@@ -1183,10 +1219,11 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
       chat.lastEventStreamId !== original.lastEventStreamId || chat.turns !== original.turns;
     if (!older && !patch.hasNewerTurns && !liveAdvanced) {
       if (res.running !== undefined) patch.status = res.running ? 'running' : 'idle';
+      if (res.running === false) patch.awaitingRemoteTurn = undefined;
       const seq = evaluateStreamSeq(chat, res.maxSeq ?? 0, res.streamId);
       if (seq.accept) Object.assign(patch, seq.patch);
     }
-    if (kind === 'open' && !liveAdvanced && chat.modelKey === original.modelKey) {
+    if (opening && !liveAdvanced && chat.modelKey === original.modelKey) {
       const resolved = res.model ? resolveModelEntry(getState().providers, res.model) : null;
       const key = resolved?.key || (res.model?.includes('/') ? res.model : undefined);
       const thinking = resolved
@@ -1204,8 +1241,8 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
     if (!chat) return;
     const online = currentHostConnection(hostId, generation);
     const message = err instanceof Error ? err.message : String(err);
-    finish(chat, online && kind === 'open' ? { historyError: message } : {});
-    if (online && kind !== 'open' && getState().activeChatId === chatId) {
+    finish(chat, online && opening ? { historyError: message, loaded: false } : {});
+    if (online && !opening && getState().activeChatId === chatId) {
       getState().showToast(`加载历史失败：${message}`);
     }
   }
@@ -4330,7 +4367,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                     hasNewerTurns: resumedPrevChat!.hasNewerTurns,
                     newestEntryIndex: resumedPrevChat!.newestEntryIndex,
                     totalTurns: resumedPrevChat!.totalTurns,
-                    awaitingRemoteTurn: resumedPrevChat!.awaitingRemoteTurn,
+                    awaitingRemoteTurn: resumedPrevChat!.awaitingRemoteTurn ||
+                      (resumedPrevChat!.status === 'idle' && c.status === 'running'),
                     lastEventSeq: resumedPrevChat!.lastEventSeq,
                     lastEventStreamId: resumedPrevChat!.lastEventStreamId,
                     seenStreamIds: resumedPrevChat!.seenStreamIds
@@ -4388,154 +4426,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         relayUrl: effectiveRelayUrl
       });
 
-      // On reconnect to the same host, prefer fast delta replay via sessions.get with paginated snapshot fallback
-      if (resumedChatId && liveTransport.isConnected) {
-        const sid = resumedChatId;
-        const prev = resumedPrevChat as ChatItem | null;
-        const params: {
-          sessionId: string;
-          lastSeq?: number;
-          streamId?: string;
-          tailTurns: number;
-          maxEntries: number;
-          compactToolResults: boolean;
-        } = {
-          sessionId: sid,
-          tailTurns: DEFAULT_SESSION_TAIL_TURNS,
-          maxEntries: DEFAULT_SESSION_PAGE_ENTRIES,
-          compactToolResults: true
-        };
-        if (prev?.loaded && !prev.hasNewerTurns && typeof prev.lastEventSeq === 'number' && prev.lastEventSeq > 0) {
-          params.lastSeq = prev.lastEventSeq;
-          if (prev.lastEventStreamId) {
-            params.streamId = prev.lastEventStreamId;
-          }
-        }
-        void liveTransport
-          .rpc<{
-            mode: string;
-            events?: Array<{ seq: number; streamId?: string; event: Record<string, unknown> }>;
-            entries?: Array<Record<string, unknown>>;
-            startEntryIndex?: number;
-            endEntryIndex?: number;
-            hasMore?: boolean;
-            turnRanges?: Array<{ start: number; end: number }>;
-            totalTurns?: number;
-            totalCompactions?: number;
-            model?: string;
-            thinkingLevel?: string;
-            maxSeq?: number;
-            streamId?: string;
-            running?: boolean;
-          }>({
-            method: 'sessions.get',
-            params
-          })
-          .then((res) => {
-            if (stale()) return;
-            flushPendingStreamDeltas(sid);
-            const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
-            if (res.mode === 'delta' && Array.isArray(res.events)) {
-              for (const item of res.events) {
-                get().handleLiveHostEvent({
-                  type: 'session_event',
-                  sessionId: sid,
-                  seq: item.seq,
-                  ...(item.streamId || streamId ? { streamId: item.streamId || streamId } : {}),
-                  event: item.event
-                });
-              }
-              const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
-              set((cur) => ({
-                hosts: cur.hosts.map((h) =>
-                  h.id !== liveHost.id
-                    ? h
-                    : {
-                        ...h,
-                        chats: h.chats.map((c) =>
-                          c.id === sid
-                            ? {
-                                ...c,
-                                ...(res.running === true
-                                  ? { status: 'running' as const }
-                                  : res.running === false
-                                    ? { status: 'idle' as const }
-                                    : {}),
-                                ...(streamId ? { lastEventStreamId: streamId } : {}),
-                                ...(maxSeq !== undefined ? { lastEventSeq: Math.max(c.lastEventSeq ?? 0, maxSeq) } : {})
-                              }
-                            : c
-                        )
-                      }
-                )
-              }));
-              return;
-            }
-            if (!res.entries) return;
-            const startIdx = typeof res.startEntryIndex === 'number' ? res.startEntryIndex : 0;
-            const endIdx = typeof res.endEntryIndex === 'number' ? res.endEntryIndex : undefined;
-            const { turns, compactionCount } = parseSessionEntries(res.entries, {
-              idPrefix: `p${startIdx}`,
-              turnRanges: res.turnRanges,
-              startEntryIndex: startIdx,
-              endEntryIndex: endIdx
-            });
-            const totalCompactions = typeof res.totalCompactions === 'number' ? res.totalCompactions : compactionCount;
-            const hasOlderTurns = Boolean(res.hasMore && startIdx > 0);
-            const totalTurns = typeof res.totalTurns === 'number' ? res.totalTurns : turns.length;
-            const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
-            set((cur) => {
-              const resolved = res.model ? resolveModelEntry(cur.providers, res.model) : null;
-              const resolvedKey = resolved?.key || (res.model?.includes('/') ? res.model : undefined);
-              const resolvedThinking = resolved
-                ? clampThinkingLevel(resolved.model.thinkingLevels, res.thinkingLevel || cur.activeThinking)
-                : res.thinkingLevel;
-              const resolvedLabel = resolved
-                ? formatModelWithThinking(cur.providers, resolved.key, resolvedThinking)
-                : res.model;
-              const shouldSyncActive = cur.activeChatId === sid && Boolean(resolvedKey);
-              return {
-                ...(shouldSyncActive && resolvedKey ? { activeModelKey: resolvedKey } : {}),
-                ...(shouldSyncActive && resolvedThinking ? { activeThinking: resolvedThinking } : {}),
-                hosts: cur.hosts.map((h) =>
-                  h.id !== liveHost.id
-                    ? h
-                    : {
-                        ...h,
-                        chats: h.chats.map((c) =>
-                          c.id === sid
-                            ? {
-                                ...c,
-                                loaded: true,
-                                turns,
-                                compactionCount: totalCompactions,
-                                hasOlderTurns,
-                                oldestEntryIndex: startIdx,
-                                loadingOlderTurns: false,
-                                hasNewerTurns: false,
-                                newestEntryIndex: undefined,
-                                loadingNewerTurns: false,
-                                totalTurns,
-                                ...(resolvedLabel ? { model: resolvedLabel } : {}),
-                                ...(resolvedKey ? { modelKey: resolvedKey } : {}),
-                                ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
-                                ...(res.running === true
-                                  ? { status: 'running' as const }
-                                  : res.running === false
-                                    ? { status: 'idle' as const }
-                                    : {}),
-                                ...(streamId ? { lastEventStreamId: streamId } : {}),
-                                ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
-                              }
-                            : c
-                        )
-                      }
-                )
-              };
-            });
-          })
-          .catch(() => {});
-      }
+      if (resumedChatId) void loadHistory(resumedChatId, 'resume');
 
       get().showToast(saved
         ? `已连接宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`

@@ -1756,7 +1756,7 @@ export function ChatPane({
         ) : (
           /* Real Active Multi-Turn Conversation */
           <div key={JSON.stringify([host.id, chat.id])} className="max-w-[740px] w-full mx-auto space-y-4 dsh-tab-enter">
-            {chat.historyRequest?.kind === 'open' && !chat.turns.length && (
+            {(chat.historyRequest?.kind === 'open' || chat.historyRequest?.kind === 'resume') && !chat.turns.length && (
               <div role="status" className="flex items-center justify-center gap-2 py-6 text-xs dsh-text-sec">
                 <span className="quiet-arc" style={{ width: 12, height: 12 }} />
                 正在加载会话…

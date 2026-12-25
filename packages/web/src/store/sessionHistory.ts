@@ -75,11 +75,20 @@ export function trimInactiveHistories(
 export const MAX_LOADED_CHARS = 12 * 1024 * 1024;
 
 export interface HistoryRequest {
-  kind: 'open' | 'older' | 'newer' | 'latest';
+  kind: 'open' | 'older' | 'newer' | 'latest' | 'resume';
   generation: number;
 }
 
+export interface HistoryDelta {
+  mode: 'delta';
+  events: Array<{ seq: number; streamId?: string; event: Record<string, unknown> }>;
+  running?: boolean;
+  streamId?: string;
+  maxSeq?: number;
+}
+
 export interface HistorySnapshot {
+  mode?: 'snapshot';
   entries: Array<Record<string, unknown>>;
   startEntryIndex?: number;
   endEntryIndex?: number;
