@@ -3,7 +3,7 @@ WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/protocol/package.json packages/protocol/
-COPY packages/relay/package.json packages/relay/
+COPY packages/relay/package.json packages/relay/cli.mjs packages/relay/
 COPY packages/web/package.json packages/web/
 COPY packages/host/package.json packages/host/
 COPY desktop/package.json desktop/
