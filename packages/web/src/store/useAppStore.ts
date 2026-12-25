@@ -1373,7 +1373,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ desktopPiBusy: false, desktopInstallLog: res.output || res.error || '' });
       if (res.ok) {
         get().showToast(`Pi 内核已就绪${res.version ? ` (v${res.version})` : ''}`);
-        await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
+        await get().fetchDesktopEnvStatus({
+          checkLatest: true,
+          piPackage: opts?.packageSpec?.trim() || undefined,
+          silent: true
+        });
       } else {
         get().showToast(res.error || '安装/更新 Pi 内核失败');
       }
@@ -1471,7 +1475,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ hostPiUpdating: false, hostPiOutput: res.output || res.error || '' });
       if (res.ok) {
         get().showToast(`宿主机 Pi 内核已更新至 v${res.currentVersion || '最新'}，新会话将自动生效`);
-        await get().fetchHostPiInfo({ checkLatest: false, silent: true });
+        await get().fetchHostPiInfo({
+          checkLatest: true,
+          packageName: packageSpec?.trim() || undefined,
+          silent: true
+        });
       } else {
         get().showToast(res.error || '更新宿主机 Pi 内核失败');
       }

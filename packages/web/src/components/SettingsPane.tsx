@@ -240,6 +240,7 @@ export function SettingsPane() {
   const [desktopHostSecretDraft, setDesktopHostSecretDraft] = useState('');
   const [desktopAdvancedOpen, setDesktopAdvancedOpen] = useState(false);
   const [hostPiSpecDraft, setHostPiSpecDraft] = useState(`${DEFAULT_PI_PACKAGE}@latest`);
+  const [hostPiAdvancedOpen, setHostPiAdvancedOpen] = useState(false);
   const [confirmArchiveDeleteId, setConfirmArchiveDeleteId] = useState<string | null>(null);
   const [confirmClearArchived, setConfirmClearArchived] = useState(false);
   const [wsQuery, setWsQuery] = useState('');
@@ -494,14 +495,14 @@ export function SettingsPane() {
 
   useEffect(() => {
     if (settingsPage === 'local-env' && isDesktop) {
-      void fetchDesktopEnvStatus({ checkLatest: false, silent: true });
+      void fetchDesktopEnvStatus({ checkLatest: true, silent: true });
     }
     if (settingsPage === 'pi-settings' && connectedHostId) {
       void fetchPiSettings({ silent: Boolean(piSettings) });
     }
     if (settingsPage === 'about' && connectedHostId) {
       void fetchHostUpdateStatus();
-      void fetchHostPiInfo({ checkLatest: false, silent: true });
+      void fetchHostPiInfo({ checkLatest: true, silent: true });
     }
   }, [settingsPage, isDesktop, connectedHostId, fetchDesktopEnvStatus, fetchPiSettings, fetchHostUpdateStatus, fetchHostPiInfo]);
 
@@ -2461,7 +2462,9 @@ export function SettingsPane() {
                             {desktopEnv?.piInstalled
                               ? desktopEnv.piUpdateAvailable && desktopEnv.piLatestVersion
                                 ? `v${desktopEnv.piVersion || '?'} → 可更新至 v${desktopEnv.piLatestVersion}`
-                                : `已安装 v${desktopEnv.piVersion || '?'}`
+                                : desktopEnv.piLatestVersion
+                                  ? `v${desktopEnv.piVersion || '?'} · 已是最新`
+                                  : `已安装 v${desktopEnv.piVersion || '?'}`
                               : '未安装'}
                           </span>
                         </div>
@@ -2483,39 +2486,41 @@ export function SettingsPane() {
                         className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
                       >
                         <ArrowClockwise size={13} className={desktopEnvLoading ? 'animate-spin' : ''} />
-                        <span>查新版</span>
+                        <span>检查</span>
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        disabled={desktopPiBusy || !desktopEnv?.npmInstalled}
-                        onClick={() =>
-                          void installOrUpdateDesktopPi({
-                            packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
-                            globalInstall: desktopPiGlobal
-                          })
-                        }
-                        className="flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
-                        style={{ background: 'var(--dsh-accent)' }}
-                      >
-                        {desktopEnv?.piInstalled ? (
-                          <ArrowCircleUp size={15} weight="fill" className={desktopPiBusy ? 'animate-pulse' : ''} />
-                        ) : (
-                          <DownloadSimple size={14} className={desktopPiBusy ? 'animate-pulse' : ''} />
-                        )}
-                        <span>
-                          {desktopPiBusy
-                            ? '正在安装/更新 Pi 内核…'
-                            : desktopEnv?.piInstalled
-                              ? desktopEnv.piUpdateAvailable && desktopEnv.piLatestVersion
+                    {(desktopPiBusy || !desktopEnv?.piInstalled || desktopEnv.piUpdateAvailable) && (
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          disabled={desktopPiBusy || !desktopEnv?.npmInstalled}
+                          onClick={() =>
+                            void installOrUpdateDesktopPi({
+                              packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
+                              globalInstall: desktopPiGlobal
+                            })
+                          }
+                          className="flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
+                          style={{ background: 'var(--dsh-accent)' }}
+                        >
+                          {desktopEnv?.piInstalled ? (
+                            <ArrowCircleUp size={15} weight="fill" className={desktopPiBusy ? 'animate-pulse' : ''} />
+                          ) : (
+                            <DownloadSimple size={14} className={desktopPiBusy ? 'animate-pulse' : ''} />
+                          )}
+                          <span>
+                            {desktopPiBusy
+                              ? '正在安装/更新 Pi 内核…'
+                              : desktopEnv?.piInstalled && desktopEnv.piLatestVersion
                                 ? `更新 Pi 内核至 v${desktopEnv.piLatestVersion}`
-                                : '更新 Pi 内核至最新版'
-                              : '一键安装 Pi 内核'}
-                        </span>
-                      </button>
-                    </div>
+                                : desktopEnv?.piInstalled
+                                  ? '更新 Pi 内核'
+                                  : '一键安装 Pi 内核'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
 
                     {/* Advanced options toggle */}
                     <button
@@ -2531,14 +2536,29 @@ export function SettingsPane() {
                       <div className="space-y-2.5 pt-1 text-xs">
                         <div className="space-y-1">
                           <label className="dsh-text-sec font-medium">Pi 内核包与版本</label>
-                          <input
-                            type="text"
-                            value={desktopPiSpecDraft}
-                            onChange={(e) => setDesktopPiSpecDraft(e.target.value)}
-                            placeholder={`${DEFAULT_PI_PACKAGE}@latest`}
-                            className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
-                            style={{ background: 'var(--dsh-pill-bg)' }}
-                          />
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={desktopPiSpecDraft}
+                              onChange={(e) => setDesktopPiSpecDraft(e.target.value)}
+                              placeholder={`${DEFAULT_PI_PACKAGE}@latest`}
+                              className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+                              style={{ background: 'var(--dsh-pill-bg)' }}
+                            />
+                            <button
+                              type="button"
+                              disabled={desktopPiBusy || !desktopEnv?.npmInstalled}
+                              onClick={() =>
+                                void installOrUpdateDesktopPi({
+                                  packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
+                                  globalInstall: desktopPiGlobal
+                                })
+                              }
+                              className="dsh-key-btn h-8 px-2.5 text-xs font-medium shrink-0 disabled:opacity-50"
+                            >
+                              安装指定版本
+                            </button>
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -3964,21 +3984,21 @@ export function SettingsPane() {
                   </div>
                 </div>
 
-                {/* Connected Host Pi Kernel Update Card */}
+                {/* Connected Host Pi Kernel Card */}
                 <div className="space-y-1.5">
-                  <div className="px-3 text-[12.5px] font-medium dsh-text-sec">宿主机 Pi 内核更新</div>
+                  <div className="px-3 text-[12.5px] font-medium dsh-text-sec">宿主机 Pi 内核</div>
                   <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-2.5">
                     {!connectedHostId ? (
-                      <div className="text-xs dsh-text-ter">连接宿主机后可查看并一键更新宿主机 Pi 内核</div>
+                      <div className="text-xs dsh-text-ter">连接宿主机后可查看并管理宿主机 Pi 内核版本</div>
                     ) : (
                       <>
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="text-[13.5px] font-semibold flex items-center gap-1.5 flex-wrap">
                               <span>
-                                Pi {hostPiInfo?.currentVersion ? `v${hostPiInfo.currentVersion}` : hostPiInfo?.installed ? '已安装' : '未检测到'}
+                                Pi {hostPiInfo?.currentVersion ? `v${hostPiInfo.currentVersion}` : hostPiInfo?.installed ? '已安装' : hostPiLoading ? '检测中…' : '未检测到'}
                               </span>
-                              {hostPiInfo?.updateAvailable && hostPiInfo.latestVersion && (
+                              {hostPiInfo?.updateAvailable && hostPiInfo.latestVersion ? (
                                 <span
                                   className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
                                   style={{
@@ -3988,7 +4008,27 @@ export function SettingsPane() {
                                 >
                                   可更新至 v{hostPiInfo.latestVersion}
                                 </span>
-                              )}
+                              ) : hostPiInfo?.installed && hostPiInfo.updateAvailable === false ? (
+                                <span
+                                  className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
+                                  style={{
+                                    background: 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)',
+                                    color: 'var(--dsh-ok)'
+                                  }}
+                                >
+                                  已是最新
+                                </span>
+                              ) : hostPiLoading ? (
+                                <span
+                                  className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
+                                  style={{
+                                    background: 'var(--dsh-pill-bg)',
+                                    color: 'var(--dsh-text-sec)'
+                                  }}
+                                >
+                                  检查中…
+                                </span>
+                              ) : null}
                             </div>
                             <div className="text-[11.5px] dsh-text-ter mt-0.5 break-all font-mono">
                               {hostPiInfo?.binaryPath
@@ -4008,30 +4048,64 @@ export function SettingsPane() {
                             className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
                           >
                             <ArrowClockwise size={13} className={hostPiLoading ? 'animate-spin' : ''} />
-                            <span>查新版</span>
+                            <span>检查</span>
                           </button>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            value={hostPiSpecDraft}
-                            onChange={(e) => setHostPiSpecDraft(e.target.value)}
-                            placeholder={`${DEFAULT_PI_PACKAGE}@latest`}
-                            className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
-                            style={{ background: 'var(--dsh-pill-bg)' }}
-                          />
+                        {(hostPiUpdating || (hostPiInfo && (!hostPiInfo.installed || hostPiInfo.updateAvailable))) && (
                           <button
                             type="button"
                             disabled={hostPiUpdating}
                             onClick={() => void updateHostPi(hostPiSpecDraft.trim() || undefined)}
-                            className="h-8 px-3 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 shrink-0 pressable disabled:opacity-50"
+                            className="w-full h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
                             style={{ background: 'var(--dsh-accent)' }}
                           >
-                            <ArrowCircleUp size={14} weight="fill" className={hostPiUpdating ? 'animate-pulse' : ''} />
-                            <span>{hostPiUpdating ? '更新中…' : '更新 Pi 内核'}</span>
+                            {hostPiInfo?.installed ? (
+                              <ArrowCircleUp size={15} weight="fill" className={hostPiUpdating ? 'animate-pulse' : ''} />
+                            ) : (
+                              <DownloadSimple size={14} className={hostPiUpdating ? 'animate-pulse' : ''} />
+                            )}
+                            <span>
+                              {hostPiUpdating
+                                ? '正在更新 Pi 内核…'
+                                : !hostPiInfo?.installed
+                                  ? '一键安装 Pi 内核'
+                                  : hostPiInfo.latestVersion
+                                    ? `更新 Pi 内核至 v${hostPiInfo.latestVersion}`
+                                    : '更新 Pi 内核'}
+                            </span>
                           </button>
-                        </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => setHostPiAdvancedOpen((v) => !v)}
+                          className="text-[11.5px] dsh-text-ter hover:underline inline-flex items-center gap-1"
+                        >
+                          <CaretRight size={11} className={`dsh-chevron ${hostPiAdvancedOpen ? 'rotate-90' : ''}`} />
+                          <span>自定义包源 / 指定版本</span>
+                        </button>
+
+                        {hostPiAdvancedOpen && (
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={hostPiSpecDraft}
+                              onChange={(e) => setHostPiSpecDraft(e.target.value)}
+                              placeholder={`${DEFAULT_PI_PACKAGE}@latest`}
+                              className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+                              style={{ background: 'var(--dsh-pill-bg)' }}
+                            />
+                            <button
+                              type="button"
+                              disabled={hostPiUpdating}
+                              onClick={() => void updateHostPi(hostPiSpecDraft.trim() || undefined)}
+                              className="dsh-key-btn h-8 px-2.5 text-xs font-medium shrink-0 disabled:opacity-50"
+                            >
+                              {hostPiUpdating ? '安装中…' : '安装指定版本'}
+                            </button>
+                          </div>
+                        )}
 
                         {hostPiInfo?.error && (
                           <div
