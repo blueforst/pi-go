@@ -1,3 +1,4 @@
+import { restoreComposerDraft, useComposerDraft } from '../store/composerDrafts';
 import { selectHostInfo, selectActiveChat } from '../store/sessionSelectors';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -723,7 +724,7 @@ export function ChatPane({
   const chat = useAppStore(selectActiveChat);
   const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;
 
-  const [inputText, setInputText] = useState('');
+  const [inputText, setInputText] = useComposerDraft(host?.id ?? '', chat?.id ?? null);
   const [modelPopOpen, setModelPopOpen] = useState(false);
   const [wsPopOpen, setWsPopOpen] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
@@ -763,7 +764,7 @@ export function ChatPane({
 
   useEffect(() => {
     setTurnActionConfirm(null);
-  }, [chat?.id]);
+  }, [host?.id, chat?.id]);
 
   useEffect(() => {
     if (!turnActionConfirm) return;
@@ -779,10 +780,13 @@ export function ChatPane({
 
   useEffect(() => {
     if (!pendingDraftRestore) return;
-    setInputText((cur) => (pendingDraftRestore.force || !cur.trim() ? pendingDraftRestore.text : cur));
+    const { hostId, chatId, text, force, focus } = pendingDraftRestore;
+    restoreComposerDraft(hostId, chatId, text, force);
     clearPendingDraftRestore();
-    if (pendingDraftRestore.focus) {
+    if (focus) {
       requestAnimationFrame(() => {
+        const state = useAppStore.getState();
+        if (state.activeHostId !== hostId || state.activeChatId !== chatId) return;
         const el = inputRef.current;
         if (!el) return;
         el.focus();
@@ -1056,7 +1060,7 @@ export function ChatPane({
       el.scrollTop = el.scrollHeight;
       lastScrollTopRef.current = el.scrollTop;
     }
-  }, [chat?.id]);
+  }, [host?.id, chat?.id]);
 
   const handleStreamScroll = () => {
     const el = scrollRef.current;
@@ -1751,7 +1755,7 @@ export function ChatPane({
           </div>
         ) : (
           /* Real Active Multi-Turn Conversation */
-          <div key={chat.id} className="max-w-[740px] w-full mx-auto space-y-4 dsh-tab-enter">
+          <div key={JSON.stringify([host.id, chat.id])} className="max-w-[740px] w-full mx-auto space-y-4 dsh-tab-enter">
             {chat.historyRequest?.kind === 'open' && !chat.turns.length && (
               <div role="status" className="flex items-center justify-center gap-2 py-6 text-xs dsh-text-sec">
                 <span className="quiet-arc" style={{ width: 12, height: 12 }} />

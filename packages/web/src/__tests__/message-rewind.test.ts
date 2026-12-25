@@ -1,3 +1,4 @@
+import { getComposerDraft, setComposerDraft } from '../store/composerDrafts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
 
@@ -203,7 +204,8 @@ describe('Web Store: rewindTurn (recall & edit / regenerate) and forkFromTurn', 
     expect(useAppStore.getState().activeChatId).toBe('other');
     expect(useAppStore.getState().pendingDraftRestore).toBeNull();
     state.selectChat('sess-1');
-    expect(useAppStore.getState().pendingDraftRestore?.text).toBe('second message with typo');
+    expect(getComposerDraft('h1', 'sess-1')).toBe('second message with typo');
+    setComposerDraft('h1', 'sess-1', '');
   });
 
   it('does not repeat a pending rewind or cut local history on a failed acknowledgement', async () => {

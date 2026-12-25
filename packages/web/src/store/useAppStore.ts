@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { rebindComposerDraft, restoreComposerDraft, setComposerDraft } from './composerDrafts';
 import { liveTailSize, mergeHistoryPage, trimInactiveHistories, type HistoryRequest, type HistorySnapshot } from './sessionHistory';
 export {
   MAX_LOADED_TURNS_IN_MEMORY, MAX_LOADED_STEPS_IN_MEMORY, MAX_INACTIVE_CHAT_TURNS, MAX_INACTIVE_CHAT_STEPS,
@@ -112,7 +113,6 @@ export interface ChatItem {
   historyAccess?: number;
   historyRequest?: HistoryRequest;
   historyError?: string;
-  deferredDraft?: string;
   createFailed?: boolean;
   pinned?: boolean;
   archived?: boolean;
@@ -988,7 +988,7 @@ export interface AppState {
   setRelayUrl: (url: string) => void;
   clearPrefillPairCode: () => void;
   // Chat interactions
-  pendingDraftRestore: { text: string; seq: number; force?: boolean; focus?: boolean } | null;
+  pendingDraftRestore: { hostId: string; chatId: string; text: string; seq: number; force?: boolean; focus?: boolean } | null;
   clearPendingDraftRestore: () => void;
   sendMessageOrCommand: (text: string) => boolean;
   abortActiveChat: () => void;
@@ -1252,7 +1252,7 @@ async function forkChat(source: ChatItem, locator: ForkLocator, targetText?: str
           status: 'idle', unread: !stillHere, model: source.model, loaded: false,
           pinned: Boolean(listed?.pinned), archived: Boolean(listed?.archived),
           updatedAt: listed?.updatedAt || new Date().toISOString(), sizeBytes: listed?.sizeBytes,
-          turns: [], queuedMsg: null, deferredDraft: !stillHere ? text : undefined
+          turns: [], queuedMsg: null
         };
         return { ...h, chats: [fork, ...h.chats] };
       })
@@ -1260,8 +1260,10 @@ async function forkChat(source: ChatItem, locator: ForkLocator, targetText?: str
     if (stillHere) {
       getState().selectChat(id);
       if (text) {
-        setState({ pendingDraftRestore: { text, seq: Date.now(), force: !!targetText, focus: !!targetText } });
+        setState({ pendingDraftRestore: { hostId, chatId: id, text, seq: Date.now(), force: !!targetText, focus: !!targetText } });
       }
+    } else if (text) {
+      restoreComposerDraft(hostId, id, text);
     }
     getState().showToast(stillHere ? '已分叉并切换到新对话' : '已分叉，新对话已加入列表');
     return true;
@@ -1275,6 +1277,68 @@ function sessionOperationKey(hostId: string, chatId: string): string {
   return JSON.stringify([hydrationSeq, hostId, chatId]);
 }
 const pendingRewinds = new Set<string>();
+
+const aborting = new Set<string>();
+
+async function requestSessionAbort(hostId: string, chatId: string) {
+  const { getState, setState } = useAppStore;
+  const generation = hydrationSeq;
+  const key = sessionOperationKey(hostId, chatId);
+  if (aborting.has(key) || !currentHostConnection(hostId, generation)) return;
+  const before = getState().hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId);
+  const turnId = before?.turns.at(-1)?.id;
+  aborting.add(key);
+  try {
+    const result = await liveTransport.rpc<{ ok?: boolean; aborted?: boolean }>({
+      method: 'sessions.abort', params: { sessionId: chatId }
+    });
+    if (!currentHostConnection(hostId, generation)) return;
+    if (result?.ok === false || result?.aborted === false) throw new Error('宿主机未确认中止');
+    setState(state => ({
+      hosts: state.hosts.map(h => h.id !== hostId ? h : {
+        ...h,
+        chats: h.chats.map(c => c.id !== chatId || c.turns.at(-1)?.id !== turnId ? c :
+          { ...c, status: 'idle', queuedMsg: null })
+      })
+    }));
+    if (getState().activeChatId === chatId) getState().showToast('宿主机已接收中止指令');
+  } catch (err) {
+    if (getState().activeHostId === hostId) {
+      getState().showToast(`未能确认中止：${err instanceof Error ? err.message : String(err)}`);
+    }
+  } finally {
+    aborting.delete(key);
+  }
+}
+
+async function sendFollowUp(hostId: string, sessionId: string, text: string, streamingBehavior: 'steer' | 'followUp') {
+  const { getState, setState } = useAppStore;
+  const generation = hydrationSeq;
+  if (!currentHostConnection(hostId, generation)) return;
+  try {
+    const result = await liveTransport.rpc<{ ok?: boolean }>({
+      method: 'sessions.prompt', params: { sessionId, text, streamingBehavior }
+    });
+    if (result?.ok === false) throw new Error('宿主机未确认发送');
+    if (currentHostConnection(hostId, generation) && getState().activeChatId === sessionId) {
+      getState().showToast(streamingBehavior === 'followUp' ? '已加入发送队列' : '已插话');
+    }
+  } catch (err) {
+    const state = getState();
+    const chat = state.hosts.find(h => h.id === hostId)?.chats.find(c => c.id === sessionId);
+    if (!chat) return;
+    if (chat.queuedMsg === text) {
+      setState({ hosts: state.hosts.map(h => h.id !== hostId ? h : {
+        ...h, chats: h.chats.map(c => c !== chat ? c : { ...c, queuedMsg: null })
+      }) });
+    }
+    restoreComposerDraft(hostId, sessionId, text, true);
+    if (state.activeHostId === hostId) {
+      state.showToast(err instanceof DeliveryUnknownError ? err.message :
+        `发送失败，消息已放回原对话输入框：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
 
 type SessionEdit = { title: string } | { pinned: boolean } | { archived: boolean };
 const editingSessions = new Set<string>();
@@ -2198,8 +2262,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     const access = ++historyClock;
     set({
       activeChatId,
-      ...(targetChat?.deferredDraft
-        ? { pendingDraftRestore: { text: targetChat.deferredDraft, seq: Date.now(), focus: true } } : {}),
       activeModelKey: nextModelKey,
       activeThinking: nextThinking,
       settingsOpen: false,
@@ -2207,7 +2269,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       hosts: s.hosts.map(h => {
         if (h !== activeHost) return h;
         const chats = h.chats.map(c => {
-          if (c === targetChat) return { ...c, historyAccess: access, unread: false, deferredDraft: undefined };
+          if (c === targetChat) return { ...c, historyAccess: access, unread: false };
           if (c.id === s.activeChatId && !c.historyAccess) return { ...c, historyAccess: access - 1 };
           return c;
         });
@@ -2408,7 +2470,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         totalTurns: 1,
         queuedMsg: null
       };
-      pendingCreateControls.set(tempId, { queuedPrompts: [] });
+      const control: PendingCreateControl = { queuedPrompts: [] };
+      pendingCreateControls.set(tempId, control);
       set({
         activeChatId: tempId,
         ...(effectiveThinking && effectiveThinking !== s.activeThinking ? { activeThinking: effectiveThinking } : {}),
@@ -2436,6 +2499,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         })
         .then((res) => {
           const realSessionId = res.sessionId;
+          rebindComposerDraft(host.id, tempId, realSessionId);
           // Reconnection may have already loaded the real session before
           // the user checked a pending request. Never append a duplicate row.
           const refresh = res.recovered && (res.retried || !earlySessionEvents.has(realSessionId));
@@ -2457,6 +2521,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
           if (!currentHostConnection(host.id, generation)) {
             pendingCreateControls.delete(tempId);
+            const unsent = control.queuedPrompts.map(p => p.text).join('\n\n');
+            if (unsent) restoreComposerDraft(host.id, realSessionId, unsent, true);
             return;
           }
           // Replay any early host events that arrived for realSessionId before sessions.create returned
@@ -2696,21 +2762,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           // Drain queued prompts or deferred abort requested while creation was still pending
           const ctrl = pendingCreateControls.get(tempId);
           pendingCreateControls.delete(tempId);
-          if (ctrl && liveTransport.isConnected) {
+          if (ctrl && currentHostConnection(host.id, generation)) {
             if (ctrl.abortRequested) {
-              void liveTransport
-                .rpc({ method: 'sessions.abort', params: { sessionId: realSessionId } })
-                .catch(() => {});
+              void requestSessionAbort(host.id, realSessionId);
             } else {
               for (const qp of ctrl.queuedPrompts) {
-                void liveTransport
-                  .rpc({
-                    method: 'sessions.prompt',
-                    params: { sessionId: realSessionId, text: qp.text, streamingBehavior: qp.streamingBehavior }
-                  })
-                  .catch((err) =>
-                    get().showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`)
-                  );
+                void sendFollowUp(host.id, realSessionId, qp.text, qp.streamingBehavior);
               }
             }
           }
@@ -2719,9 +2776,13 @@ export const useAppStore = create<AppState>((set, get) => ({
           pendingCreateControls.delete(tempId);
           const uncertain = err instanceof DeliveryUnknownError;
           const msg = err instanceof Error ? err.message : String(err);
+          const input = [text, ...control.queuedPrompts.map(p => p.text)].join('\n\n');
+          if (get().hosts.find(h => h.id === host.id)?.chats.some(c => c.id === tempId)) {
+            restoreComposerDraft(host.id, tempId, input, true);
+          }
           set((cur) => ({
             ...(cur.activeHostId === host.id && cur.activeChatId === tempId
-              ? { pendingDraftRestore: { text, seq: Date.now() } } : {}),
+              ? { pendingDraftRestore: { hostId: host.id, chatId: tempId, text: input, seq: Date.now() } } : {}),
             hosts: cur.hosts.map((h) =>
               h.id !== host.id
                 ? h
@@ -2763,6 +2824,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         ctrl = { queuedPrompts: [] };
         pendingCreateControls.set(curChat.id, ctrl);
       }
+      if (ctrl.abortRequested) {
+        s.showToast('正在等待中止，请稍后再发送');
+        return false;
+      }
       ctrl.queuedPrompts.push({ text, streamingBehavior: behavior });
       set({
         hosts: s.hosts.map((h) =>
@@ -2784,16 +2849,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               : { ...h, chats: h.chats.map((c) => (c.id === curChat.id ? { ...c, queuedMsg: text } : c)) }
           )
         });
-        s.showToast('已加入发送队列（RPC followUp）');
-      } else {
-        s.showToast('已插话（RPC steer）');
       }
-      void liveTransport
-        .rpc({
-          method: 'sessions.prompt',
-          params: { sessionId: curChat.id, text, streamingBehavior: s.steerMode === 'queue' ? 'followUp' : 'steer' }
-        })
-        .catch((err) => get().showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`));
+      void sendFollowUp(host.id, curChat.id, text, s.steerMode === 'queue' ? 'followUp' : 'steer');
       if (curChat.hasNewerTurns) {
         void get().jumpToLatestTurns(curChat.id);
       }
@@ -2946,29 +3003,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     return true;
   },
 
-  abortActiveChat: () => {
+  abortActiveChat: async () => {
     const s = get();
-    if (liveTransport.isConnected && s.activeChatId) {
-      if (isPendingChatId(s.activeChatId)) {
-        const ctrl = pendingCreateControls.get(s.activeChatId) ?? { queuedPrompts: [] };
-        ctrl.abortRequested = true;
-        ctrl.queuedPrompts = [];
-        pendingCreateControls.set(s.activeChatId, ctrl);
-      } else {
-        void liveTransport.rpc({ method: 'sessions.abort', params: { sessionId: s.activeChatId } }).catch(() => {});
-      }
+    const id = s.activeChatId;
+    if (!id) return;
+    if (!currentHostConnection(s.activeHostId, hydrationSeq)) {
+      s.showToast('当前未连接对应宿主机，无法中止生成');
+      return;
     }
-    set({
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : {
-              ...h,
-              chats: h.chats.map((c) => (c.id === s.activeChatId ? { ...c, status: 'idle', queuedMsg: null } : c))
-            }
-      )
-    });
-    s.showToast('已发送中止指令（RPC abort）');
+    if (isPendingChatId(id)) {
+      const ctrl = pendingCreateControls.get(id);
+      if (!ctrl) return;
+      ctrl.abortRequested = true;
+      ctrl.queuedPrompts = [];
+      s.showToast('新对话创建完成后将请求中止');
+      return;
+    }
+    await requestSessionAbort(s.activeHostId, id);
   },
 
   rewindTurn: async (turnId, opts) => {
@@ -3037,7 +3088,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       set((cur) => ({
         ...(stillHere && opts?.resendText === undefined
-          ? { pendingDraftRestore: { text: restoredText, seq: Date.now(), force: true, focus: true } }
+          ? { pendingDraftRestore: { hostId, chatId, text: restoredText, seq: Date.now(), force: true, focus: true } }
           : {}),
         hosts: cur.hosts.map((h) =>
           h.id !== hostId
@@ -3057,7 +3108,6 @@ export const useAppStore = create<AppState>((set, get) => ({
                     historyError: undefined,
                     loadingOlderTurns: false,
                     loadingNewerTurns: false,
-                    deferredDraft: stillHere ? undefined : restoredText,
                     status: 'idle',
                     queuedMsg: null,
                     hasNewerTurns: false,
@@ -3076,6 +3126,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       pendingRewinds.delete(key);
       if (!stillHere || get().activeChatId !== chatId || !currentHostConnection(hostId, generation)) {
+        restoreComposerDraft(hostId, chatId, restoredText, true);
         return { ok: true, text: restoredText };
       }
       if (!get().hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId)?.loaded) {
@@ -3162,6 +3213,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const isDraft = isPendingChatId(chatId);
 
     const removeLocalChat = () => {
+      setComposerDraft(hostId, chatId, '');
       if (get().activeHostId === hostId && generation === hydrationSeq) {
         pendingCreateControls.delete(chatId);
         earlySessionEvents.delete(chatId);
@@ -3268,6 +3320,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (persistedIds.length > 0 && !currentHostConnection(hostId, generation)) {
       if (draftIds.length > 0) {
+        for (const id of draftIds) setComposerDraft(hostId, id, '');
         set((cur) => ({
           activeChatId: cur.activeHostId === hostId && cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
           hosts: cur.hosts.map((h) =>
@@ -3314,6 +3367,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (removedIds.size > 0) {
+      for (const id of removedIds) setComposerDraft(hostId, id, '');
       if (get().activeHostId === hostId && generation === hydrationSeq) {
         for (const id of removedIds) {
           pendingCreateControls.delete(id);
@@ -4628,6 +4682,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (evType === 'session_deleted') {
+      setComposerDraft(connectedId, sessionId, '');
       earlySessionEvents.delete(sessionId);
       resyncingSessions.delete(sessionId);
       clearPendingStreamDeltas(sessionId);
