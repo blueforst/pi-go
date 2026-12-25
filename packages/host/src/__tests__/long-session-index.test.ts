@@ -123,4 +123,141 @@ describe('Long session resource bounds', () => {
     expect(replay.mode === 'delta' && replay.events.map((e) => e.event)).toEqual(events);
     pool.stopAll();
   });
+
+  it('updates buildSessionTree incrementally on append and matches a fresh full scan across forks and rewrites', () => {
+    const bigTool = JSON.stringify({
+      type: 'message',
+      id: 't1',
+      parentId: 'u1',
+      message: { role: 'toolResult', content: [{ type: 'text', text: 'Z'.repeat(2 ** 20) }] }
+    });
+    const u1 = JSON.stringify({ type: 'message', id: 'u1', message: { role: 'user', content: 'first' } });
+    const a1 = JSON.stringify({
+      type: 'message',
+      id: 'a1',
+      parentId: 't1',
+      message: { role: 'assistant', content: 'ans1', usage: { input: 100, output: 20, totalTokens: 120 } }
+    });
+    fs.writeFileSync(file, [header, u1, bigTool, a1, ''].join('\n'));
+
+    const initial = indexer.buildSessionTree('s');
+    expect(initial.usage).toMatchObject({ totalInput: 100, totalOutput: 20, totalTokens: 120, latestInput: 100, turnCount: 1 });
+    expect(initial.nodes.find((n) => n.id === 'a1')?.isLeaf).toBe(true);
+
+    // Append a second turn + a forked branch off a1 and verify incremental read avoids re-scanning the 1 MiB prefix
+    const reads = vi.spyOn(fs, 'readSync');
+    const u2 = JSON.stringify({ type: 'message', id: 'u2', parentId: 'a1', message: { role: 'user', content: 'second' } });
+    const a2 = JSON.stringify({
+      type: 'message',
+      id: 'a2',
+      parentId: 'u2',
+      message: { role: 'assistant', content: 'ans2', usage: { input: 250, output: 50, totalTokens: 300 } }
+    });
+    const forkU = JSON.stringify({ type: 'message', id: 'u3', parentId: 'a1', message: { role: 'user', content: 'forked' } });
+    fs.appendFileSync(file, [u2, a2, forkU, ''].join('\n'));
+
+    const updated = indexer.buildSessionTree('s');
+    const bytesRead = reads.mock.results.reduce((n, r) => n + Number(r.value), 0);
+    expect(bytesRead).toBeLessThan(64 * 1024);
+
+    // Must match a brand-new cold indexer scan identically
+    const fresh = new ReadOnlySessionIndexer(dir).buildSessionTree('s');
+    expect(updated).toEqual(fresh);
+    expect(updated.usage).toMatchObject({ totalInput: 350, totalOutput: 70, totalTokens: 420, latestInput: 250, turnCount: 3 });
+    expect(updated.nodes.find((n) => n.id === 'a1')?.isLeaf).toBe(false);
+    expect(updated.nodes.find((n) => n.id === 'u2')?.depth).toBe(1);
+    expect(updated.nodes.find((n) => n.id === 'u3')?.depth).toBe(1);
+
+    // Rewrite/truncation must rebuild from scratch cleanly
+    fs.writeFileSync(file, [header, u1, ''].join('\n'));
+    const reset = indexer.buildSessionTree('s');
+    expect(reset.totalNodes).toBe(1);
+    expect(reset.usage.turnCount).toBe(1);
+    expect(reset.usage.totalTokens).toBe(0);
+  });
+
+  it('compacts oversized live lifecycle events and user binary attachments while preserving metadata', () => {
+    const events: Array<Record<string, unknown>> = [];
+    const pool = new SessionPool({ indexer, forceMock: true, onEvent: (_, e) => events.push(e.event) });
+    const worker = pool.ensureWorker('s', dir, { create: true });
+    const feed = (event: unknown) =>
+      (pool as unknown as { handleWorkerLine(w: unknown, s: string): void }).handleWorkerLine(
+        worker,
+        JSON.stringify(event)
+      );
+
+    const huge = 'A'.repeat(200_000);
+    const hugeB64 = 'B'.repeat(200_000);
+
+    feed({
+      type: 'tool_execution_start',
+      toolCallId: 'tc-1',
+      toolName: 'write',
+      args: { path: 'big.txt', content: huge }
+    });
+    feed({
+      type: 'tool_execution_end',
+      toolCallId: 'tc-1',
+      toolName: 'write',
+      isError: false,
+      result: { content: [{ type: 'text', text: huge }, { type: 'image', data: hugeB64 }] }
+    });
+    feed({
+      type: 'message_update',
+      message: { role: 'assistant', content: [{ type: 'text', text: huge }] },
+      assistantMessageEvent: {
+        type: 'toolcall_end',
+        partial: { role: 'assistant', content: [{ type: 'text', text: huge }] },
+        toolCall: { id: 'tc-1', name: 'write', arguments: { path: 'big.txt', content: huge } }
+      }
+    });
+    feed({
+      type: 'turn_end',
+      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'tc-1', name: 'write', arguments: { content: huge } }] },
+      toolResults: [{ role: 'toolResult', toolCallId: 'tc-1', content: [{ type: 'text', text: huge }] }]
+    });
+    feed({
+      type: 'agent_end',
+      messages: [
+        { role: 'user', content: [{ type: 'image', source: { type: 'base64', data: hugeB64 } }] },
+        { role: 'toolResult', toolCallId: 'tc-1', content: [{ type: 'text', text: huge }] },
+        {
+          role: 'assistant',
+          stopReason: 'stop',
+          usage: { input: 500, output: 100, totalTokens: 600 },
+          content: [{ type: 'text', text: huge }]
+        }
+      ]
+    });
+
+    for (const ev of events) {
+      expect(Buffer.byteLength(JSON.stringify(ev))).toBeLessThan(12 * 1024);
+    }
+    const agentEnd = events.at(-1)!;
+    const msgs = agentEnd.messages as Array<Record<string, unknown>>;
+    expect(msgs.at(-1)).toMatchObject({
+      role: 'assistant',
+      stopReason: 'stop',
+      usage: { input: 500, output: 100, totalTokens: 600 }
+    });
+    pool.stopAll();
+
+    // Also verify readSessionPage compacts base64 images inside user messages
+    const imgHeader = JSON.stringify({ type: 'session', id: 's-img' });
+    const imgUser = JSON.stringify({
+      type: 'message',
+      id: 'u-img',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'check screenshot' },
+          { type: 'image', data: hugeB64 },
+          { type: 'image', source: { type: 'base64', data: hugeB64 } }
+        ]
+      }
+    });
+    fs.writeFileSync(path.join(dir, 's-img.jsonl'), [imgHeader, imgUser, ''].join('\n'));
+    const page = indexer.readSessionPage('s-img', { tailTurns: 1, compactToolResults: true });
+    expect(Buffer.byteLength(JSON.stringify(page.entries))).toBeLessThan(2048);
+  });
 });

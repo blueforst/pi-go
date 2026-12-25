@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowLeft,
@@ -204,10 +204,20 @@ export function ConversationDetail({
 
   // Session Usage state (from sessions.tree)
   const [treeData, setTreeData] = useState<SessionTreeResult | null>(null);
+  const lastTreeFetchedRef = useRef<{ sessionId: string; compactionCount: number } | null>(null);
+  const [trajectoryLimit, setTrajectoryLimit] = useState(30);
+  const [contextLimit, setContextLimit] = useState(40);
+  const [usageLimit, setUsageLimit] = useState(40);
 
   const isConnected = liveTransport.isConnected && Boolean(host);
   const chatTurnCount = chat?.turns.length ?? 0;
   const chatStatus = chat?.status ?? 'idle';
+
+  useEffect(() => {
+    setTrajectoryLimit(30);
+    setContextLimit(40);
+    setUsageLimit(40);
+  }, [chat?.id]);
 
   const copyText = (key: string, text: string) => {
     void navigator.clipboard?.writeText(text).catch(() => {});
@@ -332,18 +342,34 @@ export function ConversationDetail({
   );
 
   const sessionId = chat?.id;
+  const compactionCount = chat?.compactionCount ?? 0;
   const needsTree = tab === 'context' || tab === 'usage';
   useEffect(() => {
     if (!needsTree || !isConnected || !sessionId || sessionId.startsWith('pending-')) {
+      lastTreeFetchedRef.current = null;
       setTreeData(null);
+      return;
+    }
+    const prev = lastTreeFetchedRef.current;
+    if (chatStatus === 'running' && prev && prev.sessionId === sessionId && prev.compactionCount === compactionCount) {
       return;
     }
     let cancelled = false;
     void liveTransport.rpc<SessionTreeResult>({ method: 'sessions.tree', params: { sessionId } })
-      .then((data) => { if (!cancelled) setTreeData(data); })
-      .catch(() => { if (!cancelled) setTreeData(null); });
+      .then((data) => {
+        if (!cancelled) {
+          lastTreeFetchedRef.current = { sessionId, compactionCount };
+          setTreeData(data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          lastTreeFetchedRef.current = null;
+          setTreeData(null);
+        }
+      });
     return () => { cancelled = true; };
-  }, [needsTree, isConnected, sessionId, chatStatus, chat?.compactionCount]);
+  }, [needsTree, isConnected, sessionId, chatStatus, compactionCount]);
 
   useEffect(() => {
     if (tab === 'changes') void loadGitChanges();
@@ -370,17 +396,29 @@ export function ConversationDetail({
     return model ? { providerId: pId, modelId: mId, name: model.shortName || model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens } : null;
   }, [activeModelKey, providers]);
 
-  const trajectoryTurns = useMemo(() => {
-    if (tab !== 'trajectory') return [];
+  const { trajectoryTurns, totalStepCount, runningStepCount } = useMemo(() => {
+    if (tab !== 'trajectory') {
+      return { trajectoryTurns: [], totalStepCount: 0, runningStepCount: 0 };
+    }
     const turns = chat?.turns ?? [];
-    return turns
-      .map((turn, tIdx) => ({
-        turn,
-        turnNumber: tIdx + 1,
-        steps: turn.steps.map((st, sIdx) => ({ st, sIdx }))
-      }))
-      .filter((item) => item.steps.length > 0)
-      .reverse();
+    const list: Array<{
+      turn: (typeof turns)[number];
+      turnNumber: number;
+      steps: Array<{ st: (typeof turns)[number]['steps'][number]; sIdx: number }>;
+    }> = [];
+    let totalSteps = 0;
+    let runningSteps = 0;
+    for (let tIdx = turns.length - 1; tIdx >= 0; tIdx--) {
+      const turn = turns[tIdx]!;
+      if (turn.steps.length === 0) continue;
+      totalSteps += turn.steps.length;
+      const steps = turn.steps.map((st, sIdx) => {
+        if (st.running) runningSteps += 1;
+        return { st, sIdx };
+      });
+      list.push({ turn, turnNumber: tIdx + 1, steps });
+    }
+    return { trajectoryTurns: list, totalStepCount: totalSteps, runningStepCount: runningSteps };
   }, [tab, chat?.turns]);
 
   const latestTrajectoryTurnId = trajectoryTurns[0]?.turn.id ?? null;
@@ -389,11 +427,40 @@ export function ConversationDetail({
     setTurnOpenMap({});
   }, [chat?.id, latestTrajectoryTurnId]);
 
+  const liveUsageSummary = useMemo(() => {
+    const turns = chat?.turns ?? [];
+    let liveInput = 0;
+    let liveOutput = 0;
+    let liveCacheRead = 0;
+    let liveTotal = 0;
+    let liveCost = 0;
+    let liveLatestInput = 0;
+    let latestTps: number | undefined;
+    let maxTurnTok = 1;
+    for (let i = 0; i < turns.length; i++) {
+      const t = turns[i]!;
+      if (t.usage) {
+        liveInput += t.usage.input;
+        liveOutput += t.usage.output;
+        liveCacheRead += t.usage.cacheRead ?? 0;
+        liveTotal += t.usage.totalTokens ?? t.usage.input + t.usage.output;
+        liveCost += t.usage.cost ?? 0;
+        if (t.usage.input > 0) liveLatestInput = t.usage.input;
+        const sum = t.usage.input + t.usage.output;
+        if (sum > maxTurnTok) maxTurnTok = sum;
+      }
+      if (t.tps !== undefined) {
+        latestTps = t.tps;
+      }
+    }
+    return { liveInput, liveOutput, liveCacheRead, liveTotal, liveCost, liveLatestInput, latestTps, maxTurnTok };
+  }, [chat?.turns]);
+
   // ──────────────────────── 1. TRAJECTORY ────────────────────────
   if (tab === 'trajectory') {
-    const turns = chat?.turns ?? [];
-    const allSteps = turns.flatMap((t) => t.steps);
-    const runningCount = allSteps.filter((s) => s.running).length;
+    const visibleTrajectory =
+      trajectoryTurns.length > trajectoryLimit ? trajectoryTurns.slice(0, trajectoryLimit) : trajectoryTurns;
+    const remainingTrajectory = trajectoryTurns.length - visibleTrajectory.length;
 
     return (
       <div className="space-y-3">
@@ -401,12 +468,12 @@ export function ConversationDetail({
         <div className="px-1.5 flex items-center justify-between text-[11.5px]">
           <span className="font-medium dsh-text-sec">工具执行轨迹</span>
           <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
-            {runningCount > 0 && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
-            <span>{runningCount > 0 ? `${runningCount} 项运行中` : `共 ${allSteps.length} 步`}</span>
+            {runningStepCount > 0 && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
+            <span>{runningStepCount > 0 ? `${runningStepCount} 项运行中` : `共 ${totalStepCount} 步`}</span>
           </span>
         </div>
 
-        {allSteps.length === 0 ? (
+        {totalStepCount === 0 ? (
           <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center space-y-1">
             <div className="text-xs font-medium">暂无工具调用记录</div>
             <div className="text-[11.5px] dsh-text-ter leading-relaxed">
@@ -414,7 +481,8 @@ export function ConversationDetail({
             </div>
           </div>
         ) : (
-          trajectoryTurns.map(({ turn, turnNumber, steps }) => {
+          <>
+          {visibleTrajectory.map(({ turn, turnNumber, steps }) => {
             const isLatest = turn.id === latestTrajectoryTurnId;
             const isTurnOpen = turnOpenMap[turn.id] ?? isLatest;
             const hasRunning = steps.some(({ st }) => st.running);
@@ -522,7 +590,17 @@ export function ConversationDetail({
                 </div>
               </div>
             );
-          })
+          })}
+          {remainingTrajectory > 0 && (
+            <button
+              type="button"
+              onClick={() => setTrajectoryLimit((n) => n + 30)}
+              className="w-full py-2 rounded-full dsh-glass-pill text-[11.5px] font-medium dsh-text-sec pressable"
+            >
+              显示更早 {Math.min(30, remainingTrajectory)} 轮（剩余 {remainingTrajectory} 轮）
+            </button>
+          )}
+          </>
         )}
       </div>
     );
@@ -1114,12 +1192,7 @@ export function ConversationDetail({
 
   // ──────────────────────── 5. CONTEXT WINDOW & 6. TOKEN USAGE ────────────────────────
   const liveTurns = chat?.turns ?? [];
-  const liveInput = liveTurns.reduce((a, t) => a + (t.usage?.input ?? 0), 0);
-  const liveOutput = liveTurns.reduce((a, t) => a + (t.usage?.output ?? 0), 0);
-  const liveCacheRead = liveTurns.reduce((a, t) => a + (t.usage?.cacheRead ?? 0), 0);
-  const liveTotal = liveTurns.reduce((a, t) => a + (t.usage?.totalTokens ?? (t.usage ? t.usage.input + t.usage.output : 0)), 0);
-  const liveCost = liveTurns.reduce((a, t) => a + (t.usage?.cost ?? 0), 0);
-  const liveLatestInput = [...liveTurns].reverse().find((t) => (t.usage?.input ?? 0) > 0)?.usage?.input ?? 0;
+  const { liveInput, liveOutput, liveCacheRead, liveTotal, liveCost, liveLatestInput, latestTps, maxTurnTok } = liveUsageSummary;
 
   const totalInput = Math.max(liveInput, treeData?.usage.totalInput ?? 0);
   const totalOutput = Math.max(liveOutput, treeData?.usage.totalOutput ?? 0);
@@ -1129,7 +1202,6 @@ export function ConversationDetail({
   const latestInput = liveLatestInput || treeData?.usage.latestInput || 0;
   const cacheDenom = totalInput + cacheRead;
   const cacheHitRate = cacheDenom > 0 ? Number(((cacheRead / cacheDenom) * 100).toFixed(1)) : undefined;
-  const latestTps = [...liveTurns].reverse().find((t) => t.tps !== undefined)?.tps;
 
   if (tab === 'context') {
     const ctxLimit = activeModelMeta?.contextWindow ?? 128_000;
@@ -1139,14 +1211,22 @@ export function ConversationDetail({
     const compactionNodes = (treeData?.nodes ?? []).filter((n) => n.type === 'compaction');
     const latestCompaction = compactionNodes[compactionNodes.length - 1];
 
-    const turnContextRows = liveTurns
-      .map((t, i) => {
-        const inp = t.usage?.input ?? 0;
-        const prevInp = i > 0 ? (liveTurns[i - 1]?.usage?.input ?? 0) : 0;
-        const delta = i > 0 && inp > 0 && prevInp > 0 ? inp - prevInp : null;
-        return { turn: t, turnNumber: i + 1, inp, pct: Math.min(100, (inp / Math.max(1, ctxLimit)) * 100), delta };
-      })
-      .reverse();
+    const startIdx = Math.max(0, liveTurns.length - contextLimit);
+    const visibleContextRows: Array<{
+      turn: (typeof liveTurns)[number];
+      turnNumber: number;
+      inp: number;
+      pct: number;
+      delta: number | null;
+    }> = [];
+    for (let i = liveTurns.length - 1; i >= startIdx; i--) {
+      const t = liveTurns[i]!;
+      const inp = t.usage?.input ?? 0;
+      const prevInp = i > 0 ? (liveTurns[i - 1]?.usage?.input ?? 0) : 0;
+      const delta = i > 0 && inp > 0 && prevInp > 0 ? inp - prevInp : null;
+      visibleContextRows.push({ turn: t, turnNumber: i + 1, inp, pct: Math.min(100, (inp / Math.max(1, ctxLimit)) * 100), delta });
+    }
+    const remainingContextRows = startIdx;
 
     return (
       <div className="space-y-3.5">
@@ -1273,11 +1353,11 @@ export function ConversationDetail({
             <span className="text-[11px] dsh-text-ter tabular">{liveTurns.length} 轮</span>
           </div>
           <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-            {turnContextRows.length === 0 ? (
+            {visibleContextRows.length === 0 ? (
               <div className="px-3.5 py-4 text-center text-xs dsh-text-ter">发起对话后将逐轮展示上下文占用变化</div>
             ) : (
               <div>
-                {turnContextRows.map(({ turn, turnNumber, inp, pct, delta }, idx) => {
+                {visibleContextRows.map(({ turn, turnNumber, inp, pct, delta }, idx) => {
                   const rowBarColor = pct >= 85 ? 'var(--dsh-err)' : pct >= 65 ? 'var(--dsh-warn)' : 'var(--dsh-ok)';
                   return (
                     <React.Fragment key={turn.id}>
@@ -1309,6 +1389,18 @@ export function ConversationDetail({
                     </React.Fragment>
                   );
                 })}
+                {remainingContextRows > 0 && (
+                  <>
+                    <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+                    <button
+                      type="button"
+                      onClick={() => setContextLimit((n) => n + 40)}
+                      className="w-full py-2 text-[11.5px] font-medium dsh-text-sec hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                    >
+                      显示更早 {Math.min(40, remainingContextRows)} 轮（剩余 {remainingContextRows} 轮）
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -1318,10 +1410,12 @@ export function ConversationDetail({
   }
 
   // ──────────────────────── 6. TOKEN USAGE ────────────────────────
-  const maxTurnTok = Math.max(
-    1,
-    ...liveTurns.map((t) => (t.usage ? t.usage.input + t.usage.output : 0))
-  );
+  const usageStartIdx = Math.max(0, liveTurns.length - usageLimit);
+  const visibleUsageRows: Array<{ t: (typeof liveTurns)[number]; turnNumber: number }> = [];
+  for (let i = liveTurns.length - 1; i >= usageStartIdx; i--) {
+    visibleUsageRows.push({ t: liveTurns[i]!, turnNumber: i + 1 });
+  }
+  const remainingUsageRows = usageStartIdx;
 
   return (
     <div className="space-y-3.5">
@@ -1378,7 +1472,7 @@ export function ConversationDetail({
                 )}
                 <div className="flex-1 min-w-0 px-1.5 py-2.5">
                   <div className="text-[13px] font-medium tabular tracking-tight leading-tight truncate">{val}</div>
-                  <div className="text-[10px] dsh-text-ter mt-0.5">{label}</div>
+                  <div className="text-[10.5px] dsh-text-ter mt-0.5">{label}</div>
                 </div>
               </React.Fragment>
             ))}
@@ -1393,43 +1487,52 @@ export function ConversationDetail({
           <span className="text-[11px] dsh-text-ter tabular">{liveTurns.length} 轮</span>
         </div>
         <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-          {liveTurns.length === 0 ? (
+          {visibleUsageRows.length === 0 ? (
             <div className="px-3.5 py-4 text-center text-xs dsh-text-ter">发起对话后将逐轮统计 Token 消耗</div>
           ) : (
             <div>
-              {liveTurns
-                .map((t, i) => ({ t, turnNumber: i + 1 }))
-                .reverse()
-                .map(({ t, turnNumber }, idx) => {
-                  const inp = t.usage?.input ?? 0;
-                  const out = t.usage?.output ?? 0;
-                  const sum = inp + out;
-                  const pct = sum > 0 ? Math.max(4, (sum / maxTurnTok) * 100) : 0;
-                  return (
-                    <React.Fragment key={t.id}>
-                      {idx > 0 && <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />}
-                      <div className="px-3.5 py-2 space-y-1.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-[12px]">
-                            <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
-                            {t.userText || '消息'}
-                          </span>
-                          <span className="text-[11px] dsh-text-sec tabular shrink-0">
-                            {sum > 0 ? `${fmtNum(inp)} · ${fmtNum(out)}` : t.stats || '—'}
-                          </span>
-                        </div>
-                        {pct > 0 && (
-                          <div className="h-[4px] rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-                            <div
-                              className="h-full rounded-full dsh-bar-fill"
-                              style={{ width: `${pct}%`, background: 'var(--dsh-accent)', opacity: 0.55 }}
-                            />
-                          </div>
-                        )}
+              {visibleUsageRows.map(({ t, turnNumber }, idx) => {
+                const inp = t.usage?.input ?? 0;
+                const out = t.usage?.output ?? 0;
+                const sum = inp + out;
+                const pct = sum > 0 ? Math.max(4, (sum / maxTurnTok) * 100) : 0;
+                return (
+                  <React.Fragment key={t.id}>
+                    {idx > 0 && <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />}
+                    <div className="px-3.5 py-2 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[12px]">
+                          <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
+                          {t.userText || '消息'}
+                        </span>
+                        <span className="text-[11px] dsh-text-sec tabular shrink-0">
+                          {sum > 0 ? `${fmtNum(inp)} · ${fmtNum(out)}` : t.stats || '—'}
+                        </span>
                       </div>
-                    </React.Fragment>
-                  );
-                })}
+                      {pct > 0 && (
+                        <div className="h-[4px] rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
+                          <div
+                            className="h-full rounded-full dsh-bar-fill"
+                            style={{ width: `${pct}%`, background: 'var(--dsh-accent)', opacity: 0.55 }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </React.Fragment>
+                );
+              })}
+              {remainingUsageRows > 0 && (
+                <>
+                  <div className="mx-3.5 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+                  <button
+                    type="button"
+                    onClick={() => setUsageLimit((n) => n + 40)}
+                    className="w-full py-2 text-[11.5px] font-medium dsh-text-sec hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                  >
+                    显示更早 {Math.min(40, remainingUsageRows)} 轮（剩余 {remainingUsageRows} 轮）
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

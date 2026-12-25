@@ -65,14 +65,20 @@ try {
     assert.equal(list()[0].messageCount, turns * 3 + 1);
     assert.equal(get().totalTurns, turns + 1);
   });
+  const tree2 = time('treeAfterAppend', () => indexer.buildSessionTree(id));
+  assert.equal(tree2.usage.turnCount, turns + 1);
 
   // The Pi RPC message_update contains the growing message twice, alongside the delta.
   let eventBytes = 0;
+  let lifecycleBytes = 0;
+  let measuringLifecycle = false;
   const pool = new SessionPool({
     indexer,
     forceMock: true,
     onEvent: (_, e) => {
-      eventBytes += Buffer.byteLength(JSON.stringify(e.event));
+      const sz = Buffer.byteLength(JSON.stringify(e.event));
+      if (measuringLifecycle) lifecycleBytes += sz;
+      else eventBytes += sz;
     }
   });
   const worker = pool.ensureWorker(id, root);
@@ -93,6 +99,17 @@ try {
   const replay = pool.replay(id, 0);
   assert.equal(replay.mode, 'delta');
   assert.equal(replay.events.map((e) => e.event.assistantMessageEvent.delta).join(''), delta.repeat(2000));
+
+  measuringLifecycle = true;
+  const big = 'X'.repeat(128 * 1024);
+  for (const ev of [
+    { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'write', args: { path: 'a.txt', content: big } },
+    { type: 'tool_execution_end', toolCallId: 'c1', toolName: 'write', isError: false, result: { content: [{ type: 'text', text: big }] } },
+    { type: 'turn_end', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { content: big } }] }, toolResults: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: big }] }] },
+    { type: 'agent_end', messages: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: big }] }, { role: 'assistant', stopReason: 'stop', usage: { input: 100, output: 30 }, content: [{ type: 'text', text: big }] }] }
+  ]) {
+    pool.handleWorkerLine(worker, JSON.stringify(ev));
+  }
   pool.stopAll();
   console.log(
     JSON.stringify({
@@ -100,6 +117,7 @@ try {
       mib,
       ms: timings,
       eventBytes,
+      lifecycleBytes,
       peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024)
     })
   );

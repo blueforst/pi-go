@@ -702,6 +702,9 @@ export function ChatPane({
     if (!el) return;
     pinnedToBottomRef.current = true;
     setShowScrollBottom(false);
+    if (renderWindow > INITIAL_RENDER_WINDOW) {
+      setRenderWindow(INITIAL_RENDER_WINDOW);
+    }
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
@@ -718,6 +721,9 @@ export function ChatPane({
       return;
     }
     pinnedToBottomRef.current = true;
+    if (renderWindow > INITIAL_RENDER_WINDOW) {
+      setRenderWindow(INITIAL_RENDER_WINDOW);
+    }
     const accepted = sendMessageOrCommand(text);
     if (accepted !== false) {
       setInputText('');

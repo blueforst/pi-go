@@ -952,6 +952,24 @@ export class PiGoHostDaemon {
   }
 
   private sendToPeer(peer: ActivePeer, msg: HostRpcMessage): void {
+    const MAX_DIRECT_WS_BUFFERED_BYTES = 32 * 1024 * 1024;
+    const MAX_RELAY_WS_BUFFERED_BYTES = 64 * 1024 * 1024;
+    if (peer.via === 'direct') {
+      if (!peer.directWs || peer.directWs.readyState !== WebSocket.OPEN) return;
+      if (peer.directWs.bufferedAmount > MAX_DIRECT_WS_BUFFERED_BYTES) {
+        console.warn(`[pi-go] Closing slow direct peer ${peer.connId} (buffered=${peer.directWs.bufferedAmount})`);
+        peer.directWs.close(1008, 'Slow consumer');
+        return;
+      }
+    } else {
+      if (!this.relayWs || this.relayWs.readyState !== WebSocket.OPEN) return;
+      if (this.relayWs.bufferedAmount > MAX_RELAY_WS_BUFFERED_BYTES) {
+        console.warn(`[pi-go] Resetting congested relay socket (buffered=${this.relayWs.bufferedAmount})`);
+        this.relayWs.terminate();
+        return;
+      }
+    }
+
     const frames = peer.channel.encryptJson(msg);
     for (const f of frames) {
       if (peer.via === 'relay') {

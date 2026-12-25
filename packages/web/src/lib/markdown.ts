@@ -8,9 +8,40 @@ export type MdBlock =
   | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'p'; lines: string[] };
 
-export function parseMarkdownBlocks(md: string): MdBlock[] {
-  const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
-  const ast: MdBlock[] = [];
+export interface ParsedMdBlock {
+  block: MdBlock;
+  startOffset: number;
+  endOffset: number;
+}
+
+export interface IncrementalMarkdownState {
+  text: string;
+  items: ParsedMdBlock[];
+}
+
+export function parseMarkdownBlocksWithOffsets(md: string, baseOffset = 0): ParsedMdBlock[] {
+  const src = String(md || '');
+  // Split into line records preserving exact source character offsets (works for LF and CRLF)
+  const rawLines: Array<{ text: string; start: number; end: number }> = [];
+  let pos = 0;
+  while (pos <= src.length) {
+    const nl = src.indexOf('\n', pos);
+    if (nl === -1) {
+      const rawEnd = src.length;
+      const lineText = rawEnd > pos && src.charCodeAt(rawEnd - 1) === 0x0d ? src.slice(pos, rawEnd - 1) : src.slice(pos, rawEnd);
+      rawLines.push({ text: lineText, start: baseOffset + pos, end: baseOffset + rawEnd });
+      break;
+    }
+    const lineEnd = nl > pos && src.charCodeAt(nl - 1) === 0x0d ? nl - 1 : nl;
+    rawLines.push({ text: src.slice(pos, lineEnd), start: baseOffset + pos, end: baseOffset + nl + 1 });
+    pos = nl + 1;
+    if (pos === src.length) {
+      rawLines.push({ text: '', start: baseOffset + pos, end: baseOffset + pos });
+      break;
+    }
+  }
+
+  const ast: ParsedMdBlock[] = [];
 
   const isBlockStart = (l: string, nextL?: string): boolean => {
     const t = l.trim();
@@ -26,103 +57,173 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
   };
 
   let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
+  while (i < rawLines.length) {
+    const lineObj = rawLines[i]!;
+    const line = lineObj.text;
     const trimmed = line.trim();
     if (!trimmed) {
       i++;
       continue;
     }
+    const blockStart = lineObj.start;
 
     const fenceMatch = trimmed.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
     if (fenceMatch) {
       const lang = fenceMatch[1] || 'text';
       const buf: string[] = [];
+      let blockEnd = lineObj.end;
       i++;
       let closed = false;
-      while (i < lines.length) {
-        if (/^```\s*$/.test(lines[i]!.trim())) {
+      while (i < rawLines.length) {
+        const cur = rawLines[i]!;
+        blockEnd = cur.end;
+        if (/^```\s*$/.test(cur.text.trim())) {
           closed = true;
           i++;
           break;
         }
-        buf.push(lines[i]!);
+        buf.push(cur.text);
         i++;
       }
-      ast.push({ type: 'code', lang, content: buf.join('\n'), unclosed: !closed });
+      ast.push({
+        block: { type: 'code', lang, content: buf.join('\n'), unclosed: !closed },
+        startOffset: blockStart,
+        endOffset: blockEnd
+      });
       continue;
     }
 
     const hMatch = trimmed.match(/^(#{1,6})\s+(.*)$/);
     if (hMatch) {
       ast.push({
-        type: 'heading',
-        level: hMatch[1]!.length <= 3 ? 3 : 4,
-        text: hMatch[2]!
+        block: {
+          type: 'heading',
+          level: hMatch[1]!.length <= 3 ? 3 : 4,
+          text: hMatch[2]!
+        },
+        startOffset: blockStart,
+        endOffset: lineObj.end
       });
       i++;
       continue;
     }
 
     if (/^(?:---+|\*\*\*+|___+)\s*$/.test(trimmed)) {
-      ast.push({ type: 'hr' });
+      ast.push({ block: { type: 'hr' }, startOffset: blockStart, endOffset: lineObj.end });
       i++;
       continue;
     }
 
-    if (/^\|.*\|$/.test(trimmed) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1]!.trim())) {
+    if (/^\|.*\|$/.test(trimmed) && i + 1 < rawLines.length && /^\|[\s:|-]+\|$/.test(rawLines[i + 1]!.text.trim())) {
       const parseRow = (r: string) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
       const headers = parseRow(trimmed);
+      let blockEnd = rawLines[i + 1]!.end;
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && /^\|.*\|$/.test(lines[i]!.trim())) {
-        rows.push(parseRow(lines[i]!));
+      while (i < rawLines.length && /^\|.*\|$/.test(rawLines[i]!.text.trim())) {
+        rows.push(parseRow(rawLines[i]!.text));
+        blockEnd = rawLines[i]!.end;
         i++;
       }
-      ast.push({ type: 'table', headers, rows });
+      ast.push({ block: { type: 'table', headers, rows }, startOffset: blockStart, endOffset: blockEnd });
       continue;
     }
 
     if (/^>\s?/.test(trimmed)) {
       const qLines: string[] = [];
-      while (i < lines.length && /^>\s?/.test(lines[i]!.trim())) {
-        qLines.push(lines[i]!.trim().replace(/^>\s?/, ''));
+      let blockEnd = lineObj.end;
+      while (i < rawLines.length && /^>\s?/.test(rawLines[i]!.text.trim())) {
+        qLines.push(rawLines[i]!.text.trim().replace(/^>\s?/, ''));
+        blockEnd = rawLines[i]!.end;
         i++;
       }
-      ast.push({ type: 'quote', lines: qLines });
+      ast.push({ block: { type: 'quote', lines: qLines }, startOffset: blockStart, endOffset: blockEnd });
       continue;
     }
 
     if (/^[-*+]\s+/.test(trimmed)) {
       const items: string[] = [];
-      while (i < lines.length && /^[-*+]\s+/.test(lines[i]!.trim())) {
-        items.push(lines[i]!.trim().replace(/^[-*+]\s+/, ''));
+      let blockEnd = lineObj.end;
+      while (i < rawLines.length && /^[-*+]\s+/.test(rawLines[i]!.text.trim())) {
+        items.push(rawLines[i]!.text.trim().replace(/^[-*+]\s+/, ''));
+        blockEnd = rawLines[i]!.end;
         i++;
       }
-      ast.push({ type: 'ul', items });
+      ast.push({ block: { type: 'ul', items }, startOffset: blockStart, endOffset: blockEnd });
       continue;
     }
 
     if (/^\d+\.\s+/.test(trimmed)) {
       const items: string[] = [];
-      while (i < lines.length && /^\d+\.\s+/.test(lines[i]!.trim())) {
-        items.push(lines[i]!.trim().replace(/^\d+\.\s+/, ''));
+      let blockEnd = lineObj.end;
+      while (i < rawLines.length && /^\d+\.\s+/.test(rawLines[i]!.text.trim())) {
+        items.push(rawLines[i]!.text.trim().replace(/^\d+\.\s+/, ''));
+        blockEnd = rawLines[i]!.end;
         i++;
       }
-      ast.push({ type: 'ol', items });
+      ast.push({ block: { type: 'ol', items }, startOffset: blockStart, endOffset: blockEnd });
       continue;
     }
 
     const pLines: string[] = [];
-    while (i < lines.length && !isBlockStart(lines[i]!, lines[i + 1])) {
-      pLines.push(lines[i]!);
+    let blockEnd = lineObj.end;
+    while (i < rawLines.length && !isBlockStart(rawLines[i]!.text, rawLines[i + 1]?.text)) {
+      pLines.push(rawLines[i]!.text);
+      blockEnd = rawLines[i]!.end;
       i++;
     }
-    if (pLines.length > 0) ast.push({ type: 'p', lines: pLines });
+    if (pLines.length > 0) ast.push({ block: { type: 'p', lines: pLines }, startOffset: blockStart, endOffset: blockEnd });
     else i++;
   }
 
   return ast;
+}
+
+function isSelfTerminatingBlock(block: MdBlock): boolean {
+  return block.type === 'heading' || block.type === 'hr' || (block.type === 'code' && !block.unclosed);
+}
+
+export function parseMarkdownBlocksIncremental(
+  prev: IncrementalMarkdownState | null,
+  nextText: string
+): IncrementalMarkdownState {
+  const text = String(nextText || '');
+  if (prev && prev.text === text) {
+    return prev;
+  }
+  if (
+    prev &&
+    prev.items.length >= 2 &&
+    prev.text.length > 0 &&
+    text.length > prev.text.length &&
+    text.startsWith(prev.text)
+  ) {
+    // A multi-line block (ul/ol/table/quote/p) can merge with a partial next line
+    // (e.g. "-" becoming "- item" or "| a" becoming "| a | b |") unless separated
+    // by a blank line or preceded by a self-terminating block (heading/hr/closed fence).
+    let cut = 0;
+    for (let k = prev.items.length - 2; k >= 0; k--) {
+      const cur = prev.items[k]!;
+      const next = prev.items[k + 1]!;
+      if (cur.endOffset < next.startOffset || isSelfTerminatingBlock(cur.block)) {
+        cut = k + 1;
+        break;
+      }
+    }
+    if (cut > 0) {
+      const tailStart = prev.items[cut]!.startOffset;
+      if (tailStart > 0 && tailStart < prev.text.length && text.charCodeAt(tailStart - 1) === 0x0a) {
+        const stable = prev.items.slice(0, cut);
+        const reparsedTail = parseMarkdownBlocksWithOffsets(text.slice(tailStart), tailStart);
+        return { text, items: [...stable, ...reparsedTail] };
+      }
+    }
+  }
+  return { text, items: parseMarkdownBlocksWithOffsets(text, 0) };
+}
+
+export function parseMarkdownBlocks(md: string): MdBlock[] {
+  return parseMarkdownBlocksWithOffsets(md, 0).map((item) => item.block);
 }
 
 export interface CodeToken {

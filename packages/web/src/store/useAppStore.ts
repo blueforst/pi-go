@@ -155,6 +155,7 @@ const MAX_EARLY_EVENTS_PER_SESSION = 200;
 const MAX_SEEN_STREAM_IDS = 16;
 const MAX_RESYNC_ATTEMPTS = 4;
 export const DEFAULT_SESSION_TAIL_TURNS = 40;
+export const MAX_INACTIVE_CHAT_TURNS = 120;
 const earlySessionEvents = new Map<string, EarlySessionEventBucket>();
 const resyncingSessions = new Map<string, ResyncSessionState>();
 const pendingStreamDeltas = new Map<string, PendingStreamDelta>();
@@ -1879,6 +1880,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         : targetChat.thinkingLevel || s.activeThinking;
     }
 
+    const canReloadEvicted = liveTransport.isConnected && s.connectedHostId === s.activeHostId;
     set({
       activeChatId,
       activeModelKey: nextModelKey,
@@ -1888,7 +1890,29 @@ export const useAppStore = create<AppState>((set, get) => ({
       hosts: s.hosts.map((h) =>
         h.id !== s.activeHostId
           ? h
-          : { ...h, chats: h.chats.map((c) => (c.id === activeChatId ? { ...c, unread: false } : c)) }
+          : {
+              ...h,
+              chats: h.chats.map((c) => {
+                if (c.id === activeChatId) return c.unread ? { ...c, unread: false } : c;
+                if (
+                  canReloadEvicted &&
+                  c.loaded &&
+                  c.status !== 'running' &&
+                  !isPendingChatId(c.id) &&
+                  c.turns.length > MAX_INACTIVE_CHAT_TURNS
+                ) {
+                  return {
+                    ...c,
+                    loaded: false,
+                    turns: [],
+                    hasOlderTurns: undefined,
+                    oldestEntryIndex: undefined,
+                    loadingOlderTurns: false
+                  };
+                }
+                return c;
+              })
+            }
       )
     });
 

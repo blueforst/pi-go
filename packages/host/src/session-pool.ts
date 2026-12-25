@@ -5,6 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CtxStatusResult, SessionSummary, SlashCommandInfo, WorkspaceRecord } from '@pi-go/protocol';
 import {
+  compactMessagePayload,
+  compactToolArgValue,
+  compactToolResultValue,
   LineSplitter0x0A,
   ReadOnlySessionIndexer,
   SessionConflictError,
@@ -42,6 +45,8 @@ interface WorkerEntry {
   streamId: string;
   cwd: string;
   sessionFile: string;
+  sessionFileSize: number;
+  hasResponded: boolean;
   parentSessionFile?: string;
   unmaterializedFork?: boolean;
   title?: string;
@@ -537,12 +542,21 @@ export class SessionPool {
       }
     }
 
+    let sessionFileSize = 0;
+    try {
+      sessionFileSize = fs.statSync(sessionFile).size;
+    } catch {
+      sessionFileSize = 0;
+    }
+
     const streamId = this.nextStreamId();
     const worker: WorkerEntry = {
       sessionId,
       streamId,
       cwd: effectiveCwd,
       sessionFile,
+      sessionFileSize,
+      hasResponded: false,
       createdAt: new Date().toISOString(),
       proc: null,
       mockMode: this.forceMock,
@@ -622,6 +636,126 @@ export class SessionPool {
     this.onEvent(worker.sessionId, buffered);
   }
 
+  private compactLiveEvent(parsed: Record<string, unknown>): boolean {
+    const type = parsed.type;
+    let compacted = false;
+
+    if (type === 'message_update') {
+      const update = parsed.assistantMessageEvent as Record<string, unknown> | undefined;
+      if (update && typeof update === 'object') {
+        if ('message' in parsed) {
+          delete parsed.message;
+          compacted = true;
+        }
+        if ('partial' in update) {
+          delete update.partial;
+          compacted = true;
+        }
+        if (update.toolCall && typeof update.toolCall === 'object') {
+          const tc = update.toolCall as Record<string, unknown>;
+          if (tc.arguments !== undefined) {
+            const cArgs = compactToolArgValue(tc.arguments);
+            if (cArgs !== tc.arguments) {
+              tc.arguments = cArgs;
+              compacted = true;
+            }
+          }
+          if (tc.input !== undefined) {
+            const cInput = compactToolArgValue(tc.input);
+            if (cInput !== tc.input) {
+              tc.input = cInput;
+              compacted = true;
+            }
+          }
+        }
+      }
+      return compacted;
+    }
+
+    if (type === 'tool_execution_start') {
+      for (const field of ['args', 'arguments', 'input'] as const) {
+        if (parsed[field] !== undefined) {
+          const c = compactToolArgValue(parsed[field]);
+          if (c !== parsed[field]) {
+            parsed[field] = c;
+            compacted = true;
+          }
+        }
+      }
+      return compacted;
+    }
+
+    if (type === 'tool_execution_end') {
+      if (parsed.result !== undefined) {
+        const c = compactToolResultValue(parsed.result);
+        if (c !== parsed.result) {
+          parsed.result = c;
+          compacted = true;
+        }
+      }
+      return compacted;
+    }
+
+    if (type === 'message_start' || type === 'message_end') {
+      if (parsed.message && typeof parsed.message === 'object') {
+        const msg = parsed.message as Record<string, unknown>;
+        const nextMsg = compactMessagePayload(msg, { compactAssistantText: false });
+        if (nextMsg !== msg) {
+          parsed.message = nextMsg;
+          compacted = true;
+        }
+      }
+      return compacted;
+    }
+
+    if (type === 'turn_end') {
+      if (parsed.message && typeof parsed.message === 'object') {
+        const msg = parsed.message as Record<string, unknown>;
+        const nextMsg = compactMessagePayload(msg, { compactAssistantText: false });
+        if (nextMsg !== msg) {
+          parsed.message = nextMsg;
+          compacted = true;
+        }
+      }
+      if (Array.isArray(parsed.toolResults)) {
+        let trChanged = false;
+        const nextResults = parsed.toolResults.map((item) => {
+          if (!item || typeof item !== 'object') return item;
+          const obj = item as Record<string, unknown>;
+          const nextItem =
+            obj.role === 'toolResult'
+              ? compactMessagePayload(obj, { compactAssistantText: false })
+              : compactToolResultValue(obj);
+          if (nextItem !== item) trChanged = true;
+          return nextItem;
+        });
+        if (trChanged) {
+          parsed.toolResults = nextResults;
+          compacted = true;
+        }
+      }
+      return compacted;
+    }
+
+    if ((type === 'agent_end' || type === 'agent_settled') && Array.isArray(parsed.messages)) {
+      let msgsChanged = false;
+      const nextMsgs = parsed.messages.map((item) => {
+        if (!item || typeof item !== 'object') return item;
+        const obj = item as Record<string, unknown>;
+        const nextObj = compactMessagePayload(obj, { compactAssistantText: true });
+        if (nextObj !== obj) msgsChanged = true;
+        return nextObj;
+      });
+      if (msgsChanged) {
+        parsed.messages = nextMsgs;
+        compacted = true;
+      }
+      return compacted;
+    }
+
+    return false;
+  }
+
   private handleWorkerLine(worker: WorkerEntry, line: string): void {
     if (worker.terminated || this.workers.get(worker.sessionId) !== worker) {
       return;
@@ -632,6 +766,7 @@ export class SessionPool {
     } catch {
       return;
     }
+    worker.hasResponded = true;
     worker.lastProgressAt = Date.now();
     if (parsed.type === 'response' && typeof parsed.id === 'string') {
       const pending = worker.pendingRpc.get(parsed.id);
@@ -705,20 +840,11 @@ export class SessionPool {
         }
       }
     }
-    // Pi sends two copies of the entire growing assistant message with each
-    // incremental delta. The UI and replay consume the delta itself. Keep the
-    // final message, lifecycle events, tool IDs and all other fields intact.
-    if (parsed.type === 'message_update') {
-      const update = parsed.assistantMessageEvent as Record<string, unknown> | undefined;
-      if (update && typeof update.delta === 'string' &&
-          (update.type === 'text_delta' || update.type === 'thinking_delta' || update.type === 'toolcall_delta')) {
-        delete parsed.message;
-        delete update.partial;
-        this.emitEvent(worker, parsed);
-        return;
-      }
-    }
-    this.emitEvent(worker, parsed, { bytes: Buffer.byteLength(line) });
+    // Strip duplicate partial copies and compact oversized tool/binary payloads
+    // before buffering and E2EE broadcasting, while keeping deltas, tool IDs,
+    // final assistant messages, and usage metadata intact.
+    const compacted = this.compactLiveEvent(parsed);
+    this.emitEvent(worker, parsed, compacted ? undefined : { bytes: Buffer.byteLength(line) });
   }
 
   /**
@@ -868,16 +994,22 @@ export class SessionPool {
     });
   }
 
-  // A quiet model or tool may be healthy for minutes. Ask Pi for its state
-  // before reclaiming a slot, and never time out a user confirmation dialog.
+  // A quiet model or tool may be healthy for minutes, and resuming a huge JSONL
+  // file can delay Pi's very first stdout line. Ask Pi for its state before
+  // reclaiming a slot, and never time out a user confirmation dialog.
   private watchWorker(worker: WorkerEntry): void {
     if (worker.watchdog || !worker.proc || worker.terminated) return;
     const proc = worker.proc;
     const active = () => worker.proc === proc && !worker.terminated && this.isWorkerBusy(worker);
+    const coldBootBonus = () =>
+      !worker.hasResponded && worker.sessionFileSize > 10 * 1024 * 1024
+        ? Math.min(90_000, Math.floor(worker.sessionFileSize / (2 * 1024 * 1024)) * 1000)
+        : 0;
     const check = () => {
       worker.watchdog = undefined;
       if (!active()) return;
-      const grace = worker.running || worker.compacting ? Math.max(this.rpcIdleMs, 120_000) : this.rpcIdleMs;
+      const baseGrace = worker.running || worker.compacting ? Math.max(this.rpcIdleMs, 120_000) : this.rpcIdleMs;
+      const grace = baseGrace + coldBootBonus();
       const quiet = Date.now() - (worker.lastProgressAt ?? Date.parse(worker.createdAt));
       if (worker.pendingUiRequests.size || quiet < grace) {
         worker.watchdog = setTimeout(check, worker.pendingUiRequests.size ? this.rpcIdleMs : grace - quiet);
@@ -899,7 +1031,7 @@ export class SessionPool {
       }
       worker.watchdog?.unref();
     };
-    worker.watchdog = setTimeout(check, this.rpcIdleMs);
+    worker.watchdog = setTimeout(check, this.rpcIdleMs + coldBootBonus());
     worker.watchdog.unref();
   }
 

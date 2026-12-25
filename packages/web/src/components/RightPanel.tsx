@@ -98,8 +98,90 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   const selectInspectorChat = useMemo(createInspectorSelector, []);
   const chat = useAppStore(plan.effectiveRightOpen ? selectInspectorChat : () => null);
   const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;
-  const allSteps = useMemo(() => chat?.turns.flatMap((t) => t.steps) ?? [], [chat]);
-  const allChanged = useMemo(() => chat?.turns.flatMap((t) => t.changedFiles) ?? [], [chat]);
+
+  // Single-pass static overview summary: independent of the 1s running clock so
+  // long sessions never re-scan turns or clone all steps every second.
+  const chatOverviewBase = useMemo(() => {
+    if (!chat) return null;
+    const turns = chat.turns;
+    let stepCount = 0;
+    let changedFileCount = 0;
+    let baseDurationMs = 0;
+    let activeTurnStartedAt: number | undefined;
+    let totalInput = 0;
+    let totalOutput = 0;
+    let cacheRead = 0;
+    let totalTokens = 0;
+    let latestInput = 0;
+    let latestTps: number | undefined;
+
+    for (let i = 0; i < turns.length; i++) {
+      const t = turns[i]!;
+      stepCount += t.steps.length;
+      changedFileCount += t.changedFiles.length;
+      if (typeof t.durationMs === 'number' && t.durationMs > 0) {
+        baseDurationMs += t.durationMs;
+      } else if (chat.status === 'running' && i === turns.length - 1 && t.startedAt) {
+        activeTurnStartedAt = t.startedAt;
+      }
+      if (t.usage) {
+        totalInput += t.usage.input;
+        totalOutput += t.usage.output;
+        cacheRead += t.usage.cacheRead ?? 0;
+        totalTokens += t.usage.totalTokens ?? t.usage.input + t.usage.output;
+        if (t.usage.input > 0) latestInput = t.usage.input;
+      }
+      if (typeof t.tps === 'number' && t.tps > 0) {
+        latestTps = t.tps;
+      }
+    }
+
+    // Overview widgets only display top changed files and the latest few steps.
+    const changedFiles: Array<{ name: string; path: string; add: string; del: string }> = [];
+    for (let i = 0; i < turns.length && changedFiles.length < 40; i++) {
+      for (const f of turns[i]!.changedFiles) {
+        changedFiles.push({ name: f.name, path: f.path, add: f.add, del: f.del });
+        if (changedFiles.length >= 40) break;
+      }
+    }
+
+    const recentStepsRev: Array<{ kind: 'read' | 'edit' | 'run' | 'think'; text: string; running?: boolean }> = [];
+    for (let i = turns.length - 1; i >= 0 && recentStepsRev.length < 20; i--) {
+      const steps = turns[i]!.steps;
+      for (let j = steps.length - 1; j >= 0 && recentStepsRev.length < 20; j--) {
+        const s = steps[j]!;
+        recentStepsRev.push({ kind: s.kind, text: s.text, running: s.running });
+      }
+    }
+    const recentSteps = recentStepsRev.reverse();
+
+    const cacheDenom = totalInput + cacheRead;
+    const cacheHitRate = cacheDenom > 0 ? Number(((cacheRead / cacheDenom) * 100).toFixed(1)) : undefined;
+
+    return {
+      id: chat.id,
+      title: chat.title,
+      status: chat.status,
+      model: chat.model,
+      turnCount: typeof chat.totalTurns === 'number' ? Math.max(chat.totalTurns, turns.length) : turns.length,
+      stepCount,
+      baseDurationMs,
+      activeTurnStartedAt,
+      compactionCount: chat.compactionCount ?? 0,
+      changedFileCount,
+      changedFiles,
+      recentSteps,
+      usage: {
+        latestInput,
+        totalInput,
+        totalOutput,
+        cacheRead,
+        totalTokens,
+        ...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
+        ...(latestTps !== undefined ? { tps: latestTps } : {})
+      }
+    };
+  }, [chat]);
 
   const isChatRunning = chat?.status === 'running' && rightView === 'overview';
   useEffect(() => {
@@ -184,56 +266,22 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
             branch: ws.branch
           }
         : null,
-      chat: chat
+      chat: chatOverviewBase
         ? {
-            id: chat.id,
-            title: chat.title,
-            status: chat.status,
-            model: chat.model,
-            turnCount: chat.turns.length,
-            stepCount: allSteps.length,
-            runDurationMs: chat.turns.reduce((sum, t, idx) => {
-              if (typeof t.durationMs === 'number' && t.durationMs > 0) return sum + t.durationMs;
-              if (chat.status === 'running' && idx === chat.turns.length - 1 && t.startedAt) {
-                return sum + Math.max(0, nowTs - t.startedAt);
-              }
-              return sum;
-            }, 0),
-            compactionCount: chat.compactionCount ?? 0,
-            changedFileCount: allChanged.length,
-            changedFiles: allChanged.map((f) => ({
-              name: f.name,
-              path: f.path,
-              add: f.add,
-              del: f.del
-            })),
-            recentSteps: allSteps.map((s) => ({
-              kind: s.kind,
-              text: s.text,
-              running: s.running
-            })),
-            usage: (() => {
-              const latestInput = [...chat.turns].reverse().find((t) => (t.usage?.input ?? 0) > 0)?.usage?.input ?? 0;
-              const totalInput = chat.turns.reduce((a, t) => a + (t.usage?.input ?? 0), 0);
-              const totalOutput = chat.turns.reduce((a, t) => a + (t.usage?.output ?? 0), 0);
-              const cacheRead = chat.turns.reduce((a, t) => a + (t.usage?.cacheRead ?? 0), 0);
-              const totalTokens = chat.turns.reduce(
-                (a, t) => a + (t.usage?.totalTokens ?? (t.usage ? t.usage.input + t.usage.output : 0)),
-                0
-              );
-              const cacheDenom = totalInput + cacheRead;
-              const cacheHitRate = cacheDenom > 0 ? Number(((cacheRead / cacheDenom) * 100).toFixed(1)) : undefined;
-              const latestTps = [...chat.turns].reverse().find((t) => typeof t.tps === 'number' && t.tps > 0)?.tps;
-              return {
-                latestInput,
-                totalInput,
-                totalOutput,
-                cacheRead,
-                totalTokens,
-                ...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
-                ...(latestTps !== undefined ? { tps: latestTps } : {})
-              };
-            })()
+            id: chatOverviewBase.id,
+            title: chatOverviewBase.title,
+            status: chatOverviewBase.status,
+            model: chatOverviewBase.model,
+            turnCount: chatOverviewBase.turnCount,
+            stepCount: chatOverviewBase.stepCount,
+            runDurationMs:
+              chatOverviewBase.baseDurationMs +
+              (chatOverviewBase.activeTurnStartedAt ? Math.max(0, nowTs - chatOverviewBase.activeTurnStartedAt) : 0),
+            compactionCount: chatOverviewBase.compactionCount,
+            changedFileCount: chatOverviewBase.changedFileCount,
+            changedFiles: chatOverviewBase.changedFiles,
+            recentSteps: chatOverviewBase.recentSteps,
+            usage: chatOverviewBase.usage
           }
         : null,
       activeModel: activeModelObj,
@@ -256,9 +304,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
       activeChatId,
       host,
       ws,
-      chat,
-      allSteps,
-      allChanged,
+      chatOverviewBase,
       nowTs,
       activeModelObj,
       steerMode,

@@ -170,18 +170,87 @@ export class SessionReadError extends Error {
   }
 }
 
-function extractTextFromContent(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    const texts: string[] = [];
-    for (const part of content) {
-      if (part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string') {
-        texts.push((part as { text: string }).text);
+function isWsCode(c: number): boolean {
+  return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0c || c === 0x0b || c === 0xa0 || c === 0xfeff;
+}
+
+/**
+ * Extracts at most `limit` preview characters from message content without
+ * joining, copying, or regex-scanning multi-megabyte tool dumps.
+ */
+function extractPreviewFromContent(content: unknown, limit: number, collapseWhitespace: boolean): string {
+  if (limit <= 0) return '';
+  let out = '';
+  let pendingSpace = false;
+
+  const appendCollapsed = (str: string): boolean => {
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if (isWsCode(code)) {
+        if (out.length > 0) pendingSpace = true;
+        continue;
+      }
+      if (pendingSpace) {
+        out += ' ';
+        pendingSpace = false;
+        if (out.length >= limit) return true;
+      }
+      out += str[i]!;
+      if (out.length >= limit) return true;
+    }
+    return false;
+  };
+
+  if (collapseWhitespace) {
+    if (typeof content === 'string') {
+      appendCollapsed(content);
+    } else if (Array.isArray(content)) {
+      let sawText = false;
+      for (const part of content) {
+        if (part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string') {
+          const text = (part as { text: string }).text;
+          if (sawText && out.length > 0) pendingSpace = true;
+          sawText = true;
+          if (appendCollapsed(text)) break;
+        }
       }
     }
-    return texts.join('\n');
+    return out ? Buffer.from(out).toString('utf8') : '';
   }
-  return '';
+
+  // Non-collapsing preview: skip leading whitespace and stop once `limit` chars are collected.
+  let started = false;
+  const appendRaw = (str: string): boolean => {
+    let i = 0;
+    if (!started) {
+      while (i < str.length && isWsCode(str.charCodeAt(i))) i++;
+      if (i >= str.length) return false;
+      started = true;
+    }
+    const need = limit - out.length;
+    if (need <= 0) return true;
+    out += str.slice(i, i + need);
+    return out.length >= limit;
+  };
+
+  if (typeof content === 'string') {
+    appendRaw(content);
+  } else if (Array.isArray(content)) {
+    let firstPart = true;
+    for (const part of content) {
+      if (part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string') {
+        const text = (part as { text: string }).text;
+        if (!firstPart && started && out.length < limit) {
+          out += '\n';
+          if (out.length >= limit) break;
+        }
+        firstPart = false;
+        if (appendRaw(text)) break;
+      }
+    }
+  }
+  const trimmed = out.length < limit ? out.trimEnd() : out;
+  return trimmed ? Buffer.from(trimmed).toString('utf8') : '';
 }
 
 export interface SessionEntriesPage {
@@ -229,18 +298,58 @@ interface CachedSummaryInfo {
   sizeBytes: number;
 }
 
-interface CachedTreeInfo {
+interface RawTreeNode {
+  id: string;
+  parentId?: string;
+  type: string;
+  role?: string;
+  preview: string;
+  timestamp?: string;
+  model?: string;
+  usage?: {
+    input: number;
+    output: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    totalTokens?: number;
+    cost?: number;
+  };
+}
+
+interface CachedTreeState {
+  inode: string;
   sig: string;
+  sizeBytes: number;
+  boundary?: Buffer;
+  sessionId: string;
+  validEntries: number;
+  totalNodes: number;
+  totalInput: number;
+  totalOutput: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  totalCost: number;
+  latestInput: number;
+  turnCount: number;
+  tailNodes: RawTreeNode[];
+  /** Stores only nodes with depth > 0 so linear chains consume zero map entries. */
+  depthById: Map<string, number>;
+  /** Tracks parentId -> child count (capped at 2) to detect forks and leaf status incrementally. */
+  childrenMap: Map<string, number>;
   result: ReturnType<ReadOnlySessionIndexer['buildSessionTree']>;
 }
 
 const MAX_HEADER_CACHE = 2048;
 const MAX_SUMMARY_CACHE = 2048;
 const MAX_INDEXED_TURNS = 250_000;
-const MAX_TREE_CACHE = 64;
+const MAX_TREE_CACHE = 32;
 const MAX_TREE_NODES = 400;
-const COMPACT_TOOL_TEXT_LIMIT = 2400;
-const COMPACT_TOOL_ARG_STRING_LIMIT = 2400;
+const MAX_TREE_PARENT_TRACK = 250_000;
+export const COMPACT_TOOL_TEXT_LIMIT = 2400;
+export const COMPACT_TOOL_ARG_STRING_LIMIT = 2400;
+export const COMPACT_BINARY_DATA_LIMIT = 4096;
+export const COMPACT_AGENT_END_TEXT_LIMIT = 4096;
 
 function statSignature(stat: fs.Stats): string {
   return `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.mode}`;
@@ -271,17 +380,17 @@ function setBounded<K, V>(map: Map<K, V>, key: K, val: V, limit: number): void {
   map.set(key, val);
 }
 
-function compactToolArgValue(val: unknown): unknown {
+export function compactToolArgValue(val: unknown, limit = COMPACT_TOOL_ARG_STRING_LIMIT): unknown {
   if (typeof val === 'string') {
-    if (val.length > COMPACT_TOOL_ARG_STRING_LIMIT) {
-      return `${previewOf(val, COMPACT_TOOL_ARG_STRING_LIMIT)}\n… (truncated ${val.length - COMPACT_TOOL_ARG_STRING_LIMIT} chars)`;
+    if (val.length > limit) {
+      return `${previewOf(val, limit)}\n… (truncated ${val.length - limit} chars)`;
     }
     return val;
   }
   if (Array.isArray(val)) {
     let changed = false;
     const next = val.map((item) => {
-      const c = compactToolArgValue(item);
+      const c = compactToolArgValue(item, limit);
       if (c !== item) changed = true;
       return c;
     });
@@ -292,7 +401,10 @@ function compactToolArgValue(val: unknown): unknown {
     let changed = false;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj)) {
-      const c = compactToolArgValue(v);
+      const c =
+        k === 'data' && typeof v === 'string' && v.length > COMPACT_BINARY_DATA_LIMIT
+          ? `[omitted binary payload: ${v.length} chars]`
+          : compactToolArgValue(v, limit);
       if (c !== v) changed = true;
       out[k] = c;
     }
@@ -301,20 +413,110 @@ function compactToolArgValue(val: unknown): unknown {
   return val;
 }
 
-function compactSessionEntry(entry: ParsedSessionEntry): ParsedSessionEntry {
-  if (entry.type !== 'message' || !entry.message) return entry;
-  const role = entry.message.role;
-  const content = entry.message.content;
+function compactBinaryPart(p: Record<string, unknown>): Record<string, unknown> | null {
+  let nextP: Record<string, unknown> | null = null;
+  if (typeof p.data === 'string' && p.data.length > COMPACT_BINARY_DATA_LIMIT) {
+    nextP = { ...p, data: `[omitted binary payload: ${p.data.length} chars]` };
+  }
+  const src = p.source;
+  if (src && typeof src === 'object') {
+    const srcObj = src as Record<string, unknown>;
+    if (typeof srcObj.data === 'string' && srcObj.data.length > COMPACT_BINARY_DATA_LIMIT) {
+      nextP = {
+        ...(nextP ?? p),
+        source: { ...srcObj, data: `[omitted binary payload: ${srcObj.data.length} chars]` }
+      };
+    }
+  }
+  return nextP;
+}
+
+export function compactToolResultContent(content: unknown, textLimit = COMPACT_TOOL_TEXT_LIMIT): unknown {
+  if (typeof content === 'string') {
+    if (content.length <= textLimit) return content;
+    return `${previewOf(content, textLimit)}\n… (truncated ${content.length - textLimit} chars)`;
+  }
+  if (Array.isArray(content)) {
+    let changed = false;
+    const nextParts = content.map((part) => {
+      if (!part || typeof part !== 'object') return part;
+      const p = part as Record<string, unknown>;
+      let nextP = compactBinaryPart(p);
+      if (typeof p.text === 'string' && p.text.length > textLimit) {
+        nextP = {
+          ...(nextP ?? p),
+          text: `${previewOf(p.text, textLimit)}\n… (truncated ${p.text.length - textLimit} chars)`
+        };
+      }
+      if (nextP) {
+        changed = true;
+        return nextP;
+      }
+      return part;
+    });
+    return changed ? nextParts : content;
+  }
+  return content;
+}
+
+export function compactToolResultValue(rawRes: unknown, textLimit = COMPACT_TOOL_TEXT_LIMIT): unknown {
+  if (typeof rawRes === 'string') {
+    return compactToolResultContent(rawRes, textLimit);
+  }
+  if (Array.isArray(rawRes)) {
+    return compactToolResultContent(rawRes, textLimit);
+  }
+  if (rawRes && typeof rawRes === 'object') {
+    const obj = rawRes as Record<string, unknown>;
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      const c =
+        k === 'content'
+          ? compactToolResultContent(v, textLimit)
+          : k === 'data' && typeof v === 'string' && v.length > COMPACT_BINARY_DATA_LIMIT
+            ? `[omitted binary payload: ${v.length} chars]`
+            : compactToolArgValue(v, textLimit);
+      if (c !== v) changed = true;
+      out[k] = c;
+    }
+    return changed ? out : rawRes;
+  }
+  return rawRes;
+}
+
+export function compactMessagePayload(
+  message: Record<string, unknown>,
+  opts?: { compactAssistantText?: boolean; assistantTextLimit?: number }
+): Record<string, unknown> {
+  const role = message.role;
+  const content = message.content;
 
   if (role === 'toolResult') {
-    if (typeof content === 'string') {
-      if (content.length <= COMPACT_TOOL_TEXT_LIMIT) return entry;
+    const nextContent = compactToolResultContent(content, COMPACT_TOOL_TEXT_LIMIT);
+    return nextContent === content ? message : { ...message, content: nextContent };
+  }
+
+  if (role === 'user' && Array.isArray(content)) {
+    let changed = false;
+    const nextParts = content.map((part) => {
+      if (!part || typeof part !== 'object') return part;
+      const nextP = compactBinaryPart(part as Record<string, unknown>);
+      if (nextP) {
+        changed = true;
+        return nextP;
+      }
+      return part;
+    });
+    return changed ? { ...message, content: nextParts } : message;
+  }
+
+  if (role === 'assistant') {
+    const textLimit = opts?.assistantTextLimit ?? COMPACT_AGENT_END_TEXT_LIMIT;
+    if (opts?.compactAssistantText && typeof content === 'string' && content.length > textLimit) {
       return {
-        ...entry,
-        message: {
-          ...entry.message,
-          content: `${previewOf(content, COMPACT_TOOL_TEXT_LIMIT)}\n… (truncated ${content.length - COMPACT_TOOL_TEXT_LIMIT} chars)`
-        }
+        ...message,
+        content: `${previewOf(content, textLimit)}\n… (truncated ${content.length - textLimit} chars)`
       };
     }
     if (Array.isArray(content)) {
@@ -322,74 +524,63 @@ function compactSessionEntry(entry: ParsedSessionEntry): ParsedSessionEntry {
       const nextParts = content.map((part) => {
         if (!part || typeof part !== 'object') return part;
         const p = part as Record<string, unknown>;
-        if (typeof p.text === 'string' && p.text.length > COMPACT_TOOL_TEXT_LIMIT) {
-          changed = true;
-          return {
-            ...p,
-            text: `${previewOf(p.text, COMPACT_TOOL_TEXT_LIMIT)}\n… (truncated ${p.text.length - COMPACT_TOOL_TEXT_LIMIT} chars)`
-          };
+        if (p.type === 'toolCall' || p.type === 'tool_use') {
+          const nextP: Record<string, unknown> = { ...p };
+          let partChanged = false;
+          if (p.arguments !== undefined) {
+            const cArgs = compactToolArgValue(p.arguments);
+            if (cArgs !== p.arguments) {
+              nextP.arguments = cArgs;
+              partChanged = true;
+            }
+          }
+          if (p.input !== undefined) {
+            const cInput = compactToolArgValue(p.input);
+            if (cInput !== p.input) {
+              nextP.input = cInput;
+              partChanged = true;
+            }
+          }
+          if (partChanged) {
+            changed = true;
+            return nextP;
+          }
+          return part;
         }
-        if (typeof p.data === 'string' && p.data.length > 4096) {
-          changed = true;
-          return {
-            ...p,
-            data: `[omitted binary payload: ${p.data.length} chars]`
-          };
-        }
-        return part;
-      });
-      if (!changed) return entry;
-      return {
-        ...entry,
-        message: {
-          ...entry.message,
-          content: nextParts
-        }
-      };
-    }
-    return entry;
-  }
-
-  if (role === 'assistant' && Array.isArray(content)) {
-    let changed = false;
-    const nextParts = content.map((part) => {
-      if (!part || typeof part !== 'object') return part;
-      const p = part as Record<string, unknown>;
-      if (p.type === 'toolCall' || p.type === 'tool_use') {
-        const nextP: Record<string, unknown> = { ...p };
-        let partChanged = false;
-        if (p.arguments !== undefined) {
-          const cArgs = compactToolArgValue(p.arguments);
-          if (cArgs !== p.arguments) {
-            nextP.arguments = cArgs;
-            partChanged = true;
+        let nextP = compactBinaryPart(p);
+        if (opts?.compactAssistantText) {
+          if (typeof p.text === 'string' && p.text.length > textLimit) {
+            nextP = {
+              ...(nextP ?? p),
+              text: `${previewOf(p.text, textLimit)}\n… (truncated ${p.text.length - textLimit} chars)`
+            };
+          }
+          if (typeof p.thinking === 'string' && p.thinking.length > textLimit) {
+            nextP = {
+              ...(nextP ?? p),
+              thinking: `${previewOf(p.thinking, textLimit)}\n… (truncated ${p.thinking.length - textLimit} chars)`
+            };
           }
         }
-        if (p.input !== undefined) {
-          const cInput = compactToolArgValue(p.input);
-          if (cInput !== p.input) {
-            nextP.input = cInput;
-            partChanged = true;
-          }
-        }
-        if (partChanged) {
+        if (nextP) {
           changed = true;
           return nextP;
         }
-      }
-      return part;
-    });
-    if (!changed) return entry;
-    return {
-      ...entry,
-      message: {
-        ...entry.message,
-        content: nextParts
-      }
-    };
+        return part;
+      });
+      return changed ? { ...message, content: nextParts } : message;
+    }
   }
 
-  return entry;
+  return message;
+}
+
+function compactSessionEntry(entry: ParsedSessionEntry): ParsedSessionEntry {
+  if (entry.type !== 'message' || !entry.message) return entry;
+  const nextMessage = compactMessagePayload(entry.message as Record<string, unknown>);
+  return nextMessage === entry.message
+    ? entry
+    : { ...entry, message: nextMessage as ParsedSessionEntry['message'] };
 }
 
 export class ReadOnlySessionIndexer {
@@ -397,7 +588,7 @@ export class ReadOnlySessionIndexer {
   private readonly headerCache = new Map<string, CachedHeaderInfo>();
   private readonly summaryCache = new Map<string, CachedSummaryInfo>();
   private indexedTurns = 0;
-  private readonly treeCache = new Map<string, CachedTreeInfo>();
+  private readonly treeCache = new Map<string, CachedTreeState>();
 
   constructor(sessionsRoot?: string) {
     this.sessionsRoot =
@@ -501,9 +692,9 @@ export class ReadOnlySessionIndexer {
         result.messageCount++;
         const isUser = entry.message.role === 'user';
         if (isUser) turnStarts.push({ entry: entryIndex, offset });
-        const txt = extractTextFromContent(entry.message.content).trim();
+        const txt = extractPreviewFromContent(entry.message.content, 120, false);
         if (!result.title && isUser && txt) result.title = previewOf(txt, 48);
-        if (txt) result.preview = previewOf(txt, 120);
+        if (txt) result.preview = txt;
         if (entry.message.model) {
           const msgProv = typeof entry.message.provider === 'string' ? entry.message.provider.trim() : '';
           if (msgProv) {
@@ -920,58 +1111,102 @@ export class ReadOnlySessionIndexer {
     }
 
     const absPath = path.resolve(match);
+    let stat: fs.Stats | null = null;
     let sig = '';
+    let inode = '';
+    let cached: CachedTreeState | undefined;
     try {
-      sig = statSignature(fs.statSync(absPath));
-      const cached = this.treeCache.get(absPath);
-      if (cached && cached.sig === sig && cached.result.sessionId === sessionId) {
+      stat = fs.statSync(absPath);
+      sig = statSignature(stat);
+      inode = `${stat.dev}:${stat.ino}`;
+      cached = this.treeCache.get(absPath);
+      if (cached && cached.sig === sig && cached.sessionId === sessionId) {
         return cached.result;
       }
     } catch {
-      // proceed to read
+      // proceed to full read
     }
 
-    let totalInput = 0;
-    let totalOutput = 0;
-    let cacheRead = 0;
-    let cacheWrite = 0;
-    let totalTokens = 0;
-    let totalCost = 0;
-    let latestInput = 0;
-    let turnCount = 0;
+    let prev: CachedTreeState | undefined;
+    if (
+      stat &&
+      cached &&
+      cached.sessionId === sessionId &&
+      cached.inode === inode &&
+      cached.sizeBytes < stat.size &&
+      cached.boundary?.at(-1) === 0x0a
+    ) {
+      try {
+        if (cached.boundary.equals(readBoundary(absPath, cached.sizeBytes))) {
+          prev = cached;
+        }
+      } catch {
+        prev = undefined;
+      }
+    }
 
-    const rawNodes: Array<{
-      id: string;
-      parentId?: string;
-      type: string;
-      role?: string;
-      preview: string;
-      timestamp?: string;
-      model?: string;
-      usage?: {
-        input: number;
-        output: number;
-        cacheRead?: number;
-        cacheWrite?: number;
-        totalTokens?: number;
-        cost?: number;
-      };
-    }> = [];
+    // Remove stale cache before mutating in place so partial reads never leak.
+    this.treeCache.delete(absPath);
 
-    let i = -1;
-    for (const { line } of jsonlLines(absPath)) {
+    let validEntries = prev?.validEntries ?? 0;
+    let totalNodes = prev?.totalNodes ?? 0;
+    let totalInput = prev?.totalInput ?? 0;
+    let totalOutput = prev?.totalOutput ?? 0;
+    let cacheRead = prev?.cacheRead ?? 0;
+    let cacheWrite = prev?.cacheWrite ?? 0;
+    let totalTokens = prev?.totalTokens ?? 0;
+    let totalCost = prev?.totalCost ?? 0;
+    let latestInput = prev?.latestInput ?? 0;
+    let turnCount = prev?.turnCount ?? 0;
+    const tailNodes: RawTreeNode[] = prev?.tailNodes ?? [];
+    const depthById = prev?.depthById ?? new Map<string, number>();
+    const childrenMap = prev?.childrenMap ?? new Map<string, number>();
+
+    const recordChild = (parentId: string) => {
+      const nextCount = Math.min(2, (childrenMap.get(parentId) ?? 0) + 1);
+      if (!childrenMap.has(parentId) && childrenMap.size >= MAX_TREE_PARENT_TRACK) {
+        const oldest = childrenMap.keys().next().value;
+        if (oldest !== undefined) childrenMap.delete(oldest);
+      }
+      childrenMap.set(parentId, nextCount);
+    };
+
+    const pushNode = (node: RawTreeNode) => {
+      totalNodes += 1;
+      if (node.parentId) {
+        recordChild(node.parentId);
+        const parentDepth = depthById.get(node.parentId) ?? 0;
+        const siblings = childrenMap.get(node.parentId) ?? 1;
+        const depth = siblings > 1 && node.parentId !== sessionId ? Math.min(parentDepth + 1, 5) : parentDepth;
+        if (depth > 0) {
+          if (!depthById.has(node.id) && depthById.size >= MAX_TREE_PARENT_TRACK) {
+            const oldest = depthById.keys().next().value;
+            if (oldest !== undefined) depthById.delete(oldest);
+          }
+          depthById.set(node.id, depth);
+        }
+      }
+      tailNodes.push(node);
+      if (tailNodes.length >= MAX_TREE_NODES * 2) {
+        tailNodes.splice(0, tailNodes.length - MAX_TREE_NODES);
+      }
+    };
+
+    const readStart = prev?.sizeBytes ?? 0;
+    const readEnd = stat ? stat.size : Infinity;
+    for (const { line } of jsonlLines(absPath, readStart, readEnd)) {
       let e: ParsedSessionEntry;
       try { e = JSON.parse(line) as ParsedSessionEntry; } catch { continue; }
       if (!e || typeof e !== 'object') continue;
-      i++;
+      const entryIdx = validEntries++;
       if (e.type === 'session' || e.type === 'session_info') continue;
-      const nodeId = typeof e.id === 'string' && e.id ? e.id : `entry-${i}`;
+      const nodeId = typeof e.id === 'string' && e.id ? e.id : `entry-${entryIdx}`;
       const parentId = typeof e.parentId === 'string' && e.parentId ? e.parentId : undefined;
 
       if (e.type === 'message' && e.message) {
         const role = e.message.role || 'unknown';
         if (role === 'user') turnCount += 1;
-        const text = extractTextFromContent(e.message.content).replace(/\s+/g, ' ').trim();
+        const previewText = extractPreviewFromContent(e.message.content, 90, true);
         const msgObj = e.message as Record<string, unknown>;
         const rawUsage = msgObj.usage as
           | {
@@ -1024,12 +1259,12 @@ export class ReadOnlySessionIndexer {
           };
         }
 
-        rawNodes.push({
+        pushNode({
           id: nodeId,
           parentId,
           type: 'message',
           role,
-          preview: text ? previewOf(text, 90) : role === 'toolResult' ? '(工具输出)' : '(无文本)',
+          preview: previewText || (role === 'toolResult' ? '(工具输出)' : '(无文本)'),
           timestamp: e.timestamp,
           model: e.message.model,
           ...(usage ? { usage } : {})
@@ -1041,7 +1276,7 @@ export class ReadOnlySessionIndexer {
             : e.type === 'branch_summary'
               ? '分支摘要'
               : `切换模型 ${String(e.modelId || e.model || '')}`.trim();
-        rawNodes.push({
+        pushNode({
           id: nodeId,
           parentId,
           type: e.type,
@@ -1051,30 +1286,27 @@ export class ReadOnlySessionIndexer {
       }
     }
 
-    const depthById = new Map<string, number>();
-    const childrenMap = new Map<string, number>();
-    for (const n of rawNodes) {
-      if (n.parentId) {
-        childrenMap.set(n.parentId, (childrenMap.get(n.parentId) ?? 0) + 1);
-      }
+    if (tailNodes.length > MAX_TREE_NODES) {
+      tailNodes.splice(0, tailNodes.length - MAX_TREE_NODES);
     }
 
-    const nodes: ReturnType<ReadOnlySessionIndexer['buildSessionTree']>['nodes'] = [];
-    for (let idx = 0; idx < rawNodes.length; idx++) {
-      const n = rawNodes[idx]!;
-      let depth = 0;
-      if (n.parentId && depthById.has(n.parentId)) {
-        const parentDepth = depthById.get(n.parentId)!;
+    const nodes: ReturnType<ReadOnlySessionIndexer['buildSessionTree']>['nodes'] = new Array(tailNodes.length);
+    for (let idx = 0; idx < tailNodes.length; idx++) {
+      const n = tailNodes[idx]!;
+      let depth = depthById.get(n.id) ?? 0;
+      if (n.parentId && n.parentId !== sessionId) {
+        const parentDepth = depthById.get(n.parentId) ?? 0;
         const siblings = childrenMap.get(n.parentId) ?? 1;
-        depth = siblings > 1 ? Math.min(parentDepth + 1, 5) : parentDepth;
+        const computed = siblings > 1 ? Math.min(parentDepth + 1, 5) : parentDepth;
+        if (computed > depth) {
+          depth = computed;
+          depthById.set(n.id, depth);
+        }
       }
-      depthById.set(n.id, depth);
-      if (idx >= rawNodes.length - MAX_TREE_NODES) {
-        nodes.push({ ...n, depth, isLeaf: !childrenMap.has(n.id) });
-      }
+      nodes[idx] = { ...n, depth, isLeaf: !childrenMap.has(n.id) };
     }
 
-    const truncated = rawNodes.length > MAX_TREE_NODES;
+    const truncated = totalNodes > MAX_TREE_NODES;
     const result = {
       sessionId,
       nodes,
@@ -1088,11 +1320,42 @@ export class ReadOnlySessionIndexer {
         latestInput,
         turnCount
       },
-      totalNodes: rawNodes.length,
+      totalNodes,
       truncated
     };
-    if (sig) {
-      setBounded(this.treeCache, absPath, { sig, result }, MAX_TREE_CACHE);
+    if (sig && stat) {
+      let boundary: Buffer | undefined;
+      try {
+        boundary = readBoundary(absPath, stat.size);
+      } catch {
+        boundary = undefined;
+      }
+      setBounded(
+        this.treeCache,
+        absPath,
+        {
+          inode,
+          sig,
+          sizeBytes: stat.size,
+          boundary,
+          sessionId,
+          validEntries,
+          totalNodes,
+          totalInput,
+          totalOutput,
+          cacheRead,
+          cacheWrite,
+          totalTokens,
+          totalCost,
+          latestInput,
+          turnCount,
+          tailNodes,
+          depthById,
+          childrenMap,
+          result
+        },
+        MAX_TREE_CACHE
+      );
     }
     return result;
   }

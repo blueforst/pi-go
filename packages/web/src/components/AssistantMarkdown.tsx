@@ -1,6 +1,11 @@
-import React, { memo, useEffect, useId, useMemo, useState } from 'react';
+import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowsOutSimple, Check, Copy, TextAlignLeft } from '@phosphor-icons/react';
-import { parseMarkdownBlocks, tokenizeCode } from '../lib/markdown';
+import {
+  parseMarkdownBlocksIncremental,
+  tokenizeCode,
+  type IncrementalMarkdownState,
+  type MdBlock
+} from '../lib/markdown';
 import { useAppStore } from '../store/useAppStore';
 
 function renderInline(text: string): React.ReactNode[] {
@@ -176,6 +181,104 @@ const MermaidBlockView = memo(function MermaidBlockView({ content, unclosed }: {
   );
 });
 
+const MarkdownBlockView = memo(function MarkdownBlockView({
+  block,
+  streamingTail
+}: {
+  block: MdBlock;
+  streamingTail: boolean;
+}) {
+  const cursor = streamingTail ? <span className="dsh-stream-cursor" /> : null;
+  if (block.type === 'code') {
+    if (block.lang.toLowerCase() === 'mermaid') {
+      return <MermaidBlockView content={block.content} unclosed={block.unclosed} />;
+    }
+    return <CodeBlockView lang={block.lang} content={block.content} incomplete={streamingTail && !!block.unclosed} />;
+  }
+  if (block.type === 'heading') {
+    return block.level === 3 ? (
+      <h3>{renderInline(block.text)}{cursor}</h3>
+    ) : (
+      <h4>{renderInline(block.text)}{cursor}</h4>
+    );
+  }
+  if (block.type === 'hr') {
+    return <hr className="my-2 border-0 h-px" style={{ background: 'var(--dsh-hairline)' }} />;
+  }
+  if (block.type === 'quote') {
+    return (
+      <blockquote>
+        {block.lines.map((l, li) => (
+          <React.Fragment key={li}>
+            {li > 0 && <br />}
+            {renderInline(l)}
+          </React.Fragment>
+        ))}
+        {cursor}
+      </blockquote>
+    );
+  }
+  if (block.type === 'ul') {
+    return (
+      <ul>
+        {block.items.map((it, li) => (
+          <li key={li}>
+            {renderInline(it)}
+            {li === block.items.length - 1 ? cursor : null}
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  if (block.type === 'ol') {
+    return (
+      <ol>
+        {block.items.map((it, li) => (
+          <li key={li}>
+            {renderInline(it)}
+            {li === block.items.length - 1 ? cursor : null}
+          </li>
+        ))}
+      </ol>
+    );
+  }
+  if (block.type === 'table') {
+    return (
+      <div className="my-2 rounded-[11px] overflow-x-auto" style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}>
+        <table className="w-full text-left border-collapse text-[12.5px]">
+          <thead>
+            <tr style={{ background: 'var(--dsh-code-head)', borderBottom: '1px solid var(--dsh-hairline)' }}>
+              {block.headers.map((h, hi) => (
+                <th key={hi} className="px-2.5 py-1.5 font-semibold">{renderInline(h)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {block.rows.map((r, ri) => (
+              <tr key={ri} style={{ borderTop: ri > 0 ? '1px solid var(--dsh-hairline)' : undefined }}>
+                {r.map((c, ci) => (
+                  <td key={ci} className="px-2.5 py-1.5 dsh-text-sec">{renderInline(c)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  return (
+    <p>
+      {block.lines.map((l, li) => (
+        <React.Fragment key={li}>
+          {li > 0 && <br />}
+          {renderInline(l)}
+        </React.Fragment>
+      ))}
+      {cursor}
+    </p>
+  );
+});
+
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   text,
   streaming = false,
@@ -185,101 +288,18 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   streaming?: boolean;
   fontSizeClass: string;
 }) {
-  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+  const parseCacheRef = useRef<IncrementalMarkdownState | null>(null);
+  const items = useMemo(() => {
+    const next = parseMarkdownBlocksIncremental(parseCacheRef.current, text);
+    parseCacheRef.current = next;
+    return next.items;
+  }, [text]);
+
   return (
     <div className={`dsh-prose ${fontSizeClass}`}>
-      {blocks.map((block, idx) => {
-        const isLast = idx === blocks.length - 1;
-        const cursor = streaming && isLast ? <span className="dsh-stream-cursor" /> : null;
-        if (block.type === 'code') {
-          if (block.lang.toLowerCase() === 'mermaid') {
-            return <MermaidBlockView key={idx} content={block.content} unclosed={block.unclosed} />;
-          }
-          return <CodeBlockView key={idx} lang={block.lang} content={block.content} incomplete={streaming && !!block.unclosed} />;
-        }
-        if (block.type === 'heading') {
-          return block.level === 3 ? (
-            <h3 key={idx}>{renderInline(block.text)}{cursor}</h3>
-          ) : (
-            <h4 key={idx}>{renderInline(block.text)}{cursor}</h4>
-          );
-        }
-        if (block.type === 'hr') {
-          return <hr key={idx} className="my-2 border-0 h-px" style={{ background: 'var(--dsh-hairline)' }} />;
-        }
-        if (block.type === 'quote') {
-          return (
-            <blockquote key={idx}>
-              {block.lines.map((l, li) => (
-                <React.Fragment key={li}>
-                  {li > 0 && <br />}
-                  {renderInline(l)}
-                </React.Fragment>
-              ))}
-              {cursor}
-            </blockquote>
-          );
-        }
-        if (block.type === 'ul') {
-          return (
-            <ul key={idx}>
-              {block.items.map((it, li) => (
-                <li key={li}>
-                  {renderInline(it)}
-                  {li === block.items.length - 1 ? cursor : null}
-                </li>
-              ))}
-            </ul>
-          );
-        }
-        if (block.type === 'ol') {
-          return (
-            <ol key={idx}>
-              {block.items.map((it, li) => (
-                <li key={li}>
-                  {renderInline(it)}
-                  {li === block.items.length - 1 ? cursor : null}
-                </li>
-              ))}
-            </ol>
-          );
-        }
-        if (block.type === 'table') {
-          return (
-            <div key={idx} className="my-2 rounded-[11px] overflow-x-auto" style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}>
-              <table className="w-full text-left border-collapse text-[12.5px]">
-                <thead>
-                  <tr style={{ background: 'var(--dsh-code-head)', borderBottom: '1px solid var(--dsh-hairline)' }}>
-                    {block.headers.map((h, hi) => (
-                      <th key={hi} className="px-2.5 py-1.5 font-semibold">{renderInline(h)}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {block.rows.map((r, ri) => (
-                    <tr key={ri} style={{ borderTop: ri > 0 ? '1px solid var(--dsh-hairline)' : undefined }}>
-                      {r.map((c, ci) => (
-                        <td key={ci} className="px-2.5 py-1.5 dsh-text-sec">{renderInline(c)}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          );
-        }
-        return (
-          <p key={idx}>
-            {block.lines.map((l, li) => (
-              <React.Fragment key={li}>
-                {li > 0 && <br />}
-                {renderInline(l)}
-              </React.Fragment>
-            ))}
-            {cursor}
-          </p>
-        );
-      })}
+      {items.map((item, idx) => (
+        <MarkdownBlockView key={idx} block={item.block} streamingTail={streaming && idx === items.length - 1} />
+      ))}
     </div>
   );
 });
