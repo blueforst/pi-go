@@ -120,6 +120,30 @@ describe('two clients on the same session', () => {
     expect(rpc).toHaveBeenCalledOnce();
   });
 
+  it('avoids scanning the library per delta and revalidates indices after reorder and deletion', () => {
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    let probes = 0;
+    const other = chat({ id: 'other', status: 'running' });
+    const row = { ...chat(), get id() { probes++; return 'unrelated'; } };
+    const active = chat({ status: 'running' });
+    const host = state().hosts[0]!;
+    app.setState({ hosts: [{ ...host, chats: [row, other, active] }] });
+    for (let n = 1; n <= 100; n++) emit(n, 'message_delta', { delta: 'x' });
+    expect(probes).toBeLessThan(3);
+    state().handleLiveHostEvent({ type: 'session_event', sessionId: 'other', seq: 1,
+      event: { type: 'message_delta', delta: 'y' } });
+    app.setState({ hosts: [{ ...host, chats: [active, row, other] }] });
+    flushPendingStreamDeltas();
+    const updated = state().hosts[0]!.chats;
+    expect(updated[0]?.turns[0]?.reply).toBe('saved' + 'x'.repeat(100));
+    expect(updated[1]).toBe(row);
+    expect(updated[2]?.turns[0]?.reply).toBe('savedy');
+    emit(101, 'message_delta', { delta: 'removed' });
+    app.setState({ hosts: [{ ...host, chats: [other] }] });
+    flushPendingStreamDeltas();
+    expect(current()).toBe(other);
+  });
+
   async function resume() {
     const storage = new Map<string, string>();
     vi.stubGlobal('localStorage', {

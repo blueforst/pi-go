@@ -56,3 +56,39 @@ console.log(JSON.stringify({
   retainedReplyMiChars: +(retainedChars / 1024 ** 2).toFixed(2),
   heapGrowthMiB: +(after - before).toFixed(2), hotReads, totalRequests: requests
 }));
+
+// Measure only event dispatch + the sidebar selector, not Markdown or browser
+// layout. Explicit flushes keep the workload identical across machines.
+const { flushPendingStreamDeltas } = await import('../packages/web/src/store/useAppStore.ts');
+const { createSidebarSelector } = await import('../packages/web/src/store/sessionSelectors.ts');
+const library = Array.from({ length: 10000 }, (_, i) => ({ ...chats[0], id: 'test-' + i, turns: [] }));
+const target = library.at(-1);
+target.loaded = true;
+target.status = 'running';
+target.turns = [{ id: 't', userText: 'input', steps: [], reply: '', stats: '', changedFiles: [] }];
+app.setState({ activeChatId: target.id, hosts: [{ ...app.getState().hosts[0], chats: library }] });
+const selector = createSidebarSelector();
+const previous = selector(app.getState());
+let commits = 0;
+const unsubscribe = app.subscribe(s => {
+  assert.equal(selector(s), previous);
+  commits++;
+});
+globalThis.requestAnimationFrame = () => 1;
+globalThis.cancelAnimationFrame = () => {};
+const handle = app.getState().handleLiveHostEvent;
+const start = performance.now();
+for (let frame = 0; frame < 100; frame++) {
+  for (let i = 1; i <= 40; i++) {
+    handle({ type: 'session_event', sessionId: target.id, seq: frame * 40 + i, streamId: 'worker',
+      event: { type: 'message_delta', delta: 'test' } });
+  }
+  flushPendingStreamDeltas();
+}
+const dispatchMs = +(performance.now() - start).toFixed(2);
+unsubscribe();
+const streamed = app.getState().hosts[0].chats.at(-1);
+assert.equal(streamed.turns[0].reply, 'test'.repeat(4000));
+assert.equal(streamed.lastEventSeq, 4000);
+assert.equal(commits, 100);
+console.log(JSON.stringify({ library: library.length, deltas: 4000, commits, dispatchMs }));

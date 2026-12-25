@@ -180,6 +180,25 @@ export const DEFAULT_SESSION_PAGE_ENTRIES = 240;
 const earlySessionEvents = new Map<string, EarlySessionEventBucket>();
 const resyncingSessions = new Map<string, ResyncSessionState>();
 const pendingStreamDeltas = new Map<string, PendingStreamDelta>();
+// Only remember positions, never the chats or their history. A reorder,
+// host switch or deletion invalidates a hint by construction.
+const streamPositions = new Map<string, number>();
+function streamChatIndex(chats: ChatItem[], id: string): number {
+  const hint = streamPositions.get(id);
+  if (hint !== undefined && chats[hint]?.id === id) return hint;
+  const index = chats.findIndex(c => c.id === id);
+  streamPositions.delete(id);
+  if (index >= 0) {
+    if (streamPositions.size >= 64) streamPositions.delete(streamPositions.keys().next().value!);
+    streamPositions.set(id, index);
+  }
+  return index;
+}
+
+function streamChat(host: HostItem | undefined, id: string): ChatItem | undefined {
+  return host?.chats[streamChatIndex(host.chats, id)];
+}
+
 let streamDeltaRafId: number | null = null;
 let streamDeltaTimerId: ReturnType<typeof setTimeout> | null = null;
 
@@ -1111,7 +1130,7 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
   // Check object identity as well as the connection. A rewind, deletion or
   // newer jump can invalidate this particular request on the same host.
   const current = () => {
-    const chat = getState().hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId);
+    const chat = streamChat(getState().hosts.find(h => h.id === hostId), chatId);
     return chat?.historyRequest === request ? chat : undefined;
   };
   const finish = (chat: ChatItem, patch: Partial<ChatItem>, model?: string, thinking?: string) => {
@@ -4522,7 +4541,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Buffer early events for sessions whose sessions.create RPC has not yet returned
     const connectedHost = get().hosts.find((h) => h.id === connectedId);
-    const exactChat = connectedHost?.chats.find((c) => c.id === sessionId);
+    const exactChat = streamChat(connectedHost, sessionId);
     if (!exactChat) {
       if (evType !== 'session_deleted') {
         bufferEarlySessionEvent(msg);
@@ -4657,9 +4676,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Flush any buffered streaming deltas before applying non-delta events to preserve strict ordering
     flushPendingStreamDeltas(sessionId);
-    const freshChat = get()
-      .hosts.find((h) => h.id === connectedId)
-      ?.chats.find((c) => c.id === sessionId);
+    const freshChat = streamChat(get().hosts.find(h => h.id === connectedId), sessionId);
     if (!freshChat) return;
 
     // Deduplicate sequenced events scoped to worker stream instance (C1)
@@ -5047,24 +5064,21 @@ export function flushPendingStreamDeltas(sessionId?: string): void {
     hosts: s.hosts.map((h) => {
       const hostDeltas = byHost.get(h.id);
       if (!hostDeltas) return h;
-      let hostChanged = false;
-      const nextChats = h.chats.map((c) => {
-        const d = hostDeltas.get(c.id);
-        if (!d) return c;
+      let nextChats: ChatItem[] | undefined;
+      for (const d of hostDeltas.values()) {
+        const index = streamChatIndex(h.chats, d.sessionId);
+        const c = h.chats[index];
+        if (!c) continue;
         const innerEval = evaluateStreamSeq(c, d.maxSeq, d.streamId);
-        if (!innerEval.accept) return c;
-        if (c.awaitingRemoteTurn || c.hasNewerTurns) {
-          if (Object.keys(innerEval.patch).length === 0) return c;
-          hostChanged = true;
-          return { ...c, ...innerEval.patch };
+        if (!innerEval.accept) continue;
+        const last = c.turns.at(-1);
+        if (!last || c.awaitingRemoteTurn || c.hasNewerTurns) {
+          if (Object.keys(innerEval.patch).length === 0) continue;
+          nextChats ??= h.chats.slice();
+          nextChats[index] = { ...c, ...innerEval.patch };
+          continue;
         }
-        const turns = c.turns.length > 0 ? [...c.turns] : [];
-        const last = turns[turns.length - 1];
-        if (!last) {
-          if (Object.keys(innerEval.patch).length === 0) return c;
-          hostChanged = true;
-          return { ...c, ...innerEval.patch };
-        }
+        const turns = [...c.turns];
         const hasRunningStep = d.replyDelta.length > 0 && last.steps.some((st) => st.running);
         turns[turns.length - 1] = {
           ...last,
@@ -5073,10 +5087,10 @@ export function flushPendingStreamDeltas(sessionId?: string): void {
           ...(d.replyDelta ? { reply: `${last.reply}${d.replyDelta}` } : {}),
           ...(d.thinkingDelta ? { thinking: `${last.thinking || ''}${d.thinkingDelta}` } : {})
         };
-        hostChanged = true;
-        return { ...c, ...innerEval.patch, turns };
-      });
-      return hostChanged ? { ...h, chats: nextChats } : h;
+        nextChats ??= h.chats.slice();
+        nextChats[index] = { ...c, ...innerEval.patch, turns };
+      }
+      return nextChats ? { ...h, chats: nextChats } : h;
     })
   }));
 }
