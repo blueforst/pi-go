@@ -1070,6 +1070,73 @@ export interface AppState {
   handleLiveHostEvent: (msg: HostRpcMessage) => void;
 }
 
+// A delayed reply or the next item of a batch must never use a new
+// connection, even if both hosts happen to have the same session id.
+function currentHostConnection(hostId: string, generation: number): boolean {
+  const state = useAppStore.getState();
+  return generation === hydrationSeq && state.activeHostId === hostId && state.connectedHostId === hostId &&
+    liveTransport.isConnected && (!liveTransport.targetHostId || liveTransport.targetHostId === hostId);
+}
+
+type SessionEdit = { title: string } | { pinned: boolean } | { archived: boolean };
+const editingSessions = new Set<string>();
+
+async function saveSessionEdit(
+  hostId: string, chatId: string, patch: SessionEdit, success?: string
+): Promise<boolean> {
+  const { getState, setState } = useAppStore;
+  const before = getState().hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId);
+  if (!before) return false;
+  const generation = hydrationSeq;
+  const key = JSON.stringify([generation, hostId, chatId]);
+  if (editingSessions.has(key)) {
+    if (success) getState().showToast('正在保存此对话，请稍后重试');
+    return false;
+  }
+  editingSessions.add(key);
+  try {
+    const archived = 'archived' in patch && patch.archived;
+    let changes: Partial<ChatItem> = archived ? { archived: true, pinned: false } : patch;
+    if (!isPendingChatId(chatId)) {
+      if (!currentHostConnection(hostId, generation)) throw new Error('当前未连接对应宿主机');
+      const result = await liveTransport.rpc<{ ok?: boolean; meta?: { pinned: boolean; archived: boolean } }>(
+        'title' in patch
+          ? { method: 'sessions.rename', params: { sessionId: chatId, title: patch.title } }
+          : { method: 'sessions.setMeta', params: { sessionId: chatId, ...patch } }
+      );
+      if (!currentHostConnection(hostId, generation)) return false;
+      if (result?.ok === false) throw new Error('宿主机未确认保存');
+      if (!('title' in patch) && result?.meta) {
+        changes = { pinned: result.meta.pinned, archived: result.meta.archived };
+      }
+    }
+    // The host also broadcasts the change. Don't overwrite newer broadcasts
+    // or dismiss a new host's selection with a delayed acknowledgement.
+    setState(cur => {
+      const host = cur.hosts.find(h => h.id === hostId);
+      const chat = host?.chats.find(c => c.id === chatId);
+      if (!host || !chat) return cur;
+      if ('title' in patch ? chat.title !== before.title :
+        (chat.archived !== before.archived || chat.pinned !== before.pinned)) return cur;
+      return {
+        activeChatId: changes.archived && cur.activeHostId === hostId && cur.activeChatId === chatId ? null : cur.activeChatId,
+        hosts: cur.hosts.map(h => h !== host ? h : {
+          ...h, chats: h.chats.map(c => c === chat ? { ...c, ...changes } : c)
+        })
+      };
+    });
+    if (success) getState().showToast(success);
+    return true;
+  } catch (err) {
+    if (success && getState().activeHostId === hostId) {
+      getState().showToast(`保存对话失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+    return false;
+  } finally {
+    editingSessions.delete(key);
+  }
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   themePref: 'light',
   accentSource: 'preset',
@@ -3497,87 +3564,38 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (id) get().renameChat(id, title);
   },
 
-  renameChat: (chatId, title) => {
+  renameChat: async (chatId, title) => {
     const clean = title.trim();
-    if (!clean) return;
-    const s = get();
-    if (liveTransport.isConnected && !chatId.startsWith('pending-')) {
-      void liveTransport
-        .rpc({ method: 'sessions.rename', params: { sessionId: chatId, title: clean } })
-        .catch(() => {});
-    }
-    set({
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : {
-              ...h,
-              chats: h.chats.map((c) => (c.id === chatId ? { ...c, title: clean } : c))
-            }
-      )
-    });
-    s.showToast(`已重命名对话：${clean}`);
+    if (clean) await saveSessionEdit(get().activeHostId, chatId, { title: clean }, `已重命名对话：${clean}`);
   },
 
-  togglePinChat: (chatId) => {
+  togglePinChat: async (chatId) => {
     const s = get();
-    const host = s.hosts.find((h) => h.id === s.activeHostId);
-    const target = host?.chats.find((c) => c.id === chatId);
+    const target = s.hosts.find(h => h.id === s.activeHostId)?.chats.find(c => c.id === chatId);
     if (!target) return;
-    const nextPinned = !target.pinned;
-    if (liveTransport.isConnected && !chatId.startsWith('pending-')) {
-      void liveTransport
-        .rpc({ method: 'sessions.setMeta', params: { sessionId: chatId, pinned: nextPinned } })
-        .catch(() => {});
-    }
-    set({
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : {
-              ...h,
-              chats: h.chats.map((c) => (c.id === chatId ? { ...c, pinned: nextPinned } : c))
-            }
-      )
-    });
-    s.showToast(nextPinned ? '已置顶对话' : '已取消置顶');
+    await saveSessionEdit(s.activeHostId, chatId, { pinned: !target.pinned }, target.pinned ? '已取消置顶' : '已置顶对话');
   },
 
-  setArchiveChat: (chatId, archived) => {
-    const s = get();
-    if (liveTransport.isConnected && !chatId.startsWith('pending-')) {
-      void liveTransport
-        .rpc({ method: 'sessions.setMeta', params: { sessionId: chatId, archived } })
-        .catch(() => {});
-    }
-    set({
-      activeChatId: archived && s.activeChatId === chatId ? null : s.activeChatId,
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : {
-              ...h,
-              chats: h.chats.map((c) =>
-                c.id === chatId ? { ...c, archived, pinned: archived ? false : c.pinned } : c
-              )
-            }
-      )
-    });
-    s.showToast(archived ? '已归档对话，可在「设置 → 数据管理」复原' : '已复原对话');
+  setArchiveChat: async (chatId, archived) => {
+    await saveSessionEdit(get().activeHostId, chatId, { archived },
+      archived ? '已归档对话，可在「设置 → 数据管理」复原' : '已复原对话');
   },
 
   deleteChat: async (chatId) => {
     const s = get();
     const hostId = s.activeHostId;
+    const generation = hydrationSeq;
     const isDraft = isPendingChatId(chatId);
 
     const removeLocalChat = () => {
-      pendingCreateControls.delete(chatId);
-      earlySessionEvents.delete(chatId);
-      resyncingSessions.delete(chatId);
+      if (get().activeHostId === hostId && generation === hydrationSeq) {
+        pendingCreateControls.delete(chatId);
+        earlySessionEvents.delete(chatId);
+        resyncingSessions.delete(chatId);
+      }
       set((cur) => ({
-        activeChatId: cur.activeChatId === chatId ? null : cur.activeChatId,
-        pendingUiRequests: cur.pendingUiRequests.filter((r) => r.sessionId !== chatId),
+        activeChatId: cur.activeHostId === hostId && cur.activeChatId === chatId ? null : cur.activeChatId,
+        pendingUiRequests: cur.activeHostId !== hostId ? cur.pendingUiRequests : cur.pendingUiRequests.filter((r) => r.sessionId !== chatId),
         hosts: cur.hosts.map((h) =>
           h.id !== hostId
             ? h
@@ -3595,7 +3613,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return true;
     }
 
-    if (!liveTransport.isConnected || s.connectedHostId !== hostId) {
+    if (!currentHostConnection(hostId, generation)) {
       s.showToast('当前未连接宿主机，无法删除已保存会话');
       return false;
     }
@@ -3610,6 +3628,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       if (res?.ok !== false && (res?.status === 'deleted' || res?.deleted === true)) {
         removeLocalChat();
+        if (get().activeHostId !== hostId) return true;
         get().showToast('已永久删除对话');
         if (get().settingsOpen && get().settingsPage === 'data') {
           void get().fetchDiskUsage();
@@ -3619,6 +3638,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       if (res?.ok === true && res?.status === 'not_found' && res?.alreadyGone === true) {
         removeLocalChat();
+        if (get().activeHostId !== hostId) return true;
         get().showToast('会话文件已不存在，已从列表移除');
         if (get().settingsOpen && get().settingsPage === 'data') {
           void get().fetchDiskUsage();
@@ -3635,31 +3655,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  restoreAllArchivedChats: () => {
+  restoreAllArchivedChats: async () => {
     const s = get();
-    const host = s.hosts.find((h) => h.id === s.activeHostId);
-    const archivedIds = (host?.chats ?? []).filter((c) => c.archived).map((c) => c.id);
-    if (archivedIds.length === 0) return;
-    if (liveTransport.isConnected) {
-      for (const id of archivedIds) {
-        if (!id.startsWith('pending-')) {
-          void liveTransport.rpc({ method: 'sessions.setMeta', params: { sessionId: id, archived: false } }).catch(() => {});
-        }
+    const hostId = s.activeHostId;
+    const generation = hydrationSeq;
+    const chats = s.hosts.find(h => h.id === hostId)?.chats.filter(c => c.archived) ?? [];
+    if (!chats.length) return;
+    let next = 0;
+    let restored = 0;
+    const restore = async () => {
+      while (next < chats.length && get().activeHostId === hostId && generation === hydrationSeq) {
+        const id = chats[next++]!.id;
+        if (await saveSessionEdit(hostId, id, { archived: false })) restored++;
       }
-    }
-    set({
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : { ...h, chats: h.chats.map((c) => (c.archived ? { ...c, archived: false } : c)) }
-      )
-    });
-    s.showToast(`已复原 ${archivedIds.length} 个归档对话`);
+    };
+    await Promise.all(Array.from({ length: Math.min(chats.length, 4) }, restore));
+    if (get().activeHostId !== hostId) return;
+    const failed = chats.length - restored;
+    get().showToast(`已复原 ${restored} 个归档对话` + (failed ? `，${failed} 个复原失败，请检查连接后重试` : ''));
   },
 
   deleteAllArchivedChats: async () => {
     const s = get();
     const hostId = s.activeHostId;
+    const generation = hydrationSeq;
     const host = s.hosts.find((h) => h.id === hostId);
     const archivedIds = (host?.chats ?? []).filter((c) => c.archived).map((c) => c.id);
     if (archivedIds.length === 0) return { succeeded: 0, alreadyGone: 0, failed: 0 };
@@ -3673,10 +3692,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     let failed = 0;
     let haltedOnReadError = false;
 
-    if (persistedIds.length > 0 && (!liveTransport.isConnected || s.connectedHostId !== hostId)) {
+    if (persistedIds.length > 0 && (!currentHostConnection(hostId, generation))) {
       if (draftIds.length > 0) {
         set((cur) => ({
-          activeChatId: cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
+          activeChatId: cur.activeHostId === hostId && cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
           hosts: cur.hosts.map((h) =>
             h.id !== hostId ? h : { ...h, chats: h.chats.filter((c) => !removedIds.has(c.id)) }
           )
@@ -3688,6 +3707,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Run persisted deletes sequentially so directory-level read errors halt batch cleanup immediately
     for (let i = 0; i < persistedIds.length; i++) {
+      if (!currentHostConnection(hostId, generation)) {
+        failed += persistedIds.length - i;
+        break;
+      }
       const id = persistedIds[i]!;
       try {
         const res = await liveTransport.rpc<{
@@ -3717,20 +3740,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (removedIds.size > 0) {
-      for (const id of removedIds) {
-        pendingCreateControls.delete(id);
-        earlySessionEvents.delete(id);
-        resyncingSessions.delete(id);
+      if (get().activeHostId === hostId && generation === hydrationSeq) {
+        for (const id of removedIds) {
+          pendingCreateControls.delete(id);
+          earlySessionEvents.delete(id);
+          resyncingSessions.delete(id);
+        }
       }
       set((cur) => ({
-        activeChatId: cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
-        pendingUiRequests: cur.pendingUiRequests.filter((r) => !removedIds.has(r.sessionId)),
+        activeChatId: cur.activeHostId === hostId && cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
+        pendingUiRequests: cur.activeHostId !== hostId ? cur.pendingUiRequests : cur.pendingUiRequests.filter((r) => !removedIds.has(r.sessionId)),
         hosts: cur.hosts.map((h) =>
           h.id !== hostId ? h : { ...h, chats: h.chats.filter((c) => !removedIds.has(c.id)) }
         )
       }));
     }
 
+    if (get().activeHostId !== hostId) return { succeeded, alreadyGone, failed };
     if (get().settingsOpen && get().settingsPage === 'data') {
       void get().fetchDiskUsage();
     }
@@ -5106,7 +5132,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const pinned = Boolean(ev.pinned);
       const archived = Boolean(ev.archived);
       set((s) => ({
-        activeChatId: archived && s.activeChatId === sessionId ? null : s.activeChatId,
+        activeChatId: archived && s.activeHostId === connectedId && s.activeChatId === sessionId ? null : s.activeChatId,
         hosts: s.hosts.map((h) =>
           h.id !== connectedId
             ? h

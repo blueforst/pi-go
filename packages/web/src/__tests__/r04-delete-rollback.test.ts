@@ -204,4 +204,63 @@ describe('R04 (Web): safe delete awaits host confirmation, blocks offline persis
     expect(useAppStore.getState().hosts[0]!.chats.map((c) => c.id)).toEqual(['arch-1', 'arch-2', 'arch-3']);
     expect(toasts[toasts.length - 1]).toMatch(/读取异常|中止批量清理/);
   });
+
+  it('stops batch deletion on a host switch and leaves matching chats and dialogs on the new host alone', async () => {
+    const first = useAppStore.getState().hosts[0]!;
+    const chats = ['same', 'later'].map(id => makeChat(id, { archived: true }));
+    useAppStore.setState({ hosts: [{ ...first, chats }, { ...first, id: 'h2', chats }] });
+    const spy = vi.spyOn(liveTransport, 'rpc').mockImplementation(async () => {
+      useAppStore.setState({
+        activeHostId: 'h2', connectedHostId: 'h2', activeChatId: 'same',
+        pendingUiRequests: [{ sessionId: 'same', requestId: 'r', kind: 'input', payload: {} }]
+      });
+      return { ok: true, status: 'deleted' } as never;
+    });
+    rpcSpy = spy;
+    expect(await useAppStore.getState().deleteAllArchivedChats()).toEqual({ succeeded: 1, failed: 1, alreadyGone: 0 });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().hosts[0]!.chats.map(c => c.id)).toEqual(['later']);
+    expect(useAppStore.getState().hosts[1]!.chats).toEqual(chats);
+    expect(useAppStore.getState().activeChatId).toBe('same');
+    expect(useAppStore.getState().pendingUiRequests).toHaveLength(1);
+  });
+
+  it('requires the correct host and an acknowledged write before changing saved titles, pins and archives', async () => {
+    const s = useAppStore.getState();
+    const spy = vi.spyOn(liveTransport, 'rpc').mockRejectedValue(new Error('disk full'));
+    rpcSpy = spy;
+    await s.renameChat('sess-1', 'lost');
+    await s.togglePinChat('sess-1');
+    await s.setArchiveChat('sess-1', true);
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(toasts.every(t => t.includes('disk full'))).toBe(true);
+    expect(useAppStore.getState().activeChatId).toBe('sess-1');
+    expect(useAppStore.getState().hosts[0]!.chats[0]).toMatchObject({ title: 'Keep Me', pinned: true, archived: false });
+    useAppStore.setState({ connectedHostId: 'other' });
+    await s.renameChat('sess-1', 'wrong');
+    await s.togglePinChat('sess-1');
+    await s.setArchiveChat('sess-1', true);
+    await s.renameChat('pending-draft-1', 'draft');
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(useAppStore.getState().hosts[0]!.chats.map(c => c.title)).toEqual(['Keep Me', 'draft']);
+  });
+
+  it('keeps a failed archive restore and limits concurrent requests on large batches', async () => {
+    const first = useAppStore.getState().hosts[0]!;
+    const chats = Array.from({ length: 20 }, (_, i) => makeChat('c' + i, { archived: true }));
+    useAppStore.setState({ hosts: [{ ...first, chats }] });
+    let running = 0;
+    let peak = 0;
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation(async req => {
+      peak = Math.max(++running, peak);
+      await Promise.resolve();
+      running--;
+      if (req.method === 'sessions.setMeta' && req.params.sessionId === 'c1') throw new Error('disk full');
+      return { ok: true } as never;
+    });
+    await useAppStore.getState().restoreAllArchivedChats();
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(useAppStore.getState().hosts[0]!.chats.filter(c => c.archived).map(c => c.id)).toEqual(['c1']);
+    expect(toasts.at(-1)).toMatch(/19.*1.*失败/);
+  });
 });

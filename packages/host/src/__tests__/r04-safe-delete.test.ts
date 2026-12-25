@@ -59,6 +59,38 @@ describe('R04 (Host): safe session deletion distinguishes deleted, not_found, io
     return { daemon, store, indexer, ws, wsDir, sessDir, broadcasts, dispatch };
   }
 
+  it('does not publish or cache a worker title if both Pi and direct persistence fail', async () => {
+    const { daemon, ws, indexer, dispatch, broadcasts } = setupHost();
+    const id = 'sess-rename';
+    daemon.pool.ensureWorker(id, ws.path, { create: true });
+    vi.spyOn(daemon.pool, 'sendRpc').mockRejectedValue(new Error('Pi failed'));
+    vi.spyOn(indexer, 'appendSessionName').mockImplementation(() => { throw new Error('disk full'); });
+    await expect(dispatch({ id: 'r1', method: 'sessions.rename', params: { sessionId: id, title: 'lost' } }))
+      .rejects.toThrow('disk full');
+    expect(daemon.pool.getActiveWorkerInfo(id)?.title).toBeUndefined();
+    expect(broadcasts).toHaveLength(0);
+  });
+
+  it('does not allow late title generation to overwrite a manual rename', async () => {
+    const { daemon, ws, dispatch, broadcasts } = setupHost();
+    const id = 'sess-summary';
+    daemon.pool.ensureWorker(id, ws.path, { create: true });
+    const host = daemon as unknown as {
+      config: { titleSummaryModel?: string };
+      piConfig: PiConfigManager;
+      maybeAutoSummarizeTitle: (id: string, cwd: string, prompt: string) => Promise<void>;
+    };
+    host.config.titleSummaryModel = 'model';
+    let complete!: (title: string) => void;
+    vi.spyOn(host.piConfig, 'generateSessionTitle').mockReturnValue(new Promise(resolve => { complete = resolve; }));
+    const summary = host.maybeAutoSummarizeTitle(id, ws.path, 'start');
+    await dispatch({ id: 'r2', method: 'sessions.rename', params: { sessionId: id, title: 'manual' } });
+    complete('generated');
+    await summary;
+    expect(daemon.pool.getActiveWorkerInfo(id)?.title).toBe('manual');
+    expect(broadcasts).toHaveLength(1);
+  });
+
   it('preserves file, metadata, and avoids session_deleted broadcast when unlink fails with I/O error', async () => {
     const { store, indexer, ws, broadcasts, dispatch } = setupHost();
     const file = indexer.createSessionFile('sess-io-fail', ws.path);

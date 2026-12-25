@@ -1340,7 +1340,6 @@ export class PiGoHostDaemon {
         const cwd = this.resolveSessionCwd(req.params.sessionId, { requireExistingDir: false });
         let res: unknown = { ok: true };
         if (this.pool.hasWorker(req.params.sessionId)) {
-          this.pool.setWorkerTitle(req.params.sessionId, title);
           res = await this.pool
             .sendRpc(req.params.sessionId, cwd, {
               type: 'set_session_name',
@@ -1350,6 +1349,7 @@ export class PiGoHostDaemon {
               this.indexer.appendSessionName(req.params.sessionId, title, cwd);
               return { ok: true };
             });
+          this.pool.setWorkerTitle(req.params.sessionId, title);
         } else {
           this.indexer.appendSessionName(req.params.sessionId, title, cwd);
         }
@@ -1876,16 +1876,17 @@ export class PiGoHostDaemon {
     const cleanPrompt = prompt.trim();
     if (!modelKey || !cleanPrompt || cleanPrompt.startsWith('/')) return;
     try {
+      const worker = this.pool.getActiveWorkerInfo(sessionId);
+      if (!worker || worker.title) return;
       const title = await this.piConfig.generateSessionTitle(modelKey, cleanPrompt);
-      if (!title) return;
+      // Summarization may finish after the user has renamed, deleted,
+      // forked or reopened the session. Do not respawn it or replace their name.
+      const current = this.pool.getActiveWorkerInfo(sessionId);
+      if (!title || current?.streamId !== worker.streamId || current.title) return;
       await this.pool.sendRpc(sessionId, cwd, { type: 'set_session_name', name: title }).catch(() => {
-        // Fallback: append Pi-standard session_info entry directly so reload preserves title
-        try {
-          this.indexer.appendSessionName(sessionId, title, cwd);
-        } catch {
-          // ignore
-        }
+        this.indexer.appendSessionName(sessionId, title, cwd);
       });
+      this.pool.setWorkerTitle(sessionId, title);
       this.broadcastToPeers({
         type: 'session_event',
         sessionId,
