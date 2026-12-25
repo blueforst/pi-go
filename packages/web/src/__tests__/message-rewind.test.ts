@@ -208,6 +208,35 @@ describe('Web Store: rewindTurn (recall & edit / regenerate) and forkFromTurn', 
     setComposerDraft('h1', 'sess-1', '');
   });
 
+  it.each(['switch', 'failed page', 'other client'])('does not send on a stale post-rewind refresh: %s', async scenario => {
+    const state = useAppStore.getState();
+    const host = state.hosts[0]!;
+    const chat = host.chats[0]!;
+    // Recalling the first visible turn leaves only older turns on disk.
+    useAppStore.setState({ hosts: [{ ...host, chats: [
+      { ...chat, totalTurns: 2, turns: chat.turns.slice(1), hasOlderTurns: true },
+      { ...chat, id: 'other', turns: [], status: 'idle' }
+    ] }] });
+    let finish!: (result: unknown) => void;
+    let fail!: (error: Error) => void;
+    const reload = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+    const rpc = vi.spyOn(liveTransport, 'rpc')
+      .mockResolvedValueOnce({ ok: true, rewound: true, text: 'second message with typo', remainingTurns: 1 })
+      .mockReturnValueOnce(reload);
+    const pending = state.rewindTurn('t-live-2', { resendText: 'second message with typo' });
+    await Promise.resolve();
+    expect(rpc.mock.calls[1]?.[0].method).toBe('sessions.get');
+    expect(state.sendMessageOrCommand('too early')).toBe(false);
+    if (scenario === 'switch') state.selectChat('other');
+    if (scenario === 'failed page') fail(new Error('connection lost'));
+    else finish({ entries: [], totalTurns: scenario === 'other client' ? 2 : 1 });
+    expect((await pending).ok).toBe(true);
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(getComposerDraft('h1', 'sess-1')).toBe('second message with typo');
+    expect(getComposerDraft('h1', 'other')).toBe('');
+    setComposerDraft('h1', 'sess-1', '');
+  });
+
   it('does not repeat a pending rewind or cut local history on a failed acknowledgement', async () => {
     const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ ok: false });
     const state = useAppStore.getState();

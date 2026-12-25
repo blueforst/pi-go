@@ -1315,7 +1315,7 @@ async function forkChat(source: ChatItem, locator: ForkLocator, targetText?: str
 function sessionOperationKey(hostId: string, chatId: string): string {
   return JSON.stringify([hydrationSeq, hostId, chatId]);
 }
-const pendingRewinds = new Set<string>();
+const pendingRewinds = new Map<string, 'waiting' | 'refreshing'>();
 
 const aborting = new Set<string>();
 
@@ -3105,7 +3105,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { ok: false };
     }
 
-    pendingRewinds.add(key);
+    pendingRewinds.set(key, 'waiting');
     try {
       const res = await liveTransport.rpc<{
         ok?: boolean;
@@ -3121,10 +3121,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
 
       if (!res?.ok || (!res.rewound && !res.inMemoryOnly)) throw new Error('宿主机未确认撤回，已保留记录');
-      if (!currentHostConnection(hostId, generation)) return { ok: false };
+      const restoredText = typeof res.text === 'string' && res.text ? res.text : targetTurn.userText;
+      const source = () => get().hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId);
+      const stillActive = () => get().activeChatId === chatId && currentHostConnection(hostId, generation);
+      if (!currentHostConnection(hostId, generation) || !source()) {
+        if (source()) restoreComposerDraft(hostId, chatId, restoredText, true);
+        return { ok: true, text: restoredText };
+      }
+      pendingRewinds.set(key, 'refreshing');
       clearPendingStreamDeltas(chatId);
-      const stillHere = get().activeChatId === chatId;
-      const restoredText = typeof res?.text === 'string' && res.text ? res.text : targetTurn.userText;
+      const stillHere = stillActive();
 
       set((cur) => ({
         ...(stillHere && opts?.resendText === undefined
@@ -3143,7 +3149,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                     // A page may have replaced the visible window during the RPC.
                     // Reload when the target was evicted, never cut an unrelated row.
                     turns: idxNow >= 0 ? c.turns.slice(0, idxNow) : [],
-                    loaded: idxNow >= 0,
+                    loaded: idxNow > 0 || (idxNow === 0 && !(res.remainingTurns ?? c.hasOlderTurns)),
+                    awaitingRemoteTurn: undefined,
                     historyRequest: undefined,
                     historyError: undefined,
                     loadingOlderTurns: false,
@@ -3164,18 +3171,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         )
       }));
 
-      pendingRewinds.delete(key);
-      if (!stillHere || get().activeChatId !== chatId || !currentHostConnection(hostId, generation)) {
+      if (stillHere && stillActive() && !source()?.loaded) await loadHistory(chatId, 'open');
+      const current = source();
+      if (!current) return { ok: true, text: restoredText };
+      // A refreshed window can be delayed, fail, or contain a prompt sent by
+      // another client. Only regenerate at the exact acknowledged tail.
+      const unchanged = current.loaded && current.status === 'idle' && !current.historyRequest &&
+        (res.remainingTurns === undefined || current.totalTurns === res.remainingTurns);
+      if (!stillHere || !stillActive() || (opts?.resendText !== undefined && !unchanged)) {
         restoreComposerDraft(hostId, chatId, restoredText, true);
-        return { ok: true, text: restoredText };
-      }
-      if (!get().hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId)?.loaded) {
-        await loadHistory(chatId, 'open');
-      }
-      if (opts?.resendText !== undefined) {
-        if (get().activeChatId === chatId && currentHostConnection(hostId, generation)) {
-          get().sendMessageOrCommand(opts.resendText);
-        }
+        if (stillActive()) get().showToast('已撤回，历史发生变化或加载失败，原文已放回输入框');
+      } else if (opts?.resendText !== undefined) {
+        pendingRewinds.delete(key);
+        if (!get().sendMessageOrCommand(opts.resendText)) restoreComposerDraft(hostId, chatId, restoredText, true);
       } else {
         get().showToast('已撤回到输入框，修改后可重新发送');
       }
@@ -4523,7 +4531,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (evType === 'session_rewound') {
-      if (pendingRewinds.has(sessionOperationKey(connectedId, sessionId))) return;
+      if (pendingRewinds.get(sessionOperationKey(connectedId, sessionId)) === 'waiting') return;
       clearPendingStreamDeltas(sessionId);
       earlySessionEvents.delete(sessionId);
       resyncingSessions.delete(sessionId);
