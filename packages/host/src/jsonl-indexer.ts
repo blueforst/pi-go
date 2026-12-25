@@ -291,6 +291,7 @@ interface CachedHeaderInfo {
   headerId?: string;
   headerCwd?: string;
   isSubagent: boolean;
+  listing?: SessionListing;
 }
 
 interface TurnOffset {
@@ -298,15 +299,8 @@ interface TurnOffset {
   offset: number;
 }
 
-interface CachedSummaryInfo {
-  inode: string;
+interface SessionListing {
   totalEntries: number;
-  validEntries: number;
-  totalCompactions: number;
-  latestStatus: ReturnType<typeof extractLatestCtxStatusEntry>;
-  turnStarts?: TurnOffset[];
-  boundary?: Buffer;
-  sig: string;
   id: string;
   cwd: string;
   title: string;
@@ -317,6 +311,16 @@ interface CachedSummaryInfo {
   isSubagent: boolean;
   updatedAt: string;
   sizeBytes: number;
+}
+
+interface CachedSummaryInfo extends SessionListing {
+  inode: string;
+  validEntries: number;
+  totalCompactions: number;
+  latestStatus: ReturnType<typeof extractLatestCtxStatusEntry>;
+  turnStarts?: TurnOffset[];
+  boundary?: Buffer;
+  sig: string;
 }
 
 interface RawTreeNode {
@@ -361,7 +365,7 @@ interface CachedTreeState {
   result: ReturnType<ReadOnlySessionIndexer['buildSessionTree']>;
 }
 
-const MAX_HEADER_CACHE = 2048;
+const MAX_HEADER_CACHE = 16_384;
 const MAX_SUMMARY_CACHE = 2048;
 const MAX_INDEXED_TURNS = 250_000;
 const MAX_TREE_CACHE = 32;
@@ -659,6 +663,15 @@ export class ReadOnlySessionIndexer {
     this.summaryCache.delete(file);
   }
 
+  // A sequential scan larger than a FIFO cache evicts every entry just
+  // before it would have been reused. Retain a stable set across scans and
+  // prune deleted files in listSessions. Never skip stat or conflict checks.
+  private rememberHeader(file: string, header: CachedHeaderInfo): void {
+    if (this.headerCache.size < MAX_HEADER_CACHE || this.headerCache.has(file)) {
+      this.headerCache.set(file, header);
+    }
+  }
+
   // One pass shared by the sidebar, pagination and Magic Context polling.
   // Keep only offsets and summaries, never parsed histories or tool results.
   private metadata(file: string, stat: fs.Stats, needOffsets = false): CachedSummaryInfo {
@@ -731,7 +744,7 @@ export class ReadOnlySessionIndexer {
       this.dropSummary(this.summaryCache.keys().next().value!);
     }
     // Keep cheap summaries even when old pagination offsets must be evicted.
-    if (this.indexedTurns + turnStarts.length > MAX_INDEXED_TURNS) {
+    if (turnStarts.length <= MAX_INDEXED_TURNS && this.indexedTurns + turnStarts.length > MAX_INDEXED_TURNS) {
       for (const old of this.summaryCache.values()) {
         if (!old.turnStarts) continue;
         this.indexedTurns -= old.turnStarts.length;
@@ -742,10 +755,14 @@ export class ReadOnlySessionIndexer {
     this.summaryCache.set(file, result);
     if (turnStarts.length <= MAX_INDEXED_TURNS) this.indexedTurns += turnStarts.length;
     else this.summaryCache.set(file, { ...result, turnStarts: undefined });
-    setBounded(this.headerCache, file, {
-      sig, headerId: result.id !== path.basename(file, '.jsonl') ? result.id : undefined,
-      headerCwd: result.cwd || undefined, isSubagent: result.isSubagent
-    }, MAX_HEADER_CACHE);
+    // Never retain the detailed index, file boundary or Magic Context data
+    // through a sidebar row after the smaller summary cache evicts it.
+    const { id, cwd, totalEntries, title, preview, messageCount, model, thinkingLevel, isSubagent, updatedAt, sizeBytes } = result;
+    this.rememberHeader(file, {
+      sig, headerId: id !== path.basename(file, '.jsonl') ? id : undefined,
+      headerCwd: cwd || undefined, isSubagent,
+      listing: { id, cwd, totalEntries, title, preview, messageCount, model, thinkingLevel, isSubagent, updatedAt, sizeBytes }
+    });
     return result;
   }
 
@@ -759,26 +776,31 @@ export class ReadOnlySessionIndexer {
   listSessions(workspaces: WorkspaceRecord[], runningSessionIds: Set<string>): SessionSummary[] {
     const files: string[] = [];
     const unreadable: Array<{ path: string; error: string }> = [];
-    this.collectJsonlFiles(this.sessionsRoot, files, unreadable);
-    const livePaths = new Set<string>();
+    this.collectJsonlFiles(path.resolve(this.sessionsRoot), files, unreadable);
+    const livePaths = new Set(files);
     const summaries: SessionSummary[] = [];
-
-    for (const file of files) {
-      const absPath = path.resolve(file);
-      livePaths.add(absPath);
+    const workspaceIds = new Map<string, string>();
+    for (const ws of workspaces) {
+      const dir = path.resolve(ws.path);
+      if (!workspaceIds.has(dir)) workspaceIds.set(dir, ws.id);
+    }
+    for (const absPath of files) {
       try {
         const stat = fs.statSync(absPath);
-        const cached = this.metadata(absPath, stat);
+        const header = this.headerCache.get(absPath);
+        const cached = header?.listing && header.sig === statSignature(stat)
+          ? header.listing
+          : this.metadata(absPath, stat);
         if (!cached.totalEntries) continue;
 
         // Hide internal subagent sessions from user sidebar
         if (cached.isSubagent) continue;
 
-        const ws = workspaces.find((w) => cached.cwd && path.resolve(w.path) === path.resolve(cached.cwd));
+        const workspaceId = cached.cwd ? workspaceIds.get(path.resolve(cached.cwd)) : undefined;
         summaries.push({
           id: cached.id,
-          workspaceId: ws?.id ?? 'unassigned',
-          workspacePath: cached.cwd || ws?.path || '',
+          workspaceId: workspaceId ?? 'unassigned',
+          workspacePath: cached.cwd,
           title: cached.title || '未命名对话',
           updatedAt: cached.updatedAt,
           messageCount: cached.messageCount,
@@ -811,12 +833,11 @@ export class ReadOnlySessionIndexer {
   resolveSessionFile(sessionId: string): SessionFileLookupResult {
     const files: string[] = [];
     const unreadable: Array<{ path: string; error: string }> = [];
-    this.collectJsonlFiles(this.sessionsRoot, files, unreadable);
+    this.collectJsonlFiles(path.resolve(this.sessionsRoot), files, unreadable);
     const seen = new Set<string>();
     const matches: ResolvedSessionFile[] = [];
 
-    for (const f of files) {
-      const absPath = path.resolve(f);
+    for (const absPath of files) {
       if (seen.has(absPath)) continue;
       seen.add(absPath);
 
@@ -852,12 +873,7 @@ export class ReadOnlySessionIndexer {
               break;
             }
           }
-          setBounded(
-            this.headerCache,
-            absPath,
-            { sig, headerId, headerCwd, isSubagent },
-            MAX_HEADER_CACHE
-          );
+          this.rememberHeader(absPath, { sig, headerId, headerCwd, isSubagent });
         }
       } catch (err) {
         const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -985,11 +1001,23 @@ export class ReadOnlySessionIndexer {
         timestamp: new Date().toISOString(),
         name: title
       });
-      fs.appendFileSync(match, line + '\n', 'utf8');
-      this.invalidateFileCache(match);
+      // Open the existing file without O_CREAT. A concurrent delete must
+      // not leave behind a new file containing only session_info.
+      const fd = fs.openSync(match, fs.constants.O_RDWR | fs.constants.O_APPEND);
+      try {
+        const { size } = fs.fstatSync(fd);
+        const tail = Buffer.alloc(1);
+        if (size && fs.readSync(fd, tail, 0, 1, size - 1) !== 1) throw new Error('Session changed during rename');
+        const separator = size && tail[0] !== 0x0a ? '\n' : '';
+        fs.appendFileSync(fd, separator + line + '\n', 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      // statSignature notices the growth. Keep the old prefix so the tree
+      // and offset indexes can extend it incrementally.
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      throw new Error(`SESSION_RENAME_FAILED: 无法保存会话标题 (${error instanceof Error ? error.message : String(error)})`, { cause: error });
     }
   }
 

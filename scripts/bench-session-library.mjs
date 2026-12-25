@@ -1,0 +1,71 @@
+// Run after pnpm build. Uses only generated sessions under a temporary directory.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { ReadOnlySessionIndexer } from '../packages/host/dist/jsonl-indexer.js';
+
+const count = Number(process.argv[2] ?? 3000);
+const workspaceCount = Number(process.argv[3] ?? 80);
+assert(Number.isSafeInteger(count) && count > 1);
+assert(Number.isSafeInteger(workspaceCount) && workspaceCount > 0);
+const root = fs.mkdtempSync(path.join(tmpdir(), 'pi-library-'));
+const stats = {};
+const read = fs.readSync;
+function measure(name, fn) {
+  let bytes = 0;
+  fs.readSync = (...args) => {
+    const n = read(...args);
+    bytes += n;
+    return n;
+  };
+  const start = performance.now();
+  try {
+    return fn();
+  } finally {
+    stats[name] = { ms: Number((performance.now() - start).toFixed(2)), bytes };
+    fs.readSync = read;
+  }
+}
+
+try {
+  const workspaces = Array.from({ length: workspaceCount }, (_, index) => {
+    const dir = path.join(root, 'ws-' + index);
+    fs.mkdirSync(dir);
+    return { id: 'w-' + index, name: 'Project ' + index, path: dir, createdAt: new Date().toISOString() };
+  });
+  const target = Math.floor(count / 2);
+  const file = n => path.join(workspaces[n % workspaceCount].path, 'timestamped-' + n + '.jsonl');
+  const id = n => 'sess-' + n;
+  const dump = 'x'.repeat(16384);
+  for (let n = 0; n < count; n++) {
+    const lines = [
+      { type: 'session', id: id(n), cwd: workspaces[n % workspaceCount].path, version: 3 },
+      { type: 'message', id: 'u1', message: { role: 'user', content: 'prompt ' + n } },
+      { type: 'message', id: 't1', message: { role: 'toolResult', content: [{ type: 'text', text: dump }] } },
+      { type: 'message', id: 'a1', message: { role: 'assistant', content: 'answer ' + n } }
+    ];
+    fs.writeFileSync(file(n), lines.map(line => JSON.stringify(line)).join('\n') + '\n');
+  }
+  const indexer = new ReadOnlySessionIndexer(root);
+  const list = () => indexer.listSessions(workspaces, new Set([id(target)]));
+  const cold = measure('coldList', list);
+  assert.equal(cold.length, count);
+  assert.deepEqual(measure('warmList', list), cold);
+  const page = () => indexer.readSessionPage(id(target), { tailTurns: 1, compactToolResults: true });
+  assert.equal(measure('firstPage', page).entries.at(-1).id, 'a1');
+  measure('fiveLookups', () => {
+    for (let i = 0; i < 5; i++) assert.equal(indexer.findSessionFile(id(target)), file(target));
+  });
+  fs.appendFileSync(file(target), JSON.stringify({ type: 'message', id: 'u2', message: { role: 'user', content: 'new' } }) + '\n');
+  const changed = measure('appendList', list).find(s => s.id === id(target));
+  assert.equal(changed.workspaceId, workspaces[target % workspaceCount].id);
+  assert.equal(changed.running, true);
+  assert.equal(changed.messageCount, 4);
+  assert.equal(measure('appendPage', page).entries.at(-1).id, 'u2');
+  fs.copyFileSync(file(target), path.join(root, 'duplicate.jsonl'));
+  assert.equal(indexer.resolveSessionFile(id(target)).status, 'conflict');
+  console.log(JSON.stringify({ count, workspaceCount, stats, peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024) }));
+} finally {
+  fs.rmSync(root, { force: true, recursive: true });
+}
