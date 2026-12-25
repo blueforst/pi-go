@@ -114,6 +114,7 @@ export interface ChatItem {
   historyRequest?: HistoryRequest;
   historyError?: string;
   createFailed?: boolean;
+  awaitingRemoteTurn?: boolean;
   pinned?: boolean;
   archived?: boolean;
   updatedAt?: string;
@@ -1163,7 +1164,8 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
     } else {
       // The ordered transport can return an earlier snapshot after the user
       // already sent the next prompt. Never replace the live turn or its deltas.
-      const local = chat.turns !== original.turns && !original.turns.length ? chat.turns : [];
+      const local = chat.turns !== original.turns && chat.turns.length > original.turns.length
+        ? chat.turns.slice(original.turns.length) : [];
       patch = {
         loaded: true,
         turns: local.length ? [...turns, ...local] : turns,
@@ -2878,6 +2880,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   ? {
                       ...c,
                       status: 'running',
+                      awaitingRemoteTurn: undefined,
                       hasNewerTurns: false,
                       newestEntryIndex: undefined,
                       loadingNewerTurns: false,
@@ -4327,6 +4330,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                     hasNewerTurns: resumedPrevChat!.hasNewerTurns,
                     newestEntryIndex: resumedPrevChat!.newestEntryIndex,
                     totalTurns: resumedPrevChat!.totalTurns,
+                    awaitingRemoteTurn: resumedPrevChat!.awaitingRemoteTurn,
                     lastEventSeq: resumedPrevChat!.lastEventSeq,
                     lastEventStreamId: resumedPrevChat!.lastEventStreamId,
                     seenStreamIds: resumedPrevChat!.seenStreamIds
@@ -4636,7 +4640,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         hosts: s.hosts.map(h => h.id !== connectedId ? h : {
           ...h,
           chats: h.chats.map(c => c.id !== sessionId ? c : {
-            ...c, status: 'idle', loaded: false, turns: [], queuedMsg: null,
+            ...c, status: 'idle', loaded: false, turns: [], queuedMsg: null, awaitingRemoteTurn: undefined,
             historyRequest: undefined, historyError: undefined,
             hasOlderTurns: undefined, oldestEntryIndex: undefined, loadingOlderTurns: false,
             hasNewerTurns: undefined, newestEntryIndex: undefined, loadingNewerTurns: false,
@@ -4766,6 +4770,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const seqPatch = seqEval.patch;
 
+    // A prompt sent by a second device has no optimistic user turn here.
+    // Never append its deltas to the last completed reply. Pi normally sends
+    // message_start(user). Older workers may only send deltas, so refresh
+    // the visible tail once on completion and invalidate background caches.
+    if (freshChat.awaitingRemoteTurn && isTerminalSessionEvent(ev)) {
+      const active = get().activeHostId === connectedId && get().activeChatId === sessionId;
+      const history = freshChat.hasNewerTurns;
+      set(s => ({
+        hosts: s.hosts.map(h => h.id !== connectedId ? h : {
+          ...h, chats: h.chats.map(c => c !== freshChat ? c : {
+            ...c, ...seqPatch, status: 'idle', queuedMsg: null, awaitingRemoteTurn: undefined,
+            ...(!history ? {
+              loaded: false, turns: active ? c.turns : [], historyRequest: undefined,
+              loadingOlderTurns: false, loadingNewerTurns: false
+            } : {})
+          })
+        })
+      }));
+      if (active && !history) void loadHistory(sessionId, 'open');
+      return;
+    }
+
     if (evType === 'session_renamed' && typeof ev.title === 'string' && ev.title.trim()) {
       const nextTitle = ev.title.trim();
       set((s) => ({
@@ -4810,9 +4836,31 @@ export const useAppStore = create<AppState>((set, get) => ({
               return c;
             }
             const nextSeqPatch = innerEval.patch;
+            if (evType === 'agent_start' && c.status !== 'running') {
+              return { ...c, ...nextSeqPatch, status: 'running', awaitingRemoteTurn: true,
+                unread: c.unread || s.activeChatId !== sessionId };
+            }
+            const msg = evType === 'message_start' ? ev.message as Record<string, unknown> | undefined : undefined;
+            if (msg?.role === 'user' && c.loaded && !c.hasNewerTurns && c.status === 'running') {
+              const text = extractTextContent(msg.content).text;
+              const tail = c.turns.at(-1);
+              // Local prompts already own a turn. A queued prompt may arrive
+              // within the same agent run, after the preceding reply.
+              if (text && (c.awaitingRemoteTurn || tail?.reply || tail?.steps.length ||
+                  (c.queuedMsg === text && tail?.userText !== text))) {
+                const turn: ChatTurn = {
+                  id: `t-${Date.now().toString(36)}-live-${++liveTurnSeq}`, userText: text,
+                  steps: [], reply: '', stats: '', startedAt: Date.now(), changedFiles: []
+                };
+                return { ...c, ...nextSeqPatch, awaitingRemoteTurn: undefined,
+                  queuedMsg: c.queuedMsg === text ? null : c.queuedMsg,
+                  totalTurns: c.totalTurns === undefined ? undefined : c.totalTurns + 1,
+                  turns: [...c.turns, turn] };
+              }
+            }
             // When lower turns are reclaimed while reading history, c.turns.at(-1) is an
             // older historical turn — keep status/compaction/seq accurate without mutating it.
-            if (c.hasNewerTurns || !c.turns.length) {
+            if (c.awaitingRemoteTurn || c.hasNewerTurns || !c.turns.length) {
               if (evType === 'agent_error' || evType === 'agent_end' || evType === 'agent_settled') {
                 return { ...c, ...nextSeqPatch, id: sessionId, status: 'idle', queuedMsg: null };
               }
@@ -5106,7 +5154,7 @@ export function flushPendingStreamDeltas(sessionId?: string): void {
         if (!d) return c;
         const innerEval = evaluateStreamSeq(c, d.maxSeq, d.streamId);
         if (!innerEval.accept) return c;
-        if (c.hasNewerTurns) {
+        if (c.awaitingRemoteTurn || c.hasNewerTurns) {
           if (Object.keys(innerEval.patch).length === 0) return c;
           hostChanged = true;
           return { ...c, ...innerEval.patch };

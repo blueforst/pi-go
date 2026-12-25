@@ -938,7 +938,7 @@ export function ChatPane({
   const tailVisibleTurn = visibleTurns[visibleTurns.length - 1];
   const lastVisibleTurnId = tailVisibleTurn?.id ?? '';
   const tailTurnRunning = Boolean(
-    isRunning && !hasNewerTurns && tailVisibleTurn && tailVisibleTurn.id === allTurns[allTurns.length - 1]?.id
+    isRunning && !chat?.awaitingRemoteTurn && !hasNewerTurns && tailVisibleTurn && tailVisibleTurn.id === allTurns[allTurns.length - 1]?.id
   );
   const hasMoreAbove = hiddenLocalTurns > 0 || Boolean(chat?.hasOlderTurns);
 

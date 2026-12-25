@@ -1,0 +1,122 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushPendingStreamDeltas, liveTransport, useAppStore as app, type ChatItem } from '../store/useAppStore';
+
+const chat = (overrides: Partial<ChatItem> = {}): ChatItem => ({
+  id: 'a', wsId: 'w', group: 'Today', title: 'A', model: 'Pi', status: 'idle',
+  unread: false, loaded: true, totalTurns: 1, queuedMsg: null,
+  turns: [{ id: 'one', userText: 'first', reply: 'saved', stats: '', steps: [], changedFiles: [] }],
+  ...overrides
+});
+const state = app.getState;
+const current = () => state().hosts[0]!.chats[0]!;
+function setup(overrides?: Partial<ChatItem>) {
+  app.setState({
+    activeHostId: 'h', connectedHostId: 'h', activeChatId: 'a', pendingUiRequests: [],
+    hosts: [{ id: 'h', name: 'h', status: 'online', shortStatus: '', detail: '', workspaces: [], chats: [chat(overrides)] }],
+    showToast: vi.fn()
+  });
+}
+const emit = (seq: number, type: string, data: Record<string, unknown> = {}) =>
+  state().handleLiveHostEvent({ type: 'session_event', sessionId: 'a', seq, streamId: 'stream', event: { type, ...data } });
+const user = (seq: number, text: string) =>
+  emit(seq, 'message_start', { message: { role: 'user', content: [{ type: 'text', text }] } });
+const snapshot = {
+  entries: [
+    { type: 'message', message: { role: 'user', content: 'first' } },
+    { type: 'message', message: { role: 'assistant', content: 'saved' } },
+    { type: 'message', message: { role: 'user', content: 'second' } },
+    { type: 'message', message: { role: 'assistant', content: 'remote' } }
+  ],
+  totalTurns: 2, startEntryIndex: 0, endEntryIndex: 4, running: false, streamId: 'stream', maxSeq: 4
+};
+
+describe('two clients on the same session', () => {
+  beforeEach(() => {
+    vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
+    setup();
+  });
+  afterEach(() => {
+    flushPendingStreamDeltas();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('streams a remote prompt into a new turn, including when the prompt text is repeated', () => {
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue(snapshot);
+    const saved = current().turns[0];
+    emit(1, 'agent_start');
+    expect(current().status).toBe('running');
+    user(2, 'first');
+    user(2, 'first');
+    emit(3, 'tool_execution_start', { toolName: 'read', toolCallId: 'r' });
+    emit(4, 'message_update', { assistantMessageEvent: { type: 'text_delta', delta: 'remote' } });
+    emit(5, 'agent_end');
+    expect(current().turns[0]).toBe(saved);
+    expect(current().turns).toHaveLength(2);
+    expect(current().turns[1]).toMatchObject({ userText: 'first', reply: 'remote', steps: [{ toolName: 'read' }] });
+    expect(current()).toMatchObject({ status: 'idle', totalTurns: 2, lastEventSeq: 5 });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('refreshes once for a worker without user events, frame batching %s', async (batch) => {
+    if (batch) vi.stubGlobal('requestAnimationFrame', () => 1);
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue(snapshot);
+    const saved = current().turns;
+    emit(1, 'agent_start');
+    emit(2, 'message_delta', { delta: 'remote' });
+    emit(3, 'tool_execution_start', { toolName: 'write' });
+    expect(current().turns).toBe(saved);
+    emit(4, 'agent_end');
+    emit(4, 'agent_end');
+    await Promise.resolve();
+    expect(current().turns.map(t => t.reply)).toEqual(['saved', 'remote']);
+    expect(current()).toMatchObject({ status: 'idle', loaded: true, totalTurns: 2 });
+    expect(rpc).toHaveBeenCalledOnce();
+  });
+
+  it('loads a changed inactive session on demand and keeps the unread marker until selected', async () => {
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue(snapshot);
+    app.setState({ activeChatId: null });
+    emit(1, 'agent_start');
+    emit(2, 'message_delta', { delta: 'remote' });
+    emit(4, 'agent_end');
+    expect(current()).toMatchObject({ loaded: false, unread: true, status: 'idle', turns: [] });
+    expect(rpc).not.toHaveBeenCalled();
+    state().selectChat('a');
+    await Promise.resolve();
+    expect(current().turns.map(t => t.reply)).toEqual(['saved', 'remote']);
+    expect(current().unread).toBe(false);
+    expect(rpc).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the reading window in place until the user jumps back to latest', async () => {
+    setup({ hasNewerTurns: true, newestEntryIndex: 2 });
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue(snapshot);
+    const saved = current().turns;
+    emit(1, 'agent_start');
+    user(2, 'second');
+    emit(3, 'message_delta', { delta: 'remote' });
+    emit(4, 'agent_end');
+    expect(current().turns).toBe(saved);
+    expect(current()).toMatchObject({ hasNewerTurns: true, newestEntryIndex: 2, status: 'idle' });
+    expect(rpc).not.toHaveBeenCalled();
+    await state().jumpToLatestTurns('a');
+    expect(current().turns.map(t => t.reply)).toEqual(['saved', 'remote']);
+  });
+
+  it('does not duplicate the local prompt echo and gives an in-run follow-up its own turn', () => {
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ ok: true });
+    expect(state().sendMessageOrCommand('local')).toBe(true);
+    emit(1, 'agent_start');
+    user(2, 'local');
+    emit(3, 'message_delta', { delta: 'reply' });
+    user(4, 'next');
+    emit(5, 'message_delta', { delta: 'other reply' });
+    emit(6, 'agent_end');
+    expect(current().turns.map(t => [t.userText, t.reply])).toEqual([
+      ['first', 'saved'], ['local', 'reply'], ['next', 'other reply']
+    ]);
+    expect(current().totalTurns).toBe(3);
+    expect(rpc).toHaveBeenCalledOnce();
+  });
+});
