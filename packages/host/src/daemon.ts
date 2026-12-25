@@ -127,6 +127,7 @@ export class PiGoHostDaemon {
   private lastReportedWorkerCount = -1;
 
   private readonly operations = new OperationLog();
+  private readonly sessionMutations = new Set<string>();
   private readonly peers = new Map<string, ActivePeer>();
   private readonly pendingPairs = new Map<string, PendingPairRequest>();
   private activePairCode: { code: string; codeHash: string; expiresAt: number } | null = null;
@@ -1021,6 +1022,22 @@ export class PiGoHostDaemon {
   }
 
   private async runRpc(req: ClientRpcRequest): Promise<unknown> {
+    const sid = 'params' in req && req.params && 'sessionId' in req.params ? req.params.sessionId : undefined;
+    if (sid && (this.sessionMutations.has(sid) || this.pool.isStoppingForFileChange(sid))) {
+      throw new Error('SESSION_BUSY: 会话正在变更，请稍后重试');
+    }
+    if (sid && (req.method === 'sessions.delete' || req.method === 'sessions.rewind' || req.method === 'sessions.fork')) {
+      this.sessionMutations.add(sid);
+      try {
+        return await this.applyRpc(req);
+      } finally {
+        this.sessionMutations.delete(sid);
+      }
+    }
+    return this.applyRpc(req);
+  }
+
+  private async applyRpc(req: ClientRpcRequest): Promise<unknown> {
     switch (req.method) {
       case 'host.info': {
         const updateStatus = this.updater.getStatus();
@@ -1345,7 +1362,8 @@ export class PiGoHostDaemon {
               type: 'set_session_name',
               name: title
             })
-            .catch(() => {
+            .catch(err => {
+              if (this.sessionMutations.has(req.params.sessionId)) throw err;
               this.indexer.appendSessionName(req.params.sessionId, title, cwd);
               return { ok: true };
             });
@@ -1396,9 +1414,7 @@ export class PiGoHostDaemon {
         // associated metadata cannot be read for cleanup.
         const hadMeta = Boolean(this.store.getSessionMetaMap()[sid]);
         const hadLiveWorker = Boolean(this.pool.getActiveWorkerInfo(sid));
-        if (preLookup.status === 'found' || hadLiveWorker) {
-          this.pool.stopWorkerGracefully(sid, { discardUnmaterialized: true });
-        }
+        await this.pool.stopWorkerAndWait(sid, 2000, { discardUnmaterialized: true });
         const delResult = this.indexer.deleteSessionFileDetailed(sid);
         if (delResult.status === 'conflict') {
           throw new SessionConflictError(sid, delResult.paths);
@@ -1464,28 +1480,16 @@ export class PiGoHostDaemon {
 
           if (hasIndexFromEnd) {
             const idx = msgs.length - 1 - req.params.userIndexFromEnd!;
-            let picked = idx >= 0 && idx < msgs.length ? msgs[idx] : undefined;
-            if (expectedText && picked && typeof picked.text === 'string' && picked.text.trim() !== expectedText) {
-              picked = undefined;
-              for (let i = Math.min(idx, msgs.length - 1); i >= 0; i--) {
-                if (typeof msgs[i]?.text === 'string' && msgs[i]!.text!.trim() === expectedText) {
-                  picked = msgs[i];
-                  break;
-                }
-              }
-            }
-            if (picked?.entryId) {
+            const picked = idx >= 0 && idx < msgs.length ? msgs[idx] : undefined;
+            if (picked && (!expectedText || picked.text?.trim() === expectedText)) {
               entryId = picked.entryId.trim();
             } else {
-              try {
-                const diskMatch = this.indexer.findUserMessageEntry(oldSid, {
-                  userIndexFromEnd: req.params.userIndexFromEnd,
-                  expectedText: req.params.expectedText
-                });
-                if (diskMatch?.entryId) entryId = diskMatch.entryId;
-              } catch {
-                // fall through to latest check below
-              }
+              const diskMatch = this.indexer.findUserMessageEntry(oldSid, {
+                userIndexFromEnd: req.params.userIndexFromEnd,
+                expectedText: req.params.expectedText
+              });
+              if (!diskMatch?.entryId) throw new Error('FORK_ENTRY_NOT_FOUND: 未找到要分叉的消息，请刷新后重试');
+              entryId = diskMatch.entryId;
             }
           }
 
@@ -1557,11 +1561,12 @@ export class PiGoHostDaemon {
       case 'sessions.rewind': {
         const sid = req.params.sessionId;
         this.resolveSessionCwd(sid);
+        const rewind = this.indexer.prepareRewind(sid, req.params);
         await this.pool.stopWorkerAndWait(sid);
-        const res = this.indexer.rewindSessionFile(sid, {
-          entryId: req.params.entryId,
-          userIndexFromEnd: req.params.userIndexFromEnd,
-          expectedText: req.params.expectedText
+        const res = rewind();
+        this.broadcastToPeers({
+          type: 'session_event', sessionId: sid, seq: 0,
+          event: { type: 'session_rewound', remainingTurns: res.remainingTurns }
         });
         return {
           ok: true,
@@ -1883,7 +1888,9 @@ export class PiGoHostDaemon {
       // forked or reopened the session. Do not respawn it or replace their name.
       const current = this.pool.getActiveWorkerInfo(sessionId);
       if (!title || current?.streamId !== worker.streamId || current.title) return;
-      await this.pool.sendRpc(sessionId, cwd, { type: 'set_session_name', name: title }).catch(() => {
+      if (this.sessionMutations.has(sessionId)) return;
+      await this.pool.sendRpc(sessionId, cwd, { type: 'set_session_name', name: title }).catch(err => {
+        if (this.sessionMutations.has(sessionId)) throw err;
         this.indexer.appendSessionName(sessionId, title, cwd);
       });
       this.pool.setWorkerTitle(sessionId, title);

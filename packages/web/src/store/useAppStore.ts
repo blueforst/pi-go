@@ -112,6 +112,7 @@ export interface ChatItem {
   historyAccess?: number;
   historyRequest?: HistoryRequest;
   historyError?: string;
+  deferredDraft?: string;
   createFailed?: boolean;
   pinned?: boolean;
   archived?: boolean;
@@ -1207,6 +1208,73 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
   }
 }
 
+type ForkLocator = { entryId?: string; userIndexFromEnd?: number; expectedText?: string };
+
+async function forkChat(source: ChatItem, locator: ForkLocator, targetText?: string): Promise<boolean> {
+  const { getState, setState } = useAppStore;
+  const hostId = getState().activeHostId;
+  const generation = hydrationSeq;
+  if (!currentHostConnection(hostId, generation)) return false;
+  try {
+    const res = await liveTransport.rpc<{
+      ok?: boolean; cancelled?: boolean; sessionId?: string; workspaceId?: string; text?: string;
+    }>({ method: 'sessions.fork', params: { sessionId: source.id, ...locator } });
+    if (!currentHostConnection(hostId, generation)) return false;
+    if (res?.cancelled) {
+      getState().showToast('分叉操作已取消');
+      return false;
+    }
+    if (res?.ok === false) throw new Error('宿主机未确认分叉');
+    const id = res?.sessionId;
+    if (!id || id === source.id) {
+      getState().showToast('已分叉当前会话');
+      return true;
+    }
+
+    let listed: { id: string; workspaceId?: string; title?: string; updatedAt?: string;
+      pinned?: boolean; archived?: boolean; sizeBytes?: number } | undefined;
+    try {
+      const list = await liveTransport.rpc<{ sessions: Array<NonNullable<typeof listed>> }>({
+        method: 'sessions.list', params: {}
+      });
+      listed = list.sessions.find(item => item.id === id);
+    } catch { /* The fork succeeded. Fall back to the source's workspace. */ }
+    if (!currentHostConnection(hostId, generation)) return false;
+    const stillHere = getState().activeChatId === source.id;
+    const text = res.text?.trim() ? res.text : targetText;
+    setState(cur => ({
+      hosts: cur.hosts.map(h => {
+        if (h.id !== hostId || h.chats.some(c => c.id === id)) return h;
+        const fork: ChatItem = {
+          id, wsId: listed?.workspaceId || res.workspaceId || source.wsId || h.workspaces[0]?.id || '',
+          group: '今天', title: listed?.title || `${source.title} (分支)`,
+          status: 'idle', unread: !stillHere, model: source.model, loaded: false,
+          pinned: Boolean(listed?.pinned), archived: Boolean(listed?.archived),
+          updatedAt: listed?.updatedAt || new Date().toISOString(), sizeBytes: listed?.sizeBytes,
+          turns: [], queuedMsg: null, deferredDraft: !stillHere ? text : undefined
+        };
+        return { ...h, chats: [fork, ...h.chats] };
+      })
+    }));
+    if (stillHere) {
+      getState().selectChat(id);
+      if (text) {
+        setState({ pendingDraftRestore: { text, seq: Date.now(), force: !!targetText, focus: !!targetText } });
+      }
+    }
+    getState().showToast(stillHere ? '已分叉并切换到新对话' : '已分叉，新对话已加入列表');
+    return true;
+  } catch (err) {
+    if (getState().activeHostId === hostId) getState().showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
+function rewindKey(hostId: string, chatId: string): string {
+  return JSON.stringify([hydrationSeq, hostId, chatId]);
+}
+const pendingRewinds = new Set<string>();
+
 type SessionEdit = { title: string } | { pinned: boolean } | { archived: boolean };
 const editingSessions = new Set<string>();
 
@@ -2129,6 +2197,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const access = ++historyClock;
     set({
       activeChatId,
+      ...(targetChat?.deferredDraft
+        ? { pendingDraftRestore: { text: targetChat.deferredDraft, seq: Date.now(), focus: true } } : {}),
       activeModelKey: nextModelKey,
       activeThinking: nextThinking,
       settingsOpen: false,
@@ -2136,7 +2206,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       hosts: s.hosts.map(h => {
         if (h !== activeHost) return h;
         const chats = h.chats.map(c => {
-          if (c === targetChat) return { ...c, historyAccess: access, unread: false };
+          if (c === targetChat) return { ...c, historyAccess: access, unread: false, deferredDraft: undefined };
           if (c.id === s.activeChatId && !c.historyAccess) return { ...c, historyAccess: access - 1 };
           return c;
         });
@@ -2206,6 +2276,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       return false;
     }
 
+    const generation = hydrationSeq;
+    if (s.activeChatId && pendingRewinds.has(rewindKey(s.activeHostId, s.activeChatId))) {
+      s.showToast('对话正在撤回，请稍后再发');
+      return false;
+    }
+
     // 3-way slash dispatch (§5.5)
     if (text.startsWith('/')) {
       const [cmd, ...rest] = text.split(/\s+/);
@@ -2235,9 +2311,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         void liveTransport
           .rpc({ method: 'sessions.compact', params: { sessionId: targetSessionId } })
           .then(() => {
+            if (!currentHostConnection(s.activeHostId, generation)) return;
             set((cur) => ({
               hosts: cur.hosts.map((h) =>
-                h.id !== cur.activeHostId
+                h.id !== s.activeHostId
                   ? h
                   : {
                       ...h,
@@ -2260,85 +2337,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         const sourceHostId = s.activeHostId;
         const oldSessionId = s.activeChatId;
         const sourceChat = s.hosts.find((h) => h.id === sourceHostId)?.chats.find((c) => c.id === oldSessionId);
-        void liveTransport
-          .rpc<{
-            ok?: boolean;
-            cancelled?: boolean;
-            sessionId?: string;
-            oldSessionId?: string;
-            workspaceId?: string;
-            text?: string;
-          }>({
-            method: 'sessions.fork',
-            params: { sessionId: oldSessionId, ...(arg ? { entryId: arg } : {}) }
-          })
-          .then(async (res) => {
-            if (res?.cancelled) {
-              get().showToast('分叉操作已取消');
-              return;
-            }
-            const newSid = res?.sessionId;
-            if (!newSid || newSid === oldSessionId) {
-              get().showToast('已分叉当前会话');
-              return;
-            }
-
-            // Refresh session list so the forked session appears alongside the original
-            let listedSessions: Array<{
-              id: string;
-              workspaceId: string;
-              title: string;
-              updatedAt?: string;
-              running?: boolean;
-              pinned?: boolean;
-              archived?: boolean;
-              sizeBytes?: number;
-            }> = [];
-            try {
-              const listRes = await liveTransport.rpc<{ sessions: typeof listedSessions }>({
-                method: 'sessions.list',
-                params: {}
-              });
-              listedSessions = listRes.sessions || [];
-            } catch {
-              // fallback to synthesizing entry below
-            }
-
-            set((cur) => ({
-              ...(typeof res?.text === 'string' && res.text.trim()
-                ? { pendingDraftRestore: { text: res.text, seq: Date.now() } }
-                : {}),
-              hosts: cur.hosts.map((h) => {
-                if (h.id !== sourceHostId) return h;
-                const existingById = new Map(h.chats.map((c) => [c.id, c]));
-                const listedNew = listedSessions.find((x) => x.id === newSid);
-                const forkedItem: ChatItem = existingById.get(newSid) ?? {
-                  id: newSid,
-                  wsId: listedNew?.workspaceId || res?.workspaceId || sourceChat?.wsId || h.workspaces[0]?.id || '',
-                  group: '今天',
-                  title: listedNew?.title || `${sourceChat?.title || '分叉对话'} (分支)`,
-                  status: 'idle',
-                  unread: false,
-                  model: sourceChat?.model || 'Pi RPC',
-                  loaded: false,
-                  pinned: Boolean(listedNew?.pinned),
-                  archived: Boolean(listedNew?.archived),
-                  updatedAt: listedNew?.updatedAt || new Date().toISOString(),
-                  sizeBytes: listedNew?.sizeBytes,
-                  turns: [],
-                  queuedMsg: null
-                };
-                const nextChats = existingById.has(newSid)
-                  ? h.chats.map((c) => (c.id === newSid ? forkedItem : c))
-                  : [forkedItem, ...h.chats];
-                return { ...h, chats: nextChats };
-              })
-            }));
-
-            get().selectChat(newSid);
-            get().showToast('已分叉并切换到新对话');
-          })
-          .catch((err) => get().showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`));
+        if (!sourceChat) return false;
+        void forkChat(sourceChat, arg ? { entryId: arg } : {});
         return true;
       }
       if (cmd === '/ctx-status') {
@@ -2404,6 +2404,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         loaded: true,
         createFailed: false,
         turns: [turn],
+        totalTurns: 1,
         queuedMsg: null
       };
       pendingCreateControls.set(tempId, { queuedPrompts: [] });
@@ -2453,6 +2454,10 @@ export const useAppStore = create<AppState>((set, get) => ({
             )
           }));
 
+          if (!currentHostConnection(host.id, generation)) {
+            pendingCreateControls.delete(tempId);
+            return;
+          }
           // Replay any early host events that arrived for realSessionId before sessions.create returned
           const bucket = earlySessionEvents.get(realSessionId);
           if (bucket) {
@@ -2714,7 +2719,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           const uncertain = err instanceof DeliveryUnknownError;
           const msg = err instanceof Error ? err.message : String(err);
           set((cur) => ({
-            pendingDraftRestore: { text, seq: Date.now() },
+            ...(cur.activeHostId === host.id && cur.activeChatId === tempId
+              ? { pendingDraftRestore: { text, seq: Date.now() } } : {}),
             hosts: cur.hosts.map((h) =>
               h.id !== host.id
                 ? h
@@ -2817,6 +2823,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                       hasNewerTurns: false,
                       newestEntryIndex: undefined,
                       loadingNewerTurns: false,
+                      ...(c.totalTurns !== undefined ? { totalTurns: c.totalTurns + 1 } : {}),
                       turns: hadReclaimedBottom ? [nextTurn] : [...c.turns, nextTurn]
                     }
                   : c
@@ -2868,7 +2875,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                 : {
                     ...h,
                     chats: h.chats.map((c) => {
-                      if (c.id !== chatIdForBackfill || c.hasNewerTurns) return c;
+                      if (c.id !== chatIdForBackfill || c.hasNewerTurns || c.turns[0]?.id !== nextTurn.id ||
+                          !currentHostConnection(hostIdForBackfill, generation)) return c;
                       const existingIds = new Set(c.turns.map((t) => t.id));
                       const dedupTail = tailTurns.filter((t) => !existingIds.has(t.id));
                       return {
@@ -2970,6 +2978,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const hostId = s.activeHostId;
     const chatId = s.activeChatId;
+    const generation = hydrationSeq;
     if (!chatId || isPendingChatId(chatId)) {
       s.showToast('新对话正在创建中，请稍候再撤回');
       return { ok: false };
@@ -2981,7 +2990,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (turnIndex < 0) return { ok: false };
     const targetTurn = chat.turns[turnIndex]!;
 
-    let locator: { entryId?: string; userIndexFromEnd?: number; expectedText?: string };
+    const key = rewindKey(hostId, chatId);
+    if (pendingRewinds.has(key)) return { ok: false };
+    let locator: ForkLocator & { expectedUserTurns?: number };
     if (targetTurn.userEntryId) {
       locator = {
         entryId: targetTurn.userEntryId,
@@ -2994,6 +3005,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       locator = {
         userIndexFromEnd: countAfter,
+        ...(typeof chat.totalTurns === 'number' ? { expectedUserTurns: chat.totalTurns } : {}),
         ...(targetTurn.userText ? { expectedText: targetTurn.userText } : {})
       };
     } else {
@@ -3001,6 +3013,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { ok: false };
     }
 
+    pendingRewinds.add(key);
     try {
       const res = await liveTransport.rpc<{
         ok?: boolean;
@@ -3015,10 +3028,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         params: { sessionId: chatId, ...locator }
       });
 
+      if (!res?.ok || (!res.rewound && !res.inMemoryOnly)) throw new Error('宿主机未确认撤回，已保留记录');
+      if (!currentHostConnection(hostId, generation)) return { ok: false };
+      clearPendingStreamDeltas(chatId);
+      const stillHere = get().activeChatId === chatId;
       const restoredText = typeof res?.text === 'string' && res.text ? res.text : targetTurn.userText;
 
       set((cur) => ({
-        ...(opts?.resendText === undefined
+        ...(stillHere && opts?.resendText === undefined
           ? { pendingDraftRestore: { text: restoredText, seq: Date.now(), force: true, focus: true } }
           : {}),
         hosts: cur.hosts.map((h) =>
@@ -3029,10 +3046,17 @@ export const useAppStore = create<AppState>((set, get) => ({
                 chats: h.chats.map((c) => {
                   if (c.id !== chatId) return c;
                   const idxNow = c.turns.findIndex((t) => t.id === turnId);
-                  const cutIdx = idxNow >= 0 ? idxNow : Math.min(turnIndex, c.turns.length);
                   return {
                     ...c,
-                    turns: c.turns.slice(0, cutIdx),
+                    // A page may have replaced the visible window during the RPC.
+                    // Reload when the target was evicted, never cut an unrelated row.
+                    turns: idxNow >= 0 ? c.turns.slice(0, idxNow) : [],
+                    loaded: idxNow >= 0,
+                    historyRequest: undefined,
+                    historyError: undefined,
+                    loadingOlderTurns: false,
+                    loadingNewerTurns: false,
+                    deferredDraft: stillHere ? undefined : restoredText,
                     status: 'idle',
                     queuedMsg: null,
                     hasNewerTurns: false,
@@ -3041,15 +3065,25 @@ export const useAppStore = create<AppState>((set, get) => ({
                     totalTurns: typeof res?.remainingTurns === 'number' ? res.remainingTurns : c.totalTurns,
                     lastEventSeq: undefined,
                     lastEventStreamId: undefined,
-                    seenStreamIds: undefined
+                    seenStreamIds: c.lastEventStreamId
+                      ? [...(c.seenStreamIds || []), c.lastEventStreamId].slice(-MAX_SEEN_STREAM_IDS) : c.seenStreamIds
                   };
                 })
               }
         )
       }));
 
+      pendingRewinds.delete(key);
+      if (!stillHere || get().activeChatId !== chatId || !currentHostConnection(hostId, generation)) {
+        return { ok: true, text: restoredText };
+      }
+      if (!get().hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId)?.loaded) {
+        await loadHistory(chatId, 'open');
+      }
       if (opts?.resendText !== undefined) {
-        get().sendMessageOrCommand(opts.resendText);
+        if (get().activeChatId === chatId && currentHostConnection(hostId, generation)) {
+          get().sendMessageOrCommand(opts.resendText);
+        }
       } else {
         get().showToast('已撤回到输入框，修改后可重新发送');
       }
@@ -3057,6 +3091,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       get().showToast(`撤回失败：${err instanceof Error ? err.message : String(err)}`);
       return { ok: false };
+    } finally {
+      pendingRewinds.delete(key);
     }
   },
 
@@ -3078,12 +3114,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (turnIndex < 0) return false;
     const targetTurn = sourceChat.turns[turnIndex]!;
 
-    const forkParams: {
-      sessionId: string;
-      entryId?: string;
-      userIndexFromEnd?: number;
-      expectedText?: string;
-    } = { sessionId: oldSessionId };
+    const forkParams: ForkLocator = {};
 
     if (targetTurn.userEntryId) {
       forkParams.entryId = targetTurn.userEntryId;
@@ -3094,90 +3125,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       forkParams.userIndexFromEnd = countAfter;
       if (targetTurn.userText) forkParams.expectedText = targetTurn.userText;
-    }
-
-    try {
-      const res = await liveTransport.rpc<{
-        ok?: boolean;
-        cancelled?: boolean;
-        sessionId?: string;
-        oldSessionId?: string;
-        workspaceId?: string;
-        text?: string;
-      }>({
-        method: 'sessions.fork',
-        params: forkParams
-      });
-      if (res?.cancelled) {
-        get().showToast('分叉操作已取消');
-        return false;
-      }
-      const newSid = res?.sessionId;
-      if (!newSid || newSid === oldSessionId) {
-        get().showToast('已分叉当前会话');
-        return true;
-      }
-
-      let listedSessions: Array<{
-        id: string;
-        workspaceId: string;
-        title: string;
-        updatedAt?: string;
-        running?: boolean;
-        pinned?: boolean;
-        archived?: boolean;
-        sizeBytes?: number;
-      }> = [];
-      try {
-        const listRes = await liveTransport.rpc<{ sessions: typeof listedSessions }>({
-          method: 'sessions.list',
-          params: {}
-        });
-        listedSessions = listRes.sessions || [];
-      } catch {
-        // fallback to synthesizing entry below
-      }
-
-      const restoredText = typeof res?.text === 'string' && res.text.trim() ? res.text : targetTurn.userText;
-
-      set((cur) => ({
-        ...(restoredText
-          ? { pendingDraftRestore: { text: restoredText, seq: Date.now(), force: true, focus: true } }
-          : {}),
-        hosts: cur.hosts.map((h) => {
-          if (h.id !== sourceHostId) return h;
-          const existingById = new Map(h.chats.map((c) => [c.id, c]));
-          const listedNew = listedSessions.find((x) => x.id === newSid);
-          const forkedItem: ChatItem = existingById.get(newSid) ?? {
-            id: newSid,
-            wsId: listedNew?.workspaceId || res?.workspaceId || sourceChat?.wsId || h.workspaces[0]?.id || '',
-            group: '今天',
-            title: listedNew?.title || `${sourceChat?.title || '分叉对话'} (分支)`,
-            status: 'idle',
-            unread: false,
-            model: sourceChat?.model || 'Pi RPC',
-            loaded: false,
-            pinned: Boolean(listedNew?.pinned),
-            archived: Boolean(listedNew?.archived),
-            updatedAt: listedNew?.updatedAt || new Date().toISOString(),
-            sizeBytes: listedNew?.sizeBytes,
-            turns: [],
-            queuedMsg: null
-          };
-          const nextChats = existingById.has(newSid)
-            ? h.chats.map((c) => (c.id === newSid ? forkedItem : c))
-            : [forkedItem, ...h.chats];
-          return { ...h, chats: nextChats };
-        })
-      }));
-
-      get().selectChat(newSid);
-      get().showToast('已从该消息分叉并切换到新对话');
-      return true;
-    } catch (err) {
-      get().showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`);
+    } else {
+      s.showToast('请先滚动至最新消息或刷新历史后再分叉此条消息');
       return false;
     }
+    return forkChat(sourceChat, forkParams, targetTurn.userText);
   },
 
   renameActiveChat: (title) => {
@@ -4617,6 +4569,30 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (evType !== 'session_deleted') {
         bufferEarlySessionEvent(msg);
       }
+      return;
+    }
+
+    if (evType === 'session_rewound') {
+      if (pendingRewinds.has(rewindKey(connectedId, sessionId))) return;
+      clearPendingStreamDeltas(sessionId);
+      earlySessionEvents.delete(sessionId);
+      resyncingSessions.delete(sessionId);
+      set(s => ({
+        hosts: s.hosts.map(h => h.id !== connectedId ? h : {
+          ...h,
+          chats: h.chats.map(c => c.id !== sessionId ? c : {
+            ...c, status: 'idle', loaded: false, turns: [], queuedMsg: null,
+            historyRequest: undefined, historyError: undefined,
+            hasOlderTurns: undefined, oldestEntryIndex: undefined, loadingOlderTurns: false,
+            hasNewerTurns: undefined, newestEntryIndex: undefined, loadingNewerTurns: false,
+            totalTurns: typeof ev.remainingTurns === 'number' ? ev.remainingTurns : undefined,
+            lastEventSeq: undefined, lastEventStreamId: undefined,
+            seenStreamIds: c.lastEventStreamId
+              ? [...(c.seenStreamIds || []), c.lastEventStreamId].slice(-MAX_SEEN_STREAM_IDS) : c.seenStreamIds
+          })
+        })
+      }));
+      if (get().activeHostId === connectedId && get().activeChatId === sessionId) void loadHistory(sessionId, 'open');
       return;
     }
 

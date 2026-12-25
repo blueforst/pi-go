@@ -82,6 +82,10 @@ export interface ActiveWorkerInfo {
 
 export class SessionPool {
   private readonly workers = new Map<string, WorkerEntry>();
+  // A graceful stop releases pool capacity immediately. File mutation must
+  // still wait for every previous process using that session to exit.
+  private readonly exiting = new Map<string, Set<Promise<void>>>();
+  private readonly awaitingFileStop = new Set<string>();
   private readonly sessionMaxSeq = new Map<string, number>();
   private readonly poolBootId = randomBytes(4).toString('hex');
   private streamSeq = 0;
@@ -237,7 +241,7 @@ export class SessionPool {
   }
 
   get busyWorkerCount(): number {
-    let count = 0;
+    let count = this.awaitingFileStop.size;
     for (const worker of this.workers.values()) {
       if (this.isWorkerBusy(worker)) count++;
     }
@@ -490,6 +494,7 @@ export class SessionPool {
   }
 
   ensureWorker(sessionId: string, cwd: string, opts?: { create?: boolean }): WorkerEntry {
+    if (this.isStoppingForFileChange(sessionId)) throw new Error('SESSION_BUSY: 正在等待 Pi 会话进程退出');
     const create = Boolean(opts?.create);
     const existing = this.workers.get(sessionId);
     if (existing) {
@@ -1185,6 +1190,22 @@ export class SessionPool {
     const worker = this.workers.get(sessionId);
     if (!worker) return;
     const proc = worker.proc;
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const pending = this.exiting.get(sessionId) ?? new Set<Promise<void>>();
+      this.exiting.set(sessionId, pending);
+      const exited = new Promise<void>(resolve => {
+        const done = () => {
+          proc.off('exit', done);
+          proc.off('close', done);
+          pending.delete(exited);
+          if (!pending.size) this.exiting.delete(sessionId);
+          resolve();
+        };
+        proc.once('exit', done);
+        proc.once('close', done);
+      });
+      pending.add(exited);
+    }
     this.failAndRemoveWorker(worker, 'PI_WORKER_STOPPED: Pi 会话进程已被主动停止', {
       emitError: false,
       discardUnmaterialized: opts?.discardUnmaterialized
@@ -1199,36 +1220,42 @@ export class SessionPool {
     }
   }
 
-  /**
-   * Gracefully stops a worker and waits for its child process to close before
-   * performing on-disk JSONL mutations (such as session rewind).
-   */
-  async stopWorkerAndWait(sessionId: string, timeoutMs = 2000): Promise<void> {
+  isStoppingForFileChange(sessionId: string): boolean {
+    return this.awaitingFileStop.has(sessionId);
+  }
+
+  /** A timeout fails the operation, but keeps the session blocked until actual exit. */
+  async stopWorkerAndWait(
+    sessionId: string, timeoutMs = 2000, opts?: { discardUnmaterialized?: boolean }
+  ): Promise<void> {
+    if (this.isStoppingForFileChange(sessionId)) throw new Error('SESSION_BUSY: 正在等待 Pi 会话进程退出');
+    this.awaitingFileStop.add(sessionId);
+    const release = () => {
+      this.awaitingFileStop.delete(sessionId);
+      this.onPendingRpcChange?.();
+    };
     const worker = this.workers.get(sessionId);
-    if (!worker) return;
-    const proc = worker.proc;
-    if (worker.running) {
+    if (worker?.running) {
       worker.running = false;
       this.emitEvent(worker, { type: 'agent_end', aborted: true });
     }
-    if (proc && proc.exitCode === null && proc.signalCode === null) {
-      const exited = new Promise<void>((resolve) => {
-        let done = false;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          resolve();
-        };
-        const timer = setTimeout(finish, timeoutMs);
-        proc.once('close', finish);
-        proc.once('exit', finish);
-      });
-      this.stopWorkerGracefully(sessionId);
-      await exited;
+    this.stopWorkerGracefully(sessionId, opts);
+    const pending = this.exiting.get(sessionId);
+    if (!pending?.size) {
+      release();
       return;
     }
-    this.stopWorkerGracefully(sessionId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all(pending).then(release),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('PI_STOP_TIMEOUT: Pi 会话进程尚未退出，未修改会话文件')), timeoutMs);
+        })
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

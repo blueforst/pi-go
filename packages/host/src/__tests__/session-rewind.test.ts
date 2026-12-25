@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,6 +56,107 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
 
     return { daemon, store, indexer, ws, dispatch };
   }
+
+  function seed() {
+    const ctx = setupHost();
+    const sessionId = 'sess-guard';
+    const file = ctx.indexer.createSessionFile(sessionId, ctx.ws.path);
+    const row = (id: string, content: string) => JSON.stringify({
+      type: 'message', id, message: { role: 'user', content }
+    }) + '\n';
+    fs.appendFileSync(file, row('one', '重复') + row('two', '保留这条') + row('three', '重复'));
+    const before = fs.readFileSync(file);
+    const rewind = (params: Record<string, unknown>) => ctx.dispatch({
+      id: 'rw', method: 'sessions.rewind', params: { sessionId, ...params }
+    });
+    return { ...ctx, file, sessionId, before, row, rewind };
+  }
+
+  it('rejects stale ids, positions and ambiguous matches before touching a running worker', async () => {
+    const { daemon, sessionId, ws, before, file, row, rewind } = seed();
+    daemon.pool.ensureWorker(sessionId, ws.path);
+    await expect(rewind({ entryId: 'two', expectedText: '重复' })).rejects.toThrow(/SESSION_CHANGED/);
+    await expect(rewind({ userIndexFromEnd: 1, expectedText: '重复' })).rejects.toThrow(/REWIND_ENTRY_NOT_FOUND/);
+    await expect(rewind({ userIndexFromEnd: -1 })).rejects.toThrow(/INVALID_TURN_INDEX/);
+    await expect(rewind({ userIndexFromEnd: 0, expectedText: '重复', expectedUserTurns: 2 })).rejects.toThrow(/SESSION_CHANGED/);
+    expect(fs.readFileSync(file)).toEqual(before);
+    fs.appendFileSync(file, row('one', '重复'));
+    await expect(rewind({ entryId: 'one' })).rejects.toThrow(/AMBIGUOUS_ENTRY_ID/);
+    expect(daemon.pool.hasWorker(sessionId)).toBe(true);
+  });
+
+  it('leaves an identical previous prompt untouched when the newest copy is only optimistic', async () => {
+    const { before, file, rewind } = seed();
+    await expect(rewind({ userIndexFromEnd: 0, expectedText: '重复', expectedUserTurns: 4 }))
+      .resolves.toMatchObject({ ok: true, inMemoryOnly: true, remainingTurns: 3 });
+    expect(fs.readFileSync(file)).toEqual(before);
+  });
+
+  it('does not commit a stale prefix when the file is appended during shutdown or fsync', () => {
+    const { sessionId, file, indexer, before, row } = seed();
+    const change = row('four', 'appended');
+    const apply = indexer.prepareRewind(sessionId, { entryId: 'two' });
+    fs.appendFileSync(file, change);
+    expect(apply).toThrow(/SESSION_CHANGED/);
+    const sync = fs.fsyncSync;
+    vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(fd => {
+      sync(fd);
+      fs.appendFileSync(file, change);
+    });
+    expect(() => indexer.rewindSessionFile(sessionId, { entryId: 'two' })).toThrow(/SESSION_CHANGED/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before.toString() + change + change);
+    expect(fs.readdirSync(path.dirname(file)).filter(n => n.includes('.rewind.'))).toEqual([]);
+  });
+
+  it('fails closed on an early EOF or zero-byte write and preserves private file permissions', () => {
+    const { sessionId, file, indexer, before } = seed();
+    fs.chmodSync(file, 0o600);
+    const apply = indexer.prepareRewind(sessionId, { entryId: 'two' });
+    const read = vi.spyOn(fs, 'readSync').mockReturnValueOnce(0);
+    expect(apply).toThrow(/REWIND_SHORT_READ/);
+    read.mockRestore();
+    const write = vi.spyOn(fs, 'writeSync').mockReturnValueOnce(0);
+    expect(apply).toThrow(/REWIND_SHORT_WRITE/);
+    write.mockRestore();
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(fs.readdirSync(path.dirname(file)).filter(n => n.includes('.rewind.'))).toEqual([]);
+    expect(apply()).toMatchObject({ rewound: true, remainingTurns: 1 });
+    expect(fs.readFileSync(file, 'utf8')).toBe(before.toString().split('\n').slice(0, 2).join('\n') + '\n');
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('looks up a known user turn without decoding the entire indexed session', () => {
+    const { sessionId, file, row, indexer } = seed();
+    fs.appendFileSync(file, row('huge', 'x'.repeat(2 * 1024 * 1024)) + row('end', 'done'));
+    indexer.listSessions([], new Set());
+    const reads = vi.spyOn(fs, 'readSync');
+    expect(indexer.findUserMessageEntry(sessionId, { entryId: 'end' })).toMatchObject({ text: 'done', userIndex: 4 });
+    expect(reads.mock.results.reduce((sum, result) => sum + Number(result.value), 0)).toBeLessThan(32 * 1024);
+  });
+
+  it('blocks concurrent changes and never treats a stop timeout as permission to rewrite the file', async () => {
+    const { daemon, ws, sessionId, file, before, rewind, dispatch } = seed();
+    const worker = daemon.pool.ensureWorker(sessionId, ws.path);
+    const proc = Object.assign(new EventEmitter(), {
+      exitCode: null, signalCode: null, stdin: { end: vi.fn() }, kill: vi.fn()
+    });
+    worker.proc = proc as unknown as NonNullable<typeof worker.proc>;
+    const stop = daemon.pool.stopWorkerAndWait.bind(daemon.pool);
+    vi.spyOn(daemon.pool, 'stopWorkerAndWait').mockImplementation(id => stop(id, 30));
+    const pending = rewind({ entryId: 'two' });
+    await expect(rewind({ entryId: 'one' })).rejects.toThrow(/SESSION_BUSY/);
+    await expect(dispatch({ id: 'del', method: 'sessions.delete', params: { sessionId } })).rejects.toThrow(/SESSION_BUSY/);
+    await expect(pending).rejects.toThrow(/PI_STOP_TIMEOUT/);
+    expect(daemon.pool.busyWorkerCount).toBe(1);
+    expect(() => daemon.pool.ensureWorker(sessionId, ws.path)).toThrow(/SESSION_BUSY/);
+    expect(fs.readFileSync(file)).toEqual(before);
+    proc.emit('exit');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(daemon.pool.busyWorkerCount).toBe(0);
+    expect(fs.readFileSync(file)).toEqual(before);
+    await expect(rewind({ entryId: 'two' })).resolves.toMatchObject({ ok: true, remainingTurns: 1 });
+  });
 
   it('atomically rewinds a middle turn by entryId, preserving earlier entries and returning recalled text', async () => {
     const { indexer, ws, dispatch } = setupHost();

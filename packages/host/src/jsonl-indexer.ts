@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import { extractLatestCtxStatusEntry } from './magic-context.js';
@@ -127,6 +128,13 @@ export type DeleteSessionFileResult =
   | { status: 'not_found' }
   | { status: 'conflict'; paths: string[] }
   | { status: 'io_error'; filePath: string; error: string; retryable?: boolean; unreadablePaths?: string[] };
+
+interface UserMessageLocator {
+  entryId?: string;
+  userIndexFromEnd?: number;
+  expectedText?: string;
+  expectedUserTurns?: number;
+}
 
 export interface MatchedUserEntry {
   entryId?: string;
@@ -295,6 +303,7 @@ interface CachedHeaderInfo {
 }
 
 interface TurnOffset {
+  id?: string;
   entry: number;
   offset: number;
 }
@@ -725,7 +734,10 @@ export class ReadOnlySessionIndexer {
       } else if (entry.type === 'message' && entry.message) {
         result.messageCount++;
         const isUser = entry.message.role === 'user';
-        if (isUser) turnStarts.push({ entry: entryIndex, offset });
+        if (isUser) {
+          const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+          turnStarts.push({ entry: entryIndex, offset, id: id ? Buffer.from(id).toString('utf8') : undefined });
+        }
         const txt = extractPreviewFromContent(entry.message.content, 120, false);
         if (!result.title && isUser && txt) result.title = previewOf(txt, 48);
         if (txt) result.preview = txt;
@@ -1037,194 +1049,129 @@ export class ReadOnlySessionIndexer {
     return texts.join('\n');
   }
 
-  private scanUserMessageTarget(
-    sessionId: string,
-    opts?: { entryId?: string; userIndexFromEnd?: number; expectedText?: string }
-  ): {
-    filePath: string;
-    match: MatchedUserEntry | null;
-    totalUserTurns: number;
-    totalEntries: number;
-    headerCwd?: string;
-  } {
+  private scanUserMessageTarget(sessionId: string, opts?: UserMessageLocator) {
     const filePath = this.findSessionFile(sessionId);
-    if (!filePath) {
-      throw new SessionNotFoundError(sessionId);
+    if (!filePath) throw new SessionNotFoundError(sessionId);
+    const stat = fs.statSync(filePath);
+    const info = this.metadata(filePath, stat, true);
+    const turns = info.turnStarts!;
+    const wantedId = opts?.entryId?.trim();
+    const expected = opts?.expectedText?.trim();
+    const fromEnd = opts?.userIndexFromEnd ?? 0;
+    if (!Number.isSafeInteger(fromEnd) || fromEnd < 0) {
+      throw new Error('INVALID_TURN_INDEX: 无效的消息位置');
     }
 
-    const userEntries: Array<{
-      entryId?: string;
-      text: string;
-      offset: number;
-      entryIndex: number;
-      userIndex: number;
-    }> = [];
-    let validEntries = 0;
-    let headerCwd: string | undefined;
-
-    for (const { offset, line } of jsonlLines(filePath)) {
-      let e: ParsedSessionEntry;
-      try {
-        e = JSON.parse(line) as ParsedSessionEntry;
-      } catch {
-        continue;
+    // An id is authoritative. A positional lookup must agree with both the
+    // supplied text and the total, never search backwards for an older repeat.
+    let index = turns.length - 1 - fromEnd;
+    if (wantedId) {
+      index = turns.findIndex(turn => turn.id === wantedId);
+      if (index >= 0 && turns.some((turn, i) => i > index && turn.id === wantedId)) {
+        throw new Error('AMBIGUOUS_ENTRY_ID: 存在重复消息 ID，请检查会话文件');
       }
-      if (!e || typeof e !== 'object') continue;
-      const curIdx = validEntries++;
-      if (e.type === 'session' && typeof e.cwd === 'string' && e.cwd.trim()) {
-        headerCwd = e.cwd.trim();
-        continue;
-      }
-      if (e.type === 'message' && e.message?.role === 'user') {
-        userEntries.push({
-          entryId: typeof e.id === 'string' && e.id.trim() ? e.id.trim() : undefined,
-          text: this.extractFullMessageText(e.message.content),
-          offset,
-          entryIndex: curIdx,
-          userIndex: userEntries.length
-        });
-      }
+    } else if (opts?.expectedUserTurns !== undefined && opts.expectedUserTurns !== turns.length) {
+      // Pi can still have the newest optimistic prompt in memory, including
+      // one with exactly the same text as the previous saved prompt.
+      if (fromEnd === 0 && expected && opts.expectedUserTurns === turns.length + 1) index = -1;
+      else throw new Error('SESSION_CHANGED: 消息数量已变化，请刷新后重试');
     }
 
-    const wantedEntryId = typeof opts?.entryId === 'string' ? opts.entryId.trim() : '';
-    const wantedText = typeof opts?.expectedText === 'string' ? opts.expectedText.trim() : '';
-    const hasIndexFromEnd =
-      typeof opts?.userIndexFromEnd === 'number' &&
-      Number.isInteger(opts.userIndexFromEnd) &&
-      opts.userIndexFromEnd >= 0;
-
-    let picked: (typeof userEntries)[number] | undefined;
-    if (wantedEntryId) {
-      picked = userEntries.find((u) => u.entryId === wantedEntryId);
-    } else if (hasIndexFromEnd) {
-      const idx = userEntries.length - 1 - opts!.userIndexFromEnd!;
-      if (wantedText) {
-        if (idx >= 0 && idx < userEntries.length && userEntries[idx]!.text.trim() === wantedText) {
-          picked = userEntries[idx];
-        } else if (opts!.userIndexFromEnd! > 0) {
-          for (let i = Math.min(idx, userEntries.length - 1); i >= 0; i--) {
-            if (userEntries[i]!.text.trim() === wantedText) {
-              picked = userEntries[i];
-              break;
-            }
-          }
+    let match: MatchedUserEntry | null = null;
+    const target = turns[index];
+    if (target) {
+      const lines = jsonlLines(filePath, target.offset, info.sizeBytes, 8192);
+      for (const { line, offset } of lines) {
+        const entry = JSON.parse(line) as ParsedSessionEntry;
+        const entryId = typeof entry.id === 'string' ? entry.id.trim() || undefined : undefined;
+        if (offset !== target.offset || entry.type !== 'message' || entry.message?.role !== 'user' ||
+            entryId !== target.id) throw new Error('SESSION_CHANGED: 消息位置已变化，请刷新后重试');
+        const text = this.extractFullMessageText(entry.message.content);
+        if (!expected || expected === text.trim()) {
+          match = { entryId, text, offset, entryIndex: target.entry, userIndex: index,
+            totalUserTurns: turns.length, totalEntries: info.totalEntries };
+        } else if (wantedId || opts?.expectedUserTurns !== undefined) {
+          throw new Error('SESSION_CHANGED: 消息内容已变化，请刷新后重试');
         }
-      } else if (idx >= 0 && idx < userEntries.length) {
-        picked = userEntries[idx];
+        break;
       }
-    } else {
-      picked = userEntries[userEntries.length - 1];
     }
-
-    return {
-      filePath,
-      match: picked
-        ? {
-            ...picked,
-            totalUserTurns: userEntries.length,
-            totalEntries: validEntries
-          }
-        : null,
-      totalUserTurns: userEntries.length,
-      totalEntries: validEntries,
-      headerCwd
-    };
+    return { filePath, stat, match, totalUserTurns: turns.length, totalEntries: info.totalEntries,
+      validEntries: info.validEntries, headerCwd: info.cwd };
   }
 
-  findUserMessageEntry(
-    sessionId: string,
-    opts?: { entryId?: string; userIndexFromEnd?: number; expectedText?: string }
-  ): MatchedUserEntry | null {
+  findUserMessageEntry(sessionId: string, opts?: UserMessageLocator): MatchedUserEntry | null {
     return this.scanUserMessageTarget(sessionId, opts).match;
   }
 
-  /**
-   * Atomically truncates a session JSONL file immediately before the targeted user message,
-   * preserving the v3 header and all preceding entries without mutating parentId links.
-   */
-  rewindSessionFile(
-    sessionId: string,
-    opts?: { entryId?: string; userIndexFromEnd?: number; expectedText?: string }
-  ): RewindSessionResult {
-    const { filePath, match, totalUserTurns, totalEntries, headerCwd } = this.scanUserMessageTarget(
-      sessionId,
-      opts
-    );
+  rewindSessionFile(sessionId: string, opts?: UserMessageLocator): RewindSessionResult {
+    return this.prepareRewind(sessionId, opts)();
+  }
 
-    if (!match) {
-      const isUnpersistedLatest =
-        !opts?.entryId?.trim() &&
-        opts?.userIndexFromEnd === 0 &&
-        (totalUserTurns === 0 || Boolean(opts.expectedText?.trim()));
-      if (isUnpersistedLatest) {
-        return {
-          rewound: false,
-          inMemoryOnly: true,
-          text: opts?.expectedText ?? '',
-          remainingEntries: totalEntries,
-          remainingTurns: totalUserTurns
-        };
-      }
+  /** Validate the target before stopping Pi, then recheck the file after it exits. */
+  prepareRewind(sessionId: string, opts?: UserMessageLocator): () => RewindSessionResult {
+    const { filePath, stat, match, totalUserTurns, totalEntries, validEntries, headerCwd } =
+      this.scanUserMessageTarget(sessionId, opts);
+    if (validEntries !== totalEntries) {
+      throw new Error('REWIND_INVALID_JSONL: 会话含有无法解析的记录，已保留原文件');
+    }
+    if (!match && (opts?.entryId?.trim() || opts?.userIndexFromEnd !== 0 ||
+        (totalUserTurns > 0 && !opts.expectedText?.trim()))) {
       throw new Error('REWIND_ENTRY_NOT_FOUND: 未找到要撤回的用户消息');
     }
-
-    const tmpPath = `${filePath}.rewind.${process.pid}.${Date.now()}.tmp`;
-    try {
-      if (match.offset > 0) {
-        const srcFd = fs.openSync(filePath, 'r');
-        const dstFd = fs.openSync(tmpPath, 'w');
-        try {
-          const buf = Buffer.allocUnsafe(Math.min(256 * 1024, match.offset));
-          let remaining = match.offset;
-          let pos = 0;
-          while (remaining > 0) {
-            const toRead = Math.min(buf.length, remaining);
-            const n = fs.readSync(srcFd, buf, 0, toRead, pos);
-            if (!n) break;
-            fs.writeSync(dstFd, buf, 0, n);
-            pos += n;
-            remaining -= n;
-          }
-          fs.fsyncSync(dstFd);
-        } finally {
-          fs.closeSync(srcFd);
-          fs.closeSync(dstFd);
-        }
-      } else {
-        const header = JSON.stringify({
-          type: 'session',
-          version: 3,
-          id: sessionId,
-          timestamp: new Date().toISOString(),
-          ...(headerCwd ? { cwd: headerCwd } : {})
-        });
-        const dstFd = fs.openSync(tmpPath, 'w');
-        try {
-          fs.writeSync(dstFd, header + '\n', undefined, 'utf8');
-          fs.fsyncSync(dstFd);
-        } finally {
-          fs.closeSync(dstFd);
-        }
+    const check = (current: fs.Stats) => {
+      if (statSignature(current) !== statSignature(stat)) {
+        throw new Error('SESSION_CHANGED: 撤回期间会话文件已变化，请刷新后重试');
       }
+    };
 
-      fs.renameSync(tmpPath, filePath);
-      this.invalidateFileCache(filePath);
-    } catch (err) {
+    return () => {
+      check(fs.statSync(filePath));
+      if (!match) {
+        return { rewound: false, inMemoryOnly: true, text: opts?.expectedText ?? '',
+          remainingEntries: totalEntries, remainingTurns: totalUserTurns };
+      }
+      const tmp = `${filePath}.rewind.${randomUUID()}.tmp`;
+      const dst = fs.openSync(tmp, 'wx', stat.mode & 0o777);
       try {
-        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-      } catch {
-        // ignore cleanup error
+        try {
+          if (match.offset > 0) {
+            const src = fs.openSync(filePath, 'r');
+            try {
+              check(fs.fstatSync(src));
+              const buf = Buffer.allocUnsafe(Math.min(256 * 1024, match.offset));
+              let pos = 0;
+              while (pos < match.offset) {
+                const n = fs.readSync(src, buf, 0, Math.min(buf.length, match.offset - pos), pos);
+                if (!n) throw new Error('REWIND_SHORT_READ: 读取会话文件提前结束');
+                for (let written = 0; written < n;) {
+                  const count = fs.writeSync(dst, buf, written, n - written);
+                  if (!count) throw new Error('REWIND_SHORT_WRITE: 未能完整写入临时文件');
+                  written += count;
+                }
+                pos += n;
+              }
+            } finally {
+              fs.closeSync(src);
+            }
+          } else {
+            const header = { type: 'session', version: 3, id: sessionId, timestamp: new Date().toISOString(),
+              ...(headerCwd ? { cwd: headerCwd } : {}) };
+            fs.writeFileSync(dst, JSON.stringify(header) + '\n');
+          }
+          fs.fsyncSync(dst);
+        } finally {
+          fs.closeSync(dst);
+        }
+        check(fs.statSync(filePath));
+        fs.renameSync(tmp, filePath);
+        this.invalidateFileCache(filePath);
+      } catch (err) {
+        try { fs.unlinkSync(tmp); } catch { /* best effort */ }
+        throw err;
       }
-      throw err;
-    }
-
-    return {
-      rewound: true,
-      inMemoryOnly: false,
-      rewoundEntryId: match.entryId,
-      text: match.text,
-      remainingEntries: match.entryIndex,
-      remainingTurns: match.userIndex
+      return { rewound: true, inMemoryOnly: false, rewoundEntryId: match.entryId, text: match.text,
+        remainingEntries: match.entryIndex, remainingTurns: match.userIndex };
     };
   }
 

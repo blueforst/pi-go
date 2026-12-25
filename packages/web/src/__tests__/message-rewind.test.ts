@@ -184,4 +184,67 @@ describe('Web Store: rewindTurn (recall & edit / regenerate) and forkFromTurn', 
       focus: true
     });
   });
+
+  it('does not regenerate into another session and returns the text when the source is reopened', async () => {
+    const state = useAppStore.getState();
+    const host = state.hosts[0]!;
+    const [source] = host.chats;
+    useAppStore.setState({ hosts: [{ ...host, chats: [
+      { ...source!, totalTurns: 2 }, { ...source!, id: 'other', turns: [], status: 'idle' }
+    ] }] });
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({
+      ok: true, rewound: true, text: 'second message with typo', remainingTurns: 1
+    });
+    const pending = state.rewindTurn('t-live-2', { resendText: 'second message with typo' });
+    state.selectChat('other');
+    await pending;
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc.mock.calls[0]![0]).toMatchObject({ params: { expectedUserTurns: 2 } });
+    expect(useAppStore.getState().activeChatId).toBe('other');
+    expect(useAppStore.getState().pendingDraftRestore).toBeNull();
+    state.selectChat('sess-1');
+    expect(useAppStore.getState().pendingDraftRestore?.text).toBe('second message with typo');
+  });
+
+  it('does not repeat a pending rewind or cut local history on a failed acknowledgement', async () => {
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ ok: false });
+    const state = useAppStore.getState();
+    const pending = state.rewindTurn('t-u1');
+    const again = state.rewindTurn('t-u1');
+    expect(state.sendMessageOrCommand('do not send')).toBe(false);
+    expect(await again).toEqual({ ok: false });
+    expect(await pending).toEqual({ ok: false });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().hosts[0]!.chats[0]!.turns).toHaveLength(2);
+  });
+
+  it('does not switch back or send a second RPC when changing devices during fork', async () => {
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ ok: true, sessionId: 'fork' });
+    const state = useAppStore.getState();
+    const pending = state.forkFromTurn('t-u1');
+    useAppStore.setState({ connectedHostId: 'other', activeHostId: 'other', activeChatId: null });
+    await pending;
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().activeChatId).toBeNull();
+    expect(useAppStore.getState().pendingDraftRestore).toBeNull();
+  });
+
+  it('does not silently fork the latest message when a historical turn has no stable id', async () => {
+    const rpc = vi.spyOn(liveTransport, 'rpc');
+    const host = useAppStore.getState().hosts[0]!;
+    useAppStore.setState({ hosts: [{ ...host, chats: [{ ...host.chats[0]!, hasNewerTurns: true }] }] });
+    expect(await useAppStore.getState().forkFromTurn('t-live-2')).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('reloads a second client after a rewind without restoring the first client’s draft', async () => {
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ entries: [], totalTurns: 0, running: false });
+    useAppStore.getState().handleLiveHostEvent({
+      type: 'session_event', sessionId: 'sess-1', seq: 0, event: { type: 'session_rewound', remainingTurns: 0 }
+    });
+    await new Promise(r => setTimeout(r, 0));
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().hosts[0]!.chats[0]).toMatchObject({ loaded: true, turns: [], status: 'idle' });
+    expect(useAppStore.getState().pendingDraftRestore).toBeNull();
+  });
 });
