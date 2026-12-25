@@ -6,15 +6,18 @@ import {
   ArrowCounterClockwise,
   ArrowDown,
   ArrowUp,
+  Bug,
   CaretDown,
   CaretRight,
   Check,
   CheckCircle,
+  Compass,
   Copy,
   DotsThree,
   FilePlus,
   FileText,
   FolderSimple,
+  GitBranch,
   GitDiff,
   GitFork,
   Lightbulb,
@@ -24,7 +27,9 @@ import {
   SidebarSimple,
   Sparkle,
   Stop,
-  TerminalWindow
+  TerminalWindow,
+  TestTube,
+  WarningCircle
 } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
 import { clampThinkingLevel } from '@pi-go/protocol';
@@ -45,6 +50,7 @@ import {
   type VisibleTurnAnchor
 } from './turnVisibility';
 import { AssistantMarkdown } from './AssistantMarkdown';
+import { ToolStepDetail } from './ToolStepDetail';
 import { PiGoLogo } from './PiGoLogo';
 
 const STEP_LABELS: Record<ChatStep['kind'], string> = {
@@ -64,6 +70,44 @@ function renderStepIcon(kind: ChatStep['kind']) {
   if (kind === 'edit') return <PencilSimple size={15} style={{ color: 'var(--dsh-warn)' }} />;
   if (kind === 'run') return <TerminalWindow size={15} className="dsh-text-sec" />;
   return <Lightbulb size={15} style={{ color: 'var(--dsh-brand-blue)' }} />;
+}
+
+function greeting(): string {
+  const h = new Date().getHours();
+  if (h < 5) return '夜深了';
+  if (h < 11) return '早上好';
+  if (h < 13) return '中午好';
+  if (h < 18) return '下午好';
+  return '晚上好';
+}
+
+function CopyableCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div
+      className="rounded-[10px] pl-2.5 pr-1 py-1 flex items-start gap-1.5"
+      style={{ background: 'var(--dsh-inline-bg)', color: 'var(--dsh-text)' }}
+    >
+      <code className="flex-1 min-w-0 py-[3px] font-mono text-[11px] leading-[1.5] break-all select-text">
+        <span className="dsh-cmd-prompt">$</span>
+        {command}
+      </code>
+      <button
+        type="button"
+        onClick={() => {
+          void navigator.clipboard?.writeText(command).catch(() => {});
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1400);
+        }}
+        className="dsh-code-btn shrink-0"
+        style={{ color: copied ? 'var(--dsh-ok)' : undefined }}
+        title="复制命令"
+        aria-label="复制命令"
+      >
+        {copied ? <Check size={14} weight="bold" className="dsh-check-pop" /> : <Copy size={14} />}
+      </button>
+    </div>
+  );
 }
 
 interface ChatTurnRowProps {
@@ -162,8 +206,8 @@ const ChatTurnRow = memo(function ChatTurnRow({
                       style={{ color: turnRunning ? 'var(--dsh-brand-blue)' : 'var(--dsh-text-tertiary)' }}
                     />
                   </span>
-                  <span className="text-[12.5px] dsh-text-sec font-medium">
-                    {turnRunning ? '思考中…' : `已思考${turn.thinkingDuration ? ` · ${turn.thinkingDuration}` : ''}`}
+                  <span className={`text-[12.5px] font-medium ${turnRunning && !turn.reply ? 'dsh-shimmer-text' : 'dsh-text-sec'}`}>
+                    {turnRunning && !turn.reply ? '思考中…' : `已思考${turn.thinkingDuration ? ` · ${turn.thinkingDuration}` : ''}`}
                   </span>
                   <CaretRight size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${thinkingOpen ? 'rotate-90' : ''}`} />
                 </button>
@@ -218,52 +262,60 @@ const ChatTurnRow = memo(function ChatTurnRow({
                       </span>
                     </button>
                   )}
+                  <div className="dsh-step-list space-y-0.5">
                   {visibleSteps.map((st, offset) => {
                     const idx = hiddenStepCount + offset;
                     const key = `${chatId}:${turn.id}:${idx}`;
                     const open = Boolean(openSteps[idx]);
                     const detailMounted = Boolean(mountedSteps[idx]);
+                    const [addPart, delPart] = (st.diff ?? '').split(' ');
                     return (
-                      <div key={key} className="min-w-0">
+                      <div key={key} className="dsh-step-item min-w-0">
                         <button
                           type="button"
                           onClick={() => {
                             setMountedSteps((m) => (m[idx] ? m : { ...m, [idx]: true }));
                             setOpenSteps((m) => ({ ...m, [idx]: !m[idx] }));
                           }}
+                          aria-expanded={st.detail ? open : undefined}
                           className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
                         >
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                            <span className="w-5 h-5 flex items-center justify-center shrink-0">{renderStepIcon(st.kind)}</span>
+                            <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                              {st.isError ? <WarningCircle size={15} style={{ color: 'var(--dsh-err)' }} /> : renderStepIcon(st.kind)}
+                            </span>
                             <span className="text-[12.5px] dsh-text-sec shrink-0">{STEP_LABELS[st.kind]}</span>
                             <span className="text-[11.5px] dsh-text-ter font-mono truncate">{st.text}</span>
                           </div>
-                          {st.running ? (
-                            <span className="quiet-arc shrink-0" />
-                          ) : st.diff ? (
-                            <span className="text-[11.5px] font-mono tabular shrink-0">
-                              <span style={{ color: 'var(--dsh-ok)' }}>{st.diff.split(' ')[0]}</span>{' '}
-                              <span style={{ color: 'var(--dsh-err)' }}>{st.diff.split(' ')[1]}</span>
-                            </span>
-                          ) : null}
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            {st.running ? (
+                              <span className="quiet-arc shrink-0" />
+                            ) : st.diff ? (
+                              <span className="text-[11.5px] font-mono tabular">
+                                <span style={{ color: 'var(--dsh-ok)' }}>{addPart}</span>
+                                {delPart && delPart !== '-0' && (
+                                  <span style={{ color: 'var(--dsh-err)' }} className="ml-1">{delPart.replace('-', '−')}</span>
+                                )}
+                              </span>
+                            ) : !st.running && typeof st.durationMs === 'number' && st.durationMs >= 1000 ? (
+                              <span className="text-[10.5px] tabular dsh-text-ter">{(st.durationMs / 1000).toFixed(1)}s</span>
+                            ) : null}
+                            {st.detail && (
+                              <CaretRight size={11} className={`dsh-text-ter dsh-chevron opacity-60 ${open ? 'rotate-90' : ''}`} />
+                            )}
+                          </span>
                         </button>
                         {st.detail && detailMounted && (
                           <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
                             <div className="dsh-collapse-inner">
-                              <div className="dsh-stream-guide pt-0.5 pb-1.5">
-                                <pre
-                                  className="text-[11.5px] font-mono dsh-text-sec whitespace-pre-wrap break-all rounded-lg px-2.5 py-1.5 max-h-56 overflow-y-auto quiet-scroll select-text"
-                                  style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
-                                >
-                                  {st.detail}
-                                </pre>
-                              </div>
+                              <ToolStepDetail step={st} />
                             </div>
                           </div>
                         )}
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               </div>
             )}
@@ -271,9 +323,9 @@ const ChatTurnRow = memo(function ChatTurnRow({
         )}
 
         {turnRunning && !turn.reply && !turn.thinking && turn.steps.length === 0 && (
-          <div className="flex items-center gap-1.5 py-0.5 text-[12.5px] dsh-text-ter">
+          <div className="flex items-center gap-2 py-0.5 text-[12.5px]">
             <span className="quiet-arc" />
-            <span>思考中…</span>
+            <span className="dsh-shimmer-text font-medium">思考中…</span>
           </div>
         )}
 
@@ -286,16 +338,16 @@ const ChatTurnRow = memo(function ChatTurnRow({
         {turn.changedFiles.length > 0 && (
           <div className="dsh-glass-card rounded-[14px] overflow-hidden mt-2">
             <div className="px-3 pt-2.5 pb-1.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <GitDiff size={15} className="dsh-text-sec shrink-0" />
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-6 h-6 rounded-[8px] flex items-center justify-center shrink-0" style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}>
+                  <GitDiff size={14} weight="bold" />
+                </span>
                 <span className="text-[12.5px] font-semibold truncate">改动了 {turn.changedFiles.length} 个文件</span>
               </div>
-              {turn.changedFiles.length > 1 && (
-                <span className="text-[11.5px] font-mono tabular shrink-0">
-                  <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdd}</span>
-                  {totalDel > 0 && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">−{totalDel}</span>}
-                </span>
-              )}
+              <span className="text-[11.5px] font-mono tabular shrink-0">
+                <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdd}</span>
+                {totalDel > 0 && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">−{totalDel}</span>}
+              </span>
             </div>
             <div className="pb-0.5">
               {turn.changedFiles.map((f) => (
@@ -951,14 +1003,14 @@ export function ChatPane({
   return (
     <div className="flex-1 flex flex-col min-w-0 relative h-full overflow-hidden">
       {/* TopFade + Floating Glass Header */}
-      <div className="absolute inset-x-0 top-0 h-14 dsh-top-fade z-10" />
+      <div className="absolute inset-x-0 top-0 h-16 dsh-top-fade z-10" />
       <header className="absolute inset-x-0 top-0 z-20 px-2.5 sm:px-3.5 pt-2 flex items-center justify-between gap-1.5 pointer-events-none">
         <div className="flex-1 min-w-0 flex items-center gap-1.5 pointer-events-auto">
           {plan.leftMode !== 'sidebar' && (
             <button
               type="button"
               onClick={onToggleLeft}
-              className="w-8 h-8 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
+              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
               title="展开侧边栏"
             >
               <List size={16} />
@@ -967,23 +1019,28 @@ export function ChatPane({
           <button
             type="button"
             onClick={() => (host ? onToggleRight() : setActiveSheet('pair'))}
-            className="h-8 px-2.5 rounded-full dsh-glass-pill flex items-center gap-1.5 min-w-0 max-w-full pressable"
+            className="h-9 pl-3 pr-3.5 rounded-full dsh-glass-pill flex items-center gap-2 min-w-0 max-w-full sm:max-w-[min(440px,100%)] pressable"
           >
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{
-                background: isRunning
-                  ? 'var(--dsh-brand-blue)'
-                  : isLiveConnected
-                    ? 'var(--dsh-ok)'
-                    : 'var(--dsh-text-tertiary)'
-              }}
-            />
-            <div className="min-w-0 flex flex-col justify-center text-left leading-none">
-              <div className="text-[12.5px] font-semibold truncate">
+            <span className="relative flex w-2 h-2 shrink-0">
+              {isRunning && (
+                <span className="absolute inset-0 rounded-full animate-ping opacity-60" style={{ background: 'var(--dsh-brand-blue)' }} />
+              )}
+              <span
+                className="relative w-2 h-2 rounded-full"
+                style={{
+                  background: isRunning
+                    ? 'var(--dsh-brand-blue)'
+                    : isLiveConnected
+                      ? 'var(--dsh-ok)'
+                      : 'var(--dsh-text-tertiary)'
+                }}
+              />
+            </span>
+            <div className="min-w-0 flex flex-col justify-center text-left">
+              <div key={chat?.id ?? 'none'} className="text-[12.5px] font-semibold truncate leading-[1.25] dsh-title-enter">
                 {chat ? chat.title : host ? '新对话' : 'Pi-Go'}
               </div>
-              <div className="text-[10px] dsh-text-ter truncate mt-[2px]">
+              <div className="text-[10.5px] dsh-text-ter truncate leading-[1.25]">
                 {isRunning
                   ? '生成中'
                   : host
@@ -1008,7 +1065,7 @@ export function ChatPane({
                   void applyClientUpdate();
                 }
               }}
-              className="h-8 px-2 rounded-full dsh-glass-pill flex items-center gap-1 text-xs font-medium pressable shrink-0 relative"
+              className="h-9 px-2.5 rounded-full dsh-glass-pill flex items-center gap-1 text-xs font-medium pressable shrink-0 relative"
               style={{
                 color: 'var(--dsh-accent)',
                 borderColor: 'color-mix(in srgb, var(--dsh-accent) 32%, transparent)'
@@ -1049,10 +1106,14 @@ export function ChatPane({
           <button
             type="button"
             onClick={() => setModelPopOpen((v) => !v)}
-            className="h-8 px-2.5 rounded-full dsh-glass-pill flex items-center gap-1 text-xs font-medium pressable"
+            className={`h-9 rounded-full dsh-glass-pill flex items-center gap-1 text-xs font-medium pressable ${
+              plan.tier === 'phone' ? 'px-2.5' : 'px-3'
+            }`}
+            aria-label="切换模型与思考深度"
+            aria-expanded={modelPopOpen}
           >
-            <Sparkle size={13} className="shrink-0" style={{ color: 'var(--dsh-accent)' }} />
-            <span className="truncate max-w-[92px] sm:max-w-[164px]">
+            <Sparkle size={14} weight={modelPopOpen ? 'fill' : 'regular'} className="shrink-0" style={{ color: 'var(--dsh-accent)' }} />
+            <span className={`truncate max-w-[164px] ${plan.tier === 'phone' ? 'hidden' : ''}`}>
               {chat?.model && chat.model !== 'Pi RPC'
                 ? chat.model
                 : currentModelObj
@@ -1072,7 +1133,7 @@ export function ChatPane({
             <button
               type="button"
               onClick={onToggleRight}
-              className="w-8 h-8 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
+              className="w-9 h-9 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
               title="对话概览与详情"
               aria-label="打开对话概览与详情"
             >
@@ -1084,7 +1145,7 @@ export function ChatPane({
           <div
             aria-hidden={!modelPopOpen}
             data-open={modelPopOpen ? 'true' : 'false'}
-            className="dsh-popover dsh-popover-top-right absolute right-0 top-10 w-[276px] sm:w-72 dsh-composer rounded-[16px] p-2 space-y-1.5 z-40"
+            className="dsh-popover dsh-popover-top-right absolute right-0 top-11 w-[276px] sm:w-72 dsh-composer rounded-[16px] p-2 space-y-1.5 z-40"
           >
             <div className="px-1.5 flex items-center justify-between text-[10.5px] dsh-text-ter">
               <span>快捷模型（来自设置勾选）</span>
@@ -1204,7 +1265,7 @@ export function ChatPane({
         ref={scrollRef}
         data-chat-scroll
         onScroll={handleStreamScroll}
-        className="flex-1 overflow-y-auto overflow-x-hidden quiet-scroll px-3 sm:px-5 pt-14 pb-24"
+        className="flex-1 overflow-y-auto overflow-x-hidden quiet-scroll px-3 sm:px-5 pt-16 pb-28"
         onClick={() => modelPopOpen && setModelPopOpen(false)}
       >
         {!host || !isLiveConnected ? (
@@ -1228,12 +1289,7 @@ export function ChatPane({
                   <div>
                     1. 在宿主机运行 <code className="dsh-inline-code whitespace-nowrap">pi-go pair</code>，Docker 环境运行：
                   </div>
-                  <div
-                    className="rounded-[9px] px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-                    style={{ background: 'var(--dsh-inline-bg)', color: 'var(--dsh-text)' }}
-                  >
-                    docker exec -it pi-go-host node packages/host/dist/cli.js pair
-                  </div>
+                  <CopyableCommand command="docker exec -it pi-go-host node packages/host/dist/cli.js pair" />
                 </div>
                 <div className="leading-relaxed">2. 点击下方按钮，填入一次性 8 位配对码（用后失效）</div>
               </div>
@@ -1252,8 +1308,10 @@ export function ChatPane({
             <div className="max-w-[520px] w-full mx-auto text-center space-y-3.5 dsh-turn-enter">
               <PiGoLogo size={44} className="mx-auto drop-shadow-sm" />
               <div className="space-y-0.5">
-                <h1 className="text-lg font-bold tracking-tight">Pi · {host.name}</h1>
-                <p className="text-xs dsh-text-sec">选择工作区并开始对话</p>
+                <h1 className="text-[20px] font-bold tracking-tight">{greeting()}，想让 Pi 做点什么？</h1>
+                <p className="text-xs dsh-text-sec">
+                  已连接 <span className="font-medium" style={{ color: 'var(--dsh-text)' }}>{host.name}</span> · 选择工作区后即可开始
+                </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs dsh-text-sec">
                 <div ref={wsPopRef} className="relative">
@@ -1355,11 +1413,11 @@ export function ChatPane({
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5 text-left">
                 {[
-                  { t: '讲讲这个工作区', s: '检查目录结构与入口' },
-                  { t: '排查当前代码问题', s: '定位根因并验证修复' },
-                  { t: '补充自动化测试', s: '覆盖关键边界条件' },
-                  { t: '检查 git 状态与改动', s: '查看最近提交与本地变更' }
-                ].map((card) => (
+                  { t: '讲讲这个工作区', s: '检查目录结构与入口', Icon: Compass },
+                  { t: '排查当前代码问题', s: '定位根因并验证修复', Icon: Bug },
+                  { t: '补充自动化测试', s: '覆盖关键边界条件', Icon: TestTube },
+                  { t: '检查 git 状态与改动', s: '查看最近提交与本地变更', Icon: GitBranch }
+                ].map((card, ci) => (
                   <button
                     key={card.t}
                     type="button"
@@ -1367,10 +1425,16 @@ export function ChatPane({
                       setInputText(card.t);
                       inputRef.current?.focus();
                     }}
-                    className="dsh-glass-card rounded-xl p-2.5 space-y-0.5 pressable text-left hover:bg-[var(--dsh-pill-bg)]"
+                    className="dsh-glass-card dsh-suggest-card dsh-turn-enter rounded-[14px] p-2.5 flex items-start gap-2.5 text-left"
+                    style={{ animationDelay: `${60 + ci * 40}ms` }}
                   >
-                    <div className="text-[12.5px] font-semibold">{card.t}</div>
-                    <div className="text-[11.5px] dsh-text-sec">{card.s}</div>
+                    <span className="dsh-suggest-icon shrink-0">
+                      <card.Icon size={15} weight="duotone" />
+                    </span>
+                    <span className="min-w-0 space-y-0.5">
+                      <span className="block text-[12.5px] font-semibold">{card.t}</span>
+                      <span className="block text-[11.5px] dsh-text-sec">{card.s}</span>
+                    </span>
                   </button>
                 ))}
               </div>
@@ -1460,13 +1524,13 @@ export function ChatPane({
 
       {/* Bottom Fade + Floating Composer */}
       <div className="absolute inset-x-0 bottom-0 h-20 dsh-bottom-fade z-10" />
-      <div className="absolute inset-x-0 bottom-0 z-20 px-2.5 sm:px-4 pb-2.5 pt-1 pointer-events-none">
+      <div className="absolute inset-x-0 bottom-0 z-20 px-2.5 sm:px-4 dsh-safe-bottom pt-1 pointer-events-none">
         <div className="max-w-[740px] mx-auto relative pointer-events-auto">
           {showScrollBottom && (
             <button
               type="button"
               onClick={scrollToBottom}
-              className="absolute -top-9 left-1/2 -translate-x-1/2 h-7 px-2.5 rounded-full dsh-glass-pill text-[11.5px] font-medium inline-flex items-center gap-1 pressable"
+              className="absolute -top-10 left-1/2 -translate-x-1/2 h-8 px-3 rounded-full dsh-glass-pill dsh-pop-in text-[11.5px] font-medium inline-flex items-center gap-1 pressable"
               title={hasNewerTurns ? '回到最新对话' : '回到底部'}
             >
               <ArrowDown size={12} />
@@ -1574,8 +1638,10 @@ export function ChatPane({
             <button
               type="button"
               onClick={handleSubmit}
-              className="w-8 h-8 rounded-full dsh-accent-btn flex items-center justify-center shrink-0"
+              disabled={!showStop && !inputText.trim()}
+              className={`w-8 h-8 rounded-full dsh-accent-btn flex items-center justify-center shrink-0 ${showStop ? 'dsh-running-ring' : ''}`}
               title={showStop ? '停止生成' : '发送'}
+              aria-label={showStop ? '停止生成' : '发送'}
             >
               {showStop ? <Stop size={14} weight="fill" /> : <ArrowUp size={15} weight="bold" />}
             </button>

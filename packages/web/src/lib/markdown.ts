@@ -253,3 +253,70 @@ export function tokenizeCode(raw: string, lang: string): CodeToken[] {
   if (pos < raw.length) out.push({ kind: 'plain', text: raw.slice(pos) });
   return out;
 }
+
+export type InlineToken =
+  | { kind: 'text'; text: string }
+  | { kind: 'code'; text: string }
+  | { kind: 'ref'; text: string }
+  | { kind: 'link'; href: string; children: InlineToken[] }
+  | { kind: 'strong' | 'em' | 'del'; children: InlineToken[] };
+
+// Order matters: code spans win over everything, then links, then emphasis.
+const INLINE_RE =
+  /(`[^`\n]+`)|\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)|(https?:\/\/[^\s<>"'`，。、；：！？）】」]+)|\*\*([^*\n]+?)\*\*|~~([^~\n]+?)~~|(^|[^*\w])\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?![*\w])|(§\d+§)/g;
+
+/** Tokenize a single line of inline Markdown (code, links, autolinks, bold, italic, strike). */
+export function tokenizeInline(text: string, depth = 0): InlineToken[] {
+  const out: InlineToken[] = [];
+  if (!text) return out;
+  const re = new RegExp(INLINE_RE.source, 'g');
+  let pos = 0;
+  const pushText = (t: string) => {
+    if (!t) return;
+    const last = out[out.length - 1];
+    if (last && last.kind === 'text') last.text += t;
+    else out.push({ kind: 'text', text: t });
+  };
+  const nest = (inner: string): InlineToken[] => (depth >= 3 ? [{ kind: 'text', text: inner }] : tokenizeInline(inner, depth + 1));
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    let start = m.index;
+    let end = re.lastIndex;
+    if (m[1] !== undefined) {
+      pushText(text.slice(pos, start));
+      out.push({ kind: 'code', text: m[1].slice(1, -1) });
+    } else if (m[2] !== undefined && m[3] !== undefined) {
+      pushText(text.slice(pos, start));
+      out.push({ kind: 'link', href: m[3], children: nest(m[2]) });
+    } else if (m[4] !== undefined) {
+      // Trim trailing punctuation and unbalanced closing brackets from bare URLs.
+      let url = m[4];
+      while (/[.,;:!?)\]]$/.test(url)) {
+        if (url.endsWith(')') && (url.match(/\(/g)?.length ?? 0) >= (url.match(/\)/g)?.length ?? 0)) break;
+        url = url.slice(0, -1);
+      }
+      end = start + url.length;
+      re.lastIndex = end;
+      pushText(text.slice(pos, start));
+      if (url.length > 'https://'.length) out.push({ kind: 'link', href: url, children: [{ kind: 'text', text: url }] });
+      else pushText(url);
+    } else if (m[5] !== undefined) {
+      pushText(text.slice(pos, start));
+      out.push({ kind: 'strong', children: nest(m[5]) });
+    } else if (m[6] !== undefined) {
+      pushText(text.slice(pos, start));
+      out.push({ kind: 'del', children: nest(m[6]) });
+    } else if (m[8] !== undefined) {
+      const lead = m[7] ?? '';
+      start += lead.length;
+      pushText(text.slice(pos, start));
+      out.push({ kind: 'em', children: nest(m[8]) });
+    } else if (m[9] !== undefined) {
+      pushText(text.slice(pos, start));
+      out.push({ kind: 'ref', text: m[9] });
+    }
+    pos = end;
+  }
+  pushText(text.slice(pos));
+  return out;
+}

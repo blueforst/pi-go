@@ -276,7 +276,8 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
       totalInput: 500,
       totalOutput: 120,
       cacheRead: 200,
-      latestInput: 500,
+      // Context occupancy counts the whole prompt: uncached input + cache reads/writes.
+      latestInput: 700,
       turnCount: 1
     });
 

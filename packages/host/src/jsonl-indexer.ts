@@ -1388,7 +1388,8 @@ export class ReadOnlySessionIndexer {
           cacheWrite += cw;
           totalTokens += tot;
           totalCost += costVal;
-          if (inp > 0) latestInput = inp;
+          // Context occupancy counts the whole prompt, including cached tokens.
+          if (inp + cr + cw > 0) latestInput = inp + cr + cw;
           usage = {
             input: inp,
             output: out,

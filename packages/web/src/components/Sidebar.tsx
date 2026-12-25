@@ -5,6 +5,7 @@ import {
   ArrowCircleDown,
   ArrowCircleUp,
   CaretDown,
+  ChatsCircle,
   Check,
   ClockCounterClockwise,
   DotsThree,
@@ -692,15 +693,20 @@ export function Sidebar({
                         {/* Status indicator (hidden on hover/focus/menu-open while actions take over) */}
                         {c.status === 'running' ? (
                           <span
-                            className="dsh-session-dot w-[7px] h-[7px] rounded-full shrink-0 mr-1 animate-pulse"
-                            style={{ background: 'var(--dsh-brand-blue)' }}
+                            className="dsh-session-dot dsh-spinner shrink-0 mr-1"
+                            style={{ color: 'var(--dsh-brand-blue)', width: 11, height: 11 }}
                             title="运行中"
+                            aria-label="运行中"
                           />
                         ) : c.unread ? (
                           <span
-                            className="dsh-session-dot w-[6px] h-[6px] rounded-full shrink-0 mr-1"
-                            style={{ background: 'var(--dsh-text-secondary)' }}
+                            className="dsh-session-dot w-[7px] h-[7px] rounded-full shrink-0 mr-1"
+                            style={{
+                              background: 'var(--dsh-accent)',
+                              boxShadow: '0 0 0 3px color-mix(in srgb, var(--dsh-accent) 16%, transparent)'
+                            }}
                             title="未读"
+                            aria-label="未读"
                           />
                         ) : null}
 
@@ -742,7 +748,13 @@ export function Sidebar({
             </div>
           ))}
           {groupList.length === 0 && (
-            <div className="py-8 px-3 text-center text-xs dsh-text-ter leading-relaxed space-y-2">
+            <div className="py-10 px-3 text-center text-xs dsh-text-ter leading-relaxed space-y-2.5 dsh-view-enter">
+              <span
+                className="mx-auto w-10 h-10 rounded-[13px] flex items-center justify-center"
+                style={{ background: 'var(--dsh-pill-bg)' }}
+              >
+                {q ? <MagnifyingGlass size={18} /> : <ChatsCircle size={19} />}
+              </span>
               <div>
                 {q
                   ? `未找到匹配「${sidebarSearch.trim()}」的对话`

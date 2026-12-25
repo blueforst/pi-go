@@ -3,33 +3,46 @@ import { ArrowsOutSimple, Check, Copy, TextAlignLeft } from '@phosphor-icons/rea
 import {
   parseMarkdownBlocksIncremental,
   tokenizeCode,
+  tokenizeInline,
   type IncrementalMarkdownState,
+  type InlineToken,
   type MdBlock
 } from '../lib/markdown';
 import { useAppStore } from '../store/useAppStore';
 
-function renderInline(text: string): React.ReactNode[] {
-  const parts = text.split(/(`[^`\n]+`)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
-      return (
-        <code key={idx} className="dsh-inline-code">
-          {part.slice(1, -1)}
-        </code>
-      );
+function renderTokens(tokens: InlineToken[]): React.ReactNode[] {
+  return tokens.map((tok, i) => {
+    switch (tok.kind) {
+      case 'text':
+        return <React.Fragment key={i}>{tok.text}</React.Fragment>;
+      case 'code':
+        return (
+          <code key={i} className="dsh-inline-code">
+            {tok.text}
+          </code>
+        );
+      case 'ref':
+        return <span key={i} className="text-[11px] font-mono opacity-45 mr-1">{tok.text}</span>;
+      case 'link':
+        return (
+          <a key={i} href={tok.href} target="_blank" rel="noopener noreferrer" className="dsh-link">
+            {renderTokens(tok.children)}
+          </a>
+        );
+      case 'strong':
+        return <strong key={i}>{renderTokens(tok.children)}</strong>;
+      case 'em':
+        return <em key={i}>{renderTokens(tok.children)}</em>;
+      case 'del':
+        return <del key={i} className="opacity-65">{renderTokens(tok.children)}</del>;
+      default:
+        return null;
     }
-    const tokens = part.split(/(\*\*[^*]+\*\*|~~[^~]+~~|§\d+§)/g);
-    return (
-      <React.Fragment key={idx}>
-        {tokens.map((tok, ti) => {
-          if (tok.startsWith('**') && tok.endsWith('**')) return <strong key={ti}>{tok.slice(2, -2)}</strong>;
-          if (tok.startsWith('~~') && tok.endsWith('~~')) return <del key={ti} className="opacity-65">{tok.slice(2, -2)}</del>;
-          if (/^§\d+§$/.test(tok)) return <span key={ti} className="text-[11px] font-mono opacity-45 mr-1">{tok}</span>;
-          return <React.Fragment key={ti}>{tok}</React.Fragment>;
-        })}
-      </React.Fragment>
-    );
   });
+}
+
+function renderInline(text: string): React.ReactNode[] {
+  return renderTokens(tokenizeInline(text));
 }
 
 const CodeBlockView = memo(function CodeBlockView({ lang, content, incomplete }: { lang: string; content: string; incomplete: boolean }) {
@@ -46,21 +59,33 @@ const CodeBlockView = memo(function CodeBlockView({ lang, content, incomplete }:
     window.setTimeout(() => setCopied(false), 1200);
   };
 
+  const lineCount = useMemo(() => (content ? content.replace(/\n$/, '').split('\n').length : 0), [content]);
+
   return (
     <div className={`dsh-code-block ${wrap ? 'is-wrap' : ''}`}>
       <div className="dsh-code-head">
-        <span className="text-[11.5px] font-mono dsh-text-ter">{lang}</span>
+        <span className="flex items-center gap-1.5 min-w-0">
+          <span className="dsh-code-lang">{lang || 'text'}</span>
+          {lineCount > 1 && <span className="text-[10.5px] tabular dsh-text-ter">{lineCount} 行</span>}
+        </span>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => setWrap((w) => !w)}
             className={`dsh-code-btn ${wrap ? 'is-on' : ''}`}
             title="自动换行"
+            aria-pressed={wrap}
           >
             <TextAlignLeft size={15} />
           </button>
-          <button type="button" onClick={onCopy} className="dsh-code-btn" title="复制代码" style={{ color: copied ? 'var(--dsh-ok)' : undefined }}>
-            {copied ? <Check size={15} weight="bold" /> : <Copy size={15} />}
+          <button
+            type="button"
+            onClick={onCopy}
+            className={`dsh-code-btn dsh-code-copy ${copied ? 'is-copied' : ''}`}
+            title="复制代码"
+          >
+            {copied ? <Check size={14} weight="bold" className="dsh-check-pop" /> : <Copy size={15} />}
+            <span className="dsh-code-copy-label">{copied ? '已复制' : '复制'}</span>
           </button>
         </div>
       </div>
@@ -89,6 +114,19 @@ const MermaidBlockView = memo(function MermaidBlockView({ content, unclosed }: {
   const [svg, setSvg] = useState<string>('');
   const [error, setError] = useState(false);
   const [copied, setCopied] = useState(false);
+  const svgHostRef = useRef<HTMLDivElement>(null);
+
+  // Wide diagrams would otherwise shrink to unreadable text: never scale below
+  // ~62% of natural size and let the block scroll horizontally instead.
+  useEffect(() => {
+    const el = svgHostRef.current?.querySelector('svg');
+    if (!el) return;
+    const natural = el.viewBox?.baseVal?.width || 0;
+    if (natural <= 0) return;
+    el.style.maxWidth = 'none';
+    el.style.width = `min(${Math.round(natural)}px, max(100%, ${Math.round(natural * 0.62)}px))`;
+    el.style.height = 'auto';
+  }, [svg, mode]);
 
   useEffect(() => {
     if (unclosed) return;
@@ -97,10 +135,41 @@ const MermaidBlockView = memo(function MermaidBlockView({ content, unclosed }: {
       try {
         const mermaid = (await import('mermaid')).default;
         const isDark = document.documentElement.dataset.mode === 'dark';
+        const css = getComputedStyle(document.documentElement);
+        // Mermaid's color math only parses hex / rgb(a); custom oklch accents fall back to the preset blue.
+        const v = (name: string, fallback: string) => {
+          const val = css.getPropertyValue(name).trim();
+          return /^(#|rgb)/i.test(val) ? val : fallback;
+        };
+        const accent = v('--dsh-accent', isDark ? '#97B1F0' : '#4B67B4');
+        const text = v('--dsh-text', isDark ? '#EDF0F7' : '#161A26');
+        const textSec = v('--dsh-text-secondary', isDark ? '#A1AABF' : '#586074');
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: 'strict',
-          theme: isDark ? 'dark' : 'neutral'
+          theme: 'base',
+          fontFamily: getComputedStyle(document.body).fontFamily,
+          themeVariables: {
+            darkMode: isDark,
+            fontSize: '14px',
+            background: 'transparent',
+            primaryColor: isDark ? '#262D40' : '#EEF2FC',
+            primaryBorderColor: `${accent}`,
+            primaryTextColor: text,
+            secondaryColor: isDark ? '#2A2F3D' : '#F4F6FB',
+            tertiaryColor: isDark ? '#1F2433' : '#FFFFFF',
+            lineColor: textSec,
+            textColor: text,
+            mainBkg: isDark ? '#262D40' : '#EEF2FC',
+            nodeBorder: accent,
+            clusterBkg: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(75,103,180,0.04)',
+            clusterBorder: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(20,30,56,0.14)',
+            edgeLabelBackground: isDark ? '#1C2130' : '#FFFFFF',
+            actorBkg: isDark ? '#262D40' : '#EEF2FC',
+            actorBorder: accent,
+            noteBkgColor: isDark ? '#3A3424' : '#FFF6DD',
+            noteBorderColor: isDark ? '#6B5B33' : '#E8D39A'
+          }
         });
         const rendered = await mermaid.render(`mmd_${uid}_${Date.now()}`, content);
         if (!cancelled) {
@@ -169,7 +238,8 @@ const MermaidBlockView = memo(function MermaidBlockView({ content, unclosed }: {
       </div>
       {mode === 'preview' && svg ? (
         <div
-          className="p-2.5 overflow-x-auto quiet-scroll flex justify-center"
+          ref={svgHostRef}
+          className="dsh-mermaid p-3 overflow-x-auto quiet-scroll"
           dangerouslySetInnerHTML={{ __html: svg }}
         />
       ) : (
@@ -249,7 +319,7 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
           <thead>
             <tr style={{ background: 'var(--dsh-code-head)', borderBottom: '1px solid var(--dsh-hairline)' }}>
               {block.headers.map((h, hi) => (
-                <th key={hi} className="px-2.5 py-1.5 font-semibold">{renderInline(h)}</th>
+                <th key={hi} className="px-2.5 py-1.5 font-semibold whitespace-nowrap">{renderInline(h)}</th>
               ))}
             </tr>
           </thead>
@@ -257,7 +327,9 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
             {block.rows.map((r, ri) => (
               <tr key={ri} style={{ borderTop: ri > 0 ? '1px solid var(--dsh-hairline)' : undefined }}>
                 {r.map((c, ci) => (
-                  <td key={ci} className="px-2.5 py-1.5 dsh-text-sec">{renderInline(c)}</td>
+                  <td key={ci} className={`px-2.5 py-1.5 dsh-text-sec align-top ${c.length <= 16 ? 'whitespace-nowrap' : 'min-w-[8em]'}`}>
+                    {renderInline(c)}
+                  </td>
                 ))}
               </tr>
             ))}

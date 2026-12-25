@@ -32,6 +32,7 @@ import {
 } from '../lib/platform';
 import { DeliveryUnknownError } from '../lib/delivery';
 import { PiGoTransport } from '../lib/transport';
+import { computeToolEditStats, deriveChangedFilesFromSteps, formatEditDiff } from '../lib/toolSteps';
 import {
   applyReadyClientUpdate,
   createInitialClientUpdateStatus,
@@ -55,6 +56,8 @@ export interface ChatStep {
   resultApplied?: boolean;
   text: string;
   diff?: string;
+  /** File touched by a file-mutating tool (write/edit), used to derive changed files. */
+  filePath?: string;
   detail?: string;
   running?: boolean;
   isError?: boolean;
@@ -554,10 +557,14 @@ function classifyToolKind(toolName: string): ChatStep['kind'] {
   return 'run';
 }
 
-function summarizeToolArgs(toolName: string, args: unknown): { label: string; detail?: string } {
+function summarizeToolArgs(
+  toolName: string,
+  args: unknown
+): { label: string; detail?: string; diff?: string; filePath?: string } {
   if (!args || typeof args !== 'object') {
     return { label: toolName };
   }
+  const edit = computeToolEditStats(toolName, args);
   const obj = args as Record<string, unknown>;
   const target =
     typeof obj.path === 'string'
@@ -569,10 +576,11 @@ function summarizeToolArgs(toolName: string, args: unknown): { label: string; de
           : typeof obj.pattern === 'string'
             ? obj.pattern
             : '';
-  const detail = JSON.stringify(obj, null, 2).slice(0, 1200);
+  const detail = JSON.stringify(obj, null, 2).slice(0, 4000);
   return {
     label: target ? `${toolName} · ${target.slice(0, 72)}` : toolName,
-    detail
+    detail,
+    ...(edit ? { diff: formatEditDiff(edit), filePath: edit.path } : {})
   };
 }
 
@@ -708,6 +716,8 @@ function parseSessionEntries(
               ...(toolCallId ? { toolCallId } : {}),
               text: summary.label,
               detail: summary.detail,
+              ...(summary.diff ? { diff: summary.diff } : {}),
+              ...(summary.filePath ? { filePath: summary.filePath } : {}),
               running: false
             });
           }
@@ -757,6 +767,9 @@ function parseSessionEntries(
         }
       }
     }
+  }
+  for (const t of turns) {
+    if (t.changedFiles.length === 0 && t.steps.length > 0) t.changedFiles = deriveChangedFilesFromSteps(t.steps);
   }
   return { turns, compactionCount };
 }
@@ -4948,6 +4961,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                     ...(toolCallId ? { toolCallId } : {}),
                     text: summary.label,
                     detail: summary.detail,
+                    ...(summary.diff ? { diff: summary.diff } : {}),
+                    ...(summary.filePath ? { filePath: summary.filePath } : {}),
                     running: true,
                     startedAt: Date.now()
                   }
@@ -4992,7 +5007,11 @@ export const useAppStore = create<AppState>((set, get) => ({
                     : {})
                 };
               }
-              turns[turns.length - 1] = { ...last, steps: nextSteps };
+              turns[turns.length - 1] = {
+                ...last,
+                steps: nextSteps,
+                changedFiles: deriveChangedFilesFromSteps(nextSteps)
+              };
               return { ...c, ...nextSeqPatch, id: sessionId, turns };
             }
 

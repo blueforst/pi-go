@@ -447,7 +447,8 @@ export function ConversationDetail({
         liveCacheRead += t.usage.cacheRead ?? 0;
         liveTotal += t.usage.totalTokens ?? t.usage.input + t.usage.output;
         liveCost += t.usage.cost ?? 0;
-        if (t.usage.input > 0) liveLatestInput = t.usage.input;
+        const promptTok = t.usage.input + (t.usage.cacheRead ?? 0) + (t.usage.cacheWrite ?? 0);
+        if (promptTok > 0) liveLatestInput = promptTok;
         const sum = t.usage.input + t.usage.output;
         if (sum > maxTurnTok) maxTurnTok = sum;
       }

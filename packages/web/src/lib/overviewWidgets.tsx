@@ -376,10 +376,19 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                       onClick={() => ctx.actions.openDetailTab('changes')}
                       className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left pressable dsh-row"
                     >
-                      <span className="font-mono truncate text-[11.5px]">{f.path}</span>
+                      <span className="min-w-0 flex items-baseline gap-1.5">
+                        <span className="font-mono truncate text-[11.5px] shrink-0 max-w-[70%]">
+                          {f.name || f.path.split('/').pop()}
+                        </span>
+                        <span className="font-mono truncate text-[10.5px] dsh-text-ter" title={f.path}>
+                          {f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : ''}
+                        </span>
+                      </span>
                       <span className="font-mono text-[10.5px] shrink-0 tabular">
-                        <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>{' '}
-                        <span style={{ color: 'var(--dsh-err)' }}>{f.del}</span>
+                        <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>
+                        {f.del !== '-0' && (
+                          <span style={{ color: 'var(--dsh-err)' }} className="ml-1">{f.del.replace('-', '−')}</span>
+                        )}
                       </span>
                     </button>
                   </React.Fragment>

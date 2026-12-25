@@ -118,7 +118,6 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     for (let i = 0; i < turns.length; i++) {
       const t = turns[i]!;
       stepCount += t.steps.length;
-      changedFileCount += t.changedFiles.length;
       if (typeof t.durationMs === 'number' && t.durationMs > 0) {
         baseDurationMs += t.durationMs;
       } else if (chat.status === 'running' && i === turns.length - 1 && t.startedAt) {
@@ -129,7 +128,9 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
         totalOutput += t.usage.output;
         cacheRead += t.usage.cacheRead ?? 0;
         totalTokens += t.usage.totalTokens ?? t.usage.input + t.usage.output;
-        if (t.usage.input > 0) latestInput = t.usage.input;
+        // Context occupancy = full prompt size (uncached input + cache reads/writes).
+        const promptTok = t.usage.input + (t.usage.cacheRead ?? 0) + (t.usage.cacheWrite ?? 0);
+        if (promptTok > 0) latestInput = promptTok;
       }
       if (typeof t.tps === 'number' && t.tps > 0) {
         latestTps = t.tps;
@@ -137,13 +138,23 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     }
 
     // Overview widgets only display top changed files and the latest few steps.
-    const changedFiles: Array<{ name: string; path: string; add: string; del: string }> = [];
-    for (let i = 0; i < turns.length && changedFiles.length < 40; i++) {
+    // The same file may be touched in several turns: merge per path.
+    const fileAgg = new Map<string, { name: string; path: string; add: number; del: number }>();
+    for (let i = 0; i < turns.length; i++) {
       for (const f of turns[i]!.changedFiles) {
-        changedFiles.push({ name: f.name, path: f.path, add: f.add, del: f.del });
-        if (changedFiles.length >= 40) break;
+        const add = parseInt(f.add.replace('+', ''), 10) || 0;
+        const del = parseInt(f.del.replace('-', ''), 10) || 0;
+        const prev = fileAgg.get(f.path);
+        if (prev) {
+          prev.add += add;
+          prev.del += del;
+        } else if (fileAgg.size < 40) {
+          fileAgg.set(f.path, { name: f.name, path: f.path, add, del });
+        }
       }
     }
+    const changedFiles = [...fileAgg.values()].map((f) => ({ name: f.name, path: f.path, add: `+${f.add}`, del: `-${f.del}` }));
+    changedFileCount = fileAgg.size;
 
     const recentStepsRev: Array<{ kind: 'read' | 'edit' | 'run' | 'think'; text: string; running?: boolean }> = [];
     for (let i = turns.length - 1; i >= 0 && recentStepsRev.length < 20; i--) {
