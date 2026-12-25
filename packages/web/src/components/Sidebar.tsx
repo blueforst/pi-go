@@ -24,6 +24,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { LAYOUT_LIMITS, type AdaptiveLayoutPlan } from '../lib/layout';
 import { useAppStore } from '../store/useAppStore';
+import { SidebarSessionList, type SidebarGroup } from './SidebarSessionList';
 import { PiGoLogo } from './PiGoLogo';
 
 interface SessionMenuState {
@@ -116,9 +117,10 @@ export function Sidebar({
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
-  const hostWorkspaces = host?.workspaces ?? [];
+  const hostWorkspaces = useMemo(() => host?.workspaces ?? [], [host?.workspaces]);
+  const workspaceById = useMemo(() => new Map(hostWorkspaces.map(w => [w.id, w])), [hostWorkspaces]);
   const filteredWs = sidebarWorkspaceId
-    ? hostWorkspaces.find((w) => w.id === sidebarWorkspaceId) ?? null
+    ? workspaceById.get(sidebarWorkspaceId) ?? null
     : null;
   const leftIsDocked = plan.sidebarFits;
   const leftDockedVisible = leftIsDocked && plan.leftMode === 'sidebar';
@@ -226,7 +228,7 @@ export function Sidebar({
     }
   }, [renamingId]);
 
-  const allUnarchivedChats = (host?.chats ?? []).filter((c) => !c.archived);
+  const allUnarchivedChats = useMemo(() => (host?.chats ?? []).filter(c => !c.archived), [host?.chats]);
   const wsChatCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const c of allUnarchivedChats) {
@@ -235,74 +237,71 @@ export function Sidebar({
     return counts;
   }, [allUnarchivedChats]);
 
-  const allChats = filteredWs
-    ? allUnarchivedChats.filter((c) => c.wsId === filteredWs.id)
-    : allUnarchivedChats;
-  const runningCount = allChats.filter((c) => c.status === 'running').length;
-  const unreadCount = allChats.filter((c) => c.unread).length;
-
   const q = sidebarSearch.trim().toLowerCase();
-  const visibleChats = allChats.filter((c) => {
-    if (sidebarFilter === 'running' && c.status !== 'running') return false;
-    if (sidebarFilter === 'unread' && !c.unread) return false;
-    if (q) {
-      const titleHit = c.title.toLowerCase().includes(q);
-      if (!titleHit && !c.turns.some((t) => t.userText.toLowerCase().includes(q))) {
-        return false;
-      }
-    }
-    return true;
-  });
+  const { runningCount, unreadCount, groupList } = useMemo(() => {
+    const allChats = filteredWs
+      ? allUnarchivedChats.filter((c) => c.wsId === filteredWs.id)
+      : allUnarchivedChats;
+    const runningCount = allChats.filter((c) => c.status === 'running').length;
+    const unreadCount = allChats.filter((c) => c.unread).length;
 
-  type SidebarGroup = {
-    key: string;
-    label: string;
-    wsId?: string;
-    pinned?: boolean;
-    chats: typeof visibleChats;
-  };
-  const groupList: SidebarGroup[] = [];
-  const pinnedChats = visibleChats.filter((c) => c.pinned);
-  const regularChats = visibleChats.filter((c) => !c.pinned);
-  if (pinnedChats.length > 0) {
-    groupList.push({ key: '__pinned__', label: '已置顶', pinned: true, chats: pinnedChats });
-  }
-  if (groupByWorkspace) {
-    const byWs = new Map<string, SidebarGroup>();
-    const targetWorkspaces = filteredWs ? [filteredWs] : hostWorkspaces;
-    // Preserve registered workspace order when grouping by workspace
-    for (const w of targetWorkspaces) {
-      byWs.set(w.id, { key: `ws:${w.id}`, label: w.name, wsId: w.id, chats: [] });
-    }
-    for (const chat of regularChats) {
-      const ws = hostWorkspaces.find((w) => w.id === chat.wsId);
-      const bucketId = ws?.id ?? '__unassigned__';
-      let g = byWs.get(bucketId);
-      if (!g) {
-        g = { key: `ws:${bucketId}`, label: ws?.name || '未绑定工作区', wsId: ws?.id, chats: [] };
-        byWs.set(bucketId, g);
+    const visibleChats = allChats.filter((c) => {
+      if (sidebarFilter === 'running' && c.status !== 'running') return false;
+      if (sidebarFilter === 'unread' && !c.unread) return false;
+      if (q) {
+        const titleHit = c.title.toLowerCase().includes(q);
+        if (!titleHit && !c.turns.some((t) => t.userText.toLowerCase().includes(q))) {
+          return false;
+        }
       }
-      g.chats.push(chat);
+      return true;
+    });
+
+    const groupList: SidebarGroup[] = [];
+    const pinnedChats = visibleChats.filter((c) => c.pinned);
+    const regularChats = visibleChats.filter((c) => !c.pinned);
+    if (pinnedChats.length > 0) {
+      groupList.push({ key: '__pinned__', label: '已置顶', pinned: true, chats: pinnedChats });
     }
-    for (const g of byWs.values()) {
-      const showEmptyWorkspace =
-        !q && sidebarFilter === 'all' && Boolean(g.wsId) && (targetWorkspaces.length > 1 || visibleChats.length > 0);
-      if (g.chats.length > 0 || showEmptyWorkspace) {
-        groupList.push(g);
+    if (groupByWorkspace) {
+      const byWs = new Map<string, SidebarGroup>();
+      const targetWorkspaces = filteredWs ? [filteredWs] : hostWorkspaces;
+      // Preserve registered workspace order when grouping by workspace
+      for (const w of targetWorkspaces) {
+        byWs.set(w.id, { key: `ws:${w.id}`, label: w.name, wsId: w.id, chats: [] });
       }
-    }
-  } else {
-    const byTime = new Map<string, SidebarGroup>();
-    for (const chat of regularChats) {
-      let g = byTime.get(chat.group);
-      if (!g) {
-        g = { key: `time:${chat.group}`, label: chat.group, chats: [] };
-        byTime.set(chat.group, g);
+      for (const chat of regularChats) {
+        const ws = workspaceById.get(chat.wsId);
+        const bucketId = ws?.id ?? '__unassigned__';
+        let g = byWs.get(bucketId);
+        if (!g) {
+          g = { key: `ws:${bucketId}`, label: ws?.name || '未绑定工作区', wsId: ws?.id, chats: [] };
+          byWs.set(bucketId, g);
+        }
+        g.chats.push(chat);
       }
-      g.chats.push(chat);
+      for (const g of byWs.values()) {
+        const showEmptyWorkspace =
+          !q && sidebarFilter === 'all' && Boolean(g.wsId) && (targetWorkspaces.length > 1 || visibleChats.length > 0);
+        if (g.chats.length > 0 || showEmptyWorkspace) {
+          groupList.push(g);
+        }
+      }
+    } else {
+      const byTime = new Map<string, SidebarGroup>();
+      for (const chat of regularChats) {
+        let g = byTime.get(chat.group);
+        if (!g) {
+          g = { key: `time:${chat.group}`, label: chat.group, chats: [] };
+          byTime.set(chat.group, g);
+        }
+        g.chats.push(chat);
+      }
+      groupList.push(...byTime.values());
     }
-    groupList.push(...byTime.values());
-  }
+
+    return { runningCount, unreadCount, groupList };
+  }, [allUnarchivedChats, filteredWs, q, sidebarFilter, groupByWorkspace, hostWorkspaces, workspaceById]);
 
   const showInlineWsTag = !groupByWorkspace && !filteredWs && hostWorkspaces.length > 1;
 
@@ -497,7 +496,7 @@ export function Sidebar({
             </button>
 
             <div className="max-h-48 overflow-y-auto quiet-scroll space-y-0.5">
-              {hostWorkspaces.map((w) => {
+              {wsPopoverOpen && hostWorkspaces.map((w) => {
                 const active = filteredWs?.id === w.id;
                 const cnt = wsChatCounts.get(w.id) ?? 0;
                 return (
@@ -590,17 +589,17 @@ export function Sidebar({
         <div className="mx-2.5 h-[0.5px] shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
 
         {/* 4. Scrollable Session List (DSH Go SessionTile + ZCode Project Grouping) */}
-        <div
+        <SidebarSessionList
+          key={JSON.stringify([activeHostId, filteredWs?.id, sidebarFilter, groupByWorkspace, q])}
+          groups={groupList}
           onScroll={() => {
             if (menuState) {
               setMenuState(null);
               setConfirmDeleteId(null);
             }
           }}
-          className="flex-1 overflow-y-auto quiet-scroll dsh-scroll-fade px-2.5 py-2 space-y-2.5"
-        >
-          {groupList.map((group) => (
-            <div key={group.key} className="space-y-0.5">
+          renderGroup={group => (
+            <div className="space-y-0.5">
               <div className="px-2 pb-0.5 text-[11px] font-medium dsh-text-ter select-none flex items-center justify-between gap-1">
                 <span className="flex items-center gap-1 min-w-0">
                   {group.pinned && <PushPin size={10} weight="fill" className="opacity-70 shrink-0" />}
@@ -631,122 +630,122 @@ export function Sidebar({
                   暂无对话，点击在此新建…
                 </button>
               )}
-              {group.chats.map((c) => {
-                const active = c.id === activeChatId && !settingsOpen;
-                const isMenuOpen = menuState?.chatId === c.id;
-                const isRenaming = renamingId === c.id;
-                const ws = hostWorkspaces.find((w) => w.id === c.wsId);
-                return (
-                  <div
-                    key={c.id}
-                    data-active={active ? 'true' : 'false'}
-                    data-menu-open={isMenuOpen ? 'true' : 'false'}
-                    className="dsh-session-tile group relative w-full h-[38px] pl-2.5 pr-1.5 flex items-center justify-between gap-1"
-                  >
-                    {isRenaming ? (
-                      <input
-                        ref={renameInputRef}
-                        type="text"
-                        value={renameDraft}
-                        onChange={(e) => setRenameDraft(e.target.value)}
-                        onBlur={() => commitRename(c.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            commitRename(c.id);
-                          } else if (e.key === 'Escape') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setRenamingId(null);
-                          }
-                        }}
-                        className="w-full h-7 px-2 rounded-[8px] text-[13px] focus:outline-none"
-                        style={{
-                          background: 'var(--dsh-glass-strong)',
-                          boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--dsh-accent) 45%, transparent)'
-                        }}
-                      />
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => selectChat(c.id)}
-                          title={ws ? `${c.title} · ${ws.name} (${ws.path})` : c.title}
-                          className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left"
-                        >
-                          <span
-                            className={`text-[13px] truncate flex-1 min-w-0 ${active ? 'font-medium' : ''}`}
-                            style={{ color: active ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)' }}
-                          >
-                            {c.title}
-                          </span>
-                          {showInlineWsTag && ws && (
-                            <span
-                              className="dsh-session-dot px-1.5 py-0.5 rounded-md text-[10px] dsh-text-ter truncate max-w-[68px] shrink-0"
-                              style={{ background: 'var(--dsh-pill-bg)' }}
-                            >
-                              {ws.name}
-                            </span>
-                          )}
-                        </button>
-
-                        {/* Status indicator (hidden on hover/focus/menu-open while actions take over) */}
-                        {c.status === 'running' ? (
-                          <span
-                            className="dsh-session-dot dsh-spinner shrink-0 mr-1"
-                            style={{ color: 'var(--dsh-brand-blue)', width: 11, height: 11 }}
-                            title="运行中"
-                            aria-label="运行中"
-                          />
-                        ) : c.unread ? (
-                          <span
-                            className="dsh-session-dot w-[7px] h-[7px] rounded-full shrink-0 mr-1"
-                            style={{
-                              background: 'var(--dsh-accent)',
-                              boxShadow: '0 0 0 3px color-mix(in srgb, var(--dsh-accent) 16%, transparent)'
-                            }}
-                            title="未读"
-                            aria-label="未读"
-                          />
-                        ) : null}
-
-                        {/* Trailing Archive + More actions */}
-                        <div className="dsh-session-actions flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setArchiveChat(c.id, true);
-                            }}
-                            className="dsh-key-btn w-6 h-6 rounded-[7px] flex items-center justify-center"
-                            title="归档对话"
-                            aria-label={`归档「${c.title}」`}
-                          >
-                            <Archive size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openSessionMenu(c.id, e.currentTarget);
-                            }}
-                            data-active={isMenuOpen ? 'true' : 'false'}
-                            className="dsh-key-btn w-6 h-6 rounded-[7px] flex items-center justify-center"
-                            title="更多操作"
-                            aria-label={`更多操作「${c.title}」`}
-                            aria-haspopup="menu"
-                            aria-expanded={isMenuOpen}
-                          >
-                            <DotsThree size={16} weight="bold" />
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                );
-              })}
             </div>
-          ))}
+          )}
+          renderChat={c => {
+            const active = c.id === activeChatId && !settingsOpen;
+            const isMenuOpen = menuState?.chatId === c.id;
+            const isRenaming = renamingId === c.id;
+            const ws = workspaceById.get(c.wsId);
+            return (
+              <div
+                data-active={active ? 'true' : 'false'}
+                data-menu-open={isMenuOpen ? 'true' : 'false'}
+                className="dsh-session-tile group relative w-full h-[38px] pl-2.5 pr-1.5 flex items-center justify-between gap-1"
+              >
+                {isRenaming ? (
+                  <input
+                    ref={renameInputRef}
+                    type="text"
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => commitRename(c.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitRename(c.id);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setRenamingId(null);
+                      }
+                    }}
+                    className="w-full h-7 px-2 rounded-[8px] text-[13px] focus:outline-none"
+                    style={{
+                      background: 'var(--dsh-glass-strong)',
+                      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--dsh-accent) 45%, transparent)'
+                    }}
+                  />
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => selectChat(c.id)}
+                      title={ws ? `${c.title} · ${ws.name} (${ws.path})` : c.title}
+                      className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left"
+                    >
+                      <span
+                        className={`text-[13px] truncate flex-1 min-w-0 ${active ? 'font-medium' : ''}`}
+                        style={{ color: active ? 'var(--dsh-text)' : 'var(--dsh-text-secondary)' }}
+                      >
+                        {c.title}
+                      </span>
+                      {showInlineWsTag && ws && (
+                        <span
+                          className="dsh-session-dot px-1.5 py-0.5 rounded-md text-[10px] dsh-text-ter truncate max-w-[68px] shrink-0"
+                          style={{ background: 'var(--dsh-pill-bg)' }}
+                        >
+                          {ws.name}
+                        </span>
+                      )}
+                    </button>
+
+                    {/* Status indicator (hidden on hover/focus/menu-open while actions take over) */}
+                    {c.status === 'running' ? (
+                      <span
+                        className="dsh-session-dot dsh-spinner shrink-0 mr-1"
+                        style={{ color: 'var(--dsh-brand-blue)', width: 11, height: 11 }}
+                        title="运行中"
+                        aria-label="运行中"
+                      />
+                    ) : c.unread ? (
+                      <span
+                        className="dsh-session-dot w-[7px] h-[7px] rounded-full shrink-0 mr-1"
+                        style={{
+                          background: 'var(--dsh-accent)',
+                          boxShadow: '0 0 0 3px color-mix(in srgb, var(--dsh-accent) 16%, transparent)'
+                        }}
+                        title="未读"
+                        aria-label="未读"
+                      />
+                    ) : null}
+
+                    {/* Trailing Archive + More actions */}
+                    <div className="dsh-session-actions flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setArchiveChat(c.id, true);
+                        }}
+                        className="dsh-key-btn w-6 h-6 rounded-[7px] flex items-center justify-center"
+                        title="归档对话"
+                        aria-label={`归档「${c.title}」`}
+                      >
+                        <Archive size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openSessionMenu(c.id, e.currentTarget);
+                        }}
+                        data-active={isMenuOpen ? 'true' : 'false'}
+                        className="dsh-key-btn w-6 h-6 rounded-[7px] flex items-center justify-center"
+                        title="更多操作"
+                        aria-label={`更多操作「${c.title}」`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                      >
+                        <DotsThree size={16} weight="bold" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          }}
+        >
           {groupList.length === 0 && (
             <div className="py-10 px-3 text-center text-xs dsh-text-ter leading-relaxed space-y-2.5 dsh-view-enter">
               <span
@@ -776,7 +775,7 @@ export function Sidebar({
               )}
             </div>
           )}
-        </div>
+        </SidebarSessionList>
 
         {/* Whisper-thin inset divider */}
         <div className="mx-2.5 h-[0.5px] shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
