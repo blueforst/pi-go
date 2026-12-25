@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
-  Check,
   CloudArrowUp,
   Desktop,
   PuzzlePiece,
@@ -26,6 +25,7 @@ import {
   type PiSettingsState,
   type PiTransportMode
 } from '@pi-go/protocol';
+import type { SettingsHeaderSaveState } from './settingsSave';
 
 function ToggleSwitch({ on }: { on: boolean }) {
   return (
@@ -148,6 +148,7 @@ export interface PiSettingsSubpageProps {
   onConnectHost: () => void;
   onSaveGlobal: (profile: PiRuntimeProfile) => Promise<unknown>;
   onSaveHostOverride: (overrideEnabled: boolean, profile?: PiRuntimeProfile | null) => Promise<unknown>;
+  onHeaderSaveStateChange?: (state: SettingsHeaderSaveState | null) => void;
 }
 
 export function PiSettingsSubpage({
@@ -159,7 +160,8 @@ export function PiSettingsSubpage({
   onRefresh,
   onConnectHost,
   onSaveGlobal,
-  onSaveHostOverride
+  onSaveHostOverride,
+  onHeaderSaveStateChange
 }: PiSettingsSubpageProps) {
   const [scope, setScope] = useState<'global' | 'host'>('global');
   const initializedHostRef = useRef<string | null>(null);
@@ -199,6 +201,58 @@ export function PiSettingsSubpage({
     setHostDraft(clonePiRuntimeProfile(serverHost));
     setHostExcludeInput(serverHost.excludeTools.join(', '));
   }, [piSettings?.hostId, piSettings?.overrideEnabled, serverHost]);
+
+  const isHostScope = scope === 'host';
+  const draft = isHostScope ? hostDraft : globalDraft;
+  const excludeInput = isHostScope ? hostExcludeInput : globalExcludeInput;
+  const setDraft = isHostScope ? setHostDraft : setGlobalDraft;
+  const setExcludeInput = isHostScope ? setHostExcludeInput : setGlobalExcludeInput;
+  const serverBaseline = isHostScope ? serverHost : serverGlobal;
+
+  const isHostInheriting = Boolean(piSettings) && isHostScope && !piSettings!.overrideEnabled;
+  const controlsDisabled = saving || isHostInheriting;
+  const effectiveDraft = useMemo(
+    () =>
+      normalizePiRuntimeProfile({
+        ...draft,
+        excludeTools: parseExcludeInput(excludeInput)
+      }),
+    [draft, excludeInput]
+  );
+  const isDirty = Boolean(connected && piSettings && !isHostInheriting && !arePiRuntimeProfilesEqual(effectiveDraft, serverBaseline));
+
+  const handleSave = async (): Promise<boolean> => {
+    if (!connected || !piSettings || isHostInheriting) return false;
+    const finalProfile = normalizePiRuntimeProfile({
+      ...draft,
+      excludeTools: parseExcludeInput(excludeInput)
+    });
+    const res = isHostScope ? await onSaveHostOverride(true, finalProfile) : await onSaveGlobal(finalProfile);
+    return Boolean(res);
+  };
+
+  const headerVisible = Boolean(connected && piSettings && !isHostInheriting);
+  const saveActionRef = useRef<() => Promise<boolean>>(async () => false);
+  const revertActionRef = useRef<() => void>(() => {});
+  saveActionRef.current = handleSave;
+  revertActionRef.current = () => {
+    setDraft(clonePiRuntimeProfile(serverBaseline));
+    setExcludeInput(serverBaseline.excludeTools.join(', '));
+  };
+
+  useEffect(() => {
+    onHeaderSaveStateChange?.({
+      visible: headerVisible,
+      dirty: isDirty,
+      saving,
+      disabled: controlsDisabled,
+      label: isHostScope ? '保存' : piSettings?.relaySynced ? '保存并同步' : '保存',
+      onSave: () => saveActionRef.current(),
+      onRevert: () => revertActionRef.current()
+    });
+  }, [onHeaderSaveStateChange, headerVisible, isDirty, saving, controlsDisabled, isHostScope, piSettings?.relaySynced]);
+
+  useEffect(() => () => onHeaderSaveStateChange?.(null), [onHeaderSaveStateChange]);
 
   if (!connected) {
     return (
@@ -243,17 +297,6 @@ export function PiSettingsSubpage({
     );
   }
 
-  const isHostScope = scope === 'host';
-  const draft = isHostScope ? hostDraft : globalDraft;
-  const excludeInput = isHostScope ? hostExcludeInput : globalExcludeInput;
-  const setDraft = isHostScope ? setHostDraft : setGlobalDraft;
-  const setExcludeInput = isHostScope ? setHostExcludeInput : setGlobalExcludeInput;
-  const serverBaseline = isHostScope ? serverHost : serverGlobal;
-
-  const isHostInheriting = isHostScope && !piSettings.overrideEnabled;
-  const controlsDisabled = saving || isHostInheriting;
-  const isDirty = !arePiRuntimeProfilesEqual(draft, serverBaseline);
-
   const updateDraft = (updater: (prev: PiRuntimeProfile) => PiRuntimeProfile) => {
     if (controlsDisabled) return;
     setDraft((prev) => normalizePiRuntimeProfile(updater(clonePiRuntimeProfile(prev))));
@@ -276,18 +319,6 @@ export function PiSettingsSubpage({
   const visibleTools = TOOL_ITEMS.filter(
     (t) => !t.windowsOnly || piSettings.platform === 'win32' || draft.enabledTools.includes(t.id)
   );
-
-  const handleSave = async () => {
-    const finalProfile = normalizePiRuntimeProfile({
-      ...draft,
-      excludeTools: parseExcludeInput(excludeInput)
-    });
-    if (isHostScope) {
-      await onSaveHostOverride(true, finalProfile);
-    } else {
-      await onSaveGlobal(finalProfile);
-    }
-  };
 
   const handleToggleHostOverride = async () => {
     if (saving) return;
@@ -947,51 +978,25 @@ export function PiSettingsSubpage({
         </div>
       </div>
 
-      {/* Save & Reset Footer */}
+      {/* Subtle Secondary Footer (Primary Save is pinned in the top-right header) */}
       {!isHostInheriting && (
-        <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => {
-                const reset = clonePiRuntimeProfile(DEFAULT_PI_RUNTIME_PROFILE);
-                setDraft(reset);
-                setExcludeInput('');
-              }}
-              className="dsh-key-btn h-9 px-3 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <ArrowCounterClockwise size={13} />
-              <span>恢复 Pi 默认</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void handleSave()}
-              className="h-9 px-4 rounded-full dsh-accent-btn text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              {!saving && !isDirty && <Check size={13} weight="bold" />}
-              <span>
-                {saving
-                  ? '正在保存…'
-                  : isHostScope
-                    ? isDirty
-                      ? '保存当前宿主机配置'
-                      : '再次应用当前宿主机配置'
-                    : piSettings.relaySynced
-                      ? isDirty
-                        ? '保存并同步至所有宿主机'
-                        : '再次同步至所有宿主机'
-                      : isDirty
-                        ? '保存为默认配置'
-                        : '再次应用默认配置'}
-              </span>
-            </button>
-          </div>
-          <div className="text-[11px] dsh-text-ter leading-relaxed">
-            保存后将写入宿主机 <span className="font-mono">~/.pi/agent/settings.json</span> 并自动刷新空闲会话；运行中的会话不会中断，将在本轮结束后生效。
-          </div>
+        <div className="px-2 pt-1 flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-[11px] dsh-text-ter leading-relaxed">
+            通过右上角保存后写入宿主机 <span className="font-mono">~/.pi/agent/settings.json</span>，空闲会话立即刷新。
+          </span>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => {
+              const reset = clonePiRuntimeProfile(DEFAULT_PI_RUNTIME_PROFILE);
+              setDraft(reset);
+              setExcludeInput('');
+            }}
+            className="dsh-key-btn h-7 px-2.5 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50 shrink-0"
+          >
+            <ArrowCounterClockwise size={11} />
+            <span>恢复 Pi 默认</span>
+          </button>
         </div>
       )}
     </div>

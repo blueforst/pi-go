@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
   ArrowDown,
   ArrowUp,
   Brain,
-  Check,
   Code,
   Database,
   Eye,
@@ -38,6 +37,7 @@ import {
   type MagicContextRerankProvider,
   type MagicContextSettings
 } from '@pi-go/protocol';
+import type { SettingsHeaderSaveState } from './settingsSave';
 
 type McTab = 'historian' | 'compaction' | 'dreamer' | 'memory' | 'system' | 'jsonc';
 
@@ -55,6 +55,7 @@ export interface MagicContextSettingsSubpageProps {
   onRefresh: () => Promise<unknown>;
   onSave: (patch: MagicContextConfigUpdateParams) => Promise<MagicContextConfigResult | null>;
   onShowToast: (msg: string) => void;
+  onHeaderSaveStateChange?: (state: SettingsHeaderSaveState | null) => void;
 }
 
 interface DreamerTaskMeta {
@@ -748,7 +749,8 @@ export function MagicContextSettingsSubpage({
   selectableModels,
   onRefresh,
   onSave,
-  onShowToast
+  onShowToast,
+  onHeaderSaveStateChange
 }: MagicContextSettingsSubpageProps) {
   const [tab, setTab] = useState<McTab>('historian');
   const [saving, setSaving] = useState(false);
@@ -793,15 +795,15 @@ export function MagicContextSettingsSubpage({
     setDraft((prev) => fn(cloneMagicContextSettings(prev)));
   };
 
-  const handleSaveStructured = async () => {
+  const handleSaveStructured = async (): Promise<boolean> => {
     if (!connected) {
       onShowToast('请先连接宿主机后再保存配置');
-      return;
+      return false;
     }
     const thr = draft.compaction.executeThresholdPct;
     if (!Number.isFinite(thr) || thr < 20 || thr > 90) {
       onShowToast('自动压缩触发阈值需在 20% – 90% 之间');
-      return;
+      return false;
     }
     const nextSettings = cloneMagicContextSettings(draft);
     nextSettings.systemPromptInjection.skipSignatures = skipSigDraft
@@ -815,7 +817,7 @@ export function MagicContextSettingsSubpage({
       } else {
         onShowToast('启用 Dreamer 时请先指定 Dreamer 或 Historian 模型');
         setTab('dreamer');
-        return;
+        return false;
       }
     }
 
@@ -825,7 +827,7 @@ export function MagicContextSettingsSubpage({
     ) {
       onShowToast('远程 Embedding 需填写 Endpoint 与模型名称');
       setTab('memory');
-      return;
+      return false;
     }
 
     if (
@@ -834,33 +836,64 @@ export function MagicContextSettingsSubpage({
     ) {
       onShowToast('远程 Rerank 需填写 Endpoint 与模型名称');
       setTab('memory');
-      return;
+      return false;
     }
 
     setSaving(true);
     try {
-      await onSave({ settings: nextSettings });
+      const saved = await onSave({ settings: nextSettings });
+      return Boolean(saved);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSaveRawJsonc = async () => {
+  const handleSaveRawJsonc = async (): Promise<boolean> => {
     if (!connected) {
       onShowToast('请先连接宿主机后再保存配置');
-      return;
+      return false;
     }
     if (!rawValidation.ok) {
       onShowToast(`JSONC 语法错误：${rawValidation.error}`);
-      return;
+      return false;
     }
     setSaving(true);
     try {
-      await onSave({ rawJsonc: rawJsoncDraft });
+      const saved = await onSave({ rawJsonc: rawJsoncDraft });
+      return Boolean(saved);
     } finally {
       setSaving(false);
     }
   };
+
+  const controlsDisabled = saving || !connected;
+  const preferRawSave = isRawDirty && (tab === 'jsonc' || !isDirty);
+  const activeDirty = isDirty || isRawDirty;
+  const headerSaveLabel = preferRawSave ? '保存 JSONC' : '保存';
+  const headerSaveDisabled = controlsDisabled || (preferRawSave && !rawValidation.ok);
+
+  const saveActionRef = useRef<() => Promise<boolean>>(async () => false);
+  const revertActionRef = useRef<() => void>(() => {});
+  saveActionRef.current = () => (preferRawSave ? handleSaveRawJsonc() : handleSaveStructured());
+  revertActionRef.current = () => {
+    setDraft(cloneMagicContextSettings(serverBaseline));
+    setSkipSigDraft(serverBaseline.systemPromptInjection.skipSignatures.join('\n'));
+    setRawJsoncDraft(config?.rawJsonc ?? '{}');
+  };
+
+  useEffect(() => {
+    onHeaderSaveStateChange?.({
+      visible: true,
+      dirty: activeDirty,
+      saving,
+      disabled: headerSaveDisabled,
+      label: headerSaveLabel,
+      onSave: () => saveActionRef.current(),
+      onRevert: () => revertActionRef.current()
+    });
+  }, [onHeaderSaveStateChange, activeDirty, saving, headerSaveDisabled, headerSaveLabel]);
+
+  useEffect(() => () => onHeaderSaveStateChange?.(null), [onHeaderSaveStateChange]);
 
   const enabledDreamerTaskCount = MAGIC_CONTEXT_DREAMER_TASK_IDS.filter(
     (id) => Boolean(draft.dreamer.tasks[id]?.schedule?.trim())
@@ -874,8 +907,6 @@ export function MagicContextSettingsSubpage({
     { id: 'system', label: '系统', icon: <SlidersHorizontal size={13} /> },
     { id: 'jsonc', label: 'JSONC', icon: <Code size={13} /> }
   ];
-
-  const controlsDisabled = saving || !connected;
 
   return (
     <div className="space-y-3.5 pb-4">
@@ -2430,89 +2461,29 @@ export function MagicContextSettingsSubpage({
         </div>
       )}
 
-      {/* 3. Unified Sticky/Footer Action Bar */}
-      <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5">
-            {tab !== 'jsonc' ? (
-              <>
-                {isDirty && (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => {
-                      setDraft(cloneMagicContextSettings(serverBaseline));
-                      setSkipSigDraft(serverBaseline.systemPromptInjection.skipSignatures.join('\n'));
-                    }}
-                    className="dsh-key-btn h-9 px-3 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <ArrowCounterClockwise size={13} />
-                    <span>撤销更改</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={controlsDisabled}
-                  onClick={() => {
-                    const def = createDefaultMagicContextSettings();
-                    def.historian.model = draft.historian.model;
-                    def.dreamer.model = draft.dreamer.model;
-                    setDraft(def);
-                    setSkipSigDraft(def.systemPromptInjection.skipSignatures.join('\n'));
-                  }}
-                  className="dsh-key-btn h-9 px-3 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                  title="恢复官方默认值（保留已填模型）"
-                >
-                  <span>恢复默认</span>
-                </button>
-              </>
-            ) : (
-              isRawDirty && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => setRawJsoncDraft(config?.rawJsonc ?? '{}')}
-                  className="dsh-key-btn h-9 px-3 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <ArrowCounterClockwise size={13} />
-                  <span>还原文件</span>
-                </button>
-              )
-            )}
-          </div>
-
-          {tab === 'jsonc' ? (
-            <button
-              type="button"
-              disabled={controlsDisabled || !rawValidation.ok}
-              onClick={() => void handleSaveRawJsonc()}
-              className="h-9 px-4 rounded-full dsh-accent-btn text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              {!saving && !isRawDirty && <Check size={13} weight="bold" />}
-              <span>{saving ? '保存中…' : isRawDirty ? '保存 JSONC 源码' : '已同步源码'}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={controlsDisabled}
-              onClick={() => void handleSaveStructured()}
-              className="h-9 px-4 rounded-full dsh-accent-btn text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              {!saving && !isDirty && <Check size={13} weight="bold" />}
-              <span>{saving ? '保存中…' : isDirty ? '保存全部配置' : '再次保存配置'}</span>
-            </button>
-          )}
-        </div>
-        <div className="text-[11px] dsh-text-ter leading-relaxed flex items-center justify-between gap-2 flex-wrap">
-          <span>
-            写入宿主机 <span className="font-mono">magic-context.jsonc</span>（自动保留 OpenCode/OMP 与自定义高级字段）
-          </span>
-          {tab !== 'jsonc' && isDirty && (
-            <span className="font-medium" style={{ color: 'var(--dsh-accent)' }}>
-              有未保存更改
-            </span>
-          )}
-        </div>
+      {/* 3. Subtle Secondary Footer (Primary Save is pinned in the top-right header) */}
+      <div className="px-2 pt-1 flex items-center justify-between gap-2 flex-wrap">
+        <span className="text-[11px] dsh-text-ter leading-relaxed">
+          通过右上角保存后写入宿主机 <span className="font-mono">magic-context.jsonc</span>（保留 OpenCode/OMP 与自定义字段）
+        </span>
+        {tab !== 'jsonc' && (
+          <button
+            type="button"
+            disabled={controlsDisabled}
+            onClick={() => {
+              const def = createDefaultMagicContextSettings();
+              def.historian.model = draft.historian.model;
+              def.dreamer.model = draft.dreamer.model;
+              setDraft(def);
+              setSkipSigDraft(def.systemPromptInjection.skipSignatures.join('\n'));
+            }}
+            className="dsh-key-btn h-7 px-2.5 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50 shrink-0"
+            title="恢复官方默认值（保留已填模型）"
+          >
+            <ArrowCounterClockwise size={11} />
+            <span>恢复默认</span>
+          </button>
+        )}
       </div>
     </div>
   );

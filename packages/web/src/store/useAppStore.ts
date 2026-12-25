@@ -993,7 +993,7 @@ export interface AppState {
   selectModel: (modelKey: string, thinking?: string) => Promise<boolean>;
   togglePinModel: (providerId: string, modelId: string) => void;
   setDefaultModel: (modelKey: string) => void;
-  setTitleSummaryModel: (modelKey: string) => Promise<void>;
+  setTitleSummaryModel: (modelKey: string) => Promise<boolean>;
   updateProviderConfig: (
     providerId: string,
     patch: { baseUrl?: string; apiKey?: string; headers?: ProviderHeaderEntry[] }
@@ -3657,6 +3657,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setTitleSummaryModel: async (modelKey) => {
+    const prev = get().titleSummaryModel;
     const clean = modelKey.trim();
     set({ titleSummaryModel: clean });
     if (liveTransport.isConnected) {
@@ -3667,11 +3668,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         set({ titleSummaryModel: res.titleSummaryModel ?? clean });
       } catch (err) {
+        set({ titleSummaryModel: prev });
         get().showToast(`保存标题总结模型失败：${err instanceof Error ? err.message : String(err)}`);
-        return;
+        return false;
       }
     }
     get().showToast(clean ? '已更新标题总结模型' : '已关闭自动标题总结');
+    return true;
   },
 
   updateProviderConfig: (providerId, patch) => {

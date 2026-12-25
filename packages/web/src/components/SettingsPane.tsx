@@ -51,6 +51,7 @@ import { platformBridge, THINKING_LABELS, useAppStore } from '../store/useAppSto
 import { PiGoLogo } from './PiGoLogo';
 import { MagicContextSettingsSubpage } from './MagicContextSettingsSubpage';
 import { PiSettingsSubpage } from './PiSettingsSubpage';
+import { shouldConfirmUnsavedBack, type SettingsHeaderSaveState } from './settingsSave';
 
 const ALL_THINKING_LEVELS = EXTENDED_THINKING_LEVELS;
 
@@ -292,11 +293,26 @@ export function SettingsPane() {
   const [titleSummarySaving, setTitleSummarySaving] = useState(false);
 
   const [relayDraft, setRelayDraft] = useState(relayUrl);
+  const [subpageSaveState, setSubpageSaveState] = useState<SettingsHeaderSaveState | null>(null);
+  const [unsavedConfirmOpen, setUnsavedConfirmOpen] = useState(false);
+  const [confirmSaving, setConfirmSaving] = useState(false);
 
   useEffect(() => {
     setTitleSummaryEnabled(Boolean(titleSummaryModel));
     setTitleSummaryDraft(titleSummaryModel || '');
   }, [titleSummaryModel, settingsPage]);
+
+  useEffect(() => {
+    setRelayDraft(relayUrl);
+  }, [relayUrl, settingsPage]);
+
+  useEffect(() => {
+    setUnsavedConfirmOpen(false);
+    setConfirmSaving(false);
+    if (settingsPage !== 'plugin-magic-context' && settingsPage !== 'pi-settings') {
+      setSubpageSaveState(null);
+    }
+  }, [settingsPage]);
 
   useEffect(() => {
     if (settingsPage === 'data') {
@@ -502,57 +518,6 @@ export function SettingsPane() {
     return `${bytes} B`;
   };
 
-  const handleBack = useCallback(() => {
-    setRenamingWsId(null);
-    if (settingsPage === 'model-detail') {
-      setSettingsPage('provider-detail');
-    } else if (settingsPage === 'provider-detail') {
-      setEditingAuth(false);
-      setAddingModel(false);
-      setSettingsPage('models');
-    } else if (settingsPage === 'plugin-magic-context') {
-      setSettingsPage('plugins');
-    } else if (settingsPage !== 'hub') {
-      setAddingProvider(false);
-      setSettingsPage('hub');
-    } else {
-      closeSettings();
-    }
-  }, [settingsPage, setSettingsPage, closeSettings]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      const st = useAppStore.getState();
-      if (st.activeSheet || st.pendingUiRequests.length > 0) return;
-      if (st.leftOpenOverlay) {
-        e.preventDefault();
-        st.setLeftOpenOverlay(false);
-        return;
-      }
-      if (renamingWsId) {
-        e.preventDefault();
-        setRenamingWsId(null);
-        return;
-      }
-      e.preventDefault();
-      handleBack();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleBack, renamingWsId]);
-
-  const HUE = {
-    ai: isDark ? { bg: 'rgba(130, 152, 224, 0.18)', fg: '#A3B8F5' } : { bg: 'rgba(75, 103, 180, 0.13)', fg: '#415BA3' },
-    plugins: isDark ? { bg: 'rgba(176, 154, 214, 0.18)', fg: '#C7B6E8' } : { bg: 'rgba(114, 98, 145, 0.14)', fg: '#635382' },
-    appearance: isDark ? { bg: 'rgba(128, 188, 180, 0.18)', fg: '#9AD0C8' } : { bg: 'rgba(52, 118, 111, 0.13)', fg: '#2B6761' },
-    data: isDark ? { bg: 'rgba(220, 168, 96, 0.18)', fg: '#E6BC82' } : { bg: 'rgba(184, 114, 29, 0.13)', fg: '#995D14' },
-    hosts: isDark ? { bg: 'rgba(124, 174, 212, 0.18)', fg: '#9AC6E6' } : { bg: 'rgba(35, 97, 133, 0.13)', fg: '#1F5677' },
-    help: isDark ? { bg: 'rgba(164, 172, 188, 0.16)', fg: '#B9C1D1' } : { bg: 'rgba(92, 99, 112, 0.12)', fg: '#505766' }
-  };
-
   const fmtCtx = (n?: number) => {
     if (!n) return '';
     if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
@@ -570,6 +535,326 @@ export function SettingsPane() {
     if (match[2] === 'M') return Math.round(num * 1_000_000);
     if (match[2] === 'K') return Math.round(num * 1000);
     return Math.round(num);
+  };
+
+  const savedTitleEnabled = Boolean(titleSummaryModel);
+  const titleSummaryDirty =
+    settingsPage === 'title-summary' &&
+    (titleSummaryEnabled !== savedTitleEnabled ||
+      (titleSummaryEnabled && titleSummaryDraft.trim() !== (titleSummaryModel || '')));
+
+  const handleSaveTitleSummary = useCallback(async (): Promise<boolean> => {
+    if (titleSummaryEnabled && !titleSummaryDraft.trim().includes('/')) {
+      showToast('请选择模型或填写 provider/model-id 格式');
+      return false;
+    }
+    setTitleSummarySaving(true);
+    try {
+      return await setTitleSummaryModel(titleSummaryEnabled ? titleSummaryDraft.trim() : '');
+    } finally {
+      setTitleSummarySaving(false);
+    }
+  }, [titleSummaryEnabled, titleSummaryDraft, showToast, setTitleSummaryModel]);
+
+  const handleRevertTitleSummary = useCallback(() => {
+    setTitleSummaryEnabled(Boolean(titleSummaryModel));
+    setTitleSummaryDraft(titleSummaryModel || '');
+  }, [titleSummaryModel]);
+
+  const currentModelLevels = useMemo(() => {
+    if (!activeModel) return ['off'];
+    return activeModel.thinkingLevels && activeModel.thinkingLevels.length > 0
+      ? activeModel.thinkingLevels
+      : activeModel.reasoning
+        ? [...DEFAULT_REASONING_THINKING_LEVELS]
+        : ['off'];
+  }, [activeModel]);
+
+  const modelDetailDirty = useMemo(() => {
+    if (settingsPage !== 'model-detail' || !activeModel) return false;
+    const ctxTrimmed = editModelCtx.trim();
+    const parsedCtx = ctxTrimmed ? parseTokenInput(ctxTrimmed) : undefined;
+    const ctxChanged = ctxTrimmed.length > 0 && (parsedCtx === undefined || parsedCtx !== activeModel.contextWindow);
+    const maxTrimmed = editModelMaxTokens.trim();
+    const parsedMax = maxTrimmed ? parseTokenInput(maxTrimmed) : undefined;
+    const maxChanged = maxTrimmed.length > 0 && (parsedMax === undefined || parsedMax !== activeModel.maxTokens);
+    const visionChanged = editModelVision !== Boolean(activeModel.vision);
+    const videoChanged = editModelVideo !== Boolean(activeModel.video);
+    const levelsChanged = editModelThinkingLevels.join(',') !== currentModelLevels.join(',');
+    return ctxChanged || maxChanged || visionChanged || videoChanged || levelsChanged;
+  }, [
+    settingsPage,
+    activeModel,
+    editModelCtx,
+    editModelMaxTokens,
+    editModelVision,
+    editModelVideo,
+    editModelThinkingLevels,
+    currentModelLevels
+  ]);
+
+  const handleSaveModelDetail = useCallback((): boolean => {
+    if (!activeProv || !activeModel) return false;
+    const levelsChanged = editModelThinkingLevels.join(',') !== currentModelLevels.join(',');
+    const matchesPiDefault =
+      Boolean(activeModel.defaultThinkingLevels) &&
+      editModelThinkingLevels.join(',') === activeModel.defaultThinkingLevels!.join(',');
+
+    const patch: {
+      contextWindow?: number;
+      maxTokens?: number;
+      reasoning?: boolean;
+      thinkingLevels?: string[];
+      resetThinkingLevels?: boolean;
+      vision?: boolean;
+      video?: boolean;
+    } = {
+      vision: editModelVision,
+      video: editModelVideo,
+      ...(levelsChanged
+        ? matchesPiDefault
+          ? { resetThinkingLevels: true }
+          : {
+              reasoning: editModelThinkingLevels.some((l) => l !== 'off'),
+              thinkingLevels: editModelThinkingLevels
+            }
+        : {})
+    };
+
+    if (editModelCtx.trim()) {
+      const parsedCtx = parseTokenInput(editModelCtx);
+      if (!parsedCtx) {
+        showToast('上下文窗口格式无效，请填写如 128K、200K、1M 或正整数');
+        return false;
+      }
+      patch.contextWindow = parsedCtx;
+    }
+
+    if (editModelMaxTokens.trim()) {
+      const parsedMax = parseTokenInput(editModelMaxTokens);
+      if (!parsedMax) {
+        showToast('最大输出 Token 格式无效，请填写如 8K、16K、64K 或正整数');
+        return false;
+      }
+      patch.maxTokens = parsedMax;
+    }
+
+    updateModelConfig(activeProv.id, activeModel.id, patch);
+    setEditModelCtx('');
+    setEditModelMaxTokens('');
+    return true;
+  }, [
+    activeProv,
+    activeModel,
+    editModelThinkingLevels,
+    currentModelLevels,
+    editModelVision,
+    editModelVideo,
+    editModelCtx,
+    editModelMaxTokens,
+    showToast,
+    updateModelConfig
+  ]);
+
+  const handleRevertModelDetail = useCallback(() => {
+    if (!activeModel) return;
+    setEditModelCtx('');
+    setEditModelMaxTokens('');
+    setEditModelVision(Boolean(activeModel.vision));
+    setEditModelVideo(Boolean(activeModel.video));
+    setEditModelThinkingLevels([...currentModelLevels]);
+  }, [activeModel, currentModelLevels]);
+
+  const providerAuthDirty = useMemo(() => {
+    if (settingsPage !== 'provider-detail' || !activeProv || !editingAuth) return false;
+    if (editUrl.trim() !== (activeProv.baseUrl || '').trim()) return true;
+    if (editKey.trim().length > 0) return true;
+    const normDraft = editHeaders
+      .filter((h) => h.key.trim())
+      .map((h) => ({ key: h.key.trim(), value: h.value }));
+    const normSaved = activeProv.headers
+      .filter((h) => h.key.trim())
+      .map((h) => ({ key: h.key.trim(), value: h.value }));
+    return JSON.stringify(normDraft) !== JSON.stringify(normSaved);
+  }, [settingsPage, activeProv, editingAuth, editUrl, editKey, editHeaders]);
+
+  const handleSaveProviderAuth = useCallback((): boolean => {
+    if (!activeProv) return false;
+    updateProviderConfig(activeProv.id, {
+      baseUrl: editUrl,
+      apiKey: editKey,
+      headers: editHeaders.filter((h) => h.key.trim())
+    });
+    setEditKey('');
+    setEditingAuth(false);
+    return true;
+  }, [activeProv, editUrl, editKey, editHeaders, updateProviderConfig]);
+
+  const handleRevertProviderAuth = useCallback(() => {
+    if (!activeProv) return;
+    setEditUrl(activeProv.baseUrl);
+    setEditKey('');
+    setEditHeaders(activeProv.headers.map((h) => ({ ...h })));
+  }, [activeProv]);
+
+  const relayDirty = useMemo(() => {
+    if (settingsPage !== 'relay') return false;
+    return relayDraft.trim().replace(/\/+$/, '') !== (relayUrl || '').trim().replace(/\/+$/, '');
+  }, [settingsPage, relayDraft, relayUrl]);
+
+  const handleSaveRelayUrl = useCallback((): boolean => {
+    const clean = relayDraft.trim().replace(/\/+$/, '');
+    setRelayUrl(clean);
+    setRelayDraft(clean);
+    showToast('已保存默认 Relay 地址');
+    return true;
+  }, [relayDraft, setRelayUrl, showToast]);
+
+  const handleRevertRelayUrl = useCallback(() => {
+    setRelayDraft(relayUrl);
+  }, [relayUrl]);
+
+  const activeSaveState: SettingsHeaderSaveState | null = useMemo(() => {
+    if (settingsPage === 'plugin-magic-context' || settingsPage === 'pi-settings') {
+      return subpageSaveState;
+    }
+    if (settingsPage === 'title-summary') {
+      return {
+        visible: true,
+        dirty: titleSummaryDirty,
+        saving: titleSummarySaving,
+        label: '保存',
+        onSave: handleSaveTitleSummary,
+        onRevert: handleRevertTitleSummary
+      };
+    }
+    if (settingsPage === 'model-detail' && activeProv && activeModel) {
+      return {
+        visible: true,
+        dirty: modelDetailDirty,
+        saving: false,
+        label: '保存',
+        onSave: handleSaveModelDetail,
+        onRevert: handleRevertModelDetail
+      };
+    }
+    if (settingsPage === 'provider-detail' && activeProv && editingAuth) {
+      return {
+        visible: true,
+        dirty: providerAuthDirty,
+        saving: false,
+        label: '保存',
+        onSave: handleSaveProviderAuth,
+        onRevert: handleRevertProviderAuth
+      };
+    }
+    if (settingsPage === 'relay') {
+      return {
+        visible: true,
+        dirty: relayDirty,
+        saving: false,
+        label: '保存',
+        onSave: handleSaveRelayUrl,
+        onRevert: handleRevertRelayUrl
+      };
+    }
+    return null;
+  }, [
+    settingsPage,
+    subpageSaveState,
+    titleSummaryDirty,
+    titleSummarySaving,
+    handleSaveTitleSummary,
+    handleRevertTitleSummary,
+    activeProv,
+    activeModel,
+    modelDetailDirty,
+    handleSaveModelDetail,
+    handleRevertModelDetail,
+    editingAuth,
+    providerAuthDirty,
+    handleSaveProviderAuth,
+    handleRevertProviderAuth,
+    relayDirty,
+    handleSaveRelayUrl,
+    handleRevertRelayUrl
+  ]);
+
+  const performBack = useCallback(() => {
+    setUnsavedConfirmOpen(false);
+    setRenamingWsId(null);
+    if (settingsPage === 'model-detail') {
+      setSettingsPage('provider-detail');
+    } else if (settingsPage === 'provider-detail') {
+      setEditingAuth(false);
+      setAddingModel(false);
+      setSettingsPage('models');
+    } else if (settingsPage === 'plugin-magic-context') {
+      setSettingsPage('plugins');
+    } else if (settingsPage !== 'hub') {
+      setAddingProvider(false);
+      setSettingsPage('hub');
+    } else {
+      closeSettings();
+    }
+  }, [settingsPage, setSettingsPage, closeSettings]);
+
+  const handleBack = useCallback(() => {
+    if (activeSaveState?.saving || confirmSaving) return;
+    if (shouldConfirmUnsavedBack(activeSaveState)) {
+      setUnsavedConfirmOpen(true);
+      return;
+    }
+    performBack();
+  }, [activeSaveState, confirmSaving, performBack]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      const st = useAppStore.getState();
+      if (st.activeSheet || st.pendingUiRequests.length > 0) return;
+
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        if (!unsavedConfirmOpen && activeSaveState?.visible) {
+          e.preventDefault();
+          if (activeSaveState.dirty && !activeSaveState.disabled && !activeSaveState.saving) {
+            void activeSaveState.onSave();
+          }
+        }
+        return;
+      }
+
+      if (e.key !== 'Escape') return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (unsavedConfirmOpen) {
+        e.preventDefault();
+        if (!confirmSaving) setUnsavedConfirmOpen(false);
+        return;
+      }
+      if (st.leftOpenOverlay) {
+        e.preventDefault();
+        st.setLeftOpenOverlay(false);
+        return;
+      }
+      if (renamingWsId) {
+        e.preventDefault();
+        setRenamingWsId(null);
+        return;
+      }
+      e.preventDefault();
+      handleBack();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleBack, renamingWsId, unsavedConfirmOpen, confirmSaving, activeSaveState]);
+
+  const HUE = {
+    ai: isDark ? { bg: 'rgba(130, 152, 224, 0.18)', fg: '#A3B8F5' } : { bg: 'rgba(75, 103, 180, 0.13)', fg: '#415BA3' },
+    plugins: isDark ? { bg: 'rgba(176, 154, 214, 0.18)', fg: '#C7B6E8' } : { bg: 'rgba(114, 98, 145, 0.14)', fg: '#635382' },
+    appearance: isDark ? { bg: 'rgba(128, 188, 180, 0.18)', fg: '#9AD0C8' } : { bg: 'rgba(52, 118, 111, 0.13)', fg: '#2B6761' },
+    data: isDark ? { bg: 'rgba(220, 168, 96, 0.18)', fg: '#E6BC82' } : { bg: 'rgba(184, 114, 29, 0.13)', fg: '#995D14' },
+    hosts: isDark ? { bg: 'rgba(124, 174, 212, 0.18)', fg: '#9AC6E6' } : { bg: 'rgba(35, 97, 133, 0.13)', fg: '#1F5677' },
+    help: isDark ? { bg: 'rgba(164, 172, 188, 0.16)', fg: '#B9C1D1' } : { bg: 'rgba(92, 99, 112, 0.12)', fg: '#505766' }
   };
 
   const openProvider = (provId: string) => {
@@ -731,22 +1016,64 @@ export function SettingsPane() {
           >
             <ArrowLeft size={18} />
           </button>
-          <span className="h-8 px-3 rounded-full dsh-glass-pill flex items-center text-[13.5px] font-semibold overflow-hidden max-w-[260px] sm:max-w-[380px]">
+          <span className="h-8 px-3 rounded-full dsh-glass-pill flex items-center text-[13.5px] font-semibold overflow-hidden min-w-0 max-w-[260px] sm:max-w-[380px]">
             <span key={`${settingsPage}:${activeProv?.id ?? ''}:${activeModel?.id ?? ''}`} className="dsh-title-enter truncate">
               {PAGE_TITLES[settingsPage] || '设置'}
             </span>
           </span>
         </div>
-        {settingsPage === 'hub' && (
+        {settingsPage === 'hub' ? (
           <button
             type="button"
             onClick={closeSettings}
             title="关闭设置 (Esc)"
-            className="dsh-glass-pill rounded-full px-2.5 py-1.5 text-xs font-medium pointer-events-auto pressable"
+            className="dsh-glass-pill rounded-full px-2.5 py-1.5 text-xs font-medium pointer-events-auto pressable shrink-0"
           >
             完成
           </button>
-        )}
+        ) : activeSaveState?.visible ? (
+          <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
+            {activeSaveState.dirty && activeSaveState.onRevert && !activeSaveState.saving && (
+              <button
+                type="button"
+                onClick={() => activeSaveState.onRevert?.()}
+                title="撤销未保存的修改"
+                className="h-8 px-2.5 rounded-full dsh-glass-pill text-xs font-medium dsh-text-sec inline-flex items-center gap-1 pressable"
+              >
+                <ArrowCounterClockwise size={13} />
+                <span className="hidden sm:inline">撤销</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={activeSaveState.saving || Boolean(activeSaveState.disabled) || !activeSaveState.dirty}
+              onClick={() => void activeSaveState.onSave()}
+              title={activeSaveState.dirty ? '保存更改 (⌘/Ctrl+S)' : '当前无未保存修改'}
+              className={`h-8 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 pressable transition-all ${
+                activeSaveState.dirty || activeSaveState.saving
+                  ? 'dsh-accent-btn'
+                  : 'dsh-glass-pill dsh-text-ter'
+              } disabled:cursor-default disabled:opacity-55`}
+            >
+              {activeSaveState.saving ? (
+                <span
+                  className="quiet-arc"
+                  style={{
+                    width: 12,
+                    height: 12,
+                    borderColor: 'color-mix(in srgb, currentColor 28%, transparent)',
+                    borderTopColor: 'currentColor'
+                  }}
+                />
+              ) : activeSaveState.dirty ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-current opacity-90" />
+              ) : (
+                <Check size={12} weight="bold" />
+              )}
+              <span>{activeSaveState.saving ? '保存中…' : activeSaveState.label || '保存'}</span>
+            </button>
+          </div>
+        ) : null}
       </header>
 
       <div className="flex-1 overflow-y-auto quiet-scroll px-3 pt-14 pb-8 overflow-x-hidden">
@@ -1569,20 +1896,16 @@ export function SettingsPane() {
                             <span>{providerTests[activeProv.id]?.loading ? '测试中…' : '测试密钥'}</span>
                           </button>
                           <div className="flex items-center gap-2">
-                            <button type="button" onClick={() => setEditingAuth(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
                             <button
                               type="button"
                               onClick={() => {
-                                updateProviderConfig(activeProv.id, {
-                                  baseUrl: editUrl,
-                                  apiKey: editKey,
-                                  headers: editHeaders.filter((h) => h.key.trim())
-                                });
+                                handleRevertProviderAuth();
                                 setEditingAuth(false);
                               }}
-                              className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                              className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable"
+                              style={{ background: 'var(--dsh-pill-bg)' }}
                             >
-                              保存配置
+                              取消
                             </button>
                           </div>
                         </div>
@@ -2122,70 +2445,6 @@ export function SettingsPane() {
                         ；仅在手动调整时保存为自定义覆盖。
                       </div>
                     </div>
-
-                    <div className="flex justify-end pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const currentLevels =
-                            activeModel.thinkingLevels && activeModel.thinkingLevels.length > 0
-                              ? activeModel.thinkingLevels
-                              : activeModel.reasoning
-                                ? [...DEFAULT_REASONING_THINKING_LEVELS]
-                                : ['off'];
-                          const levelsChanged = editModelThinkingLevels.join(',') !== currentLevels.join(',');
-                          const matchesPiDefault =
-                            Boolean(activeModel.defaultThinkingLevels) &&
-                            editModelThinkingLevels.join(',') === activeModel.defaultThinkingLevels!.join(',');
-
-                          const patch: {
-                            contextWindow?: number;
-                            maxTokens?: number;
-                            reasoning?: boolean;
-                            thinkingLevels?: string[];
-                            resetThinkingLevels?: boolean;
-                            vision?: boolean;
-                            video?: boolean;
-                          } = {
-                            vision: editModelVision,
-                            video: editModelVideo,
-                            ...(levelsChanged
-                              ? matchesPiDefault
-                                ? { resetThinkingLevels: true }
-                                : {
-                                    reasoning: editModelThinkingLevels.some((l) => l !== 'off'),
-                                    thinkingLevels: editModelThinkingLevels
-                                  }
-                              : {})
-                          };
-
-                          if (editModelCtx.trim()) {
-                            const parsedCtx = parseTokenInput(editModelCtx);
-                            if (!parsedCtx) {
-                              showToast('上下文窗口格式无效，请填写如 128K、200K、1M 或正整数');
-                              return;
-                            }
-                            patch.contextWindow = parsedCtx;
-                          }
-
-                          if (editModelMaxTokens.trim()) {
-                            const parsedMax = parseTokenInput(editModelMaxTokens);
-                            if (!parsedMax) {
-                              showToast('最大输出 Token 格式无效，请填写如 8K、16K、64K 或正整数');
-                              return;
-                            }
-                            patch.maxTokens = parsedMax;
-                          }
-
-                          updateModelConfig(activeProv.id, activeModel.id, patch);
-                          setEditModelCtx('');
-                          setEditModelMaxTokens('');
-                        }}
-                        className="px-5 py-2 rounded-full dsh-accent-btn text-xs font-semibold"
-                      >
-                        保存模型配置
-                      </button>
-                    </div>
                   </div>
                 </div>
 
@@ -2711,9 +2970,9 @@ export function SettingsPane() {
               <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
                 <div className="text-xs font-semibold">新设备默认 Relay 地址</div>
                 <input value={relayDraft} onChange={(e) => setRelayDraft(e.target.value)} className="w-full rounded-xl px-2.5 py-1.5 text-sm font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                <div className="flex items-center justify-between text-xs dsh-text-ter">
+                <div className="flex items-center justify-between gap-2 text-xs dsh-text-ter">
                   <span>只用于新配对，已绑定主机保留各自的地址</span>
-                  <button type="button" onClick={() => setRelayUrl(relayDraft.trim())} className="px-3 py-1.5 rounded-full dsh-accent-btn font-semibold">保存</button>
+                  <span className="text-[11px] shrink-0 opacity-80">右上角保存</span>
                 </div>
                 {host && (
                   <div className="space-y-2 pt-3">
@@ -3143,6 +3402,7 @@ export function SettingsPane() {
               onRefresh={fetchMagicContextConfig}
               onSave={updateMagicContextConfig}
               onShowToast={showToast}
+              onHeaderSaveStateChange={setSubpageSaveState}
             />
           )}
 
@@ -3207,27 +3467,11 @@ export function SettingsPane() {
                     style={{ background: 'var(--dsh-pill-bg)' }}
                   />
 
-                  <div className="flex items-center justify-between gap-2 pt-2 dsh-hair-t">
-                    <span className="text-[11px] dsh-text-ter truncate">
+                  <div className="flex items-center justify-between gap-2 pt-2 dsh-hair-t text-[11px] dsh-text-ter">
+                    <span className="truncate">
                       当前生效：{titleSummaryModel ? <span className="font-mono">{titleSummaryModel}</span> : '未启用'}
                     </span>
-                    <button
-                      type="button"
-                      disabled={titleSummarySaving}
-                      onClick={() => {
-                        if (titleSummaryEnabled && !titleSummaryDraft.trim().includes('/')) {
-                          showToast('请选择模型或填写 provider/model-id 格式');
-                          return;
-                        }
-                        setTitleSummarySaving(true);
-                        void setTitleSummaryModel(titleSummaryEnabled ? titleSummaryDraft.trim() : '').finally(() =>
-                          setTitleSummarySaving(false)
-                        );
-                      }}
-                      className="px-4 h-9 rounded-full dsh-accent-btn text-xs font-semibold shrink-0 disabled:opacity-50"
-                    >
-                      {titleSummarySaving ? '保存中…' : '保存配置'}
-                    </button>
+                    <span className="shrink-0 opacity-80">修改后点击右上角保存</span>
                   </div>
                 </div>
               </div>
@@ -3245,6 +3489,7 @@ export function SettingsPane() {
               onConnectHost={() => setActiveSheet('pair')}
               onSaveGlobal={updateGlobalPiSettings}
               onSaveHostOverride={updateHostPiOverride}
+              onHeaderSaveStateChange={setSubpageSaveState}
             />
           )}
 
@@ -3957,6 +4202,116 @@ export function SettingsPane() {
           })()}
         </div>
       </div>
+
+      {unsavedConfirmOpen && activeSaveState && (
+        <div
+          className="dsh-modal-backdrop fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3"
+          style={{ background: 'rgba(16, 22, 36, 0.34)', backdropFilter: 'blur(4px)' }}
+          onClick={() => {
+            if (!confirmSaving) setUnsavedConfirmOpen(false);
+          }}
+        >
+          <div
+            className="dsh-modal-sheet dsh-composer rounded-[20px] w-full max-w-[380px] p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settings-unsaved-title"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <WarningCircle size={18} weight="fill" className="shrink-0" style={{ color: 'var(--dsh-warn)' }} />
+                <span id="settings-unsaved-title" className="text-[14.5px] font-semibold truncate">
+                  有未保存的更改
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={confirmSaving}
+                onClick={() => setUnsavedConfirmOpen(false)}
+                className="w-7 h-7 rounded-full flex items-center justify-center pressable disabled:opacity-45 shrink-0"
+                style={{ background: 'var(--dsh-pill-bg)' }}
+                aria-label="继续编辑"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="text-[12.5px] dsh-text-sec leading-relaxed">
+              「{PAGE_TITLES[settingsPage] || '当前页面'}」还有未保存的修改，返回上一级前是否保存？
+            </div>
+            {activeSaveState.disabled && (
+              <div
+                className="text-[11.5px] rounded-xl px-2.5 py-1.5"
+                style={{
+                  color: 'var(--dsh-warn)',
+                  background: 'color-mix(in srgb, var(--dsh-warn) 12%, transparent)'
+                }}
+              >
+                当前存在校验错误或未连接宿主机，暂无法保存；可继续编辑或放弃更改。
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
+              <button
+                type="button"
+                disabled={confirmSaving}
+                onClick={() => setUnsavedConfirmOpen(false)}
+                className="h-8 px-3 rounded-full text-xs font-medium dsh-text-sec pressable disabled:opacity-50"
+                style={{ background: 'var(--dsh-pill-bg)' }}
+              >
+                继续编辑
+              </button>
+              <button
+                type="button"
+                disabled={confirmSaving}
+                onClick={() => {
+                  activeSaveState.onRevert?.();
+                  performBack();
+                }}
+                className="h-8 px-3 rounded-full text-xs font-medium pressable disabled:opacity-50"
+                style={{
+                  background: 'color-mix(in srgb, var(--dsh-err) 12%, transparent)',
+                  color: 'var(--dsh-err)'
+                }}
+              >
+                放弃更改
+              </button>
+              <button
+                type="button"
+                disabled={confirmSaving || activeSaveState.saving || Boolean(activeSaveState.disabled)}
+                onClick={() => {
+                  void (async () => {
+                    setConfirmSaving(true);
+                    try {
+                      const ok = await activeSaveState.onSave();
+                      if (ok) {
+                        performBack();
+                      } else {
+                        setUnsavedConfirmOpen(false);
+                      }
+                    } finally {
+                      setConfirmSaving(false);
+                    }
+                  })();
+                }}
+                className="h-8 px-3.5 rounded-full dsh-accent-btn text-xs font-semibold inline-flex items-center gap-1.5 pressable disabled:opacity-50"
+              >
+                {confirmSaving && (
+                  <span
+                    className="quiet-arc"
+                    style={{
+                      width: 12,
+                      height: 12,
+                      borderColor: 'color-mix(in srgb, currentColor 28%, transparent)',
+                      borderTopColor: 'currentColor'
+                    }}
+                  />
+                )}
+                <span>{confirmSaving ? '保存中…' : '保存并返回'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
