@@ -380,6 +380,8 @@ const MAX_INDEXED_TURNS = 250_000;
 const MAX_TREE_CACHE = 32;
 const MAX_TREE_NODES = 400;
 const MAX_TREE_PARENT_TRACK = 250_000;
+// Shared across sessions, independently for child counts and branch depths.
+const MAX_CACHED_TREE_LINKS = 250_000;
 export const COMPACT_TOOL_TEXT_LIMIT = 2400;
 export const COMPACT_TOOL_ARG_STRING_LIMIT = 2400;
 export const COMPACT_BINARY_DATA_LIMIT = 4096;
@@ -1465,6 +1467,8 @@ export class ReadOnlySessionIndexer {
       inode = `${stat.dev}:${stat.ino}`;
       cached = this.treeCache.get(absPath);
       if (cached && cached.sig === sig && cached.sessionId === sessionId) {
+        // Promote the active tree so idle sessions shed their large maps first.
+        setBounded(this.treeCache, absPath, cached, MAX_TREE_CACHE);
         return cached.result;
       }
     } catch {
@@ -1506,10 +1510,14 @@ export class ReadOnlySessionIndexer {
     const depthById = prev?.depthById ?? new Map<string, number>();
     const childrenMap = prev?.childrenMap ?? new Map<string, number>();
 
+    // Reuse iterators throughout this pass. Repeatedly starting an iterator
+    // at the beginning scans an ever longer prefix of deleted map keys.
+    const oldestParent = childrenMap.keys();
+    const oldestDepth = depthById.keys();
     const recordChild = (parentId: string) => {
       const nextCount = Math.min(2, (childrenMap.get(parentId) ?? 0) + 1);
       if (!childrenMap.has(parentId) && childrenMap.size >= MAX_TREE_PARENT_TRACK) {
-        const oldest = childrenMap.keys().next().value;
+        const oldest = oldestParent.next().value;
         if (oldest !== undefined) childrenMap.delete(oldest);
       }
       childrenMap.set(parentId, nextCount);
@@ -1524,7 +1532,7 @@ export class ReadOnlySessionIndexer {
         const depth = siblings > 1 && node.parentId !== sessionId ? Math.min(parentDepth + 1, 5) : parentDepth;
         if (depth > 0) {
           if (!depthById.has(node.id) && depthById.size >= MAX_TREE_PARENT_TRACK) {
-            const oldest = depthById.keys().next().value;
+            const oldest = oldestDepth.next().value;
             if (oldest !== undefined) depthById.delete(oldest);
           }
           depthById.set(node.id, depth);
@@ -1674,6 +1682,23 @@ export class ReadOnlySessionIndexer {
         boundary = readBoundary(absPath, stat.size);
       } catch {
         boundary = undefined;
+      }
+      // The cached response contains only the visible tail and usage.
+      // Drop auxiliary maps independently and require a full scan on the
+      // next append to that file. An unchanged result is still reusable.
+      let parents = childrenMap.size;
+      let depths = depthById.size;
+      for (const old of this.treeCache.values()) {
+        parents += old.childrenMap.size;
+        depths += old.depthById.size;
+      }
+      for (const old of this.treeCache.values()) {
+        if (parents <= MAX_CACHED_TREE_LINKS && depths <= MAX_CACHED_TREE_LINKS) break;
+        parents -= old.childrenMap.size;
+        depths -= old.depthById.size;
+        old.childrenMap.clear();
+        old.depthById.clear();
+        old.boundary = undefined;
       }
       setBounded(
         this.treeCache,

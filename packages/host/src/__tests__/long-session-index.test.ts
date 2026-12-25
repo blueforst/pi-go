@@ -141,6 +141,32 @@ describe('Long session resource bounds', () => {
     pool.stopAll();
   });
 
+  it('sheds old tree maps while reusing unchanged results and rebuilding branches after an append', () => {
+    const branch = (id: string) => JSON.stringify({
+      type: 'message', id, parentId: 'root', message: { role: 'user', content: 'branch' }
+    });
+    fs.writeFileSync(file, [header, user('root'), branch('first'), ''].join('\n'));
+    const initial = indexer.buildSessionTree('s');
+    // Simulate a cache filled by older trees without parsing 250,000 JSON
+    // entries in every test run.
+    const trees = (indexer as unknown as {
+      treeCache: Map<string, { childrenMap: Map<string, number>; depthById: Map<string, number> }>
+    }).treeCache;
+    const old = trees.get(file)!;
+    for (let i = 0; i < 250_000; i++) old.childrenMap.set(String(i), 1);
+    fs.writeFileSync(path.join(dir, 'new.jsonl'), [
+      JSON.stringify({ type: 'session', id: 'new' }), user('root'), branch('new-branch'), ''
+    ].join('\n'));
+    indexer.buildSessionTree('new');
+    expect(old.childrenMap.size).toBe(0);
+    expect(old.depthById.size).toBe(0);
+    expect(indexer.buildSessionTree('s')).toBe(initial);
+    fs.appendFileSync(file, branch('second') + '\n');
+    const refreshed = indexer.buildSessionTree('s');
+    expect(refreshed).toEqual(new ReadOnlySessionIndexer(dir).buildSessionTree('s'));
+    expect(refreshed.nodes.at(-1)?.depth).toBe(1);
+  });
+
   it('updates buildSessionTree incrementally on append and matches a fresh full scan across forks and rewrites', () => {
     const bigTool = JSON.stringify({
       type: 'message',
