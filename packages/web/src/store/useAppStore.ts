@@ -1,4 +1,9 @@
 import { create } from 'zustand';
+import { mergeHistoryPage, trimInactiveHistories, type HistoryRequest, type HistorySnapshot } from './sessionHistory';
+export {
+  MAX_LOADED_TURNS_IN_MEMORY, MAX_LOADED_STEPS_IN_MEMORY, MAX_INACTIVE_CHAT_TURNS, MAX_INACTIVE_CHAT_STEPS,
+  countTurnSteps, turnStepWeight
+} from './sessionHistory';
 import {
   base64UrlToBytes,
   bytesToUtf8,
@@ -104,6 +109,9 @@ export interface ChatItem {
   modelKey?: string;
   thinkingLevel?: string;
   loaded?: boolean;
+  historyAccess?: number;
+  historyRequest?: HistoryRequest;
+  historyError?: string;
   createFailed?: boolean;
   pinned?: boolean;
   archived?: boolean;
@@ -166,21 +174,6 @@ const MAX_SEEN_STREAM_IDS = 16;
 const MAX_RESYNC_ATTEMPTS = 4;
 export const DEFAULT_SESSION_TAIL_TURNS = 40;
 export const DEFAULT_SESSION_PAGE_ENTRIES = 240;
-export const MAX_LOADED_TURNS_IN_MEMORY = 120;
-export const MAX_LOADED_STEPS_IN_MEMORY = 480;
-export const MAX_INACTIVE_CHAT_TURNS = 120;
-export const MAX_INACTIVE_CHAT_STEPS = 400;
-
-export function turnStepWeight(turn: Pick<ChatTurn, 'steps'>): number {
-  return Math.max(1, turn.steps.length);
-}
-
-export function countTurnSteps(turns: ReadonlyArray<Pick<ChatTurn, 'steps'>>): number {
-  let total = 0;
-  for (const t of turns) total += turnStepWeight(t);
-  return total;
-}
-
 const earlySessionEvents = new Map<string, EarlySessionEventBucket>();
 const resyncingSessions = new Map<string, ResyncSessionState>();
 const pendingStreamDeltas = new Map<string, PendingStreamDelta>();
@@ -1076,6 +1069,142 @@ function currentHostConnection(hostId: string, generation: number): boolean {
   const state = useAppStore.getState();
   return generation === hydrationSeq && state.activeHostId === hostId && state.connectedHostId === hostId &&
     liveTransport.isConnected && (!liveTransport.targetHostId || liveTransport.targetHostId === hostId);
+}
+
+let historyClock = 0;
+
+async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promise<void> {
+  const { getState, setState } = useAppStore;
+  const initial = getState();
+  const hostId = initial.activeHostId;
+  const generation = hydrationSeq;
+  if (!chatId || isPendingChatId(chatId) || !currentHostConnection(hostId, generation)) return;
+  const initialHost = initial.hosts.find(h => h.id === hostId);
+  const original = initialHost?.chats.find(c => c.id === chatId);
+  if (!original || (kind === 'open' && original.loaded)) return;
+  const pending = original.historyRequest;
+  // An explicit jump supersedes an older page, otherwise share the request.
+  if (pending?.generation === generation && (kind !== 'latest' || pending.kind === 'latest')) return;
+  const older = kind === 'older';
+  const newer = kind === 'newer';
+  const beforeEntryIndex = original.oldestEntryIndex;
+  const afterEntryIndex = original.newestEntryIndex;
+  if (older && (!original.hasOlderTurns || beforeEntryIndex === undefined || beforeEntryIndex <= 0)) return;
+  if (newer && (!original.hasNewerTurns || afterEntryIndex === undefined || afterEntryIndex < 0)) return;
+  const request: HistoryRequest = { kind, generation };
+  setState({
+    hosts: initial.hosts.map(h => h !== initialHost ? h : {
+      ...h,
+      chats: h.chats.map(c => c !== original ? c : {
+        ...c, historyRequest: request, historyError: undefined,
+        loadingOlderTurns: older, loadingNewerTurns: newer || kind === 'latest'
+      })
+    })
+  });
+
+  // Check object identity as well as the connection. A rewind, deletion or
+  // newer jump can invalidate this particular request on the same host.
+  const current = () => {
+    const chat = getState().hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId);
+    return chat?.historyRequest === request ? chat : undefined;
+  };
+  const finish = (chat: ChatItem, patch: Partial<ChatItem>, model?: string, thinking?: string) => {
+    const state = getState();
+    const active = state.activeHostId === hostId && state.activeChatId === chatId;
+    setState({
+      ...(active && model ? { activeModelKey: model } : {}),
+      ...(active && model && thinking ? { activeThinking: thinking } : {}),
+      hosts: state.hosts.map(h => {
+        if (h.id !== hostId) return h;
+        const chats = h.chats.map(c => c !== chat ? c : {
+          ...c, ...patch, historyRequest: undefined, loadingOlderTurns: false, loadingNewerTurns: false
+        });
+        return {
+          ...h,
+          chats: currentHostConnection(hostId, generation)
+            ? trimInactiveHistories(chats, state.activeChatId, state.pendingUiRequests) : chats
+        };
+      })
+    });
+  };
+
+  try {
+    const res = await liveTransport.rpc<HistorySnapshot>({
+      method: 'sessions.get',
+      params: {
+        sessionId: chatId, tailTurns: DEFAULT_SESSION_TAIL_TURNS, maxEntries: DEFAULT_SESSION_PAGE_ENTRIES,
+        compactToolResults: true,
+        ...(older ? { beforeEntryIndex } : {}),
+        ...(newer ? { afterEntryIndex } : {})
+      }
+    });
+    const requestedChat = current();
+    if (!requestedChat) return;
+    if (!currentHostConnection(hostId, generation)) return finish(requestedChat, {});
+    if (!Array.isArray(res.entries)) throw new Error('宿主机未返回会话记录');
+    const start = res.startEntryIndex ?? (newer ? afterEntryIndex! : 0);
+    const end = res.endEntryIndex ?? (older ? beforeEntryIndex : newer ? afterEntryIndex : undefined);
+    const { turns, compactionCount } = parseSessionEntries(res.entries, {
+      idPrefix: (newer ? 'n' : 'p') + start,
+      turnRanges: res.turnRanges, startEntryIndex: start, endEntryIndex: end
+    });
+    if (!older) flushPendingStreamDeltas(chatId);
+    const chat = current();
+    if (!chat) return;
+    if ((older && chat.oldestEntryIndex !== beforeEntryIndex) ||
+        (newer && chat.newestEntryIndex !== afterEntryIndex) ||
+        (kind === 'latest' && chat.turns !== original.turns)) return finish(chat, {});
+
+    let patch: Partial<ChatItem>;
+    if (older || newer) {
+      patch = mergeHistoryPage(chat, turns, older, start, end!, res);
+    } else {
+      // The ordered transport can return an earlier snapshot after the user
+      // already sent the next prompt. Never replace the live turn or its deltas.
+      const local = chat.turns !== original.turns && !original.turns.length ? chat.turns : [];
+      patch = {
+        loaded: true,
+        turns: local.length ? [...turns, ...local] : turns,
+        hasOlderTurns: Boolean(res.hasMore && start > 0), oldestEntryIndex: start,
+        hasNewerTurns: false, newestEntryIndex: undefined,
+        totalTurns: (res.totalTurns ?? turns.length) + local.length,
+        compactionCount: res.totalCompactions ?? compactionCount
+      };
+    }
+    if (older || newer) {
+      if (res.totalTurns !== undefined) patch.totalTurns = res.totalTurns;
+      if (res.totalCompactions !== undefined) patch.compactionCount = res.totalCompactions;
+    }
+    const liveAdvanced = chat.lastEventSeq !== original.lastEventSeq ||
+      chat.lastEventStreamId !== original.lastEventStreamId || chat.turns !== original.turns;
+    if (!older && !patch.hasNewerTurns && !liveAdvanced) {
+      if (res.running !== undefined) patch.status = res.running ? 'running' : 'idle';
+      const seq = evaluateStreamSeq(chat, res.maxSeq ?? 0, res.streamId);
+      if (seq.accept) Object.assign(patch, seq.patch);
+    }
+    if (kind === 'open' && !liveAdvanced && chat.modelKey === original.modelKey) {
+      const resolved = res.model ? resolveModelEntry(getState().providers, res.model) : null;
+      const key = resolved?.key || (res.model?.includes('/') ? res.model : undefined);
+      const thinking = resolved
+        ? clampThinkingLevel(resolved.model.thinkingLevels, res.thinkingLevel || getState().activeThinking)
+        : res.thinkingLevel;
+      const label = resolved ? formatModelWithThinking(getState().providers, resolved.key, thinking) : res.model;
+      if (label) patch.model = label;
+      if (key) patch.modelKey = key;
+      if (thinking) patch.thinkingLevel = thinking;
+      return finish(chat, patch, key, thinking);
+    }
+    finish(chat, patch);
+  } catch (err) {
+    const chat = current();
+    if (!chat) return;
+    const online = currentHostConnection(hostId, generation);
+    const message = err instanceof Error ? err.message : String(err);
+    finish(chat, online && kind === 'open' ? { historyError: message } : {});
+    if (online && kind !== 'open' && getState().activeChatId === chatId) {
+      getState().showToast(`加载历史失败：${message}`);
+    }
+  }
 }
 
 type SessionEdit = { title: string } | { pinned: boolean } | { archived: boolean };
@@ -1996,136 +2125,25 @@ export const useAppStore = create<AppState>((set, get) => ({
         : targetChat.thinkingLevel || s.activeThinking;
     }
 
-    const canReloadEvicted = liveTransport.isConnected && s.connectedHostId === s.activeHostId;
+    const canReload = currentHostConnection(s.activeHostId, hydrationSeq);
+    const access = ++historyClock;
     set({
       activeChatId,
       activeModelKey: nextModelKey,
       activeThinking: nextThinking,
       settingsOpen: false,
       leftOpenOverlay: false,
-      hosts: s.hosts.map((h) =>
-        h.id !== s.activeHostId
-          ? h
-          : {
-              ...h,
-              chats: h.chats.map((c) => {
-                if (c.id === activeChatId) return c.unread ? { ...c, unread: false } : c;
-                if (
-                  canReloadEvicted &&
-                  c.loaded &&
-                  c.status !== 'running' &&
-                  !isPendingChatId(c.id) &&
-                  (c.turns.length > MAX_INACTIVE_CHAT_TURNS || countTurnSteps(c.turns) > MAX_INACTIVE_CHAT_STEPS)
-                ) {
-                  return {
-                    ...c,
-                    loaded: false,
-                    turns: [],
-                    hasOlderTurns: undefined,
-                    oldestEntryIndex: undefined,
-                    loadingOlderTurns: false,
-                    hasNewerTurns: undefined,
-                    newestEntryIndex: undefined,
-                    loadingNewerTurns: false
-                  };
-                }
-                return c;
-              })
-            }
-      )
+      hosts: s.hosts.map(h => {
+        if (h !== activeHost) return h;
+        const chats = h.chats.map(c => {
+          if (c === targetChat) return { ...c, historyAccess: access, unread: false };
+          if (c.id === s.activeChatId && !c.historyAccess) return { ...c, historyAccess: access - 1 };
+          return c;
+        });
+        return { ...h, chats: canReload ? trimInactiveHistories(chats, activeChatId, s.pendingUiRequests) : chats };
+      })
     });
-
-    if (!activeChatId || isPendingChatId(activeChatId) || !liveTransport.isConnected || s.connectedHostId !== s.activeHostId) return;
-    if (!targetChat || targetChat.loaded) return;
-
-    void liveTransport
-      .rpc<{
-        mode: string;
-        entries?: Array<Record<string, unknown>>;
-        totalEntries?: number;
-        startEntryIndex?: number;
-        endEntryIndex?: number;
-        hasMore?: boolean;
-        hasNewer?: boolean;
-        turnRanges?: Array<{ start: number; end: number }>;
-        totalTurns?: number;
-        totalCompactions?: number;
-        model?: string;
-        thinkingLevel?: string;
-        maxSeq?: number;
-        streamId?: string;
-        running?: boolean;
-      }>({
-        method: 'sessions.get',
-        params: {
-          sessionId: activeChatId,
-          tailTurns: DEFAULT_SESSION_TAIL_TURNS,
-          maxEntries: DEFAULT_SESSION_PAGE_ENTRIES,
-          compactToolResults: true
-        }
-      })
-      .then((res) => {
-        if (!res.entries) return;
-        flushPendingStreamDeltas(activeChatId);
-        const startIdx = typeof res.startEntryIndex === 'number' ? res.startEntryIndex : 0;
-        const endIdx = typeof res.endEntryIndex === 'number' ? res.endEntryIndex : undefined;
-        const { turns, compactionCount } = parseSessionEntries(res.entries, {
-          idPrefix: `p${startIdx}`,
-          turnRanges: res.turnRanges,
-          startEntryIndex: startIdx,
-          endEntryIndex: endIdx
-        });
-        const totalCompactions = typeof res.totalCompactions === 'number' ? res.totalCompactions : compactionCount;
-        const hasOlderTurns = Boolean(res.hasMore && startIdx > 0);
-        const totalTurns = typeof res.totalTurns === 'number' ? res.totalTurns : turns.length;
-        set((cur) => {
-          const resolved = res.model ? resolveModelEntry(cur.providers, res.model) : null;
-          const resolvedKey = resolved?.key || (res.model?.includes('/') ? res.model : undefined);
-          const resolvedThinking = resolved
-            ? clampThinkingLevel(resolved.model.thinkingLevels, res.thinkingLevel || cur.activeThinking)
-            : res.thinkingLevel;
-          const resolvedLabel = resolved
-            ? formatModelWithThinking(cur.providers, resolved.key, resolvedThinking)
-            : res.model;
-          const shouldSyncActive = cur.activeChatId === activeChatId && Boolean(resolvedKey);
-          return {
-            ...(shouldSyncActive && resolvedKey ? { activeModelKey: resolvedKey } : {}),
-            ...(shouldSyncActive && resolvedThinking ? { activeThinking: resolvedThinking } : {}),
-            hosts: cur.hosts.map((h) =>
-              h.id !== cur.activeHostId
-                ? h
-                : {
-                    ...h,
-                    chats: h.chats.map((c) => {
-                      if (c.id !== activeChatId) return c;
-                      const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
-                      const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
-                      return {
-                        ...c,
-                        loaded: true,
-                        turns,
-                        compactionCount: totalCompactions,
-                        hasOlderTurns,
-                        oldestEntryIndex: startIdx,
-                        loadingOlderTurns: false,
-                        hasNewerTurns: false,
-                        newestEntryIndex: undefined,
-                        loadingNewerTurns: false,
-                        totalTurns,
-                        ...(resolvedLabel ? { model: resolvedLabel } : {}),
-                        ...(resolvedKey ? { modelKey: resolvedKey } : {}),
-                        ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
-                        ...(res.running === true ? { status: 'running' as const } : res.running === false ? { status: 'idle' as const } : {}),
-                        ...(streamId ? { lastEventStreamId: streamId } : {}),
-                        ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
-                      };
-                    })
-                  }
-            )
-          };
-        });
-      })
-      .catch(() => {});
+    if (activeChatId && !targetChat?.loaded) void loadHistory(activeChatId, 'open');
   },
 
   startNewChatInWorkspace: (wsId) => {
@@ -2152,406 +2170,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  loadOlderTurns: async (chatId) => {
-    if (!chatId || isPendingChatId(chatId) || !liveTransport.isConnected) return;
-    const s = get();
-    const hostId = s.activeHostId;
-    const host = s.hosts.find((h) => h.id === hostId);
-    const chat = host?.chats.find((c) => c.id === chatId);
-    if (!chat || !chat.hasOlderTurns || chat.loadingOlderTurns || chat.loadingNewerTurns) return;
-    const beforeEntryIndex = typeof chat.oldestEntryIndex === 'number' ? chat.oldestEntryIndex : 0;
-    if (beforeEntryIndex <= 0) return;
-
-    set((cur) => ({
-      hosts: cur.hosts.map((h) =>
-        h.id !== hostId
-          ? h
-          : {
-              ...h,
-              chats: h.chats.map((c) => (c.id === chatId ? { ...c, loadingOlderTurns: true } : c))
-            }
-      )
-    }));
-
-    try {
-      const res = await liveTransport.rpc<{
-        mode: string;
-        entries?: Array<Record<string, unknown>>;
-        startEntryIndex?: number;
-        endEntryIndex?: number;
-        hasMore?: boolean;
-        turnRanges?: Array<{ start: number; end: number }>;
-        totalTurns?: number;
-        totalCompactions?: number;
-      }>({
-        method: 'sessions.get',
-        params: {
-          sessionId: chatId,
-          tailTurns: DEFAULT_SESSION_TAIL_TURNS,
-          maxEntries: DEFAULT_SESSION_PAGE_ENTRIES,
-          beforeEntryIndex,
-          compactToolResults: true
-        }
-      });
-      const startIdx = typeof res.startEntryIndex === 'number' ? res.startEntryIndex : 0;
-      const endIdx = typeof res.endEntryIndex === 'number' ? res.endEntryIndex : beforeEntryIndex;
-      const olderEntries = Array.isArray(res.entries) ? res.entries : [];
-      const { turns: olderTurns } = parseSessionEntries(olderEntries, {
-        idPrefix: `p${startIdx}`,
-        turnRanges: res.turnRanges,
-        startEntryIndex: startIdx,
-        endEntryIndex: endIdx
-      });
-      set((cur) => ({
-        hosts: cur.hosts.map((h) =>
-          h.id !== hostId
-            ? h
-            : {
-                ...h,
-                chats: h.chats.map((c) => {
-                  if (c.id !== chatId) return c;
-                  if (c.oldestEntryIndex !== beforeEntryIndex) {
-                    return { ...c, loadingOlderTurns: false };
-                  }
-                  const existingIds = new Set(c.turns.map((t) => t.id));
-                  const dedupOlder = olderTurns.filter((t) => !existingIds.has(t.id));
-                  const combined = [...dedupOlder, ...c.turns];
-
-                  let nextTurns = combined;
-                  let nextHasNewer = Boolean(c.hasNewerTurns);
-                  let nextNewestEntryIndex = c.newestEntryIndex;
-
-                  // Reclaim bottom turns once the in-memory sliding window exceeds turn or agent-step budget
-                  if (
-                    dedupOlder.length > 0 &&
-                    (combined.length > MAX_LOADED_TURNS_IN_MEMORY || countTurnSteps(combined) > MAX_LOADED_STEPS_IN_MEMORY)
-                  ) {
-                    const minKeep = Math.min(combined.length, dedupOlder.length + (c.turns.length > 0 ? 1 : 0));
-                    let keepCount = 0;
-                    let keptSteps = 0;
-                    while (keepCount < combined.length) {
-                      const w = turnStepWeight(combined[keepCount]!);
-                      if (
-                        keepCount >= minKeep &&
-                        (keepCount >= MAX_LOADED_TURNS_IN_MEMORY || keptSteps + w > MAX_LOADED_STEPS_IN_MEMORY)
-                      ) {
-                        break;
-                      }
-                      keptSteps += w;
-                      keepCount++;
-                    }
-                    if (keepCount > 0 && keepCount < combined.length) {
-                      const trimmedFirst = combined[keepCount];
-                      const keptLast = combined[keepCount - 1];
-                      const cursor =
-                        typeof trimmedFirst?.entryStart === 'number'
-                          ? trimmedFirst.entryStart
-                          : typeof keptLast?.entryEnd === 'number'
-                            ? keptLast.entryEnd
-                            : undefined;
-                      if (typeof cursor === 'number' && cursor > 0) {
-                        nextTurns = combined.slice(0, keepCount);
-                        nextHasNewer = true;
-                        nextNewestEntryIndex = cursor;
-                      }
-                    }
-                  }
-
-                  return {
-                    ...c,
-                    turns: nextTurns,
-                    hasOlderTurns: Boolean(res.hasMore && startIdx > 0),
-                    oldestEntryIndex: startIdx,
-                    loadingOlderTurns: false,
-                    hasNewerTurns: nextHasNewer,
-                    newestEntryIndex: nextHasNewer ? nextNewestEntryIndex : undefined,
-                    ...(typeof res.totalTurns === 'number' ? { totalTurns: res.totalTurns } : {}),
-                    ...(typeof res.totalCompactions === 'number' ? { compactionCount: res.totalCompactions } : {})
-                  };
-                })
-              }
-        )
-      }));
-    } catch {
-      set((cur) => ({
-        hosts: cur.hosts.map((h) =>
-          h.id !== hostId
-            ? h
-            : {
-                ...h,
-                chats: h.chats.map((c) => (c.id === chatId ? { ...c, loadingOlderTurns: false } : c))
-              }
-        )
-      }));
-    }
-  },
-
-  loadNewerTurns: async (chatId) => {
-    if (!chatId || isPendingChatId(chatId) || !liveTransport.isConnected) return;
-    const s = get();
-    const hostId = s.activeHostId;
-    const host = s.hosts.find((h) => h.id === hostId);
-    const chat = host?.chats.find((c) => c.id === chatId);
-    if (!chat || !chat.hasNewerTurns || chat.loadingNewerTurns || chat.loadingOlderTurns) return;
-    const afterEntryIndex = typeof chat.newestEntryIndex === 'number' ? chat.newestEntryIndex : -1;
-    if (afterEntryIndex < 0) return;
-
-    set((cur) => ({
-      hosts: cur.hosts.map((h) =>
-        h.id !== hostId
-          ? h
-          : {
-              ...h,
-              chats: h.chats.map((c) => (c.id === chatId ? { ...c, loadingNewerTurns: true } : c))
-            }
-      )
-    }));
-
-    try {
-      const res = await liveTransport.rpc<{
-        mode: string;
-        entries?: Array<Record<string, unknown>>;
-        startEntryIndex?: number;
-        endEntryIndex?: number;
-        hasMore?: boolean;
-        hasNewer?: boolean;
-        turnRanges?: Array<{ start: number; end: number }>;
-        totalTurns?: number;
-        totalCompactions?: number;
-        maxSeq?: number;
-        streamId?: string;
-        running?: boolean;
-      }>({
-        method: 'sessions.get',
-        params: {
-          sessionId: chatId,
-          tailTurns: DEFAULT_SESSION_TAIL_TURNS,
-          maxEntries: DEFAULT_SESSION_PAGE_ENTRIES,
-          afterEntryIndex,
-          compactToolResults: true
-        }
-      });
-      const startIdx = typeof res.startEntryIndex === 'number' ? res.startEntryIndex : afterEntryIndex;
-      const endIdx = typeof res.endEntryIndex === 'number' ? res.endEntryIndex : afterEntryIndex;
-      const newerEntries = Array.isArray(res.entries) ? res.entries : [];
-      const { turns: newerTurns } = parseSessionEntries(newerEntries, {
-        idPrefix: `n${startIdx}`,
-        turnRanges: res.turnRanges,
-        startEntryIndex: startIdx,
-        endEntryIndex: endIdx
-      });
-      const reachedTail = !res.hasNewer || endIdx <= afterEntryIndex;
-      if (reachedTail) {
-        flushPendingStreamDeltas(chatId);
-      }
-      set((cur) => ({
-        hosts: cur.hosts.map((h) =>
-          h.id !== hostId
-            ? h
-            : {
-                ...h,
-                chats: h.chats.map((c) => {
-                  if (c.id !== chatId) return c;
-                  if (c.newestEntryIndex !== afterEntryIndex) {
-                    return { ...c, loadingNewerTurns: false };
-                  }
-                  const existingIds = new Set(c.turns.map((t) => t.id));
-                  const dedupNewer = newerTurns.filter((t) => !existingIds.has(t.id));
-                  const combined = [...c.turns, ...dedupNewer];
-
-                  let nextTurns = combined;
-                  let nextHasOlder = Boolean(c.hasOlderTurns);
-                  let nextOldestEntryIndex = c.oldestEntryIndex;
-
-                  // Reclaim top turns symmetrically once scrolling down exceeds turn or agent-step budget
-                  if (
-                    dedupNewer.length > 0 &&
-                    (combined.length > MAX_LOADED_TURNS_IN_MEMORY || countTurnSteps(combined) > MAX_LOADED_STEPS_IN_MEMORY)
-                  ) {
-                    const minKeep = Math.min(combined.length, dedupNewer.length + (c.turns.length > 0 ? 1 : 0));
-                    let keepCount = 0;
-                    let keptSteps = 0;
-                    while (keepCount < combined.length) {
-                      const idx = combined.length - 1 - keepCount;
-                      const w = turnStepWeight(combined[idx]!);
-                      if (
-                        keepCount >= minKeep &&
-                        (keepCount >= MAX_LOADED_TURNS_IN_MEMORY || keptSteps + w > MAX_LOADED_STEPS_IN_MEMORY)
-                      ) {
-                        break;
-                      }
-                      keptSteps += w;
-                      keepCount++;
-                    }
-                    const trimCount = combined.length - keepCount;
-                    if (trimCount > 0 && trimCount < combined.length) {
-                      const firstKept = combined[trimCount];
-                      const trimmedLast = combined[trimCount - 1];
-                      const cursor =
-                        typeof firstKept?.entryStart === 'number'
-                          ? firstKept.entryStart
-                          : typeof trimmedLast?.entryEnd === 'number'
-                            ? trimmedLast.entryEnd
-                            : undefined;
-                      if (typeof cursor === 'number' && cursor > 0) {
-                        nextTurns = combined.slice(trimCount);
-                        nextHasOlder = true;
-                        nextOldestEntryIndex = cursor;
-                      }
-                    }
-                  }
-
-                  const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
-                  const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
-
-                  return {
-                    ...c,
-                    turns: nextTurns,
-                    hasOlderTurns: nextHasOlder,
-                    oldestEntryIndex: nextOldestEntryIndex,
-                    hasNewerTurns: !reachedTail,
-                    newestEntryIndex: reachedTail ? undefined : endIdx,
-                    loadingNewerTurns: false,
-                    ...(typeof res.totalTurns === 'number' ? { totalTurns: res.totalTurns } : {}),
-                    ...(typeof res.totalCompactions === 'number' ? { compactionCount: res.totalCompactions } : {}),
-                    ...(reachedTail && res.running === true
-                      ? { status: 'running' as const }
-                      : reachedTail && res.running === false
-                        ? { status: 'idle' as const }
-                        : {}),
-                    ...(reachedTail && streamId ? { lastEventStreamId: streamId } : {}),
-                    ...(reachedTail && maxSeq !== undefined ? { lastEventSeq: Math.max(c.lastEventSeq ?? 0, maxSeq) } : {})
-                  };
-                })
-              }
-        )
-      }));
-    } catch {
-      set((cur) => ({
-        hosts: cur.hosts.map((h) =>
-          h.id !== hostId
-            ? h
-            : {
-                ...h,
-                chats: h.chats.map((c) => (c.id === chatId ? { ...c, loadingNewerTurns: false } : c))
-              }
-        )
-      }));
-    }
-  },
-
-  jumpToLatestTurns: async (chatId) => {
-    if (!chatId || isPendingChatId(chatId) || !liveTransport.isConnected) return;
-    const s = get();
-    const hostId = s.activeHostId;
-    const host = s.hosts.find((h) => h.id === hostId);
-    const chat = host?.chats.find((c) => c.id === chatId);
-    if (!chat) return;
-
-    set((cur) => ({
-      hosts: cur.hosts.map((h) =>
-        h.id !== hostId
-          ? h
-          : {
-              ...h,
-              chats: h.chats.map((c) => (c.id === chatId ? { ...c, loadingNewerTurns: true } : c))
-            }
-      )
-    }));
-
-    try {
-      const res = await liveTransport.rpc<{
-        mode: string;
-        entries?: Array<Record<string, unknown>>;
-        startEntryIndex?: number;
-        endEntryIndex?: number;
-        hasMore?: boolean;
-        turnRanges?: Array<{ start: number; end: number }>;
-        totalTurns?: number;
-        totalCompactions?: number;
-        maxSeq?: number;
-        streamId?: string;
-        running?: boolean;
-      }>({
-        method: 'sessions.get',
-        params: {
-          sessionId: chatId,
-          tailTurns: DEFAULT_SESSION_TAIL_TURNS,
-          maxEntries: DEFAULT_SESSION_PAGE_ENTRIES,
-          compactToolResults: true
-        }
-      });
-      if (!Array.isArray(res.entries)) {
-        set((cur) => ({
-          hosts: cur.hosts.map((h) =>
-            h.id !== hostId
-              ? h
-              : { ...h, chats: h.chats.map((c) => (c.id === chatId ? { ...c, loadingNewerTurns: false } : c)) }
-          )
-        }));
-        return;
-      }
-      flushPendingStreamDeltas(chatId);
-      const startIdx = typeof res.startEntryIndex === 'number' ? res.startEntryIndex : 0;
-      const endIdx = typeof res.endEntryIndex === 'number' ? res.endEntryIndex : undefined;
-      const { turns, compactionCount } = parseSessionEntries(res.entries, {
-        idPrefix: `p${startIdx}`,
-        turnRanges: res.turnRanges,
-        startEntryIndex: startIdx,
-        endEntryIndex: endIdx
-      });
-      const totalCompactions = typeof res.totalCompactions === 'number' ? res.totalCompactions : compactionCount;
-      const hasOlderTurns = Boolean(res.hasMore && startIdx > 0);
-      const totalTurns = typeof res.totalTurns === 'number' ? res.totalTurns : turns.length;
-      const maxSeq = typeof res.maxSeq === 'number' && res.maxSeq > 0 ? res.maxSeq : undefined;
-      const streamId = typeof res.streamId === 'string' && res.streamId.trim() ? res.streamId.trim() : undefined;
-
-      set((cur) => ({
-        hosts: cur.hosts.map((h) =>
-          h.id !== hostId
-            ? h
-            : {
-                ...h,
-                chats: h.chats.map((c) =>
-                  c.id === chatId
-                    ? {
-                        ...c,
-                        loaded: true,
-                        turns,
-                        compactionCount: totalCompactions,
-                        hasOlderTurns,
-                        oldestEntryIndex: startIdx,
-                        loadingOlderTurns: false,
-                        hasNewerTurns: false,
-                        newestEntryIndex: undefined,
-                        loadingNewerTurns: false,
-                        totalTurns,
-                        ...(res.running === true
-                          ? { status: 'running' as const }
-                          : res.running === false
-                            ? { status: 'idle' as const }
-                            : {}),
-                        ...(streamId ? { lastEventStreamId: streamId } : {}),
-                        ...(maxSeq !== undefined ? { lastEventSeq: maxSeq } : {})
-                      }
-                    : c
-                )
-              }
-        )
-      }));
-    } catch {
-      set((cur) => ({
-        hosts: cur.hosts.map((h) =>
-          h.id !== hostId
-            ? h
-            : {
-                ...h,
-                chats: h.chats.map((c) => (c.id === chatId ? { ...c, loadingNewerTurns: false } : c))
-              }
-        )
-      }));
-    }
-  },
+  loadOlderTurns: chatId => loadHistory(chatId, 'older'),
+  loadNewerTurns: chatId => loadHistory(chatId, 'newer'),
+  jumpToLatestTurns: chatId => loadHistory(chatId, 'latest'),
 
   setBlankWsId: (blankWsId) => set({ blankWsId }),
   setSidebarWorkspaceId: (sidebarWorkspaceId) =>
@@ -3692,7 +3313,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     let failed = 0;
     let haltedOnReadError = false;
 
-    if (persistedIds.length > 0 && (!currentHostConnection(hostId, generation))) {
+    if (persistedIds.length > 0 && !currentHostConnection(hostId, generation)) {
       if (draftIds.length > 0) {
         set((cur) => ({
           activeChatId: cur.activeHostId === hostId && cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
@@ -5159,7 +4780,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             const nextSeqPatch = innerEval.patch;
             // When lower turns are reclaimed while reading history, c.turns.at(-1) is an
             // older historical turn — keep status/compaction/seq accurate without mutating it.
-            if (c.hasNewerTurns) {
+            if (c.hasNewerTurns || !c.turns.length) {
               if (evType === 'agent_error' || evType === 'agent_end' || evType === 'agent_settled') {
                 return { ...c, ...nextSeqPatch, id: sessionId, status: 'idle', queuedMsg: null };
               }

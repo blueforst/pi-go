@@ -1652,7 +1652,7 @@ export function ChatPane({
                       <span className="font-mono">{host.workspaces.length}</span>
                     </div>
                     <div className="max-h-48 overflow-y-auto quiet-scroll space-y-0.5">
-                      {host.workspaces.map((w) => {
+                      {wsPopOpen && host.workspaces.map((w) => {
                         const selected = w.id === (ws?.id ?? blankWsId);
                         return (
                           <button
@@ -1752,6 +1752,19 @@ export function ChatPane({
         ) : (
           /* Real Active Multi-Turn Conversation */
           <div key={chat.id} className="max-w-[740px] w-full mx-auto space-y-4 dsh-tab-enter">
+            {chat.historyRequest?.kind === 'open' && !chat.turns.length && (
+              <div role="status" className="flex items-center justify-center gap-2 py-6 text-xs dsh-text-sec">
+                <span className="quiet-arc" style={{ width: 12, height: 12 }} />
+                正在加载会话…
+              </div>
+            )}
+            {chat.historyError && (
+              <div role="alert" className="text-center py-4 text-xs dsh-text-sec space-y-2">
+                <p className="break-words">会话加载失败，{chat.historyError}</p>
+                <button type="button" className="h-7 px-3 rounded-full dsh-glass-pill pressable"
+                  onClick={() => useAppStore.getState().selectChat(chat.id)}>重新加载</button>
+              </div>
+            )}
             {(hasMoreAbove || chat.loadingOlderTurns) && (
               <div className="flex justify-center pb-1">
                 <button
