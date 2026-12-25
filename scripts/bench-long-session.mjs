@@ -112,6 +112,35 @@ try {
   }
   pool.stopAll();
 
+  // Each progress event repeats its arguments and cumulative output.
+  let progressBytes = 0;
+  let largestProgress = 0;
+  const streamingTools = new SessionPool({
+    indexer, forceMock: true, onEvent: (_, e) => {
+      const bytes = Buffer.byteLength(JSON.stringify(e.event));
+      progressBytes += bytes;
+      largestProgress = Math.max(largestProgress, bytes);
+    }
+  });
+  const toolWorker = streamingTools.ensureWorker(id, root);
+  const feed = event => streamingTools.handleWorkerLine(toolWorker, JSON.stringify({
+    toolCallId: 'example-very-long-id-0123456789', toolName: 'bash', ...event
+  }));
+  time('toolProgress', () => {
+    for (let i = 1; i <= 256; i++) {
+      const text = ('stdout ' + i + ' ').padEnd(i * 1024, 'x');
+      feed({ type: 'tool_execution_update', args: { command: 'x'.repeat(8192) },
+        partialResult: { content: [{ type: 'text', text }], details: { diff: text } } });
+    }
+    const text = 'end of output'.padEnd(1024 ** 2, 'X');
+    const message = { role: 'toolResult', toolCallId: 'example-very-long-id-0123456789',
+      content: [{ type: 'text', text }], details: { diff: text, metadata: { nested: text } } };
+    feed({ type: 'message_end', message });
+    feed({ type: 'tool_execution_end', isError: false, result: message });
+  });
+  const progressReplay = streamingTools.replay(id, 0).mode;
+  streamingTools.stopAll();
+
   // Heavy multi-step Agent workload: 200 turns x 20 tool steps = 4,000 agent steps
   const agentId = 'bench-agent';
   const agentFile = join(root, agentId + '.jsonl');
@@ -185,6 +214,7 @@ try {
       ms: timings,
       eventBytes,
       lifecycleBytes,
+      progressBytes, largestProgress, progressReplay,
       peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024)
     })
   );

@@ -193,6 +193,44 @@ describe('Long session resource bounds', () => {
     expect(reset.usage.totalTokens).toBe(0);
   });
 
+  it('bounds cumulative tool progress and nested result details before replay without changing the saved result', () => {
+    let bytes = 0;
+    const pool = new SessionPool({
+      indexer, forceMock: true, onEvent: (_, e) => { bytes += Buffer.byteLength(JSON.stringify(e.event)); }
+    });
+    const worker = pool.ensureWorker('s', dir, { create: true });
+    const feed = (event: unknown) =>
+      (pool as unknown as { handleWorkerLine(w: unknown, line: string): void }).handleWorkerLine(
+        worker, JSON.stringify(event)
+      );
+    const text = 'large'.repeat(40_000);
+    const details = { diff: text, nested: { data: text }, exitCode: 7 };
+    const result = { content: [{ type: 'text', text }], details };
+    for (let i = 0; i < 24; i++) {
+      feed({ type: 'tool_execution_update', toolCallId: 'tc', toolName: 'bash',
+        args: { command: text }, partialResult: result });
+    }
+    const message = { ...result, role: 'toolResult', toolCallId: 'tc', isError: true };
+    feed({ type: 'message_end', message });
+    expect(bytes).toBeLessThan(200 * 1024);
+    const replay = pool.replay('s', 0);
+    expect(replay.mode).toBe('delta');
+    if (replay.mode !== 'delta') throw new Error('Expected a continuous replay');
+    expect(replay.events).toHaveLength(25);
+    expect(replay.events[0]?.event).toMatchObject({
+      type: 'tool_execution_update', toolCallId: 'tc',
+      partialResult: { details: { diff: expect.stringContaining('truncated'), exitCode: 7 } }
+    });
+    expect(replay.events.at(-1)?.event).toMatchObject({
+      message: { role: 'toolResult', toolCallId: 'tc', isError: true, details: { exitCode: 7 } }
+    });
+    fs.appendFileSync(worker.sessionFile, JSON.stringify({ type: 'message', message }) + '\n');
+    const page = indexer.readSessionPage('s', { compactToolResults: true });
+    expect(JSON.stringify(page).length).toBeLessThan(8192);
+    expect(indexer.readSessionEntries('s').at(-1)?.message).toEqual(message);
+    pool.stopAll();
+  });
+
   it('compacts oversized live lifecycle events and user binary attachments while preserving metadata', () => {
     const events: Array<Record<string, unknown>> = [];
     const pool = new SessionPool({ indexer, forceMock: true, onEvent: (_, e) => events.push(e.event) });

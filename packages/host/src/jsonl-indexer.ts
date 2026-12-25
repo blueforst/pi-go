@@ -527,8 +527,8 @@ export function compactMessagePayload(
   const content = message.content;
 
   if (role === 'toolResult') {
-    const nextContent = compactToolResultContent(content, COMPACT_TOOL_TEXT_LIMIT);
-    return nextContent === content ? message : { ...message, content: nextContent };
+    // details (for example edit diffs) can duplicate the complete output.
+    return compactToolResultValue(message) as Record<string, unknown>;
   }
 
   if (role === 'user' && Array.isArray(content)) {

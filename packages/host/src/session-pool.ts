@@ -677,24 +677,16 @@ export class SessionPool {
       return compacted;
     }
 
-    if (type === 'tool_execution_start') {
-      for (const field of ['args', 'arguments', 'input'] as const) {
-        if (parsed[field] !== undefined) {
-          const c = compactToolArgValue(parsed[field]);
-          if (c !== parsed[field]) {
-            parsed[field] = c;
-            compacted = true;
-          }
-        }
-      }
-      return compacted;
-    }
-
-    if (type === 'tool_execution_end') {
-      if (parsed.result !== undefined) {
-        const c = compactToolResultValue(parsed.result);
-        if (c !== parsed.result) {
-          parsed.result = c;
+    // Pi can repeat both the command arguments and cumulative stdout on
+    // every progress update. Cap them before either replay or broadcast.
+    if (type === 'tool_execution_start' || type === 'tool_execution_update' || type === 'tool_execution_end') {
+      for (const field of ['args', 'arguments', 'input', 'partialResult', 'result'] as const) {
+        const value = parsed[field];
+        if (value === undefined) continue;
+        const next = field === 'partialResult' || field === 'result'
+          ? compactToolResultValue(value) : compactToolArgValue(value);
+        if (next !== value) {
+          parsed[field] = next;
           compacted = true;
         }
       }
