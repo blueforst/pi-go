@@ -1,4 +1,5 @@
 import type { HandshakeAckMessage, HandshakeInitMessage } from './channel.js';
+import type { MagicContextConfigUpdateParams, MagicContextSettings } from './magic-context.js';
 import type { PiProfileEnvelope, PiRuntimeProfile, PiSettingsState } from './pi-settings.js';
 import type {
   HostHubTelemetry,
@@ -423,6 +424,9 @@ export interface MagicContextConfigResult {
   dreamerEnabled: boolean;
   dreamerModel: string;
   executeThresholdPct: number;
+  settings?: MagicContextSettings;
+  perModelMapKeys?: string[];
+  rawJsonc?: string;
 }
 
 export type ClientRpcRequest =
@@ -465,13 +469,7 @@ export type ClientRpcRequest =
   | {
       id: string;
       method: 'plugins.magicContext.updateConfig';
-      params: {
-        enabled?: boolean;
-        historianModel?: string;
-        dreamerEnabled?: boolean;
-        dreamerModel?: string;
-        executeThresholdPct?: number;
-      };
+      params: MagicContextConfigUpdateParams;
     }
   | { id: string; method: 'sessions.operation'; params: { operationId: string } }
   | { id: string; operationId?: string; method: 'sessions.create'; params: { workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }

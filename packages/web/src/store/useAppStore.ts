@@ -8,6 +8,7 @@ import {
   type HostRpcMessage,
   type HostUpdateStatus,
   type MagicContextConfigResult,
+  type MagicContextConfigUpdateParams,
   type PairingLinkPayload,
   type PiModelEntry,
   type PiProviderEntry,
@@ -1033,13 +1034,7 @@ export interface AppState {
   revokeDevice: (deviceId: string) => void;
   togglePlugin: (key: string) => void;
   fetchMagicContextConfig: () => Promise<MagicContextConfigResult | null>;
-  updateMagicContextConfig: (patch: {
-    enabled?: boolean;
-    historianModel?: string;
-    dreamerEnabled?: boolean;
-    dreamerModel?: string;
-    executeThresholdPct?: number;
-  }) => Promise<MagicContextConfigResult | null>;
+  updateMagicContextConfig: (patch: MagicContextConfigUpdateParams) => Promise<MagicContextConfigResult | null>;
   fetchPiSettings: (opts?: { silent?: boolean }) => Promise<PiSettingsState | null>;
   updateGlobalPiSettings: (profile: PiRuntimeProfile) => Promise<PiSettingsApplyResult | null>;
   updateHostPiOverride: (

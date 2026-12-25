@@ -49,6 +49,7 @@ import {
 import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
 import { platformBridge, THINKING_LABELS, useAppStore } from '../store/useAppStore';
 import { PiGoLogo } from './PiGoLogo';
+import { MagicContextSettingsSubpage } from './MagicContextSettingsSubpage';
 import { PiSettingsSubpage } from './PiSettingsSubpage';
 
 const ALL_THINKING_LEVELS = EXTENDED_THINKING_LEVELS;
@@ -285,13 +286,6 @@ export function SettingsPane() {
   const [providerTests, setProviderTests] = useState<Record<string, { loading: boolean; result?: ProviderTestResult }>>({});
   const [modelTests, setModelTests] = useState<Record<string, { loading: boolean; result?: ProviderTestResult }>>({});
 
-  // Magic Context plugin model config form state
-  const [mcHistorianModel, setMcHistorianModel] = useState('');
-  const [mcDreamerEnabled, setMcDreamerEnabled] = useState(false);
-  const [mcDreamerModel, setMcDreamerModel] = useState('');
-  const [mcThresholdPct, setMcThresholdPct] = useState('65');
-  const [mcSaving, setMcSaving] = useState(false);
-
   // Title summary model config form state
   const [titleSummaryEnabled, setTitleSummaryEnabled] = useState(false);
   const [titleSummaryDraft, setTitleSummaryDraft] = useState('');
@@ -317,14 +311,6 @@ export function SettingsPane() {
       void fetchMagicContextConfig();
     }
   }, [settingsPage, fetchMagicContextConfig]);
-
-  useEffect(() => {
-    if (!magicContextConfig) return;
-    setMcHistorianModel(magicContextConfig.historianModel || '');
-    setMcDreamerEnabled(Boolean(magicContextConfig.dreamerEnabled));
-    setMcDreamerModel(magicContextConfig.dreamerModel || '');
-    setMcThresholdPct(String(magicContextConfig.executeThresholdPct ?? 65));
-  }, [magicContextConfig]);
 
   const runProviderTest = async (params: {
     providerId: string;
@@ -3079,8 +3065,8 @@ export function SettingsPane() {
                         </div>
                         <div className="text-[11.5px] dsh-text-ter truncate mt-0.5 font-mono">
                           {magicContextConfig?.historianModel
-                            ? `摘要模型：${magicContextConfig.historianModel}`
-                            : '点击配置 Historian / Dreamer 模型与压缩阈值'}
+                            ? `摘要：${magicContextConfig.historianModel}${magicContextConfig.settings?.historian.twoPass ? ' · two_pass' : ''}`
+                            : '点击配置 Historian、压缩策略、Dreamer、记忆检索与 JSONC'}
                         </div>
                       </div>
                     </button>
@@ -3106,7 +3092,7 @@ export function SettingsPane() {
                 </div>
                 <div className="px-3 text-[11px] dsh-text-ter leading-relaxed">
                   启用 Magic Context 后，右侧概览将自动添加 Magic Context 组件，并替换对话详情中的原生「上下文」页签以展示实时{' '}
-                  <span className="font-mono">/ctx-status</span> 状态。点击插件行可配置摘要与记忆模型。
+                  <span className="font-mono">/ctx-status</span> 状态。点击插件行可配置完整参数。
                 </div>
               </div>
 
@@ -3148,212 +3134,16 @@ export function SettingsPane() {
           )}
 
           {settingsPage === 'plugin-magic-context' && (
-            <>
-              {/* 1. Status & Enable Card */}
-              <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => togglePlugin('magicContext')}
-                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left pressable dsh-row"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-                      style={{ background: HUE.plugins.bg, color: HUE.plugins.fg }}
-                    >
-                      <Brain size={19} />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold truncate">启用 Magic Context 插件</div>
-                      <div className="text-[11.5px] dsh-text-ter truncate mt-0.5">
-                        添加概览组件并接管「上下文」详情页（ctx-status）
-                      </div>
-                    </div>
-                  </div>
-                  <ToggleSwitch on={Boolean(enabledPlugins.magicContext)} />
-                </button>
-                <div className="dsh-settings-divider" />
-                <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                  <span className="dsh-text-sec">宿主机扩展状态</span>
-                  <span
-                    className="px-2 py-0.5 rounded-full text-[11px] font-medium"
-                    style={{
-                      background: magicContextConfig?.installed
-                        ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
-                        : 'var(--dsh-pill-bg)',
-                      color: magicContextConfig?.installed ? 'var(--dsh-ok)' : 'var(--dsh-text-tertiary)'
-                    }}
-                  >
-                    {magicContextConfig?.installed ? '已安装 @cortexkit/pi-magic-context' : '宿主机未安装'}
-                  </span>
-                </div>
-                {magicContextConfig?.configPath && (
-                  <>
-                    <div className="dsh-settings-divider" />
-                    <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                      <span className="dsh-text-sec shrink-0">配置文件</span>
-                      <span className="font-mono text-[11px] dsh-text-ter truncate">
-                        {magicContextConfig.configPath}
-                      </span>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {/* 2. Model Configuration Card */}
-              <div className="space-y-1.5">
-                <div className="px-3 text-[13px] font-medium dsh-text-sec">模型配置</div>
-                <div className="dsh-glass-card rounded-[14px] p-3 space-y-3">
-                  {/* Historian Model */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-semibold">Historian 摘要压缩模型</label>
-                      <span className="text-[10.5px] dsh-text-ter">用于历史分区摘要与压缩</span>
-                    </div>
-                    {selectableProviderModels.length > 0 && (
-                      <select
-                        value={selectableProviderModels.some((m) => m.key === mcHistorianModel) ? mcHistorianModel : ''}
-                        onChange={(e) => {
-                          if (e.target.value) setMcHistorianModel(e.target.value);
-                        }}
-                        className="w-full h-9 rounded-xl px-2.5 text-xs focus:outline-none"
-                        style={{ background: 'var(--dsh-pill-bg)' }}
-                      >
-                        <option value="">从已选模型中选择…</option>
-                        {selectableProviderModels.map((m) => (
-                          <option key={m.key} value={m.key}>
-                            {m.label}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    <input
-                      type="text"
-                      value={mcHistorianModel}
-                      onChange={(e) => setMcHistorianModel(e.target.value)}
-                      placeholder="provider/model-id（如 opencode-go/iceman-contributor-free）"
-                      className="w-full h-9 rounded-xl px-2.5 text-xs font-mono focus:outline-none"
-                      style={{ background: 'var(--dsh-pill-bg)' }}
-                    />
-                  </div>
-
-                  {/* Dreamer Toggle & Model */}
-                  <div className="pt-2.5 dsh-hair-t space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => setMcDreamerEnabled((v) => !v)}
-                      className="w-full flex items-center justify-between gap-2 text-left pressable"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold">Dreamer 记忆整理模型</div>
-                        <div className="text-[11px] dsh-text-ter mt-0.5">
-                          在后台定期合并与提炼跨会话长期记忆
-                        </div>
-                      </div>
-                      <ToggleSwitch on={mcDreamerEnabled} />
-                    </button>
-                    {mcDreamerEnabled && (
-                      <div className="space-y-1.5 pt-1">
-                        {selectableProviderModels.length > 0 && (
-                          <select
-                            value={selectableProviderModels.some((m) => m.key === mcDreamerModel) ? mcDreamerModel : ''}
-                            onChange={(e) => {
-                              if (e.target.value) setMcDreamerModel(e.target.value);
-                            }}
-                            className="w-full h-9 rounded-xl px-2.5 text-xs focus:outline-none"
-                            style={{ background: 'var(--dsh-pill-bg)' }}
-                          >
-                            <option value="">从已选模型中选择…</option>
-                            {selectableProviderModels.map((m) => (
-                              <option key={m.key} value={m.key}>
-                                {m.label}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        <input
-                          type="text"
-                          value={mcDreamerModel}
-                          onChange={(e) => setMcDreamerModel(e.target.value)}
-                          placeholder="provider/model-id（留空时可复用 Historian 模型）"
-                          className="w-full h-9 rounded-xl px-2.5 text-xs font-mono focus:outline-none"
-                          style={{ background: 'var(--dsh-pill-bg)' }}
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Auto-compression threshold */}
-                  <div className="pt-2.5 dsh-hair-t space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-semibold">自动压缩触发阈值 (%)</label>
-                      <span className="text-[11px] font-mono dsh-text-ter">25% – 95%</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min={25}
-                        max={95}
-                        value={mcThresholdPct}
-                        onChange={(e) => setMcThresholdPct(e.target.value)}
-                        className="w-24 h-9 rounded-xl px-2.5 text-xs font-mono focus:outline-none"
-                        style={{ background: 'var(--dsh-pill-bg)' }}
-                      />
-                      <div className="flex flex-wrap gap-1">
-                        {[55, 65, 75, 85].map((v) => (
-                          <button
-                            key={v}
-                            type="button"
-                            onClick={() => setMcThresholdPct(String(v))}
-                            className="px-2 py-1 rounded-full text-[11px] font-mono pressable"
-                            style={{
-                              background: Number(mcThresholdPct) === v ? 'var(--dsh-pill-active-bg)' : 'var(--dsh-pill-bg)',
-                              color: Number(mcThresholdPct) === v ? 'var(--dsh-pill-active-fg)' : 'var(--dsh-text-secondary)'
-                            }}
-                          >
-                            {v}%
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-2 dsh-hair-t">
-                    <span className="text-[11px] dsh-text-ter">
-                      将写入宿主机 <span className="font-mono">magic-context.jsonc</span>
-                    </span>
-                    <button
-                      type="button"
-                      disabled={mcSaving}
-                      onClick={() => {
-                        const parsedThr = Number(mcThresholdPct);
-                        if (!Number.isFinite(parsedThr) || parsedThr < 25 || parsedThr > 95) {
-                          showToast('触发阈值需在 25% – 95% 之间');
-                          return;
-                        }
-                        if (mcDreamerEnabled && !mcDreamerModel.trim() && !mcHistorianModel.trim()) {
-                          showToast('启用 Dreamer 时请先指定 Dreamer 或 Historian 模型');
-                          return;
-                        }
-                        setMcSaving(true);
-                        void updateMagicContextConfig({
-                          enabled: true,
-                          historianModel: mcHistorianModel.trim(),
-                          dreamerEnabled: mcDreamerEnabled,
-                          dreamerModel: mcDreamerEnabled
-                            ? (mcDreamerModel.trim() || mcHistorianModel.trim())
-                            : '',
-                          executeThresholdPct: Math.round(parsedThr)
-                        }).finally(() => setMcSaving(false));
-                      }}
-                      className="px-4 h-9 rounded-full dsh-accent-btn text-xs font-semibold disabled:opacity-50"
-                    >
-                      {mcSaving ? '保存中…' : '保存模型配置'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </>
+            <MagicContextSettingsSubpage
+              pluginUiEnabled={Boolean(enabledPlugins.magicContext)}
+              onTogglePluginUi={() => togglePlugin('magicContext')}
+              config={magicContextConfig}
+              connected={Boolean(connectedHostId)}
+              selectableModels={selectableProviderModels}
+              onRefresh={fetchMagicContextConfig}
+              onSave={updateMagicContextConfig}
+              onShowToast={showToast}
+            />
           )}
 
           {settingsPage === 'title-summary' && (
