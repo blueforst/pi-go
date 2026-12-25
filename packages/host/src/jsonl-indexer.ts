@@ -382,6 +382,9 @@ const MAX_TREE_NODES = 400;
 const MAX_TREE_PARENT_TRACK = 250_000;
 // Shared across sessions, independently for child counts and branch depths.
 const MAX_CACHED_TREE_LINKS = 250_000;
+// Soft input budget for compact pages. A single user turn is indivisible,
+// even if it exceeds this bound. Raw export and range-only reads are unaffected.
+export const COMPACT_PAGE_INPUT_BYTES = 4 * 1024 * 1024;
 export const COMPACT_TOOL_TEXT_LIMIT = 2400;
 export const COMPACT_TOOL_ARG_STRING_LIMIT = 2400;
 export const COMPACT_BINARY_DATA_LIMIT = 4096;
@@ -1228,6 +1231,7 @@ export class ReadOnlySessionIndexer {
         ? Math.floor(opts.maxEntries)
         : 0;
     const compact = Boolean(opts?.compactToolResults);
+    const byteBudget = compact && maxEntries > 0 && !opts?.rangesOnly ? COMPACT_PAGE_INPUT_BYTES : Infinity;
 
     // Forward pagination: load turns starting at or after afterEntryIndex
     // (used when scrolling back down after reclaiming lower turns).
@@ -1267,9 +1271,11 @@ export class ReadOnlySessionIndexer {
           // Always include at least one complete user turn, then advance while
           // total raw entries fit within the step/entry budget.
           let budgetedEnd = lo + 1;
+          const firstOffset = rawStart === 0 ? 0 : turnStarts[lo]!.offset;
           for (let t = lo + 1; t < maxTurnIdx; t++) {
-            const nextTurnEnd = t + 1 < turnStarts.length ? turnStarts[t + 1]!.entry : totalEntries;
-            if (nextTurnEnd - rawStart <= maxEntries) {
+            const nextTurnEnd = turnStarts[t + 1]?.entry ?? totalEntries;
+            const nextOffset = turnStarts[t + 1]?.offset ?? info.sizeBytes;
+            if (nextTurnEnd - rawStart <= maxEntries && nextOffset - firstOffset <= byteBudget) {
               budgetedEnd = t + 1;
             } else {
               break;
@@ -1347,6 +1353,7 @@ export class ReadOnlySessionIndexer {
       else hi = mid;
     }
 
+    const endOffset = rawEnd === 0 ? 0 : turnStarts[lo]?.offset ?? info.sizeBytes;
     let chosenTurnIdx = tailTurns > 0 && lo > tailTurns ? lo - tailTurns : 0;
     if (maxEntries > 0 && lo > chosenTurnIdx) {
       // Always include at least the most recent turn before rawEnd, then walk
@@ -1354,7 +1361,8 @@ export class ReadOnlySessionIndexer {
       // fit within the page budget.
       let budgetedIdx = lo - 1;
       for (let t = lo - 2; t >= chosenTurnIdx; t--) {
-        if (rawEnd - turnStarts[t]!.entry <= maxEntries) {
+        const startOffset = t === 0 ? 0 : turnStarts[t]!.offset;
+        if (rawEnd - turnStarts[t]!.entry <= maxEntries && endOffset - startOffset <= byteBudget) {
           budgetedIdx = t;
         } else {
           break;
@@ -1365,7 +1373,6 @@ export class ReadOnlySessionIndexer {
 
     const start = chosenTurnIdx > 0 ? turnStarts[chosenTurnIdx] : undefined;
     const startEntryIndex = start?.entry ?? 0;
-    const endOffset = rawEnd === 0 ? 0 : turnStarts[lo]?.offset ?? info.sizeBytes;
     const entries: ParsedSessionEntry[] = [];
     let index = startEntryIndex;
     for (const { line } of opts?.rangesOnly ? [] : jsonlLines(match, start?.offset ?? 0, endOffset)) {

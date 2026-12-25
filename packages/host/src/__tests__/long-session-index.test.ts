@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LineSplitter0x0A, ReadOnlySessionIndexer } from '../jsonl-indexer.js';
+import { COMPACT_PAGE_INPUT_BYTES, LineSplitter0x0A, ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { EventRingBuffer } from '../ring-buffer.js';
 import { SessionPool } from '../session-pool.js';
 
@@ -59,6 +59,31 @@ describe('Long session resource bounds', () => {
       startEntryIndex: 0
     });
     expect(indexer.readLatestCtxStatus('s').entry).toBeNull();
+  });
+
+  it('applies a soft byte budget in both directions but never splits an oversized turn or raw export', () => {
+    const large = (id: string, size: number) => JSON.stringify({
+      type: 'message', id, message: { role: 'assistant', content: 'x'.repeat(size) }
+    });
+    const oversized = COMPACT_PAGE_INPUT_BYTES + 1024;
+    fs.writeFileSync(file, [header, user('a'), large('r1', 2048), user('b'),
+      large('r2', oversized), user('c'), large('r3', 2048), ''].join('\n'));
+    const opts = { tailTurns: 40, maxEntries: 240, compactToolResults: true };
+    const latest = indexer.readSessionPage('s', opts);
+    expect(latest.entries.map(e => e.id)).toEqual(['c', 'r3']);
+    const middle = indexer.readSessionPage('s', { ...opts, beforeEntryIndex: latest.startEntryIndex });
+    expect(middle.entries.map(e => e.id)).toEqual(['b', 'r2']);
+    expect(middle.entries[1]?.message?.content).toHaveLength(oversized);
+    const first = indexer.readSessionPage('s', { ...opts, beforeEntryIndex: middle.startEntryIndex });
+    expect(first.entries.map(e => e.id)).toEqual(['s', 'a', 'r1']);
+    expect(first.hasMore).toBe(false);
+    const next = indexer.readSessionPage('s', { ...opts, afterEntryIndex: first.endEntryIndex });
+    expect(next.entries.map(e => e.id)).toEqual(['b', 'r2']);
+    const end = indexer.readSessionPage('s', { ...opts, afterEntryIndex: next.endEntryIndex });
+    expect(end.entries.map(e => e.id)).toEqual(['c', 'r3']);
+    expect(end.hasNewer).toBe(false);
+    expect(indexer.readSessionPage('s', { ...opts, rangesOnly: true }).turnRanges).toHaveLength(3);
+    expect(indexer.readSessionPage('s', { ...opts, compactToolResults: false }).entries).toHaveLength(7);
   });
 
   it('serves persisted turn ids and cursors without loading message bodies from a warm index', () => {
