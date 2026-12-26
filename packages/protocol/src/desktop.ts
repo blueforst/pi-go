@@ -1,0 +1,65 @@
+// Shared by the Tauri shell and the web bridge embedded in a desktop build.
+export interface LocalHostStatus {
+  running: boolean;
+  managedByDesktop: boolean;
+  pid?: number;
+  directUrl?: string;
+}
+
+export interface LocalPairing {
+  directUrl: string;
+  code: string;
+  hostSignPub: string;
+}
+
+export interface DesktopEnvStatus {
+  runtimeDir: string;
+  nodeInstalled: boolean;
+  nodeVersion?: string;
+  nodePath?: string;
+  nodeManaged?: boolean;
+  npmInstalled: boolean;
+  npmVersion?: string;
+  gitVersion?: string;
+  gitPath?: string;
+  gitManaged?: boolean;
+  bashVersion?: string;
+  bashPath?: string;
+  /** Absent in older desktop builds which cannot provision dependencies. */
+  dependenciesReady?: boolean;
+  hostInstalled: boolean;
+  hostManaged: boolean;
+  hostVersion?: string;
+  hostBuildId?: string | null;
+  bundledHostBuildId?: string | null;
+  hostPath?: string;
+  hostRunning: boolean;
+  hostPid?: number;
+  hostDirectUrl?: string;
+  piInstalled: boolean;
+  piManaged: boolean;
+  piPackage: string;
+  piVersion?: string;
+  piLatestVersion?: string;
+  piUpdateAvailable: boolean;
+  piPath?: string;
+  checkedAt: string;
+}
+
+export interface DesktopInstallResult {
+  ok: boolean;
+  source: string;
+  version?: string;
+  path?: string;
+  output: string;
+  error?: string;
+  warning?: string;
+}
+
+export type InstallProgress = (message: string) => void;
+export type LocalHostInstaller = (
+  opts?: { relayUrl?: string; packageSpec?: string }, onProgress?: InstallProgress
+) => Promise<DesktopInstallResult>;
+export type LocalPiInstaller = (
+  opts?: { packageSpec?: string; globalInstall?: boolean }, onProgress?: InstallProgress
+) => Promise<DesktopInstallResult>;

@@ -650,6 +650,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   desktopHostBusy: false,
   desktopPiBusy: false,
   desktopInstallLog: '',
+  desktopInstallProgress: '',
   activeSheet: null,
   mermaidModalSvg: '',
   toastText: null,

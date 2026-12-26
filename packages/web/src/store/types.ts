@@ -265,6 +265,7 @@ export interface AppState {
   desktopHostBusy: boolean;
   desktopPiBusy: boolean;
   desktopInstallLog: string;
+  desktopInstallProgress: string;
   hostPiInfo: PiRuntimeInfo | null;
   hostPiLoading: boolean;
   hostPiUpdating: boolean;

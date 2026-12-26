@@ -89,7 +89,8 @@ pnpm hub hub-rollback --ssh ubuntu@your-relay-server --target host
 
 详细流程见 [Windows 安装与测试指南](WINDOWS_DESKTOP.md)。
 
-- 在桌面端的「设置 → 本机 Host 与 Pi 内核」查看 Node.js、npm、Host 和 Pi 版本。
+- 在桌面端的「设置 → 本机 Host 与 Pi 内核」查看 Node.js、npm、Git、Bash、Host 和 Pi 版本。
+  - 点击安装 Host 或 Pi 时，桌面端会复用本机工具，按需从 Node.js 和 Git for Windows（Windows）或 GitHub Desktop 的 dugite-native（macOS、Linux）下载缺少的运行依赖。下载内容经过 SHA-256 和启动验证后放在 `~/.pi-go/runtime/deps/`，不会修改系统 PATH。Windows 还会配置 Bash。支持 x64 和 ARM64 的[依赖清单](../desktop/src-tauri/src/dependencies/packages.json)，可按原文件名放入 `~/.pi-go/runtime/downloads/`。
   - **安装内置 Host** 直接使用随桌面应用构建的独立包，安装到 `~/.pi-go/runtime/host/`。构建命令 `pnpm --filter @pi-go/desktop run prepare:host` 只生成本地文件 `desktop/build/host.tar.gz`，无需向公共 npm 或 Relay 发布。
   - 在高级选项中可选择从自托管 Relay 安装。只有 `/updates/host/manifest.json` 返回 HTTP 404 时才回退到内置包。其他 HTTP 错误、包大小、SHA-256 或版本校验失败都会中止更新，保留原安装。下载源和 Host 启动时注册的 Relay 独立配置，请仅使用可信的 HTTPS 地址。
   - 仅在显式输入自定义 Host 包名时使用当前 npm 源。默认的 Pi 内核安装使用 npm 获取 `@earendil-works/pi-coding-agent@latest`，也可以指定版本或使用 `@mariozechner/pi-coding-agent`。桌面端先验证托管 Pi 的版本，再切换 `~/.pi-go/runtime/pi/`。可选的全局安装使用 `npm -g`，不提供此回退。

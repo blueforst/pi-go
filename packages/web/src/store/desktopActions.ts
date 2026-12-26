@@ -1,4 +1,5 @@
 import { localHostPort, relayAddress } from '../lib/connectionAddress';
+import type { InstallProgress } from '@pi-go/protocol';
 import type { DesktopInstallResult, LocalHostStatus, PlatformBridge } from '../lib/platform';
 import type { PiGoTransport } from '../lib/transport';
 import type { HostActionContext } from './actionContext';
@@ -69,25 +70,45 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
     }
   }
 
-  function install(target: 'host' | 'pi', command: () => Promise<DesktopInstallResult>, piPackage?: string) {
+  function install(target: 'host' | 'pi', command: (progress?: InstallProgress) => Promise<DesktopInstallResult>, piPackage?: string) {
     return run(target, async () => {
       const failure = target === 'host' ? '安装本机 Host 失败' : '安装/更新 Pi 内核失败';
+      const showFailure = (message?: string) => {
+        const text = message?.trim() || failure;
+        get().showToast(text.length > 90 || text.includes('\n') ? `${failure}，请查看安装输出` : text);
+      };
+      const automatic = get().desktopEnv?.dependenciesReady !== undefined;
+      let acceptingProgress = true;
+      const progress = (message: string) => {
+        if (acceptingProgress) set({ desktopInstallProgress: message });
+      };
+      set({ desktopInstallProgress: '正在准备安装…', desktopInstallLog: '' });
       try {
-        const result = await command();
+        const result = await command(automatic ? progress : undefined);
+        acceptingProgress = false;
         set({ desktopInstallLog: result.output || result.error || '' });
         if (result.ok) {
           const message = target === 'host' ? '本机 Host 安装成功' : 'Pi 内核已就绪';
-          get().showToast(message + (result.version ? ` (v${result.version})` : ''));
-          await fetchDesktopEnvStatus({ checkLatest: target === 'pi', piPackage, silent: true });
+          get().showToast(result.warning
+            ? '安装已完成，部分依赖尚未配置，请查看安装输出'
+            : message + (result.version ? ` (v${result.version})` : ''));
         } else {
-          get().showToast(result.error || failure);
+          showFailure(result.error);
+        }
+        // Dependency setup may succeed even if the subsequent npm install fails.
+        if (result.ok || automatic) {
+          set({ desktopInstallProgress: '正在核对本机环境…' });
+          await fetchDesktopEnvStatus({ checkLatest: result.ok && target === 'pi', piPackage, silent: true });
         }
         return result;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         set({ desktopInstallLog: message });
-        get().showToast(`${failure}：${message}`);
+        showFailure(`${failure}：${message}`);
         return null;
+      } finally {
+        acceptingProgress = false;
+        set({ desktopInstallProgress: '' });
       }
     });
   }
@@ -109,9 +130,9 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         get().showToast('仅桌面端支持安装本机 Host');
         return null;
       }
-      return install('host', () => installHost({
+      return install('host', progress => installHost({
         relayUrl: optionalRelay(opts?.relayUrl), packageSpec: opts?.packageSpec?.trim() || undefined
-      }));
+      }, progress));
     },
 
     installOrUpdateDesktopPi: async opts => {
@@ -121,7 +142,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         return null;
       }
       const packageSpec = opts?.packageSpec?.trim() || undefined;
-      return install('pi', () => installPi({ packageSpec, globalInstall: Boolean(opts?.globalInstall) }), packageSpec);
+      return install('pi', progress => installPi({ packageSpec, globalInstall: Boolean(opts?.globalInstall) }, progress), packageSpec);
     },
 
     startDesktopLocalHost: async opts => {

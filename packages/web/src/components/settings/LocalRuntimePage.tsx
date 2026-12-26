@@ -1,6 +1,7 @@
 import { useAppFields, useHostInfo } from '../../store/useAppFields';
 import { usePairingAttempt } from '../usePairingAttempt';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
+import { RuntimeDependencies } from './RuntimeDependencies';
 import { useEffect, useState } from 'react';
 import {
   ArrowCircleUp,
@@ -41,11 +42,11 @@ function HostBuildInfo({ installed, bundled }: { installed?: string | null; bund
 export function LocalRuntimePage() {
   const {
     hosts, relayUrl, desktopEnv, desktopEnvLoading, desktopHostBusy, desktopPiBusy,
-    desktopInstallLog, fetchDesktopEnvStatus, installDesktopLocalHost, installOrUpdateDesktopPi,
+    desktopInstallLog, desktopInstallProgress, fetchDesktopEnvStatus, installDesktopLocalHost, installOrUpdateDesktopPi,
     pairHostWithShortCode, startDesktopLocalHost, stopDesktopLocalHost, showToast
   } = useAppFields(
     'hosts', 'relayUrl', 'desktopEnv', 'desktopEnvLoading', 'desktopHostBusy', 'desktopPiBusy',
-    'desktopInstallLog', 'fetchDesktopEnvStatus', 'installDesktopLocalHost',
+    'desktopInstallLog', 'desktopInstallProgress', 'fetchDesktopEnvStatus', 'installDesktopLocalHost',
     'installOrUpdateDesktopPi', 'pairHostWithShortCode', 'startDesktopLocalHost',
     'stopDesktopLocalHost', 'showToast'
   );
@@ -66,7 +67,7 @@ export function LocalRuntimePage() {
   const [hostFromRelay, setHostFromRelay] = useState(false);
   const [hostDownloadRelay, setHostDownloadRelay] = useState('');
   const nodeTooOld = Boolean(desktopEnv?.nodeVersion && compareSemver(desktopEnv.nodeVersion, '22.0.0') < 0);
-  const warnPiRuntime = Boolean(desktopEnv?.nodeVersion && compareSemver(desktopEnv.nodeVersion, '22.19.0') < 0);
+  const automatic = desktopEnv?.dependenciesReady !== undefined;
 
   useEffect(() => {
     if (desktopEnv?.hostRunning) {
@@ -137,46 +138,7 @@ export function LocalRuntimePage() {
             当前运行在 {platformBridge.kind} 环境下，本机 Host 与 Pi 一键安装仅在桌面端（Tauri v2）可用；若需更新已连接远程宿主机的 Pi 内核，请前往「关于与更新」。
           </div>
         ) : (
-          <div className="flex items-center gap-2 flex-wrap text-[11.5px]">
-            <span
-              className="px-2 py-0.5 rounded-full font-mono"
-              style={{
-                background: desktopEnv?.nodeInstalled
-                  ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
-                  : 'color-mix(in srgb, var(--dsh-err) 12%, transparent)',
-                color: desktopEnv?.nodeInstalled ? 'var(--dsh-ok)' : 'var(--dsh-err)'
-              }}
-            >
-              Node {desktopEnv?.nodeInstalled ? `v${desktopEnv.nodeVersion || '?'}` : '未检测到'}
-            </span>
-            <span
-              className="px-2 py-0.5 rounded-full font-mono"
-              style={{
-                background: desktopEnv?.npmInstalled
-                  ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
-                  : 'color-mix(in srgb, var(--dsh-err) 12%, transparent)',
-                color: desktopEnv?.npmInstalled ? 'var(--dsh-ok)' : 'var(--dsh-err)'
-              }}
-            >
-              npm {desktopEnv?.npmInstalled ? `v${desktopEnv.npmVersion || '?'}` : '未检测到'}
-            </span>
-          </div>
-        )}
-
-        {isDesktop && desktopEnv && (!desktopEnv.nodeInstalled || warnPiRuntime) && (
-          <div
-            className="text-xs rounded-xl px-3 py-2 flex items-start gap-1.5"
-            style={{
-              color: 'var(--dsh-warn)',
-              background: 'color-mix(in srgb, var(--dsh-warn) 12%, transparent)'
-            }}
-          >
-            <WarningCircle size={14} className="shrink-0 mt-0.5" />
-            <span>
-              {!desktopEnv.nodeInstalled ? '未检测到可运行的 Node.js。' : nodeTooOld ? '本机 Host 需要 Node.js 22 或更高版本。' : ''}
-              Pi 1.11 和 1.12 需要 Node.js 22.19.0 或更高版本。建议安装 Node.js 24 LTS 后重启桌面端。
-            </span>
-          </div>
+          <RuntimeDependencies env={desktopEnv} progress={desktopInstallProgress} />
         )}
       </div>
 
@@ -223,7 +185,7 @@ export function LocalRuntimePage() {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                disabled={runtimeBusy || desktopEnv?.hostRunning || !desktopEnv?.nodeInstalled || nodeTooOld}
+                disabled={runtimeBusy || desktopEnv?.hostRunning || (!automatic && (!desktopEnv?.nodeInstalled || nodeTooOld))}
                 onClick={() => {
                   const source = hostFromRelay ? (hostDownloadRelay.trim() || relayUrl) : undefined;
                   if (hostFromRelay && !source) {
@@ -335,7 +297,7 @@ export function LocalRuntimePage() {
                 <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
                   {desktopEnv?.piPath
                     ? `${desktopEnv.piManaged ? '托管目录 · ' : '系统 PATH · '}${desktopEnv.piPath}`
-                    : '默认免 sudo 安装到 ~/.pi-go/runtime/pi，启动本机 Host 时自动注入 PATH。'}
+                    : '默认安装在当前用户的托管目录，启动本机 Host 时自动加载。'}
                 </div>
               </div>
               <button
@@ -358,7 +320,7 @@ export function LocalRuntimePage() {
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  disabled={runtimeBusy || !desktopEnv?.npmInstalled}
+                  disabled={runtimeBusy || (!automatic && !desktopEnv?.npmInstalled)}
                   onClick={() =>
                     void installOrUpdateDesktopPi({
                       packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
@@ -411,7 +373,7 @@ export function LocalRuntimePage() {
                     />
                     <button
                       type="button"
-                      disabled={runtimeBusy || !desktopEnv?.npmInstalled}
+                      disabled={runtimeBusy || (!automatic && !desktopEnv?.npmInstalled)}
                       onClick={() =>
                         void installOrUpdateDesktopPi({
                           packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
@@ -430,7 +392,7 @@ export function LocalRuntimePage() {
                   onClick={() => setDesktopPiGlobal((v) => !v)}
                   className="w-full flex items-center justify-between gap-2 py-1 text-left"
                 >
-                  <span className="dsh-text-sec">使用 npm 全局安装（-g，默认免 sudo 安装到用户托管目录）</span>
+                  <span className="dsh-text-sec">使用 npm 全局安装（-g，默认仅安装到托管目录）</span>
                   <ToggleSwitch on={desktopPiGlobal} />
                 </button>
                 <button aria-pressed={hostFromRelay} type="button" onClick={() => setHostFromRelay(v => !v)}

@@ -27,6 +27,15 @@ import { useAppStore } from '../../store/useAppStore';
 import { PiGoLogo } from '../PiGoLogo';
 import { usePinnedModels, useSettingsColors } from './selectors';
 import { formatBytes } from '../../lib/format';
+import type { DesktopEnvStatus } from '@pi-go/protocol';
+
+function localRuntimeSummary(env: DesktopEnvStatus | null) {
+  if (!env) return '安装与更新';
+  if (env.piUpdateAvailable && env.piLatestVersion) return `Pi 有新版 v${env.piLatestVersion}`;
+  if (env.hostRunning) return `Host 运行中${env.piVersion ? ' · Pi v' + env.piVersion : ''}`;
+  if (env.dependenciesReady === false) return '安装时自动补齐依赖';
+  return env.hostInstalled && env.piInstalled ? `已安装 · Pi v${env.piVersion || '?'}` : '一键安装 Host 与 Pi';
+}
 
 export function SettingsHome({ hubQuery, setHubQuery }: { hubQuery: string; setHubQuery: (value: string) => void }) {
   const {
@@ -166,15 +175,7 @@ export function SettingsHome({ hubQuery, setHubQuery }: { hubQuery: string; setH
               ? [
                   {
                     title: '本机 Host 与 Pi 内核',
-                    val: desktopEnv
-                      ? desktopEnv.piUpdateAvailable && desktopEnv.piLatestVersion
-                        ? `Pi 有新版 v${desktopEnv.piLatestVersion}`
-                        : desktopEnv.hostRunning
-                          ? `Host 运行中${desktopEnv.piVersion ? ` · Pi v${desktopEnv.piVersion}` : ''}`
-                          : desktopEnv.hostInstalled && desktopEnv.piInstalled
-                            ? `已安装 · Pi v${desktopEnv.piVersion || '?'}`
-                            : '一键安装 Host 与 Pi'
-                      : '安装与更新',
+                    val: localRuntimeSummary(desktopEnv),
                     icon: <Cpu size={18} />,
                     onClick: () => setSettingsPage('local-env')
                   }

@@ -9,11 +9,27 @@ pub(super) fn stage_runtime(
     name: &str,
     prepare: impl FnOnce(&Path, &Path) -> Result<DesktopInstallResult, String>,
 ) -> Result<DesktopInstallResult, String> {
+    let mut result = stage_directory(root, name, |temp, stage| {
+        fs::create_dir(stage).map_err(|e| e.to_string())?;
+        prepare(temp, stage)
+    })?;
+    if let Some(path) = &result.path {
+        result.path = Some(root.join(name).join(path).to_string_lossy().into_owned());
+    }
+    Ok(result)
+}
+
+pub(super) fn stage_directory<T>(
+    root: &Path,
+    name: &str,
+    prepare: impl FnOnce(&Path, &Path) -> Result<T, String>,
+) -> Result<T, String> {
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let temp = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
     let stage = temp.path().join("stage");
-    fs::create_dir(&stage).map_err(|e| e.to_string())?;
-    let mut result = prepare(temp.path(), &stage)?;
+    // The callback creates the directory. On Windows a rename cannot
+    // replace even an empty directory at the destination.
+    let result = prepare(temp.path(), &stage)?;
     let dest = root.join(name);
     let backup = temp.path().join("previous");
     if dest.exists() {
@@ -30,9 +46,6 @@ pub(super) fn stage_runtime(
             ));
         }
         return Err(format!("写入 {name} 失败 ({e})"));
-    }
-    if let Some(path) = &result.path {
-        result.path = Some(dest.join(path).to_string_lossy().into_owned());
     }
     Ok(result)
 }
@@ -92,6 +105,7 @@ pub(super) fn install_npm(
             ),
             output,
             error: None,
+            warning: None,
         })
     })
 }

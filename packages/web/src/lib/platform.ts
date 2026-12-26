@@ -5,6 +5,13 @@ import {
   isNewerVersion,
   resolveRelayUpdateUrl,
   validateRelayTrustedManifest,
+  type DesktopEnvStatus,
+  type DesktopInstallResult,
+  type InstallProgress,
+  type LocalHostInstaller,
+  type LocalHostStatus,
+  type LocalPairing,
+  type LocalPiInstaller,
   type IdentityKeyPair,
   type SignedUpdateManifest
 } from '@pi-go/protocol';
@@ -12,53 +19,9 @@ import {
 export type PlatformKind = 'web' | 'desktop-tauri' | 'mobile-capacitor';
 export const DEFAULT_HOST_LISTEN_PORT = 7788;
 
-export interface LocalHostStatus {
-  running: boolean;
-  managedByDesktop: boolean;
-  pid?: number;
-  directUrl?: string;
-}
-
-export interface LocalPairing {
-  directUrl: string;
-  code: string;
-  hostSignPub: string;
-}
-
-export interface DesktopEnvStatus {
-  runtimeDir: string;
-  nodeInstalled: boolean;
-  nodeVersion?: string;
-  nodePath?: string;
-  npmInstalled: boolean;
-  npmVersion?: string;
-  hostInstalled: boolean;
-  hostManaged: boolean;
-  hostVersion?: string;
-  hostBuildId?: string | null;
-  bundledHostBuildId?: string | null;
-  hostPath?: string;
-  hostRunning: boolean;
-  hostPid?: number;
-  hostDirectUrl?: string;
-  piInstalled: boolean;
-  piManaged: boolean;
-  piPackage: string;
-  piVersion?: string;
-  piLatestVersion?: string;
-  piUpdateAvailable: boolean;
-  piPath?: string;
-  checkedAt: string;
-}
-
-export interface DesktopInstallResult {
-  ok: boolean;
-  source: string;
-  version?: string;
-  path?: string;
-  output: string;
-  error?: string;
-}
+export type {
+  DesktopEnvStatus, DesktopInstallResult, LocalHostStatus, LocalPairing
+} from '@pi-go/protocol';
 
 export interface NativeAppUpdateInfo {
   available: boolean;
@@ -92,11 +55,8 @@ export interface PlatformBridge {
   stopLocalHost?: () => Promise<LocalHostStatus>;
   localHostStatus?: () => Promise<LocalHostStatus>;
   getDesktopEnvStatus?: (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
-  installLocalHost?: (opts?: { relayUrl?: string; packageSpec?: string }) => Promise<DesktopInstallResult>;
-  installOrUpdateLocalPi?: (opts?: {
-    packageSpec?: string;
-    globalInstall?: boolean;
-  }) => Promise<DesktopInstallResult>;
+  installLocalHost?: LocalHostInstaller;
+  installOrUpdateLocalPi?: LocalPiInstaller;
   checkAppUpdate?: (relayUrl: string) => Promise<NativeAppUpdateInfo | null>;
   downloadAppUpdate?: (info: NativeAppUpdateInfo, onProgress?: (pct: number) => void) => Promise<void>;
   installAppUpdateAndRestart?: (info?: NativeAppUpdateInfo) => Promise<void>;
@@ -107,6 +67,7 @@ export interface PlatformBridge {
 const IDENTITY_STORAGE_KEY = 'pigo_device_identity_v1';
 
 interface TauriInternalsLike {
+  transformCallback?: unknown;
   invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
@@ -153,6 +114,12 @@ export function initNativeBridge(): void {
 
   const tauriInvoke = win.__TAURI_INTERNALS__?.invoke;
   if (typeof tauriInvoke === 'function') {
+    // The browser and older shells do not need the native channel code.
+    const progressArgs = async (onProgress?: InstallProgress) => {
+      if (!onProgress || typeof win.__TAURI_INTERNALS__?.transformCallback !== 'function') return {};
+      const { Channel } = await import('@tauri-apps/api/core');
+      return { progress: new Channel<string>(onProgress) };
+    };
     const appVersion = getCompiledAppVersion();
     const appBuildId = getCompiledBuildId();
     win.__PIGO_NATIVE_BRIDGE__ = {
@@ -175,13 +142,15 @@ export function initNativeBridge(): void {
           checkLatest: Boolean(opts?.checkLatest),
           ...(opts?.piPackage ? { piPackage: opts.piPackage } : {})
         }),
-      installLocalHost: (opts?: { relayUrl?: string; packageSpec?: string }) =>
+      installLocalHost: async (opts, onProgress) =>
         tauriInvoke<DesktopInstallResult>('install_local_host', {
+          ...await progressArgs(onProgress),
           relayUrl: opts?.relayUrl ?? null,
           packageSpec: opts?.packageSpec ?? null
         }),
-      installOrUpdateLocalPi: (opts?: { packageSpec?: string; globalInstall?: boolean }) =>
+      installOrUpdateLocalPi: async (opts, onProgress) =>
         tauriInvoke<DesktopInstallResult>('install_or_update_local_pi', {
+          ...await progressArgs(onProgress),
           packageSpec: opts?.packageSpec ?? null,
           globalInstall: Boolean(opts?.globalInstall)
         }),
@@ -391,15 +360,11 @@ export function detectPlatformBridge(): PlatformBridge {
       return resolveNative()?.getDesktopEnvStatus;
     },
 
-    get installLocalHost():
-      | ((opts?: { relayUrl?: string; packageSpec?: string }) => Promise<DesktopInstallResult>)
-      | undefined {
+    get installLocalHost(): LocalHostInstaller | undefined {
       return resolveNative()?.installLocalHost;
     },
 
-    get installOrUpdateLocalPi():
-      | ((opts?: { packageSpec?: string; globalInstall?: boolean }) => Promise<DesktopInstallResult>)
-      | undefined {
+    get installOrUpdateLocalPi(): LocalPiInstaller | undefined {
       return resolveNative()?.installOrUpdateLocalPi;
     },
 

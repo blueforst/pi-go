@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod command_capture;
+mod dependencies;
 mod host_bundle;
 mod local_host;
 mod runtime_install;
@@ -48,11 +49,8 @@ struct DesktopUpdateState {
 #[serde(rename_all = "camelCase")]
 struct DesktopEnvStatus {
     runtime_dir: String,
-    node_installed: bool,
-    node_version: Option<String>,
-    node_path: Option<String>,
-    npm_installed: bool,
-    npm_version: Option<String>,
+    #[serde(flatten)]
+    dependencies: dependencies::Status,
     host_installed: bool,
     host_managed: bool,
     host_version: Option<String>,
@@ -81,6 +79,8 @@ struct DesktopInstallResult {
     path: Option<String>,
     output: String,
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
 }
 
 impl DesktopInstallResult {
@@ -92,6 +92,7 @@ impl DesktopInstallResult {
             path: None,
             output: String::new(),
             error: Some(error.into()),
+            warning: None,
         }
     }
 }
@@ -150,28 +151,22 @@ fn resolve_login_shell_path() -> Option<String> {
 }
 
 fn build_effective_path() -> String {
-    let sep = if cfg!(windows) { ";" } else { ":" };
-    let mut dirs: Vec<String> = Vec::new();
-    let pi_bin = managed_pi_dir().join("node_modules").join(".bin");
-    let host_bin = managed_host_dir().join("node_modules").join(".bin");
-    dirs.push(pi_bin.to_string_lossy().to_string());
-    dirs.push(host_bin.to_string_lossy().to_string());
-
-    if let Some(shell_path) = resolve_login_shell_path() {
-        for seg in shell_path.split(sep) {
-            if !seg.is_empty() && !dirs.iter().any(|d| d == seg) {
-                dirs.push(seg.to_string());
+    let mut dirs = dependencies::directories(&desktop_runtime_root());
+    dirs.push(managed_pi_dir().join("node_modules/.bin"));
+    dirs.push(managed_host_dir().join("node_modules/.bin"));
+    for value in [resolve_login_shell_path(), std::env::var("PATH").ok()]
+        .into_iter()
+        .flatten()
+    {
+        for dir in std::env::split_paths(&value) {
+            if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+                dirs.push(dir);
             }
         }
     }
-    if let Ok(cur) = std::env::var("PATH") {
-        for seg in cur.split(sep) {
-            if !seg.is_empty() && !dirs.iter().any(|d| d == seg) {
-                dirs.push(seg.to_string());
-            }
-        }
-    }
-    dirs.join(sep)
+    std::env::join_paths(dirs)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default())
 }
 
 fn find_bin_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -530,17 +525,8 @@ fn desktop_env_status(
     pi_package: Option<String>,
 ) -> DesktopEnvStatus {
     let path_env = build_effective_path();
-    let node_bin = find_command_in_path("node", &path_env);
+    let dependencies = dependencies::inspect(&desktop_runtime_root(), &path_env);
     let npm_bin = find_command_in_path("npm", &path_env);
-    let node_version = node_bin
-        .as_ref()
-        .and_then(|b| run_command_capture(b, &["--version"], &path_env).ok())
-        .and_then(|s| extract_semver(&s));
-    let npm_version = npm_bin
-        .as_ref()
-        .and_then(|b| run_command_capture(b, &["--version"], &path_env).ok())
-        .and_then(|s| extract_semver(&s));
-
     let host_found = resolve_local_host_binary(&path_env);
     let (host_installed, host_managed, host_version, host_build_id, host_path) = match host_found {
         Some(LocalHostBinary {
@@ -617,11 +603,7 @@ fn desktop_env_status(
     let host_live = state.status();
     DesktopEnvStatus {
         runtime_dir: desktop_runtime_root().to_string_lossy().to_string(),
-        node_installed: node_version.is_some(),
-        node_version,
-        node_path: node_bin.map(|p| p.to_string_lossy().to_string()),
-        npm_installed: npm_version.is_some(),
-        npm_version,
+        dependencies,
         host_installed,
         host_managed,
         host_version,
@@ -648,48 +630,85 @@ fn desktop_env_status(
     }
 }
 
+type InstallProgress = tauri::ipc::Channel<String>;
+
+fn install_with_dependencies(
+    target: &str,
+    source: &str,
+    needs_npm: bool,
+    progress: Option<InstallProgress>,
+    install: impl FnOnce(&Path, &str) -> Result<DesktopInstallResult, String>,
+) -> DesktopInstallResult {
+    let announce = |message: &str| {
+        if let Some(channel) = &progress {
+            let _ = channel.send(message.to_owned());
+        }
+    };
+    let root = desktop_runtime_root();
+    let path = build_effective_path();
+    let report =
+        match dependencies::ensure(&root, &root.join("downloads"), &path, needs_npm, announce) {
+            Ok(report) => report,
+            Err(e) => return DesktopInstallResult::failure("dependencies", e),
+        };
+    announce(&format!("正在安装 {target}"));
+    let mut result =
+        install(&root, &path).unwrap_or_else(|e| DesktopInstallResult::failure(source, e));
+    let mut log = report.log;
+    result.warning = report.warning;
+    if let Some(warning) = &result.warning {
+        log.push(warning.clone());
+    }
+    if let Some(error) = &result.error {
+        log.push(error.clone());
+    } else if !result.output.is_empty() {
+        log.push(result.output);
+    }
+    result.output = log.join("\n");
+    result
+}
+
 #[tauri::command(async)]
 fn install_local_host(
     state: State<'_, LocalHostState>,
     relay_url: Option<String>,
     package_spec: Option<String>,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> DesktopInstallResult {
+    let progress = progress.map(|id| id.channel_on(webview));
     let Ok(_installing) = state.installing.try_lock() else {
         return DesktopInstallResult::failure("host", "正在安装或启动 Host");
     };
     if state.status().running {
         return DesktopInstallResult::failure("host", "请先停止本机 Host 再安装");
     }
-    let custom_spec = package_spec
+    let custom = package_spec
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let Some(spec) = custom_spec else {
-        let relay = relay_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        return host_bundle::install(&desktop_runtime_root(), relay)
-            .unwrap_or_else(|e| DesktopInstallResult::failure("host", e));
-    };
-    if !is_valid_npm_host_spec(spec) {
+    if custom.is_some_and(|spec| !is_valid_npm_host_spec(spec)) {
         return DesktopInstallResult::failure("npm", "请填写有效的 Host npm 包名或版本");
     }
-    let path_env = build_effective_path();
-    let Some(npm) = find_command_in_path("npm", &path_env) else {
-        return DesktopInstallResult::failure(
-            "npm",
-            "未检测到 npm，请安装 Node.js 或选择内置 Host",
-        );
-    };
-    runtime_install::install_npm(
-        runtime_install::Runtime::Host,
-        &desktop_runtime_root(),
-        &npm,
-        &path_env,
-        spec,
+    let source = if custom.is_some() { "npm" } else { "host" };
+    install_with_dependencies(
+        "本机 Host",
+        source,
+        custom.is_some(),
+        progress,
+        |root, path| {
+            if let Some(spec) = custom {
+                let npm = find_command_in_path("npm", path).ok_or("未能找到 npm")?;
+                runtime_install::install_npm(runtime_install::Runtime::Host, root, &npm, path, spec)
+            } else {
+                let relay = relay_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                host_bundle::install(root, relay)
+            }
+        },
     )
-    .unwrap_or_else(|e| DesktopInstallResult::failure("npm", e))
 }
 
 #[tauri::command(async)]
@@ -697,88 +716,58 @@ fn install_or_update_local_pi(
     state: State<'_, LocalHostState>,
     package_spec: Option<String>,
     global_install: Option<bool>,
+    webview: tauri::Webview,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> DesktopInstallResult {
+    let progress = progress.map(|id| id.channel_on(webview));
     let Ok(_installing) = state.installing.try_lock() else {
         return DesktopInstallResult::failure("npm", "正在安装运行环境或启动 Host");
     };
     let default_spec = format!("{DEFAULT_PI_PACKAGE}@latest");
     let spec = package_spec
         .as_deref()
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&default_spec);
-
     if !is_valid_pi_package_spec(spec) {
-        return DesktopInstallResult {
-            ok: false,
-            source: "npm".to_string(),
-            version: None,
-            path: None,
-            output: String::new(),
-            error: Some(format!(
-                "不允许的 Pi 内核包名：{spec}（仅允许 @earendil-works/pi-coding-agent 或 @mariozechner/pi-coding-agent）"
-            )),
-        };
+        return DesktopInstallResult::failure("npm", format!(
+            "不允许的 Pi 内核包名：{spec}（仅允许 @earendil-works/pi-coding-agent 或 @mariozechner/pi-coding-agent）"
+        ));
     }
-
-    let path_env = build_effective_path();
-    let Some(npm_bin) = find_command_in_path("npm", &path_env) else {
-        return DesktopInstallResult {
-            ok: false,
-            source: "npm".to_string(),
-            version: None,
-            path: None,
-            output: String::new(),
-            error: Some("未检测到 npm，请先安装 Node.js 22+".to_string()),
-        };
-    };
-
-    if !global_install.unwrap_or(false) {
-        return runtime_install::install_npm(
-            runtime_install::Runtime::Pi,
-            &desktop_runtime_root(),
-            &npm_bin,
-            &path_env,
-            spec,
-        )
-        .unwrap_or_else(|e| DesktopInstallResult::failure("npm-managed", e));
-    }
-    let run_res = run_command_capture(
-        &npm_bin,
-        &["install", "-g", "--no-audit", "--no-fund", spec],
-        &path_env,
-    );
-    match run_res {
-        Ok(out) => {
-            let next_path = build_effective_path();
-            let resolved = resolve_local_pi_binary(&next_path);
-            let (ver, bin_path) = match resolved {
-                Some((b, _)) => (
-                    run_command_capture(&b, &["--version"], &next_path)
-                        .ok()
-                        .and_then(|s| extract_semver(&s)),
-                    Some(b.to_string_lossy().to_string()),
-                ),
-                None => (None, None),
-            };
-            DesktopInstallResult {
-                ok: true,
-                source: "npm-global".to_string(),
-                version: ver,
-                path: bin_path,
-                output: out,
-                error: None,
-            }
+    let global = global_install.unwrap_or(false);
+    let source = if global { "npm" } else { "npm-managed" };
+    install_with_dependencies("Pi 内核", source, true, progress, |root, path| {
+        let npm = find_command_in_path("npm", path).ok_or("未能找到 npm")?;
+        if !global {
+            return runtime_install::install_npm(
+                runtime_install::Runtime::Pi,
+                root,
+                &npm,
+                path,
+                spec,
+            );
         }
-        Err(err) => DesktopInstallResult {
-            ok: false,
-            source: "npm".to_string(),
-            version: None,
-            path: None,
-            output: err.clone(),
-            error: Some(format!("安装/更新 Pi 内核失败: {err}")),
-        },
-    }
+        let output = run_command_capture(
+            &npm,
+            &["install", "-g", "--no-audit", "--no-fund", spec],
+            path,
+        )?;
+        let next_path = build_effective_path();
+        let bin = resolve_local_pi_binary(&next_path).map(|(bin, _)| bin);
+        let version = bin
+            .as_ref()
+            .and_then(|b| run_command_capture(b, &["--version"], &next_path).ok())
+            .and_then(|s| extract_semver(&s));
+        Ok(DesktopInstallResult {
+            ok: true,
+            source: "npm-global".to_string(),
+            version,
+            path: bin.map(|p| p.to_string_lossy().into_owned()),
+            output,
+            error: None,
+            warning: None,
+        })
+    })
 }
 
 #[tauri::command(async)]

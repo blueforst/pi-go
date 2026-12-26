@@ -145,6 +145,43 @@ describe('Desktop routing', () => {
     }
   });
 
+  it('refreshes installed prerequisites after a failed Pi install and ignores late progress', async () => {
+    const { useAppStore } = await import('../store/useAppStore');
+    const initial = useAppStore.getState();
+    let emit!: (value: string) => void;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const bridge = {
+      kind: 'desktop-tauri',
+      installOrUpdateLocalPi: async (_options: unknown, progress: (value: string) => void) => {
+        emit = progress;
+        progress('正在验证 Node.js 和 npm');
+        await pending;
+        return { ok: false, error: 'npm 源不可用', output: '已配置 Node.js，npm 源不可用' };
+      },
+      getDesktopEnvStatus: vi.fn().mockResolvedValueOnce({ dependenciesReady: false })
+        .mockResolvedValue({ dependenciesReady: true, nodeManaged: true, piInstalled: false })
+    };
+    vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: bridge });
+    useAppStore.setState({ showToast: vi.fn() });
+    try {
+      await useAppStore.getState().fetchDesktopEnvStatus();
+      const attempt = useAppStore.getState().installOrUpdateDesktopPi();
+      expect(useAppStore.getState().desktopInstallProgress).toBe('正在验证 Node.js 和 npm');
+      release();
+      expect((await attempt)?.ok).toBe(false);
+      emit('过期消息');
+      expect(useAppStore.getState().desktopInstallProgress).toBe('');
+      expect(useAppStore.getState().desktopEnv?.nodeManaged).toBe(true);
+      expect(useAppStore.getState().desktopInstallLog).toContain('npm 源不可用');
+      expect(bridge.getDesktopEnvStatus).toHaveBeenCalledTimes(2);
+      expect(bridge.getDesktopEnvStatus).toHaveBeenLastCalledWith(expect.objectContaining({ checkLatest: false }));
+    } finally {
+      release();
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('serializes Host/Pi changes and keeps pending refresh tied to the completed command', async () => {
     const { useAppStore } = await import('../store/useAppStore');
     const initial = useAppStore.getState();

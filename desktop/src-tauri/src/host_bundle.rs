@@ -204,6 +204,7 @@ pub(super) fn install(root: &Path, relay: Option<&str>) -> Result<DesktopInstall
             path: Some(CLI.into()),
             output: format!("已从{label}安装 Host ({})", release.build_id),
             error: None,
+            warning: None,
         })
     })
 }

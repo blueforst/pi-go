@@ -1,0 +1,60 @@
+import { compareSemver, type DesktopEnvStatus } from '@pi-go/protocol';
+
+function Tool({ name, version, path, managed, minimum, automatic }: {
+  name: string; version?: string; path?: string; managed?: boolean; minimum?: string; automatic: boolean;
+}) {
+  const outdated = version && minimum && compareSemver(version, minimum) < 0;
+  const ready = version && !outdated;
+  const color = ready ? 'var(--dsh-ok)' : 'var(--dsh-warn)';
+  const source = managed ? 'Pi-Go 托管' : '本机环境';
+  const need = outdated ? `需要 ${minimum} 或更高版本` : '';
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] tabular"
+      style={{ color, background: `color-mix(in srgb, ${color} 10%, transparent)` }}
+      title={[need, path && `${source} · ${path}`].filter(Boolean).join('\n')}
+    >
+      <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+      {name} {version ? `v${version}` : automatic ? '待配置' : '未检测到'}
+      {outdated ? ' · 需升级' : ready && managed ? ' · 托管' : ''}
+    </span>
+  );
+}
+
+export function RuntimeDependencies({ env, progress }: {
+  env: DesktopEnvStatus | null; progress: string;
+}) {
+  const automatic = env?.dependenciesReady !== undefined;
+  return (
+    <>
+      {env && (
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="本机依赖">
+          <Tool name="Node" version={env.nodeVersion} path={env.nodePath} managed={env.nodeManaged}
+            minimum="22.19.0" automatic={automatic} />
+          <Tool name="npm" version={env.npmVersion} automatic={automatic} />
+          {automatic && (
+            <>
+              <Tool name="Git" version={env.gitVersion} path={env.gitPath} managed={env.gitManaged}
+                minimum="2.23.0" automatic />
+              {(env.bashPath || env.bashVersion || !env.dependenciesReady) && (
+                <Tool name="Bash" version={env.bashVersion} path={env.bashPath} automatic />
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {progress ? (
+        <p role="status" className="text-xs dsh-text-sec flex items-center gap-2 break-all">
+          <span aria-hidden="true" className="quiet-arc shrink-0" style={{ width: 12, height: 12 }} />
+          {progress}
+        </p>
+      ) : env && automatic && !env.dependenciesReady ? (
+        <p className="text-xs leading-relaxed dsh-text-sec">
+          安装 Host 或 Pi 时会自动补齐依赖。缺少的工具会下载到托管目录，仅供 Pi-Go 使用，无需修改系统环境变量。
+        </p>
+      ) : env && !automatic && (!env.npmInstalled || !env.nodeVersion || compareSemver(env.nodeVersion, '22.19.0') < 0) ? (
+        <p className="text-xs leading-relaxed dsh-text-sec">当前桌面端需要手动安装 Node.js 22.19.0 或更高版本及 npm。</p>
+      ) : null}
+    </>
+  );
+}

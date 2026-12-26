@@ -6,7 +6,7 @@
 
 - 桌面界面需要 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。如需离线使用，先在 Windows 上安装该运行时。
 - **仅连接远程 Host** 时，Windows 客户端无需 Node.js、npm 或 Pi。
-- **在本机运行 Host** 时，建议安装 [Node.js 24 LTS](https://nodejs.org/) x64，安装后重新打开桌面端。Host 需要 Node.js 22 以上版本，Pi 1.11 和 1.12 要求至少 22.19.0。使用 Bash 工具时建议安装 Git for Windows。工作区切换分支使用 `git switch`，需要 Git 2.23 或更高版本。
+- **在本机运行 Host** 时，直接点击安装 Host 或 Pi 即可。首次补齐依赖需要联网或提前准备离线包。桌面端会优先复用可用的 Node.js、npm、Git 和 Bash，无需管理员权限。
 - 对已有配置做首次生产测试时，先备份用户目录下的 `.config\pi-go`、`.pi\agent` 和 `.pi-go\runtime`。它们可能包含密钥，勿放入共享工作区。使用单独的 Windows 测试账户可以隔离配置、已配对设备和运行时。
 - 测试包未做 Windows 代码签名。请核对来源和 SHA-256，遵守本机的应用执行策略。
 
@@ -18,14 +18,29 @@
 
 ## 在本机运行
 
-1. 打开「设置 → 本机 Host 与 Pi 内核」。检查 Node.js 和 npm 版本。
-2. 点击「安装内置 Host」。内置包随应用打包，无需发布或从公共 npm 下载 `@pi-go/host`。
+1. 打开「设置 → 本机 Host 与 Pi 内核」。新机器上显示「待配置」是正常的。
+2. 点击「安装内置 Host」。桌面端会先检测、下载和校验缺少的依赖。内置 Host 随应用打包，无需发布或从公共 npm 下载 `@pi-go/host`。
 3. 已检测到可用的 Pi 时可以继续。否则点击「一键安装 Pi 内核」，它使用当前 npm 源获取上游 Pi。要固定已验证的版本，可在高级选项填写 `@earendil-works/pi-coding-agent@1.12.0` 并点击「安装指定版本」。默认安装在当前用户的托管目录。
 4. 点击「启动本机 Host」，待状态变成运行中，再点击「直连本机」。全新配置下可将 Relay 地址和密钥都留空。直连使用 `127.0.0.1`，本机配对码有效期为 60 秒，使用一次后失效。
 5. 点击「浏览主机目录」，选择一个独立测试项目，添加为工作区。可使用包含中文、空格、`&`、`%` 的目录。配置模型并发送一条无副作用的测试消息，例如「只回复连接成功，不要调用工具或修改文件」。使用真实模型可能产生费用。
 6. 收到回复后再发送一条消息，确认连续对话正常。等待任务结束，再停止并重新启动 Host，检查是否恢复已配对设备、工作区和会话历史。退出桌面端会停止它启动的 Host 及其子进程。下次打开应用需要再次启动本机 Host。已绑定的本机端口会作为默认值，启动后会自动恢复当前选中的本机连接。
 
 **已有环境** 中，两项留空会沿用 Host 已保存的 Relay 配置和启动环境变量。直连本机仅决定当前客户端的连接路径。若要禁用同一 Relay 内的设备信任同步，可在启动前设置 `PI_GO_FLEET_DEVICE_SYNC=0`。若只想隔离本次实验，推荐使用单独账户。
+
+### 自动配置和离线安装
+
+Host 和 Pi 可以按任意顺序安装。安装器会检查 Node.js 22.19.0 及以上、可用的 npm、Git 2.23 及以上和 Bash。缺少 Node.js 或 npm 时安装 Node.js 24.22.3 及其内置 npm，缺少 Git 或 Bash 时安装 Git for Windows 的 MinGit 2.56.1.2。工具保存在 `%USERPROFILE%\.pi-go\runtime\deps`，仅添加到桌面端启动的子进程环境。无需重启或修改系统 PATH，单独打开 PowerShell 时可能找不到这些命令。
+
+安装器使用 Windows 自带的 `curl.exe` 通过 HTTPS 下载依赖。网络受限时，在另一台设备下载下表中的原始文件并放入 `%USERPROFILE%\.pi-go\runtime\downloads`（可自行创建），或放在桌面端 EXE 旁的 `dependencies` 子目录。保留原文件名，无需解压。下表适用于本版本 x64 桌面端，其他架构或版本请查看对应构建的 [依赖清单和 SHA-256](../desktop/src-tauri/src/dependencies/packages.json)。
+
+| 依赖 | Windows x64 原始文件 |
+| --- | --- |
+| Node.js 和 npm | [node-v24.22.3-win-x64.zip](https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip) |
+| Git 和 Bash | [MinGit-2.56.1.2-64-bit.zip](https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip) |
+
+无论来源，安装器都会核对 SHA-256 并在临时目录验证工具能否启动，成功后才替换对应工具。失败时可在「最近一次安装/更新输出」查看原因，修复网络或替换损坏的离线包后重试。已就绪的工具会继续复用。**上述离线包只覆盖运行依赖**。安装 Pi 或自定义 npm 包仍需可用的 npm 源或完整的本地缓存。
+
+若 Git 或 Bash 配置失败，基础聊天仍可使用，改动面板、分支切换或 Bash 工具可能受限。只有 Node.js 22 及以上、缺少 npm 且无法下载依赖时，仍可安装内置 Host。安装 Pi 前需要补齐依赖。
 
 ## 桌面验收清单
 
@@ -55,7 +70,9 @@
 4. 关闭再打开客户端，确认能恢复绑定。用另一台客户端测试消息同步和撤销授权时，请确认允许配对的设备范围。
 
 ```powershell
-node "$env:USERPROFILE\.pi-go\runtime\host\packages\host\dist\cli.js" pair --ttl 90
+$runtime = "$env:USERPROFILE\.pi-go\runtime"
+$node = if (Test-Path "$runtime\deps\node\node.exe") { "$runtime\deps\node\node.exe" } else { "node.exe" }
+& $node "$runtime\host\packages\host\dist\cli.js" pair --ttl 90
 ```
 
 配对码和链接只提供给要绑定的设备。若使用自定义配置路径或监听端口，PowerShell 会话应与目标 Host 使用相同的 `PIGO_CONFIG_DIR` 和 `PI_GO_LISTEN_PORT`。
@@ -67,9 +84,12 @@ Host 安装源与运行时注册地址单独设置。只有打开「从自托管
 默认端口是 7788。若高级选项指定了其他端口，请相应替换下方端口号。
 
 ```powershell
-node --version
+# 仅在临时 PowerShell 窗口中使用桌面端的托管工具
+$deps = "$env:USERPROFILE\.pi-go\runtime\deps"
+$env:Path = "$deps\node;$deps\git\cmd;$deps\git\usr\bin;$env:Path"
+node.exe --version
 npm.cmd --version
-git --version
+git.exe --version
 Get-NetTCPConnection -LocalPort 7788 -State Listen -ErrorAction SilentlyContinue
 Invoke-RestMethod 'http://127.0.0.1:7788/healthz' | Select-Object ok, relayConnected, trustedDevices, workspaces
 ```
@@ -118,3 +138,10 @@ pnpm check:live-chat
 ```
 
 运行 Rust 集成测试前，先运行 `pnpm --filter @pi-go/desktop run prepare:build`，再在 `desktop/src-tauri` 下运行 `cargo test --locked --features bundled-host`。测试需要可用的 Node.js、npm 和 curl。
+
+若已准备上述两个原始依赖包，可额外运行隔离安装测试。测试使用临时目录，覆盖 Git 包损坏、重试、工具复用和含特殊字符的路径。
+
+```powershell
+$env:PI_GO_DEPENDENCY_ARCHIVES = "$env:USERPROFILE\.pi-go\runtime\downloads"
+cargo test --locked --features bundled-host bootstrap_and_reuse -- --ignored
+```

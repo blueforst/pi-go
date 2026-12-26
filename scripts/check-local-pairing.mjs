@@ -2,7 +2,79 @@
 // bridge is simulated. The pairing code and encrypted channel use a real Host.
 import assert from 'node:assert/strict';
 
+// Simulate a new desktop account. Use the real Tauri JS Channel so the
+// production build also has to load and release its progress callback.
+async function checkRuntimeSetup(browser, origin) {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 740 }, locale: 'zh-CN' });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(12_000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await page.addInitScript(() => {
+      const callbacks = new Map();
+      const env = {
+        runtimeDir: 'C:\\测试账号\\.pi-go\\runtime', nodeInstalled: false, npmInstalled: false,
+        dependenciesReady: false, hostInstalled: false, hostRunning: false, piInstalled: false
+      };
+      let id = 0;
+      window.callbackCount = () => callbacks.size;
+      window.__TAURI_INTERNALS__ = {
+        transformCallback(fn) { callbacks.set(++id, fn); return id; },
+        unregisterCallback(id) { callbacks.delete(id); },
+        async invoke(command, args) {
+          if (command === 'desktop_env_status') return { ...env };
+          if (command === 'install_local_host') {
+            const progress = callbacks.get(args.progress.id);
+            progress({ index: 0, message: '正在校验 node-test.zip' });
+            await new Promise(resolve => { window.finishInstall = resolve; });
+            progress({ index: 1, end: true });
+            Object.assign(env, {
+              nodeInstalled: true, nodeManaged: true, nodeVersion: '24.22.3',
+              npmInstalled: true, npmVersion: '11.19.1', gitManaged: true,
+              gitVersion: '2.56.1', bashVersion: '5.3.20', dependenciesReady: true,
+              hostInstalled: true, hostManaged: true
+            });
+            return { ok: true, source: 'host', output: '本机运行环境已就绪' };
+          }
+          return null;
+        }
+      };
+    });
+    const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+    const runtime = page.getByText('本机 Host 与 Pi 内核', { exact: true }).first();
+    const tools = page.getByRole('group', { name: '本机依赖' });
+    await page.goto(origin);
+    await page.getByTitle('展开侧边栏').first().click();
+    await button('设置').click();
+    await runtime.click();
+    await tools.getByText('Node 待配置').waitFor();
+    assert(await button('一键安装 Pi 内核').isEnabled());
+    await button('安装内置 Host').click();
+    const progress = page.getByText('正在校验 node-test.zip', { exact: true });
+    await progress.waitFor();
+    assert(await button('一键安装 Pi 内核').isDisabled());
+    await button('返回上一页').click();
+    await runtime.click();
+    await progress.waitFor();
+    assert(await button('重新检测').isDisabled());
+    await page.evaluate(() => window.finishInstall());
+    await tools.getByText(/Node v24\.22\.3.*托管/).waitFor();
+    await tools.getByText(/Git v2\.56\.1.*托管/).waitFor();
+    await tools.getByText('Bash v5.3.20').waitFor();
+    assert(await button('启动本机 Host').isEnabled());
+    assert(await button('一键安装 Pi 内核').isEnabled());
+    assert.equal(await page.evaluate(() => window.callbackCount()), 0);
+    assert.deepEqual(errors, []);
+    console.log('PASS desktop prerequisites, installation progress across navigation and managed tool versions');
+  } finally {
+    await context.close();
+  }
+}
+
 export async function checkLocalPairing(browser, origin, listenPort) {
+  await checkRuntimeSetup(browser, origin);
   const context = await browser.newContext({ viewport: { width: 1160, height: 830 }, locale: 'zh-CN' });
   const directUrl = 'ws://127.0.0.1:' + listenPort + '/ws/direct';
   const base = 'http://127.0.0.1:' + listenPort;

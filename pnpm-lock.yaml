@@ -115,6 +115,9 @@ importers:
       '@pi-go/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@tauri-apps/api':
+        specifier: ^2.2.0
+        version: 2.13.0
       mermaid:
         specifier: ^11.4.1
         version: 11.17.2
