@@ -1,5 +1,5 @@
 import { useCopyFeedback } from '../components/useCopyFeedback';
-import React, { useCallback, useEffect, useState } from 'react';
+import React from 'react';
 import {
   ArrowsClockwise,
   Brain,
@@ -12,149 +12,8 @@ import {
   Stack,
   WarningCircle
 } from '@phosphor-icons/react';
-import type { CtxStatusResult } from '@pi-go/protocol';
-import {
-  pluginRegistry,
-  type OverviewWidgetContext,
-  type PiGoFrontendPlugin,
-  type RightPanelTabRenderContext
-} from '../lib/plugins';
-import { liveTransport } from '../lib/runtime';
-
-export const MAGIC_CONTEXT_PLUGIN_ID = 'magic-context';
-export const MAGIC_CONTEXT_OVERVIEW_ID = 'magic-context-overview';
-export const MAGIC_CONTEXT_TAB_ID = 'magic-context-ctx';
-
-interface CachedCtxEntry {
-  data: CtxStatusResult | null;
-  loading: boolean;
-  error: string | null;
-  fetchedAt: number;
-}
-
-const ctxCache = new Map<string, CachedCtxEntry>();
-const inflight = new Map<string, Promise<CtxStatusResult | null>>();
-const subscribers = new Set<() => void>();
-
-function notifyCache(): void {
-  for (const fn of subscribers) fn();
-}
-
-function cacheKey(sessionId: string | null): string {
-  return sessionId || '__global__';
-}
-
-export function invalidateCtxStatus(sessionId?: string | null): void {
-  if (sessionId) {
-    ctxCache.delete(cacheKey(sessionId));
-  } else {
-    ctxCache.clear();
-  }
-  notifyCache();
-}
-
-export async function fetchCtxStatus(
-  sessionId: string | null,
-  workspaceId?: string | null,
-  refresh = false
-): Promise<CtxStatusResult | null> {
-  const key = cacheKey(sessionId);
-  if (!liveTransport.isConnected) {
-    return ctxCache.get(key)?.data ?? null;
-  }
-
-  const pending = inflight.get(key);
-  if (pending && !refresh) return pending;
-
-  const prev = ctxCache.get(key);
-  ctxCache.set(key, {
-    data: prev?.data ?? null,
-    loading: true,
-    error: null,
-    fetchedAt: prev?.fetchedAt ?? 0
-  });
-  notifyCache();
-
-  const req = liveTransport
-    .rpc<CtxStatusResult>({
-      method: 'sessions.ctxStatus',
-      params: {
-        ...(sessionId && !sessionId.startsWith('pending-') ? { sessionId } : {}),
-        ...(workspaceId ? { workspaceId } : {}),
-        refresh
-      }
-    })
-    .then((res) => {
-      ctxCache.set(key, {
-        data: res,
-        loading: false,
-        error: res.error ?? null,
-        fetchedAt: Date.now()
-      });
-      notifyCache();
-      return res;
-    })
-    .catch((err) => {
-      const message = err instanceof Error ? err.message : String(err);
-      ctxCache.set(key, {
-        data: prev?.data ?? null,
-        loading: false,
-        error: message,
-        fetchedAt: Date.now()
-      });
-      notifyCache();
-      return prev?.data ?? null;
-    })
-    .finally(() => {
-      if (inflight.get(key) === req) inflight.delete(key);
-    });
-
-  inflight.set(key, req);
-  return req;
-}
-
-function useCtxStatus(
-  sessionId: string | null,
-  workspaceId?: string | null,
-  signalKey?: string
-): {
-  data: CtxStatusResult | null;
-  loading: boolean;
-  error: string | null;
-  refresh: () => void;
-} {
-  const key = cacheKey(sessionId);
-  const [, setTick] = useState(0);
-
-  useEffect(() => {
-    const onChange = () => setTick((n) => n + 1);
-    subscribers.add(onChange);
-    return () => {
-      subscribers.delete(onChange);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!liveTransport.isConnected) return;
-    const cached = ctxCache.get(key);
-    const stale = !cached || Date.now() - cached.fetchedAt > 1500;
-    if (stale) {
-      void fetchCtxStatus(sessionId, workspaceId, false);
-    }
-  }, [key, sessionId, workspaceId, signalKey]);
-
-  const refresh = useCallback(() => {
-    void fetchCtxStatus(sessionId, workspaceId, true);
-  }, [sessionId, workspaceId]);
-
-  const entry = ctxCache.get(key);
-  return {
-    data: entry?.data ?? null,
-    loading: entry?.loading ?? false,
-    error: entry?.error ?? null,
-    refresh
-  };
-}
+import type { OverviewWidgetContext, RightPanelTabRenderContext } from '../lib/plugins';
+import { useContextStatus } from './useContextStatus';
 
 function fmtTokens(n?: number | null): string {
   if (!n || !Number.isFinite(n) || n <= 0) return '0';
@@ -176,9 +35,9 @@ function pressureColor(pct: number): string {
   return 'var(--dsh-ok)';
 }
 
-function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
-  const signalKey = `${ctx.host?.status ?? ''}:${ctx.chat?.status ?? ''}:${ctx.chat?.turnCount ?? 0}`;
-  const { data, loading, refresh } = useCtxStatus(ctx.sessionId, ctx.workspace?.id ?? null, signalKey);
+export function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
+  const signalKey = `${ctx.chat?.status ?? 'idle'}:${ctx.chat?.turnCount ?? 0}`;
+  const { data, loading, error, refresh, refreshSoon, connected } = useContextStatus(ctx.sessionId, ctx.workspace?.id ?? null, signalKey);
 
   const inTok = data?.fields.inputTokens ?? 0;
   const maxTok =
@@ -194,12 +53,14 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
   );
   const details = data?.details;
   const historianRunning = Boolean(details?.historian?.inProgress);
-  const installed = data ? data.installed : true;
+  const installed = data?.installed;
+  const label = !connected ? '未连接' : !data ? (error ? '读取失败' : '检测中')
+    : !installed ? '未安装' : historianRunning ? '压缩中' : '已启用';
   const barColor = pressureColor(pct);
 
   const runQuick = (cmd: string) => {
     ctx.actions.sendCommand(cmd);
-    window.setTimeout(() => void fetchCtxStatus(ctx.sessionId, ctx.workspace?.id ?? null, true), 700);
+    refreshSoon();
   };
 
   return (
@@ -223,13 +84,14 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
                   : 'var(--dsh-ok)'
             }}
           >
-            {!installed ? '未安装' : historianRunning ? '压缩中' : '已启用'}
+            {label}
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={refresh}
+            disabled={!connected}
             className="dsh-key-btn w-6 h-6 flex items-center justify-center"
             title="刷新 ctx-status"
           >
@@ -247,7 +109,11 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
       </div>
 
       <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
-        {!installed ? (
+        {!data ? (
+          <div className="px-3.5 py-3 text-[11.5px] dsh-text-ter break-all">
+            {!connected ? '连接宿主机后可查看状态。' : error || '正在读取状态…'}
+          </div>
+        ) : !installed ? (
           <div className="px-3.5 py-3 text-[11.5px] dsh-text-ter leading-relaxed">
             宿主机暂未检测到 <span className="font-mono">@cortexkit/pi-magic-context</span>。
           </div>
@@ -345,9 +211,9 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
   );
 }
 
-function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
+export function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
   const signalKey = `${ctx.chatStatus ?? ''}:${ctx.turnCount ?? 0}`;
-  const { data, loading, error, refresh } = useCtxStatus(ctx.sessionId, ctx.workspaceId ?? null, signalKey);
+  const { data, loading, error, refresh, refreshSoon, connected } = useContextStatus(ctx.sessionId, ctx.workspaceId ?? null, signalKey);
   const { copiedKey, copyText } = useCopyFeedback();
   const copied = copiedKey === 'raw';
 
@@ -368,7 +234,7 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
 
   const runCmd = (cmd: string) => {
     ctx.onSendCommand?.(cmd);
-    window.setTimeout(() => void fetchCtxStatus(ctx.sessionId, ctx.workspaceId ?? null, true), 700);
+    refreshSoon();
   };
 
   const copyRaw = () => {
@@ -376,7 +242,7 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
     void copyText('raw', data.rawText);
   };
 
-  if (!liveTransport.isConnected) {
+  if (!connected) {
     return (
       <div className="dsh-glass-card rounded-[14px] p-4 text-center space-y-2">
         <div className="text-xs dsh-text-ter">未连接到宿主机，暂时无法读取 Magic Context 状态。</div>
@@ -709,46 +575,4 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
       )}
     </div>
   );
-}
-
-export const magicContextPlugin: PiGoFrontendPlugin = {
-  id: MAGIC_CONTEXT_PLUGIN_ID,
-  name: 'Magic Context',
-  version: '0.1.0',
-  overviewCards: [
-    {
-      id: MAGIC_CONTEXT_OVERVIEW_ID,
-      title: 'Magic Context',
-      description: '上下文压力、历史分区、长期记忆与快捷 /ctx-* 控制',
-      category: 'plugin',
-      pluginId: MAGIC_CONTEXT_PLUGIN_ID,
-      pluginName: 'Magic Context',
-      defaultEnabled: true,
-      order: 25,
-      render: (ctx) => <MagicContextOverviewCard ctx={ctx} />,
-      renderPreview: () => (
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="font-medium">Magic Context 压力与记忆</span>
-          <span className="font-mono dsh-text-ter">分区 · 记忆 · /ctx-*</span>
-        </div>
-      )
-    }
-  ],
-  rightPanelTabs: [
-    {
-      id: MAGIC_CONTEXT_TAB_ID,
-      label: '上下文',
-      replacesTab: 'context',
-      order: 20,
-      render: (ctx) => <MagicContextDetailTab ctx={ctx} />
-    }
-  ]
-};
-
-export function syncMagicContextPlugin(enabled: boolean): void {
-  if (enabled) {
-    pluginRegistry.register(magicContextPlugin);
-  } else {
-    pluginRegistry.unregister(MAGIC_CONTEXT_PLUGIN_ID);
-  }
 }

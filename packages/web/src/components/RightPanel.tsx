@@ -109,7 +109,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   // Single-pass static overview summary: independent of the 1s running clock so
   // long sessions never re-scan turns or clone all steps every second.
   const chatOverviewBase = useMemo(() => {
-    if (!chat) return null;
+    if (!chat || rightView !== 'overview') return null;
     const turns = chat.turns;
     let stepCount = 0;
     let changedFileCount = 0;
@@ -181,7 +181,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
         ...(latestTps !== undefined ? { tps: latestTps } : {})
       }
     };
-  }, [chat]);
+  }, [chat, rightView]);
 
   const isChatRunning = chat?.status === 'running' && rightView === 'overview';
   useEffect(() => {
@@ -463,6 +463,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   return (
     <aside
       aria-hidden={!rightVisible}
+      inert={!rightVisible}
       className={`dsh-right-panel flex flex-col shrink-0 overflow-hidden dsh-panel-motion ${
         plan.tier === 'phone'
           ? 'absolute inset-0 z-40'
@@ -821,12 +822,13 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
                 </div>
               ) : (
                 <>
-                  {activeWidgets.map((w) => (
+                  {rightVisible && activeWidgets.map((w) => (
                     <React.Fragment key={w.id}>{w.render(overviewCtx)}</React.Fragment>
                   ))}
                 </>
               )
             ) : (() => {
+              if (!rightVisible) return null;
               const tabCtx = {
                 sessionId: activeChatId,
                 workspaceId: ws?.id ?? null,
@@ -839,7 +841,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               const tabOverride = pluginRegistry.getTabOverride(detailTab, caps);
               if (tabOverride) return tabOverride.render(tabCtx);
               if (BUILTIN_TABS.some((t) => t.id === detailTab)) {
-                return rightVisible && <ConversationDetail tab={detailTab} host={host} chat={chat} workspace={ws} />;
+                return <ConversationDetail tab={detailTab} host={host} chat={chat} workspace={ws} />;
               }
               return extraPluginTabs.find((p) => p.id === detailTab)?.render(tabCtx) ?? null;
             })()}

@@ -117,7 +117,7 @@ async function checkViewport(browser, relay, host, config, width) {
     const startup = await page.evaluate(() => performance.getEntriesByType('resource')
       .filter(item => item.name.endsWith('.js'))
       .map(item => ({ path: new URL(item.name).pathname, size: item.decodedBodySize })));
-    assert(!startup.some(item => /mermaid|SettingsPane|ConversationDetail/i.test(item.path)), 'Unexpected eager JS dependency');
+    assert(!startup.some(item => /mermaid|SettingsPane|ConversationDetail|magicContextViews/i.test(item.path)), 'Unexpected eager JS dependency');
     const firstSocket = [...relay.clients][0].ws;
     // A module preload can retry automatically. Simulate the entire outage
     // until the user explicitly requests a retry.

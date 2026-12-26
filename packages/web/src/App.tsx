@@ -7,7 +7,7 @@ import { Sheets } from './components/Sheets';
 import { Sidebar } from './components/Sidebar';
 import { clampNum, computeTier, LAYOUT_LIMITS, resolveAdaptiveLayout } from './lib/layout';
 import { applyDshThemeToRoot, resolveThemeMode } from './lib/theme';
-import { syncMagicContextPlugin } from './plugins/magicContextPlugin';
+import { syncMagicContextPlugin } from './plugins/magicContext';
 import { liveTransport } from './lib/runtime';
 import { useAppStore } from './store/useAppStore';
 

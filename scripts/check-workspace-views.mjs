@@ -65,6 +65,9 @@ export async function checkWorkspaceViews(browser, host, root, until) {
   writeFileSync(join(many, '日志.txt'), '\n'.repeat(100_000) + 'last-line');
   writeFileSync(join(many, 'numbers.js'), '1,'.repeat(65_000));
   const context = await browser.newContext({ viewport: { width: 1380, height: 890 }, reducedMotion: 'reduce' });
+  await context.addInitScript(() => {
+    localStorage.setItem('pigo_enabled_plugins_v1', JSON.stringify({ magicContext: true }));
+  });
   const original = host.runRpc;
   const calls = [];
   const times = [];
@@ -73,7 +76,10 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     calls.push(req);
     const delay = gate && !gate.ready && req.method === gate.method && req.params.workspaceId === gate.workspaceId ? gate : null;
     const start = performance.now();
-    const result = await original.call(this, req, device);
+    const result = req.method === 'sessions.ctxStatus' ? {
+      installed: true, sessionId: null, fetchedAt: Date.now(), rawText: '', availableCommands: [],
+      fields: { warnings: [], historianRunner: 'fixture-' + req.params.workspaceId }
+    } : await original.call(this, req, device);
     if (large && req.method === 'workspaces.gitChanges' && req.params.workspaceId === large.id) {
       times.push(Number((performance.now() - start).toFixed(2)));
       assert(result.files.length <= 60);
@@ -123,6 +129,30 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await button('连接并绑定宿主机').click();
     await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
     await choose(first);
+    const refreshStatus = page.getByTitle('刷新 ctx-status').first();
+    const runner = page.getByTitle('配置 Magic Context 模型').first();
+    await refreshStatus.click();
+    await runner.getByText('fixture-' + first.id, { exact: true }).waitFor();
+    hold('sessions.ctxStatus');
+    await refreshStatus.click();
+    await until(() => gate.ready, 'pending context status for the first workspace');
+    await choose(second);
+    await refreshStatus.click();
+    await runner.getByText('fixture-' + second.id, { exact: true }).waitFor();
+    await flush();
+    assert.equal(await runner.innerText(), 'fixture-' + second.id, 'a stale Magic Context result overwrote the new workspace');
+    await choose(first);
+    await runner.getByText('fixture-' + first.id, { exact: true }).waitFor();
+    const statusCalls = () => calls.filter(req => req.method === 'sessions.ctxStatus').length;
+    const initialStatusCalls = statusCalls();
+    await button('收起右侧栏').click();
+    await runner.waitFor({ state: 'detached' });
+    await choose(second);
+    await choose(first);
+    assert.equal(statusCalls(), initialStatusCalls, 'a hidden pane sent a context status query');
+    await button('打开对话概览与详情').click();
+    await runner.getByText('fixture-' + first.id, { exact: true }).waitFor();
+    console.log('PASS Magic Context preserves isolated workspace results across delayed replies');
     const initialChannel = channel;
     const editor = page.locator('textarea.dsh-composer-input');
     await editor.fill('保留详情加载之前的草稿');
