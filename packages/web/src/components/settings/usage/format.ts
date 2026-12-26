@@ -33,6 +33,13 @@ export function modelLabel(item: UsageBreakdown, models: UsageBreakdown[]) {
 
 export const colors = ['var(--usage-blue)', 'var(--usage-green)', 'var(--usage-purple)', '#df912d', '#159eb7', '#ce678d', '#8291a8'];
 
+// The Host gives each model a fixed index in a report. Sorting by cost or
+// request count should not swap its color with a different model.
+export function seriesColor(index: number) {
+  if (index < colors.length - 1) return colors[index]!;
+  return 'hsl(' + Math.round((index * 137.508) % 360) + ' 62% 48%)';
+}
+
 export function summarizeActivity(day: UsageActivity) {
   return `${count(day.totalTokens)} Token · ${count(day.turns)} 轮 · ${cost(day, true)}`;
 }

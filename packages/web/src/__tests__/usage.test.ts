@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { HostUsageReport, UsageActivity, UsageBreakdown } from '@pi-go/protocol';
 import { buildActivity } from '../components/settings/usage/calendar';
 import { cost, percent, usd } from '../components/settings/usage/format';
-import { linePath, plotScale, trendSeries } from '../components/settings/usage/trendData';
+import { elapsedTrend, linePath, plotScale, trendSeries } from '../components/settings/usage/trendData';
 
 const day = (date: string, n: number): UsageActivity => ({
   date, requests: n, turns: n, pricedRequests: n, totalTokens: n * 100, totalCost: n * 0.5
@@ -48,6 +48,38 @@ describe('usage activity in the Host time zone', () => {
     expect(lines[4]?.name).toBe('其他模型');
     expect(lines.reduce((n, l) => n + l.values[0]!.totalTokens, 0)).toBe(126);
     expect(trendSeries(report, 'totalCost')[0]?.name).toBe('p0/same');
+  });
+
+  it('keeps each model color when the cost and call rankings differ from token ranking', () => {
+    const fields = { input: 50, output: 0, cacheRead: 0, cacheWrite: 0, pricedRequests: 1 };
+    const report = {
+      models: [
+        { ...fields, provider: 'a', model: 'one', input: 80, totalTokens: 80, totalCost: 1, requests: 1 },
+        { ...fields, provider: 'b', model: 'two', totalTokens: 50, totalCost: 3, requests: 4 }
+      ], trend: []
+    };
+    const tokens = trendSeries(report, 'totalTokens');
+    for (const metric of ['totalCost', 'requests'] as const) {
+      const sorted = trendSeries(report, metric);
+      expect(sorted[0]?.name).toBe('two');
+      expect(sorted[0]?.color).toBe(tokens[1]?.color);
+      expect(sorted[1]?.color).toBe(tokens[0]?.color);
+    }
+  });
+
+  it('ends hourly trends in the Host timezone, retaining observations if its clock moved back', () => {
+    const trend = Array.from({ length: 24 }, (_, hour) => ({
+      ...day('2026-12-26', 0), hour, endDate: '2026-12-26', series: []
+    }));
+    const report = {
+      generatedAt: '2026-12-25T16:05:00Z', timeZone: 'Asia/Shanghai', range: 1 as const, trend
+    };
+    expect(elapsedTrend(report)).toHaveLength(1);
+    expect(elapsedTrend({ ...report, generatedAt: '2026-12-26T08:34:00Z' })).toHaveLength(17);
+    expect(elapsedTrend({ ...report, timeZone: 'Unknown/Future' })).toBe(trend);
+    expect(elapsedTrend({ ...report, range: 7 })).toBe(trend);
+    trend[3]!.requests = 1;
+    expect(elapsedTrend(report)).toHaveLength(4);
   });
 
   it('smooths through the samples without extra peaks or negative usage', () => {

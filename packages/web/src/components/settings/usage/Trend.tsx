@@ -2,7 +2,7 @@ import { useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import type { HostUsageReport } from '@pi-go/protocol';
 import { Segmented } from '../../ui/Segmented';
 import { metricValue, metrics, type Metric } from './format';
-import { bucketLabel, linePath, plotScale, trendSeries } from './trendData';
+import { bucketLabel, elapsedTrend, linePath, plotScale, trendSeries } from './trendData';
 
 interface PlotProps {
   report: HostUsageReport;
@@ -49,8 +49,8 @@ function Plot({ report, metric }: PlotProps) {
   return (
     <>
       <div className="usage-legend" aria-label="按模型筛选趋势" role="group">
-        {all.map((line, i) => (
-          <button type="button" key={i} title={line.name} aria-pressed={selection === line.name} disabled={all.length === 1}
+        {all.map(line => (
+          <button type="button" key={line.color} title={line.name} aria-pressed={selection === line.name} disabled={all.length === 1}
             className={selection && selection !== line.name ? 'opacity-50' : ''}
             onClick={() => setModel(selection === line.name ? null : line.name)}>
             <i style={{ background: line.color }} /><span className="truncate">{line.name}</span>
@@ -70,7 +70,7 @@ function Plot({ report, metric }: PlotProps) {
           <svg viewBox="0 0 800 160" width="100%" height="100%" preserveAspectRatio="none" aria-hidden="true">
             {lines.map(line => (
               <path key={line.color} d={line.path}
-                fill="none" stroke={line.color} strokeWidth="1.8"
+                fill="none" stroke={line.color} strokeWidth={last === 0 ? 6 : 1.8}
                 strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
             ))}
           </svg>
@@ -114,6 +114,7 @@ function Plot({ report, metric }: PlotProps) {
 
 export function Trend({ report }: { report: HostUsageReport }) {
   const [metric, setMetric] = useState<Metric>('totalTokens');
+  const plot = useMemo(() => ({ ...report, trend: elapsedTrend(report) }), [report]);
   const interval = report.range === 1 ? '每小时' : report.trend[0]?.date === report.trend[0]?.endDate ? '每日'
     : report.range === 365 ? '每周' : '分段';
   return (
@@ -124,7 +125,7 @@ export function Trend({ report }: { report: HostUsageReport }) {
       </div>
       {metric === 'totalCost' && !report.totals.pricedRequests
         ? <p className="py-14 text-center text-xs dsh-text-sec">所选时段的调用没有记录费用</p>
-        : <Plot key={metric + String(report.range)} metric={metric} report={report} />}
+        : <Plot key={report.range} metric={metric} report={plot} />}
     </section>
   );
 }

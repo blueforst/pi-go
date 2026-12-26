@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowDown, CaretRight } from '@phosphor-icons/react';
 import type { HostUsageReport, UsageBreakdown } from '@pi-go/protocol';
 import { Segmented } from '../../ui/Segmented';
-import { colors, cost, count, metrics, percent, short, type Metric } from './format';
+import { cost, count, metrics, percent, seriesColor, short, type Metric } from './format';
 
 const groups = [{ label: '模型', value: 'models' }, { label: '供应商', value: 'providers' }] as const;
 
@@ -47,7 +47,8 @@ export function Breakdown({ report }: { report: HostUsageReport }) {
   const [group, setGroup] = useState<'models' | 'providers'>('models');
   const [sort, setSort] = useState<Metric>('totalTokens');
   const [showAll, setShowAll] = useState(false);
-  const rows = [...report[group]].sort((a, b) => b[sort] - a[sort]);
+  const rows = report[group].map((row, index) => ({ row, color: seriesColor(index) }))
+    .sort((a, b) => b.row[sort] - a.row[sort]);
   const total = report.totals[sort];
   return (
     <section aria-label="用量明细" className="usage-card dsh-glass-card tabular">
@@ -65,16 +66,16 @@ export function Breakdown({ report }: { report: HostUsageReport }) {
         ))}
         <span>{metrics.find(m => m.value === sort)!.label} 占比</span>
       </div>
-      {(showAll ? rows : rows.slice(0, 8)).map((row, i) => (
+      {(showAll ? rows : rows.slice(0, 8)).map(({ row, color }) => (
         <Row key={JSON.stringify([group, row.model, row.provider, row.other])} row={row}
-          color={colors[i % colors.length]!} share={total && (sort !== 'totalCost' || row.pricedRequests) ? row[sort] / total : null} />
+          color={color} share={total && (sort !== 'totalCost' || row.pricedRequests) ? row[sort] / total : null} />
       ))}
       {rows.length > 8 && (
         <button type="button" className="w-full text-xs text-[var(--dsh-accent)] pt-3" onClick={() => setShowAll(v => !v)}>
           {showAll ? '收起' : '查看全部 ' + count(rows.length) + ' 项'}
         </button>
       )}
-      {rows.some(row => row.pricedRequests > 0 && row.pricedRequests < row.requests) &&
+      {rows.some(({ row }) => row.pricedRequests > 0 && row.pricedRequests < row.requests) &&
         <p className="text-[11px] dsh-text-sec mt-2">* 仅包含已计价调用的费用。</p>}
     </section>
   );

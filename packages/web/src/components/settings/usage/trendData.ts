@@ -1,16 +1,37 @@
 import type { HostUsageReport, UsageBucket, UsageVolume } from '@pi-go/protocol';
-import { colors, dayLabel, modelLabel, type Metric } from './format';
+import { colors, dayLabel, modelLabel, seriesColor, type Metric } from './format';
 
 function blank(): UsageVolume {
   return { totalTokens: 0, totalCost: 0, requests: 0, pricedRequests: 0 };
 }
 
-export function trendSeries(report: HostUsageReport, metric: Metric) {
+/** A daily report contains all 24 hourly buckets. Don't plot future zeros
+ * as an observed drop, especially when viewing a Host in another time zone. */
+export function elapsedTrend({ trend, range, generatedAt, timeZone }: Pick<HostUsageReport, 'trend' | 'range' | 'generatedAt' | 'timeZone'>) {
+  if (range !== 1 || !timeZone) return trend;
+  try {
+    const hour = Number(new Intl.DateTimeFormat('en-US', {
+      timeZone, hourCycle: 'h23', hour: '2-digit'
+    }).format(new Date(generatedAt)));
+    if (!(hour >= 0 && hour < 24)) return trend;
+    let end = trend.length;
+    while (end > hour + 1) {
+      const point = trend[end - 1]!;
+      if (point.requests || point.turns || point.totalTokens) break;
+      end--;
+    }
+    return trend.slice(0, end);
+  } catch {
+    return trend;
+  }
+}
+
+export function trendSeries(report: Pick<HostUsageReport, 'trend' | 'models'>, metric: Metric) {
   const models = report.models;
   const order = models.map((_, i) => i).sort((a, b) => models[b]![metric] - models[a]![metric]);
   const visible = order.length > 5 ? 4 : order.length;
-  const lines = order.slice(0, visible).map((index, rank) => ({
-    name: modelLabel(models[index]!, models), color: colors[rank]!, values: report.trend.map(blank)
+  const lines = order.slice(0, visible).map(index => ({
+    name: modelLabel(models[index]!, models), color: seriesColor(index), values: report.trend.map(blank)
   }));
   if (order.length > visible) lines.push({ name: '其他模型', color: colors.at(-1)!, values: report.trend.map(blank) });
   const lineByModel = new Map(order.map((id, i) => [id, Math.min(i, visible)]));

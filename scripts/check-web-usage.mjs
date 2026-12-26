@@ -78,6 +78,10 @@ export async function checkUsage(browser, host, width, until) {
       throw new Error('模拟统计读取失败');
     }
     const result = await original.call(this, req, device);
+    if (req.params.range === 1) {
+      // Simulate a Host at 16:15 in China, independently of the test machine.
+      return { ...result, timeZone: 'Asia/Shanghai', generatedAt: result.endDate + 'T08:15:00Z' };
+    }
     if (held && req.params.range === 7) {
       held.started = true;
       await held.wait;
@@ -113,6 +117,19 @@ export async function checkUsage(browser, host, width, until) {
     await report.getByText('每日 Token 趋势图', { exact: true }).waitFor();
     assert(await curves.evaluateAll(paths => paths.every(p => p.getAttribute('d').includes('C') && p.getTotalLength() > 0)));
     await snap('overview');
+    const legend = report.locator('.usage-legend button');
+    const modelColors = () => legend.evaluateAll(items => Object.fromEntries(items.map(el =>
+      [el.title, getComputedStyle(el.querySelector('i')).backgroundColor])));
+    const tokenColors = await modelColors();
+    const single = legend.filter({ hasText: 'GPT-5.4' });
+    await single.click();
+    assert.equal(await curves.count(), 1);
+    await button('费用').click();
+    assert.deepEqual(await modelColors(), tokenColors, 'changing metric recolored a model');
+    assert.equal(await single.getAttribute('aria-pressed'), 'true');
+    await single.click();
+    await button('Token').click();
+    assert.equal(await curves.count(), 3);
     const activity = report.locator('.usage-days button');
     await activity.last().focus();
     await report.locator('.usage-activity-popover').waitFor();
@@ -157,7 +174,10 @@ export async function checkUsage(browser, host, width, until) {
     await summary.getByText(today.toLocaleString('zh-CN'), { exact: true }).waitFor();
     await button('重试').click();
     await ready();
-    assert.equal(await slider.getAttribute('aria-valuemax'), '23');
+    assert.equal(await slider.getAttribute('aria-valuemax'), '16');
+    await slider.focus();
+    await page.keyboard.press('End');
+    await report.locator('.usage-popover').getByText('16:00', { exact: true }).waitFor();
     for (const option of ['90', '365', 'all']) {
       await report.getByLabel('更多时间范围', { exact: true }).selectOption(option);
       await ready();
