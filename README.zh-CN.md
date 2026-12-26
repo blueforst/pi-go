@@ -33,7 +33,7 @@ flowchart LR
 
     subgraph HostMachine["宿主机环境 (Linux / NAS / Docker / macOS)"]
         subgraph Host["pi-go-host 守护进程 (packages/host)"]
-            CryptoH["宿主机 E2EE 与设备认证\n(滚动配对码 / Ed25519 鉴权)"]
+            CryptoH["宿主机 E2EE 与设备认证\n(一次性配对码 / Ed25519 鉴权)"]
             Daemon["会话调度 · 配置同步 · 插件 RPC\n(标题总结 / 模型探测 / 只读统计)"]
             CryptoH <--> Daemon
         end
@@ -73,6 +73,8 @@ flowchart LR
 ## 核心特性
 
 ### 1. 前端客户端（`packages/web`）
+- [**聊天附件**](docs/CHAT_ATTACHMENTS.md) 支持选择和拖放文件、粘贴图片、断点续传及从历史恢复附件。单文件最多 20 MiB，每条消息最多 8 个、合计 40 MiB，其中图片合计最多 12 MiB。
+- [**使用统计**](docs/HOST_USAGE.md) 在设置里查看当前宿主机的 Token 活动、模型趋势、预估费用、调用次数和缓存命中率，可按模型和供应商查看明细。
 - **借鉴 DSH Go 的界面与交互设计**：参考 [DSH Go](https://github.com/ccch1mneyyy/dsh-go) 的 Mist/Fog 语义色板与玻璃拟态规范，支持 Light / Dark / System 主题、无边框折叠侧边栏（仅保留悬浮触发键）、可拖拽宽度记忆、右侧 `ConversationPanel` 与 `PanelCard` 卡片体系、边缘滚动淡出以及平板双栏自适应布局。
 - **会话与数据管理**：左侧边栏支持会话置顶、重命名、归档与删除；设置内提供「数据管理」视图，可查看 Pi 本地磁盘占用，并管理、复原或彻底删除已归档会话。
 - **可自定义概览与对话详情**：右侧概览面板支持编辑模式增删与拖拽排序卡片（会话概览、上下文用量与压缩/缓存命中/TPS、快捷设置、变更文件、最近动态等），详情页提供工具执行轨迹、Git 分支、文件改动与上下文视图。
@@ -91,7 +93,7 @@ flowchart LR
 ### 3. 零数据库自托管 E2EE 中继（`packages/relay`）
 - 单容器同时提供 `packages/web` 静态资源托管（同源自动发现 Relay 地址）与 WebSocket 密文路由。
 - 全链路采用 **X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM** 端到端加密。
-- **首次绑定**：宿主机签发 60 秒滚动 8 位 Crockford Base32 配对码（`SHA-256` 哈希查询 + 限流熔断），输入配对码即可完成可信绑定。
+- **首次绑定** 使用 Host 签发的 8 位一次性配对码。有效时间以命令输出为准。连接已有 Host 时可用 `pi-go pair --ttl 90` 指定 90 秒有效期。
 - **已绑定重连**：Ed25519 Challenge-Response 无感重连；宿主机可随时吊销设备并实时踢下线。
 
 ---
@@ -135,7 +137,7 @@ docker compose up -d --build
 # 3. 检查服务健康状态（hostsOnline: 1 表示宿主机已连上中继）
 curl -sf http://127.0.0.1:8787/healthz
 
-# 4. 在宿主机容器生成 8 位滚动配对码，打开浏览器访问 http://127.0.0.1:8787 完成配对
+# 4. 在宿主机容器生成 8 位一次性配对码，打开浏览器访问 http://127.0.0.1:8787 完成配对
 docker exec -it pi-go-host node packages/host/dist/cli.js pair
 ```
 
@@ -147,12 +149,23 @@ docker exec -it pi-go-host node packages/host/dist/cli.js pair
 
 ```bash
 # 安装依赖、全量构建并运行测试
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
+pnpm typecheck
 pnpm test
 ```
 
 构建后可运行 `pnpm check:web` 检查桌面和手机宽度下的浏览器交互。测试使用本地临时 Host 和 Relay，不调用模型。如果 Chrome、Chromium 或 Edge 安装在非默认位置，可将 `PI_GO_CHROMIUM` 指向浏览器可执行文件。
+
+| 可选复测命令 | 用途 |
+| --- | --- |
+| `node scripts/check-web.mjs --usage` | 单独检查使用统计的桌面、窄屏及深色主题 |
+| `pnpm check:large-history --large` | 用 81,000 轮临时数据验证长会话列表、分页和用量 |
+| `pnpm check:pi-install` | 用本机临时 npm 源和模拟包检查 Pi 升级及失败回滚 |
+| `pnpm check:attachments` | 让已安装的 Pi 读取附件并处理图片 |
+| `pnpm check:live-chat` | 通过浏览器和已安装的 Pi 检查流式断线恢复和统计 |
+
+最后两项使用本机模拟模型服务，可通过 `PI_BIN` 指定 Pi 的可执行文件。无需供应商凭据。
 
 启动自托管中继：
 

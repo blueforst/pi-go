@@ -33,7 +33,7 @@ flowchart LR
 
     subgraph HostMachine["Host Machine (Linux / NAS / Docker / macOS)"]
         subgraph Host["pi-go-host Daemon (packages/host)"]
-            CryptoH["Host E2EE & Device Auth\n(Rolling Pairing Code / Ed25519)"]
+            CryptoH["Host E2EE & Device Auth\n(One-Time Pairing Code / Ed25519)"]
             Daemon["Session Pool · Config Sync · Plugin RPC\n(Title Summary / Model Probe / Read-Only Stats)"]
             CryptoH <--> Daemon
         end
@@ -73,6 +73,8 @@ flowchart LR
 ## Key Features
 
 ### 1. Frontend Client (`packages/web`)
+- [**Chat attachments**](docs/CHAT_ATTACHMENTS.md) support file selection, drag and drop, image paste, resumable uploads and reuse from history. Each message can include up to eight files of 20 MiB each, with a 40 MiB combined limit and a 12 MiB image limit.
+- [**Host usage**](docs/HOST_USAGE.md) in Settings shows a year of token activity, model trends, estimated USD costs, calls and cache hits. Group the breakdown by model or provider.
 - **DSH Go-Inspired Visual & Interaction Design**: Adapts the Mist/Fog semantic color palette and glassmorphic surface hierarchy from [DSH Go](https://github.com/ccch1mneyyy/dsh-go), with Light / Dark / System themes, borderless collapsed sidebars (floating trigger button only), resizable persisted pane widths, right-side `ConversationPanel` & `PanelCard` architecture, subtle edge scroll fades, and adaptive tablet/mobile layouts.
 - **Session & Data Management**: Pin, rename, archive, and delete sessions directly from the left sidebar; inspect local Pi disk usage and restore or permanently delete archived sessions in Settings → Data Management.
 - **Customizable Overview & Detail Inspector**: Toggle and drag-reorder overview cards (session summary, context usage / compaction / cache hit / TPS, quick settings, modified files, recent activity), plus dedicated detail tabs for tool execution trajectories, Git branches, workspace file diffs/browsing, and context inspection.
@@ -91,7 +93,7 @@ flowchart LR
 ### 3. Zero-Database Self-Hosted E2EE Relay (`packages/relay`)
 - Single container hosting both `packages/web` static assets (with automatic same-origin relay discovery) and blind WebSocket ciphertext routing.
 - End-to-end encryption using **X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM**.
-- **Initial Pairing**: The host generates a 60-second rolling 8-character Crockford Base32 pairing code (looked up by `SHA-256` hash with rate limiting) for trusted device binding.
+- **Initial pairing** uses an eight-character, single-use code. The CLI prints its lifetime. Use `pi-go pair --ttl 90` for a 90-second pairing window.
 - **Seamless Reconnection**: Paired clients reconnect via Ed25519 challenge-response; hosts can revoke any paired device and kick active sessions immediately.
 
 ---
@@ -135,7 +137,7 @@ docker compose up -d --build
 # 3. Verify health (hostsOnline: 1 confirms the host is connected to the relay)
 curl -sf http://127.0.0.1:8787/healthz
 
-# 4. Generate an 8-character rolling pairing code on the host, then open http://127.0.0.1:8787 to pair
+# 4. Generate an 8-character one-time pairing code on the host, then open http://127.0.0.1:8787 to pair
 docker exec -it pi-go-host node packages/host/dist/cli.js pair
 ```
 
@@ -147,12 +149,23 @@ Requirements: `Node.js >= 22`, `pnpm >= 10`, and `@earendil-works/pi-coding-agen
 
 ```bash
 # Install dependencies, build all packages, and run tests
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
+pnpm typecheck
 pnpm test
 ```
 
 Run `pnpm check:web` after a build for desktop and mobile browser smoke tests. It uses a temporary Host and Relay on loopback, with no model calls. Set `PI_GO_CHROMIUM` to the executable path if Chrome, Chromium or Edge is installed in a nonstandard location.
+
+| Optional check | Coverage |
+| --- | --- |
+| `node scripts/check-web.mjs --usage` | Usage charts in desktop, mobile and dark layouts |
+| `pnpm check:large-history --large` | Concurrent lists, pagination and usage over 81,000 synthetic turns |
+| `pnpm check:pi-install` | Pi upgrade and rollback using a temporary local npm registry and test packages |
+| `pnpm check:attachments` | File reads and images through an installed Pi CLI |
+| `pnpm check:live-chat` | Browser, Relay and installed Pi CLI with a midstream disconnect and usage checks |
+
+The last two checks use a local model fixture. Set `PI_BIN` to select a Pi executable. No provider credentials are needed.
 
 Start the self-hosted relay:
 

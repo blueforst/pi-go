@@ -6,7 +6,7 @@
 
 - 桌面界面需要 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。如需离线使用，先在 Windows 上安装该运行时。
 - **仅连接远程 Host** 时，Windows 客户端无需 Node.js、npm 或 Pi。
-- **在本机运行 Host** 时，建议安装 [Node.js 24 LTS](https://nodejs.org/) x64，安装后重新打开桌面端。Host 需要 Node.js 22 以上版本，Pi 1.11 和 1.12 要求至少 22.19.0。使用 Bash 工具时建议安装 Git for Windows。
+- **在本机运行 Host** 时，建议安装 [Node.js 24 LTS](https://nodejs.org/) x64，安装后重新打开桌面端。Host 需要 Node.js 22 以上版本，Pi 1.11 和 1.12 要求至少 22.19.0。使用 Bash 工具时建议安装 Git for Windows。工作区切换分支使用 `git switch`，需要 Git 2.23 或更高版本。
 - 对已有配置做首次生产测试时，先备份用户目录下的 `.config\pi-go`、`.pi\agent` 和 `.pi-go\runtime`。它们可能包含密钥，勿放入共享工作区。使用单独的 Windows 测试账户可以隔离配置、已配对设备和运行时。
 - 测试包未做 Windows 代码签名。请核对来源和 SHA-256，遵守本机的应用执行策略。
 
@@ -25,6 +25,21 @@
 
 **已有环境** 中，两项留空会沿用 Host 已保存的 Relay 配置和启动环境变量。直连本机仅决定当前客户端的连接路径。若要禁用同一 Relay 内的设备信任同步，可在启动前设置 `PI_GO_FLEET_DEVICE_SYNC=0`。若只想隔离本次实验，推荐使用单独账户。
 
+## 桌面验收清单
+
+建议在独立测试工作区使用无敏感内容的样本。连接真实模型时，工具读取的文件内容和图片可能发往供应商。
+
+| 操作 | 应看到的结果 |
+| --- | --- |
+| 用中文输入法选词并按回车，完成输入后再发送 | 选词时不误发，连续回车不会中断刚开始的回复。 |
+| 点击回形针选择一个 TXT，再把 ZIP 拖入输入框，最后粘贴一张 PNG 截图 | 出现三项附件，均可移除。切换工作区后不会把这份草稿带到其他工作区。 |
+| 用支持图片的模型读取 TXT 并描述截图 | 普通文件通过宿主机路径读取，图片作为图片输入。ZIP 等文件能否解析取决于本机工具。 |
+| 打开「设置 → 使用统计」，点击模型图例，再切换 Token、费用和调用 | 当前宿主机的用量会单独显示，所选模型保持不变。一次提问可能触发多次模型调用。费用以 Pi 记录的美元估值为准，实际扣费请核对供应商账单。 |
+| 同时打开两台客户端，回复过程中断开一台的网络再恢复 | 等待自动重连，确认补齐回复并且没有重复的用户消息。若显示结果待确认，先检查历史和工作区再重试。 |
+| 回复完成后退出应用并再次打开 | 本机 Host 停止，重启 Host 后恢复历史。尚未发送的草稿只在当前页面保留。 |
+
+单个附件上限 20 MiB，一条消息最多 8 个、总计 40 MiB，其中图片合计最多 12 MiB。支持任意扩展名的普通文件。上传内容存放在 Host 配置目录的 `attachments` 下，默认是 `%USERPROFILE%\.config\pi-go\attachments`。临时上传闲置 30 分钟后过期，已提交文件从首次上传起保留 7 天。Pi 的会话记录可能另存图片和工具输出。重用旧附件前会验证原件是否仍有效。
+
 ## 通过自托管 Relay 连接
 
 1. 在目标 Host 所在机器上确认它已注册到预期的 Relay。若要注册当前 Windows 机器，先停止本机 Host，在高级选项同时填入完整的 Relay 地址和对应的 `RELAY_SECRET`，再启动。更换地址需要重新提供密钥。启动成功只代表本地服务就绪，请另行核对 `relayConnected`。
@@ -33,8 +48,10 @@
 4. 关闭再打开客户端，确认能恢复绑定。用另一台客户端测试消息同步和撤销授权时，请确认允许配对的设备范围。
 
 ```powershell
-node "$env:USERPROFILE\.pi-go\runtime\host\packages\host\dist\cli.js" pair
+node "$env:USERPROFILE\.pi-go\runtime\host\packages\host\dist\cli.js" pair --ttl 90
 ```
+
+配对码和链接只提供给要绑定的设备。若使用自定义配置路径或监听端口，PowerShell 会话应与目标 Host 使用相同的 `PIGO_CONFIG_DIR` 和 `PI_GO_LISTEN_PORT`。
 
 Host 安装源与运行时注册地址单独设置。只有打开「从自托管 Relay 安装 Host」才会请求指定源。未发布清单（HTTP 404）时使用内置包，下载或校验失败时保留原安装。仅信任自己管理的更新源。曾经通过 Relay 更新过的 Host 可能优先运行已激活的版本，可用上述 CLI 的 `update status` 查看。
 
@@ -45,6 +62,7 @@ Host 安装源与运行时注册地址单独设置。只有打开「从自托管
 ```powershell
 node --version
 npm.cmd --version
+git --version
 Get-NetTCPConnection -LocalPort 7788 -State Listen -ErrorAction SilentlyContinue
 Invoke-RestMethod 'http://127.0.0.1:7788/healthz' | Select-Object ok, relayConnected, trustedDevices, workspaces
 ```
@@ -54,6 +72,9 @@ Invoke-RestMethod 'http://127.0.0.1:7788/healthz' | Select-Object ok, relayConne
 | 窗口无法启动或空白 | 确认 WebView2 正常，免安装包中的 DLL 与 EXE 保持同目录且来自同一版本。 |
 | 启动提示端口占用 | 确认已有服务的归属，或在高级选项更换监听端口。 |
 | 本地已启动但无法远程配对 | 直连时 `relayConnected` 可为 `false`。走 Relay 时应为 `true`，检查目标地址、证书、注册密钥和代理的 WebSocket 转发。 |
+| 配对提示 `HOST_ID_MISMATCH` | 检查端口对应的进程、当前 Windows 账户和配置目录。不要覆盖已有的身份文件。 |
+| 没有统计或附件入口不可用 | 核对当前选中的 Host 和版本。检查是否已安装新版内置 Host、是否存在优先启动的旧版更新。 |
+| 图片发送失败 | 检查「禁止向模型发送图片」和当前模型的图片能力。仅上传普通文件不需要视觉模型。 |
 | 能配对但不能发消息 | 核对 Pi 版本、工作区权限和模型配置。托管 Pi 无需在全局 PATH 中出现。 |
 | 升级后本机直连不可用 | 先核对 Host 正在使用的版本和更新记录。旧 Host 可能还不支持桌面直连。 |
 
@@ -80,6 +101,13 @@ node --import tsx scripts/check-desktop.mjs
 ```powershell
 $env:REQUIRE_REAL_PI = "1"
 node --import tsx scripts/check-desktop.mjs
+```
+
+已安装 Chromium、Chrome 或 Edge 时，可使用 `pnpm check:web` 单独测试网页。在非默认路径安装时设置 `PI_GO_CHROMIUM`。下面两项使用已安装的 Pi 与临时本地模型服务，后者还需要浏览器。可用 `PI_BIN` 指定 Pi 可执行文件。
+
+```powershell
+pnpm check:attachments
+pnpm check:live-chat
 ```
 
 运行 Rust 集成测试前，先运行 `pnpm --filter @pi-go/desktop run prepare:build`，再在 `desktop/src-tauri` 下运行 `cargo test --locked --features bundled-host`。测试需要可用的 Node.js、npm 和 curl。
