@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { resolveAdaptiveLayout } from '../lib/layout';
 import { parseMarkdownBlocks, tokenizeCode } from '../lib/markdown';
-import { BUILTIN_OVERVIEW_WIDGETS, DEFAULT_OVERVIEW_WIDGET_IDS, resolveOrderedOverviewWidgets } from '../lib/overviewWidgets';
+import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewCatalog';
+import { BUILTIN_OVERVIEW_WIDGETS, resolveOrderedOverviewWidgets } from '../lib/overviewWidgets';
 import { PluginRegistry } from '../lib/plugins';
 
 describe('@pi-go/web layout & markdown core', () => {
@@ -112,6 +113,8 @@ flowchart LR
     expect(pluginCards.map((c) => c.id)).toEqual(['plugin-ctx-preview', 'git-stash-preview']);
     expect(pluginCards[0]?.pluginName).toBe('Magic Context');
 
+    expect(DEFAULT_OVERVIEW_WIDGET_IDS).toEqual(['session-summary', 'context-window', 'quick-settings', 'changed-files']);
+    expect(BUILTIN_OVERVIEW_WIDGETS.filter(card => card.defaultEnabled).map(card => card.id)).toEqual(DEFAULT_OVERVIEW_WIDGET_IDS);
     const allWidgets = [...BUILTIN_OVERVIEW_WIDGETS, ...pluginCards];
     // Auto-surfaces defaultEnabled plugin widget while keeping opt-in presets & plugin widgets in available
     const initial = resolveOrderedOverviewWidgets(allWidgets, DEFAULT_OVERVIEW_WIDGET_IDS, []);

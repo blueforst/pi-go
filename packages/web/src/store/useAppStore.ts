@@ -29,7 +29,7 @@ import {
   type TrustedDeviceSummary
 } from '@pi-go/protocol';
 import { LAYOUT_LIMITS } from '../lib/layout';
-import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewWidgets';
+import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewCatalog';
 import { DeliveryUnknownError } from '../lib/delivery';
 import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
 import { workspacePathKey } from '../lib/workspacePath';

@@ -1,15 +1,14 @@
 import { formatCount, formatTokenLimit } from './format';
 import React from 'react';
-import {
-  CaretRight,
-  FileText,
-  Gauge,
-  GitDiff,
-  Lightning,
-  PencilSimpleLine,
-  Sparkle,
-  TerminalWindow
-} from '@phosphor-icons/react';
+import { CaretRightIcon as CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { FileTextIcon as FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { GaugeIcon as Gauge } from '@phosphor-icons/react/dist/csr/Gauge';
+import { GitDiffIcon as GitDiff } from '@phosphor-icons/react/dist/csr/GitDiff';
+import { LightningIcon as Lightning } from '@phosphor-icons/react/dist/csr/Lightning';
+import { PencilSimpleLineIcon as PencilSimpleLine } from '@phosphor-icons/react/dist/csr/PencilSimpleLine';
+import { SparkleIcon as Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
+import { TerminalWindowIcon as TerminalWindow } from '@phosphor-icons/react/dist/csr/TerminalWindow';
+import { overviewPresets } from './overviewCatalog';
 import type { OverviewCardSlot, OverviewWidgetContext } from './plugins';
 
 function fmtDuration(ms: number): string {
@@ -42,12 +41,7 @@ function MetricDivider() {
 
 export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
   {
-    id: 'session-summary',
-    title: '会话概览',
-    description: '展示对话轮次、执行步数、会话运行时间与改动文件数',
-    category: 'builtin',
-    defaultEnabled: true,
-    order: 10,
+    ...overviewPresets.sessionSummary,
     render: (ctx: OverviewWidgetContext) => {
       const turns = ctx.chat?.turnCount ?? 0;
       const steps = ctx.chat?.stepCount ?? 0;
@@ -114,12 +108,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     }
   },
   {
-    id: 'context-window',
-    title: '上下文',
-    description: '展示上下文窗口占用率、Token 消耗、缓存命中率、TPS 与压缩次数',
-    category: 'builtin',
-    defaultEnabled: true,
-    order: 15,
+    ...overviewPresets.contextWindow,
     render: (ctx: OverviewWidgetContext) => {
       const limit = ctx.activeModel?.contextWindow ?? 128_000;
       const latestIn = ctx.chat?.usage.latestInput ?? 0;
@@ -228,12 +217,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     }
   },
   {
-    id: 'quick-settings',
-    title: '环境与运行设置',
-    description: '工作区目录、当前模型、执行主机与运行中发消息策略',
-    category: 'builtin',
-    defaultEnabled: true,
-    order: 20,
+    ...overviewPresets.quickSettings,
     render: (ctx: OverviewWidgetContext) => (
       <div>
         <div className="px-1.5 pb-1.5 text-[11.5px] font-medium dsh-text-sec">运行环境</div>
@@ -325,12 +309,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     )
   },
   {
-    id: 'changed-files',
-    title: '改动文件预览',
-    description: '实时展示本次会话修改的文件与增删行摘要',
-    category: 'builtin',
-    defaultEnabled: true,
-    order: 30,
+    ...overviewPresets.changedFiles,
     render: (ctx: OverviewWidgetContext) => {
       const files = ctx.chat?.changedFiles ?? [];
       return (
@@ -389,12 +368,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     }
   },
   {
-    id: 'model-context',
-    title: '模型参数与能力',
-    description: '显示当前模型的上下文窗口、最大输出、多模态与推理档位',
-    category: 'builtin',
-    defaultEnabled: false,
-    order: 40,
+    ...overviewPresets.modelContext,
     render: (ctx: OverviewWidgetContext) => (
       <div>
         <button
@@ -469,12 +443,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     )
   },
   {
-    id: 'recent-activity',
-    title: '最近工具轨迹',
-    description: '紧凑展示最近执行的读/改/命令步骤与运行状态',
-    category: 'builtin',
-    defaultEnabled: false,
-    order: 50,
+    ...overviewPresets.recentActivity,
     render: (ctx: OverviewWidgetContext) => {
       const steps = ctx.chat?.recentSteps ?? [];
       return (
@@ -530,12 +499,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     }
   },
   {
-    id: 'quick-commands',
-    title: '快捷指令',
-    description: '一键触发 /compact、/fork、/tree 与新建对话',
-    category: 'builtin',
-    defaultEnabled: false,
-    order: 60,
+    ...overviewPresets.quickCommands,
     render: (ctx: OverviewWidgetContext) => (
       <div>
         <div className="px-1.5 pb-1.5 text-[11.5px] font-medium dsh-text-sec inline-flex items-center gap-1.5">
@@ -564,10 +528,6 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     )
   }
 ];
-
-export const DEFAULT_OVERVIEW_WIDGET_IDS = BUILTIN_OVERVIEW_WIDGETS.filter((w) => w.defaultEnabled !== false).map(
-  (w) => w.id
-);
 
 /**
  * Resolves the active ordered overview widget list by combining:
