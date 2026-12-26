@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import { closeSocketServer, monitorSocket } from '@pi-go/protocol/node';
 import {
   acceptClientHello,
   arePiRuntimeProfilesEqual,
@@ -85,6 +86,7 @@ export interface HostDaemonOptions {
   onPairRequest?: (req: PendingPairRequest) => void;
   updatePublicKeys?: string[];
   updatePollIntervalMs?: number;
+  heartbeatMs?: number;
   managedBySupervisor?: boolean;
   currentReleaseIdentity?: HostReleaseIdentity;
   onUpdateExit?: () => void;
@@ -118,6 +120,7 @@ export class PiGoHostDaemon {
 
   private readonly httpServer: http.Server;
   private readonly directWss: WebSocketServer;
+  private readonly heartbeatMs: number;
   private relayWs: WebSocket | null = null;
   private relayRegistered = false;
   private relayFleetSyncEnabled = true;
@@ -141,6 +144,7 @@ export class PiGoHostDaemon {
   private readonly onUpdateExit?: () => void;
 
   constructor(opts: HostDaemonOptions = {}) {
+    this.heartbeatMs = opts.heartbeatMs ?? 15_000;
     this.store = opts.store ?? new HostStore();
     this.config = this.store.loadOrCreateConfig();
     this.piConfig = opts.piConfig ?? new PiConfigManager();
@@ -221,6 +225,7 @@ export class PiGoHostDaemon {
     this.httpServer = http.createServer((req, res) => this.handleHttp(req, res));
     this.directWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_FRAME_BYTES + 1024 });
     this.httpServer.on('upgrade', (req, socket, head) => {
+      if (!this.httpServer.listening) return socket.destroy();
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (url.pathname === '/ws/direct') {
         this.directWss.handleUpgrade(req, socket, head, (ws) => this.onDirectSocket(ws, req));
@@ -277,6 +282,7 @@ export class PiGoHostDaemon {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.activePairCode = null;
     this.desktopPairCode = null;
     this.updater.stop();
     if (this.relayReconnectTimer) {
@@ -284,15 +290,13 @@ export class PiGoHostDaemon {
       this.relayReconnectTimer = null;
     }
     this.relayRegistered = false;
-    this.relayWs?.close();
+    const sockets = [...this.directWss.clients];
+    if (this.relayWs) sockets.push(this.relayWs);
     this.relayWs = null;
-    for (const peer of this.peers.values()) {
-      peer.directWs?.close();
-    }
     this.peers.clear();
     this.pendingPairs.clear();
     this.pool.stopAll();
-    await new Promise<void>((resolve) => this.httpServer.close(() => resolve()));
+    await closeSocketServer(this.httpServer, sockets);
   }
 
   startPairWindow(ttlSec = 60): { code: string; expiresAt: number; pairLink: string } {
@@ -649,15 +653,7 @@ export class PiGoHostDaemon {
     const ws = new WebSocket(wsUrl, { handshakeTimeout: 15_000 });
     this.relayWs = ws;
     this.relayRegistered = false;
-    let waiting = false;
-    const heartbeat = setInterval(() => {
-      if (this.relayWs !== ws || ws.readyState !== WebSocket.OPEN) return;
-      if (!this.relayRegistered || waiting) return ws.terminate();
-      waiting = true;
-      ws.ping();
-    }, 15_000);
-    heartbeat.unref();
-    ws.on('pong', () => { waiting = false; });
+    monitorSocket(ws, this.heartbeatMs, () => this.relayWs === ws && this.relayRegistered);
 
     ws.on('open', () => {
       if (this.relayWs !== ws) return ws.terminate();
@@ -698,6 +694,7 @@ export class PiGoHostDaemon {
     });
 
     ws.on('message', (raw, isBinary) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
       if (this.relayWs !== ws) return;
       if (isBinary) {
         try {
@@ -755,7 +752,6 @@ export class PiGoHostDaemon {
     });
 
     ws.on('close', () => {
-      clearInterval(heartbeat);
       if (this.relayWs !== ws) return;
       this.relayWs = null;
       this.relayRegistered = false;
@@ -769,10 +765,6 @@ export class PiGoHostDaemon {
           this.connectRelay();
         }, delay * (0.75 + Math.random() * 0.25));
       }
-    });
-
-    ws.on('error', () => {
-      // handled by close reconnect
     });
   }
 
@@ -884,9 +876,10 @@ export class PiGoHostDaemon {
   private onDirectSocket(ws: WebSocket, req: IncomingMessage): void {
     const clientIp = req.socket.remoteAddress || '127.0.0.1';
     let boundConnId: string | null = null;
-    ws.on('error', () => ws.terminate());
+    monitorSocket(ws, this.heartbeatMs, () => boundConnId !== null);
 
     ws.on('message', (raw, isBinary) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
       if (isBinary) {
         if (!boundConnId) return;
         void this.handlePeerBinaryFrame(boundConnId, rawDataToUint8Array(raw));
@@ -899,7 +892,7 @@ export class PiGoHostDaemon {
       } catch {
         return;
       }
-      if (msg.type === 'e2ee_hello') {
+      if (msg?.type === 'e2ee_hello' && !boundConnId) {
         boundConnId = msg.connId;
         this.handleIncomingHello({
           connId: msg.connId,

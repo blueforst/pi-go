@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import { closeSocketServer, monitorSocket } from '@pi-go/protocol/node';
 import {
   bytesToBase64Url,
   constantTimeEqual,
@@ -188,6 +189,7 @@ export class PiGoRelayServer {
     this.clientWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_FRAME_BYTES + 1024 });
 
     this.httpServer.on('upgrade', (req, socket, head) => {
+      if (!this.httpServer.listening) return socket.destroy();
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (url.pathname === '/ws/host') {
         this.hostWss.handleUpgrade(req, socket, head, (ws) => this.onHostSocket(ws));
@@ -228,12 +230,11 @@ export class PiGoRelayServer {
       this.updatePollTimer = null;
     }
     this.hub.clearAllPendingCommands();
-    for (const h of this.hosts.values()) h.ws.close();
-    for (const c of this.clients) c.ws.close();
+    for (const id of this.hosts.keys()) this.shortCodes.clearHost(id);
     this.hosts.clear();
     this.clients.clear();
     this.routes.clear();
-    await new Promise<void>((resolve) => this.httpServer.close(() => resolve()));
+    await closeSocketServer(this.httpServer, [...this.hostWss.clients, ...this.clientWss.clients]);
   }
 
   private getHubHostViews(): HubHostView[] {
@@ -621,26 +622,12 @@ export class PiGoRelayServer {
     fs.createReadStream(targetFile).pipe(res);
   }
 
-  // TCP may stay OPEN after a NAT timeout or a suspended phone loses its route.
-  private monitor(ws: WebSocket): void {
-    let waiting = false;
-    const timer = setInterval(() => {
-      if (ws.readyState !== WebSocket.OPEN) return;
-      if (waiting) return ws.terminate();
-      waiting = true;
-      ws.ping();
-    }, this.opts.heartbeatMs ?? 15_000);
-    timer.unref();
-    ws.on('pong', () => { waiting = false; });
-    ws.on('error', () => ws.terminate());
-    ws.once('close', () => clearInterval(timer));
-  }
-
   private onHostSocket(ws: WebSocket): void {
-    this.monitor(ws);
     let session: HostSession | null = null;
+    monitorSocket(ws, this.opts.heartbeatMs, () => session !== null);
 
     ws.on('message', (raw, isBinary) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
       if (isBinary) {
         if (!session) return;
         this.forwardHostBinaryToClient(session.hostId, rawDataToUint8Array(raw));
@@ -882,7 +869,7 @@ export class PiGoRelayServer {
   }
 
   private onClientSocket(ws: WebSocket, req: IncomingMessage): void {
-    this.monitor(ws);
+    monitorSocket(ws, this.opts.heartbeatMs);
     const ip =
       (req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim()) ||
       req.socket.remoteAddress ||
@@ -899,6 +886,7 @@ export class PiGoRelayServer {
     this.clients.add(client);
 
     ws.on('message', (raw, isBinary) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
       if (isBinary) {
         this.forwardClientBinaryToHost(client, rawDataToUint8Array(raw));
         return;

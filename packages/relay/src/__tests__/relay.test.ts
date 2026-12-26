@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import {
   acceptClientHello,
@@ -76,6 +76,26 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     if (relay) {
       await relay.stop();
       relay = null;
+    }
+  });
+
+  it('stops with a host that has not registered yet, including clients delaying their close reply', async () => {
+    relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret: 'test' });
+    const { port } = await relay.start();
+    const host = await openWs(`ws://127.0.0.1:${port}/ws/host`);
+    const client = await openWs(`ws://127.0.0.1:${port}/ws/client`);
+    openSockets.push(host, client);
+    client.pause();
+    try {
+      let done = false;
+      const stop = relay.stop().then(() => { done = true; });
+      await vi.waitFor(() => expect(done).toBe(true), { timeout: 2000 });
+      await stop;
+      expect(host.readyState).toBe(WebSocket.CLOSED);
+    } finally {
+      client.resume();
+      client.terminate();
+      host.terminate();
     }
   });
 
