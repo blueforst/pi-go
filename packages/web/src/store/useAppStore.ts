@@ -675,9 +675,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     // 2. Restore saved paired hosts & auto-reconnect via Ed25519 Challenge-Response
     const saved = loadSavedHosts();
     void get().checkClientUpdate({ silent: true });
-    if (platformBridge.kind === 'desktop-tauri') {
-      void get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
-    }
     if (saved.length === 0) return;
 
     const restoredHosts: HostItem[] = saved.map((h) => ({
@@ -712,6 +709,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
         return;
       }
+      // A restored local session may edit Pi tools immediately. All other
+      // routes can defer spawning version commands until settings is opened.
+      if (local?.running) void get().fetchDesktopEnvStatus({ silent: true });
     }
     await get().connectSavedHost(first.hostId);
   },

@@ -1,7 +1,7 @@
 import { useAppFields, useHostInfo } from '../../store/useAppFields';
 import { selectActiveHost } from '../../store/sessionSelectors';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import {
   CaretRight,
   ChartBar,
@@ -33,7 +33,7 @@ function localRuntimeSummary(env: DesktopEnvStatus | null) {
   if (!env) return '安装与更新';
   if (env.piUpdateAvailable && env.piLatestVersion) return `Pi 有新版 v${env.piLatestVersion}`;
   if (env.hostRunning) return `Host 运行中${env.piVersion ? ' · Pi v' + env.piVersion : ''}`;
-  if (env.dependenciesReady === false) return '安装时自动补齐依赖';
+  if (env.dependenciesReady === false) return env.hostInstalled || env.piPath ? '待补齐本机依赖' : '安装时自动补齐依赖';
   return env.hostInstalled && env.piInstalled ? `已安装 · Pi v${env.piVersion || '?'}` : '一键安装 Host 与 Pi';
 }
 
@@ -43,15 +43,20 @@ export function SettingsHome({ hubQuery, setHubQuery }: { hubQuery: string; setH
     steerMode, providers, titleSummaryModel, relayUrl, trustedDevices, enabledPlugins,
     setSettingsPage, cycleFontSize, cycleMotion, toggleFoldSteps, toggleSteerMode,
     resetLayoutWidths, piSettings, diskUsage, clientUpdate, hostUpdate, desktopEnv,
-    connectedHostId, setActiveSheet
+    connectedHostId, setActiveSheet, fetchDesktopEnvStatus
   } = useAppFields(
     'themePref', 'accentSource', 'preset', 'customHue', 'motionLevel', 'chatFontSize',
     'foldCompletedSteps', 'steerMode', 'providers', 'titleSummaryModel', 'relayUrl',
     'trustedDevices', 'enabledPlugins', 'setSettingsPage', 'cycleFontSize', 'cycleMotion',
     'toggleFoldSteps', 'toggleSteerMode', 'resetLayoutWidths', 'piSettings', 'diskUsage',
-    'clientUpdate', 'hostUpdate', 'desktopEnv', 'connectedHostId', 'setActiveSheet'
+    'clientUpdate', 'hostUpdate', 'desktopEnv', 'connectedHostId', 'setActiveSheet', 'fetchDesktopEnvStatus'
   );
   const isDesktop = platformBridge.kind === 'desktop-tauri';
+  useEffect(() => {
+    if (isDesktop && !desktopEnv && !useAppStore.getState().desktopEnvLoading) {
+      void fetchDesktopEnvStatus({ silent: true });
+    }
+  }, [isDesktop, desktopEnv, fetchDesktopEnvStatus]);
   const host = useHostInfo();
   const HUE = useSettingsColors();
   const pinnedModels = usePinnedModels();

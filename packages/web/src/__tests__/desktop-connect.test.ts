@@ -96,6 +96,38 @@ describe('Desktop routing', () => {
     await expect(bridge.checkAppUpdate!(source)).rejects.toThrow('桌面端更新清单无效');
   });
 
+  it.each([
+    { relayUrl: '', running: false, probes: 0, connections: 0 },
+    { relayUrl: 'https://relay.example', running: true, probes: 0, connections: 1 },
+    { relayUrl: 'ws://127.0.0.1:7788/ws/direct', running: false, probes: 0, connections: 0 },
+    { relayUrl: 'ws://127.0.0.1:7788/ws/direct', running: true, probes: 1, connections: 1 }
+  ])('only probes desktop tools when restoring a live local connection $relayUrl $running', async ({
+    relayUrl, running, probes, connections
+  }) => {
+    const { useAppStore } = await import('../store/useAppStore');
+    const initial = useAppStore.getState();
+    const saved = { hostId: 'pc', hostName: 'PC', hostSignPub: 'pinned-key', relayUrl };
+    const getDesktopEnvStatus = vi.fn().mockResolvedValue({ hostRunning: running });
+    const connectSavedHost = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => key === 'pigo_paired_hosts_v1' && relayUrl ? JSON.stringify([saved]) : null
+    });
+    vi.stubGlobal('window', {
+      location: { hash: '' },
+      __PIGO_NATIVE_BRIDGE__: {
+        kind: 'desktop-tauri', getDesktopEnvStatus, localHostStatus: async () => ({ running })
+      }
+    });
+    useAppStore.setState({ checkClientUpdate: vi.fn(), connectSavedHost, desktopEnv: null });
+    try {
+      await useAppStore.getState().bootstrapConnection();
+      expect(getDesktopEnvStatus).toHaveBeenCalledTimes(probes);
+      expect(connectSavedHost).toHaveBeenCalledTimes(connections);
+    } finally {
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('waits for the managed Host, then reconnects the saved port without switching away from another route', async () => {
     const { liveTransport, useAppStore } = await import('../store/useAppStore');
     const initial = useAppStore.getState();
