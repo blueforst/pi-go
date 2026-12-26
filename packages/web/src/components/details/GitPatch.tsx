@@ -44,19 +44,19 @@ function DiffBlock({ diff }: { diff: string }) {
   );
 }
 
-export function GitPatch({ hostId, workspaceId, file, offset, snapshotId, showCounts }: {
+export function GitPatch({ hostId, workspaceId, file, query, offset, snapshotId, showCounts }: {
   hostId: string | null; workspaceId: string; file: WorkspaceGitChange;
-  offset: number; snapshotId?: string; showCounts?: boolean;
+  query: string; offset: number; snapshotId?: string; showCounts?: boolean;
 }) {
   const { copiedKey, copyText } = useCopyFeedback();
   const { data, error, run, loading } = useHostRequest<WorkspaceGitChangesResult>(hostId);
   const load = useCallback(() => {
     if (file.diffDeferred) {
       void run({ method: 'workspaces.gitChanges', params: {
-        workspaceId, file: file.path, fileStatus: file.status, offset, snapshotId
+        workspaceId, file: file.path, fileStatus: file.status, offset, snapshotId, query: query || undefined
       } });
     }
-  }, [run, workspaceId, file.path, file.status, file.diffDeferred, offset, snapshotId]);
+  }, [run, workspaceId, file.path, file.status, file.diffDeferred, query, offset, snapshotId]);
   useEffect(load, [load]);
 
   if (error) return (

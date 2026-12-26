@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowClockwise, ArrowLeft, CaretRight, FileCode, FolderSimple, MagnifyingGlass } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowLeft, CaretRight, FileCode, FolderSimple } from '@phosphor-icons/react';
 import type { WorkspaceFileListing, WorkspaceFileReadResult } from '@pi-go/protocol';
 import { formatBytes } from '../../lib/format';
 import { FilePreview } from './FilePreview';
 import { useAppFields } from '../../store/useAppFields';
+import { PathFilter } from './PathFilter';
 import { PageNav } from './PreviewPages';
 import { useHostRequest } from '../useHostRequest';
 import type { WorkspaceViewProps } from './workspace';
@@ -90,16 +91,7 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
           </button>
         </div>
         {isConnected && workspace && (
-          <div className="flex items-center gap-1.5 px-3 h-[34px] rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
-            <MagnifyingGlass size={13} className="dsh-text-ter shrink-0" />
-            <input
-              type="text"
-              value={fileSearch}
-              onChange={e => loadFiles(fileDir, e.target.value, 0, true)}
-              placeholder="过滤当前目录文件…"
-              className="w-full bg-transparent text-xs focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
-            />
-          </div>
+          <PathFilter label="过滤当前目录文件" value={fileSearch} onChange={query => loadFiles(fileDir, query, 0, true)} />
         )}
       </div>
 

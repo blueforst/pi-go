@@ -340,6 +340,8 @@ export type WorkspaceGitOptions = {
   file?: string;
   /** A staged deletion and an untracked replacement can share a path. */
   fileStatus?: WorkspaceGitChange['status'];
+  /** Case-insensitive substring of the new or original relative path. */
+  query?: string;
   offset?: number;
 };
 
@@ -365,6 +367,7 @@ export interface WorkspaceGitChangesResult {
   countsDeferred?: boolean;
   offset?: number;
   totalFiles?: number;
+  matchedFiles?: number;
 }
 
 export interface WorkspaceGitBranchItem {

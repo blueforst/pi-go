@@ -57,6 +57,36 @@ describe('demand-loaded Git pages', () => {
     expect(status.mock.calls.at(-1)?.[0]).toEqual(end.files.map(f => f.path));
   });
 
+  it('filters every page without Git or file reads, including after a filtered refresh', async () => {
+    const { cwd, write } = setup();
+    const name = (i: number) => doc(i) + (i % 2 ? '.skip' : '.Match');
+    for (let i = 0; i < 250; ++i) write(name(i), 'item ' + i);
+    const full = await getWorkspaceGitChanges(cwd, list, cache);
+    const status = vi.spyOn(GitCommand.prototype, 'status');
+    const open = vi.spyOn(fs.promises, 'open');
+    const query = '  .MATCH ';
+    const search = { ...list, snapshotId: full.snapshotId, query };
+    const page = await getWorkspaceGitChanges(cwd, search, cache);
+    expect(page).toMatchObject({ matchedFiles: 125, totalFiles: 250, offset: 0 });
+    expect(page.files[0]?.path).toBe(name(0));
+    const last = await getWorkspaceGitChanges(cwd, { ...search, offset: 999 }, cache);
+    expect(last.offset).toBe(120);
+    expect(last.files.map(f => f.path)).toEqual([240, 242, 244, 246, 248].map(name));
+    const none = await getWorkspaceGitChanges(cwd, { ...search, query: 'no-such-file' }, cache);
+    expect(none).toMatchObject({ totalFiles: 250, matchedFiles: 0, offset: 0, files: [] });
+    expect(status).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    const patch = await getWorkspaceGitChanges(cwd, { snapshotId: full.snapshotId, query, offset: 120, file: name(242) }, cache);
+    expect(patch.files).toMatchObject([{ path: name(242), diff: expect.stringContaining('+item 242') }]);
+    expect(status.mock.calls.map(([paths]) => paths)).toEqual([[name(242)]]);
+    const fresh = await getWorkspaceGitChanges(cwd, { ...list, query, offset: 120 }, cache);
+    expect(fresh.files).toEqual(last.files);
+    const cleared = await getWorkspaceGitChanges(cwd, { ...list, snapshotId: fresh.snapshotId }, cache);
+    expect(cleared).toMatchObject({ matchedFiles: 250, totalFiles: 250 });
+    expect(cleared.files).toEqual(full.files);
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+
   it('scopes counts and patches to literal names, including both sides of a staged rename', async () => {
     const { cwd, write, commit, git } = setup();
     for (let i = 0; i < PAGE + 2; ++i) write(doc(i), 'line ' + i + '\n');
@@ -70,6 +100,9 @@ describe('demand-loaded Git pages', () => {
     const stats = () => run.mock.calls.map(([args]) => args).filter(args => args.includes('--numstat'));
     expect(stats()).toHaveLength(0);
     const { snapshotId } = page;
+    const original = await getWorkspaceGitChanges(cwd, { ...list, snapshotId, query: 'OLD' }, cache);
+    expect(original.files).toMatchObject([{ originalPath: 'old', path: 'a [renamed]' }]);
+    expect(stats()).toHaveLength(0);
     const counted = await getWorkspaceGitChanges(cwd, { snapshotId, summaryOnly: true }, cache);
     expect(counted.files[1]).toMatchObject({ added: 1, deleted: 1 });
     expect(stats()).toHaveLength(1);

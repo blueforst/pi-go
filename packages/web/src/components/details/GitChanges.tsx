@@ -3,6 +3,7 @@ import { ArrowClockwise, CaretRight, GitBranch, GitDiff } from '@phosphor-icons/
 import { WORKSPACE_GIT_PAGE_SIZE, type WorkspaceGitChange, type WorkspaceGitChangesResult } from '@pi-go/protocol';
 import { Collapse } from '../ui/Collapse';
 import { GitPatch } from './GitPatch';
+import { PathFilter } from './PathFilter';
 import { PageNav } from './PreviewPages';
 import { useHostRequest } from '../useHostRequest';
 import { splitFilePath, type WorkspaceViewProps } from './workspace';
@@ -16,22 +17,27 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
   const [expanded, setExpanded] = useState<string | null>();
   const [counting, setCounting] = useState(false);
   const [revision, setRevision] = useState(0);
-  const requestedOffset = useRef(0);
+  const [filter, setFilter] = useState('');
+  const [applied, setApplied] = useState('');
+  const requested = useRef({ offset: 0, query: '' });
   const header = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const workspaceId = workspace?.id;
   const isConnected = Boolean(hostId && workspaceId);
   const gitError = counting ? null : error;
 
-  const loadGitChanges = useCallback((offset = requestedOffset.current, snapshotId?: string, count = false) => {
+  const loadGitChanges = useCallback((
+    offset = requested.current.offset, snapshotId?: string, count = false, query = requested.current.query
+  ) => {
     if (!workspaceId) return;
     // A completed turn can refresh while a page change is still in flight.
-    requestedOffset.current = offset;
+    requested.current = { offset, query };
     setCounting(count);
     return run({ method: 'workspaces.gitChanges', params: {
-      workspaceId, summaryOnly: true, deferCounts: !count, offset, snapshotId
+      workspaceId, summaryOnly: true, deferCounts: !count, offset, snapshotId, query: query || undefined
     } }, result => {
-      requestedOffset.current = result.offset ?? offset;
+      requested.current.offset = result.offset ?? offset;
+      setApplied(query);
       if (!count || result.snapshotId !== snapshotId) setRevision(value => value + 1);
       setExpanded(prev => {
         // Respect an explicit collapse, including when just one file remains.
@@ -53,13 +59,26 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
     return () => window.clearTimeout(timer);
   }, [loadGitChanges, running, turns]);
 
-  const files: WorkspaceGitChange[] = gitError ? [] : gitData?.files ?? [];
-  const offset = gitData?.offset ?? requestedOffset.current;
+  useEffect(() => {
+    const next = filter.trim();
+    if (next === requested.current.query) return;
+    const timer = window.setTimeout(() => {
+      void loadGitChanges(0, gitData?.snapshotId, false, next);
+    }, next ? 180 : 0);
+    return () => window.clearTimeout(timer);
+  }, [filter, gitData?.snapshotId, loadGitChanges]);
+
+  const filtering = applied !== filter.trim();
+  const files: WorkspaceGitChange[] = gitError || filtering ? [] : gitData?.files ?? [];
+  const offset = gitData?.offset ?? requested.current.offset;
   useLayoutEffect(() => {
     header.current?.scrollIntoView({ block: 'nearest' });
   }, [offset]);
   const total = gitData?.totalFiles ?? files.length;
-  const paged = total > files.length;
+  const matched = gitData?.matchedFiles ?? total;
+  const paged = matched > files.length;
+  // Older Hosts ignore query. Only advertise cross-page search with an index.
+  const canFilter = filter || (gitData?.snapshotId && gitData.matchedFiles !== undefined && total > WORKSPACE_GIT_PAGE_SIZE);
   const partial = files.some(file => file.countsPartial);
   const totalAdded = files.reduce((acc, f) => acc + f.added, 0);
   const totalDeleted = files.reduce((acc, f) => acc + f.deleted, 0);
@@ -91,7 +110,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
         <div className="flex items-center gap-1.5 shrink-0">
           {files.length > 0 && (
             <>
-              <span className="text-[11px] dsh-text-ter tabular">{total} 文件</span>
+              <span className="text-[11px] dsh-text-ter tabular">{applied ? matched + ' / ' : ''}{total} 文件</span>
               {gitData?.countsDeferred ? (
                 <button type="button" className="dsh-key-btn px-2 py-1 text-[11px] dsh-text-sec disabled:opacity-50"
                   title="仅统计当前页文件的增删行数" disabled={gitLoading}
@@ -118,6 +137,10 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
         </div>
       </div>
 
+      {canFilter && (
+        <PathFilter label="筛选改动路径" value={filter} maxLength={512}
+          onChange={value => { setExpanded(null); setFilter(value); }} />
+      )}
       {counting && error && <p className="px-2 text-xs dsh-text-sec">统计行数失败：{error}</p>}
       {gitError && (
         <div
@@ -132,12 +155,14 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
         <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center text-xs dsh-text-ter">
           连接宿主机后可实时查看工作区 Git 改动与 Diff
         </div>
-      ) : !gitData && !gitError ? (
+      ) : (!gitData || filtering) && !gitError ? (
         <div className="dsh-glass-card rounded-[14px] px-4 py-5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
           <span className="quiet-arc" />
-          <span>正在检查工作区改动…</span>
+          <span>{filtering ? '正在筛选改动…' : '正在检查工作区改动…'}</span>
         </div>
-      ) : gitError ? null : files.length === 0 ? (
+      ) : gitError ? null : applied && !matched ? (
+        <div className="px-4 py-5 text-center text-xs dsh-text-ter">没有匹配的改动</div>
+      ) : files.length === 0 ? (
         <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center space-y-1">
           <div className="text-xs font-medium">{gitData?.isGitRepo === false ? '未检测到 Git 仓库' : '工作区干净'}</div>
           <div className="text-[11.5px] dsh-text-ter">
@@ -148,7 +173,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
         <div className="space-y-2">
           {paged && (
             <div className="sticky top-0 z-10 bg-[var(--dsh-bg-top)] before:absolute before:inset-x-0 before:bottom-full before:h-2 before:bg-inherit">
-              <PageNav label="改动文件" total={total} offset={offset}
+              <PageNav label="改动文件" total={matched} offset={offset}
                 limit={WORKSPACE_GIT_PAGE_SIZE} onChange={next => void loadGitChanges(next, gitData?.snapshotId)} />
             </div>
           )}
@@ -197,7 +222,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
                   {open && workspaceId && !gitError && (
                     <div className="dsh-hair-t">
                       <GitPatch key={revision} hostId={hostId} workspaceId={workspaceId} file={f}
-                        offset={offset} snapshotId={gitData?.snapshotId} showCounts={gitData?.countsDeferred} />
+                        query={applied} offset={offset} snapshotId={gitData?.snapshotId} showCounts={gitData?.countsDeferred} />
                     </div>
                   )}
                 </Collapse>

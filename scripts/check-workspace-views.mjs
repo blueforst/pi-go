@@ -250,6 +250,33 @@ export async function checkWorkspaceViews(browser, host, root, until) {
         await panel.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'git-large.png') });
       }
       console.log('PASS 60000 changes, 60 mounted rows, Host ms [open, page 1000, untracked, page 2, tracked]', times);
+      const search = panel.getByRole('searchbox', { name: '筛选改动路径' });
+      await search.fill('GROUP-119/');
+      await label('500 / 60000 文件').waitFor();
+      assert.equal(await rows.count(), 60);
+      await input.fill('9');
+      await input.press('Enter');
+      await label(gitFile(59_999)).waitFor();
+      assert.equal(await rows.count(), 20);
+      await label(gitFile(59_980)).click();
+      await label('+edited-59980').waitFor();
+      assert.equal(patches().at(-1).params.query, 'GROUP-119/');
+      await label('统计本页行数').click();
+      await label('+20').waitFor();
+      if (process.env.PI_GO_SCREENSHOTS) {
+        await panel.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'git-filter.png') });
+      }
+      await search.fill('不存在的改动');
+      await label('没有匹配的改动').waitFor();
+      await search.fill('项目 [59999]');
+      await label('1 / 60000 文件').waitFor();
+      assert.equal(await rows.count(), 1);
+      assert.equal(patches().length, count + 3, 'search should never open a patch');
+      await search.fill('');
+      await label(gitFile(0)).waitFor();
+      assert.equal(lists().at(-1).params.snapshotId, id);
+      assert.equal(await rows.count(), 60);
+      console.log('PASS cross-page path query, filtered patch, statistics and clear. Host ms', times.slice(5));
     } else {
       // A completed turn refreshes the requested page, even if the previous
       // listing has not yet arrived. Old pages must not replace new data.

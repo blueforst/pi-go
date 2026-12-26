@@ -42,8 +42,8 @@ export async function getWorkspaceGitChanges(
 ): Promise<WorkspaceGitChangesResult> {
   const page = await gitPage(workspaceRoot, options, cache);
   if (!page) return { isGitRepo: false, branch: '', files: [] };
-  const { git, selected, oid, branch, offset, totalFiles, snapshotId } = page;
-  const result = { isGitRepo: true, branch, offset, totalFiles, ...(snapshotId && { snapshotId }) };
+  const { git, selected, oid, branch, offset, totalFiles, matchedFiles, snapshotId } = page;
+  const result = { isGitRepo: true, branch, offset, totalFiles, matchedFiles, ...(snapshotId && { snapshotId }) };
   if (options.summaryOnly && options.deferCounts) {
     const files = selected.map(change => ({ ...change, diff: '', diffDeferred: true, added: 0, deleted: 0 }));
     return { ...result, files, countsDeferred: true };

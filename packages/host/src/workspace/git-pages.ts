@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { WORKSPACE_GIT_PAGE_SIZE as PAGE, type WorkspaceGitOptions } from '@pi-go/protocol';
 import { GitCommand } from './git-command.js';
+import { GIT_INDEX_BUDGET, GitPageIndex, matchesPath, pageOffset, pathQuery } from './git-page-index.js';
 import { pathBatches, readStatus, type Change } from './git-status.js';
 
-const MAX_BYTES = 24 * 1024 * 1024;
 const MAX_SNAPSHOTS = 4;
 
 interface Listing {
@@ -16,6 +16,7 @@ interface Listing {
 interface Page extends Listing {
   git: GitCommand;
   selected: Change[];
+  matchedFiles: number;
   offset: number;
   snapshotId?: string;
 }
@@ -24,12 +25,7 @@ interface Snapshot extends Listing {
   root: string;
   cwd: string;
   prefix: string;
-  pages: Buffer[];
-  bytes: number;
-}
-
-function pageOffset(offset = 0, total = Infinity) {
-  return Math.max(0, Math.floor(Math.min(Number(offset) || 0, total - 1) / PAGE) * PAGE);
+  rows: GitPageIndex;
 }
 
 function matchesFile(change: Change, options: WorkspaceGitOptions) {
@@ -44,36 +40,26 @@ async function scan(
   const location = await new GitCommand(root).statusLocation();
   if (!location) return null;
   const { git, prefix } = location;
+  const query = pathQuery(options.query);
+  const rows = retain && new GitPageIndex();
   let totalFiles = 0;
+  let matchedFiles = 0;
   let selected: Change[] = [];
-  let current: Change[] = [];
-  let pages: Buffer[] = [];
-  let bytes = 0;
-  function save() {
-    if (!retain || !current.length || bytes > MAX_BYTES) return;
-    const data = Buffer.from(JSON.stringify(current));
-    bytes += data.length;
-    if (bytes <= MAX_BYTES) pages.push(data);
-    else pages = [];
-  }
   const head = await readStatus(git, prefix, [], change => {
+    totalFiles++;
+    rows?.add(change);
+    if (!matchesPath(change, query)) return;
     if (options.file !== undefined) {
       if (matchesFile(change, options)) selected.push(change);
-    } else {
-      if (totalFiles % PAGE === 0) {
-        save();
-        current = [];
-        if (totalFiles <= offset) selected = current;
-      }
-      current.push(change);
+    } else if (matchedFiles < offset + PAGE) {
+      if (matchedFiles % PAGE === 0) selected = [];
+      selected.push(change);
     }
-    totalFiles++;
+    matchedFiles++;
   });
-  save();
   const listing = { ...head, totalFiles };
-  const snapshotId = bytes <= MAX_BYTES && pages.length
-    ? retain?.({ ...listing, root, cwd: git.cwd, prefix, pages, bytes }) : undefined;
-  return { ...listing, git, selected, offset: pageOffset(offset, totalFiles), snapshotId };
+  const snapshotId = rows?.finish() ? retain?.({ ...listing, root, cwd: git.cwd, prefix, rows }) : undefined;
+  return { ...listing, git, selected, matchedFiles, offset: pageOffset(offset, matchedFiles), snapshotId };
 }
 
 // A snapshot authorizes only names on the page the user saw. Re-check these
@@ -81,10 +67,9 @@ async function scan(
 async function fromSnapshot(index: Snapshot, snapshotId: string, offset: number, options: WorkspaceGitOptions): Promise<Page | null> {
   const { cwd, prefix, branch, oid, totalFiles } = index;
   const git = new GitCommand(cwd);
-  offset = pageOffset(offset, totalFiles);
-  const page: Change[] = JSON.parse(index.pages[offset / PAGE]!.toString());
-  const selected = options.file === undefined ? page : page.filter(change => matchesFile(change, options));
-  const result = { git, branch, oid, totalFiles, selected, offset, snapshotId };
+  const page = await index.rows.page(pathQuery(options.query), offset);
+  const selected = options.file === undefined ? page.changes : page.changes.filter(change => matchesFile(change, options));
+  const result = { git, branch, oid, totalFiles, selected, offset: page.offset, matchedFiles: page.matchedFiles, snapshotId };
   if (options.summaryOnly && options.deferCounts) return result;
 
   const key = (change: Change) => JSON.stringify([change.path, change.originalPath, change.status]);
@@ -110,7 +95,7 @@ export class GitChangeCache {
     const entry = this.snapshots.get(id);
     if (!entry) return;
     clearTimeout(entry.timer);
-    this.bytes -= entry.index.bytes;
+    this.bytes -= entry.index.rows.bytes;
     this.snapshots.delete(id);
   }
 
@@ -121,13 +106,13 @@ export class GitChangeCache {
 
   private retain(index: Snapshot, previous?: string) {
     for (const id of this.snapshots.keys()) {
-      if (this.snapshots.size < MAX_SNAPSHOTS && this.bytes + index.bytes <= MAX_BYTES) break;
+      if (this.snapshots.size < MAX_SNAPSHOTS && this.bytes + index.rows.bytes <= GIT_INDEX_BUDGET) break;
       this.remove(id);
     }
     const id = randomUUID();
     const timer = setTimeout(() => this.remove(id), this.ttlMs).unref();
     this.snapshots.set(id, { index, timer, previous });
-    this.bytes += index.bytes;
+    this.bytes += index.rows.bytes;
     return id;
   }
 
@@ -149,18 +134,18 @@ export class GitChangeCache {
     }
     if (options.file !== undefined) {
       if (!id) return scan(root, offset, options);
-      const page = await this.fresh(root, offset, options.snapshotId);
+      const page = await this.fresh(root, offset, options.query, options.snapshotId);
       return page && { ...page, selected: page.selected.filter(change => matchesFile(change, options)) };
     }
-    if (!options.summaryOnly) return scan(root, offset);
-    return this.fresh(root, offset);
+    if (!options.summaryOnly) return scan(root, offset, options);
+    return this.fresh(root, offset, options.query);
   }
 
-  private async fresh(root: string, offset: number, previous?: string): Promise<Page | null> {
-    const key = JSON.stringify([root, offset]);
+  private async fresh(root: string, offset: number, query?: string, previous?: string): Promise<Page | null> {
+    const key = JSON.stringify([root, offset, pathQuery(query)]);
     const pending = this.pending.get(key);
     if (pending) return pending;
-    const request = scan(root, offset, undefined, index => this.pending.get(key) === request
+    const request = scan(root, offset, { query }, index => this.pending.get(key) === request
       ? this.retain(index, typeof previous === 'string' && previous.length === 36 ? previous : undefined) : '');
     this.pending.set(key, request);
     try {
