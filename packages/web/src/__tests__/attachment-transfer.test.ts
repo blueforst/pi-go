@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ATTACHMENT_CHUNK_BYTES as chunk, sha256Hex } from '@pi-go/protocol';
+import { ATTACHMENT_CHUNK_BYTES as chunk, ATTACHMENT_IMAGE_BYTES, sha256Hex } from '@pi-go/protocol';
 import { discardUploads, uploadAttachments } from '../lib/attachmentTransfer';
 import { newAttachment } from '../store/attachmentDrafts';
 
@@ -51,6 +51,46 @@ function slowUpload() {
 
 describe('chat attachment transfer', () => {
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it('counts recalled images and inspects only the first bytes of local files before uploading', async () => {
+    const file = new File(['GIF89a', 'x'.repeat(64)], 'data');
+    const slice = vi.spyOn(file, 'slice');
+    const read = vi.spyOn(file, 'arrayBuffer');
+    const { rpc, options, send } = scenario(() => { throw new Error('unexpected upload'); }, file);
+    const image = {
+      name: 'photo', size: ATTACHMENT_IMAGE_BYTES - file.size + 1, path: '/old', uploadId: 'old', imageType: 'image/png'
+    } as const;
+    options.files = [newAttachment(image), ...options.files];
+    await expect(send()).rejects.toThrow('图片合计最多');
+    expect(slice).toHaveBeenCalledWith(0, 12);
+    expect(read).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('permits exactly 12 MiB of images alongside a file with a misleading name and MIME type', async () => {
+    const file = new File(['plain text'], 'document.png', { type: 'image/png' });
+    const { options, send } = scenario(req => req.method === 'attachments.begin'
+      ? { uploadId: 'txt', offset: file.size }
+      : { uploadId: 'txt', size: file.size, name: file.name, path: '/txt' }, file);
+    options.files = [newAttachment({
+      name: 'image', size: ATTACHMENT_IMAGE_BYTES, imageType: 'image/jpeg', path: '/img', uploadId: 'img'
+    }), ...options.files];
+    expect((await send()).map(f => f.uploadId)).toEqual(['img', 'txt']);
+  });
+
+  it('rechecks cancellation before hashing after reading a header', async () => {
+    const file = new File(['x'.repeat(64)], 'next');
+    const { rpc, control, options, send } = scenario(() => {}, file);
+    options.files = [...options.files, newAttachment({
+      name: 'data', size: ATTACHMENT_IMAGE_BYTES, path: '/data', uploadId: 'data'
+    })];
+    const read = vi.spyOn(file, 'arrayBuffer');
+    const result = send();
+    control.abort();
+    await expect(result).rejects.toThrow('已取消');
+    expect(rpc).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
 
   it('limits writes in flight and reports only contiguous confirmed bytes', async () => {
     const { send, writes, waitForWrites, progress, received, size, rpc } = slowUpload();

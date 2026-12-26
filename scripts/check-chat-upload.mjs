@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_FILE_BYTES, splitAttachmentPrompt } from '../packages/protocol/dist/index.js';
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_FILE_BYTES, ATTACHMENT_IMAGE_BYTES, splitAttachmentPrompt } from '../packages/protocol/dist/index.js';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -358,6 +358,19 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       assert(!await tray.isVisible());
       assert.equal(calls.length, previous);
       truncateSync(path, content.length);
+      const oversized = [join(root, '首张.bin'), join(root, '第二张')];
+      for (const name of oversized) writeFileSync(name, Buffer.from(png, 'base64'));
+      truncateSync(oversized[0], ATTACHMENT_IMAGE_BYTES);
+      await choose(oversized);
+      await editor.fill('请核对图片');
+      await button('发送').click();
+      await tray.getByText(/图片合计最多/).waitFor();
+      assert.equal(calls.length, previous, 'over-limit images reached the Host');
+      assert.equal(await editor.inputValue(), '请核对图片');
+      await button('移除附件 首张.bin').click();
+      await button('移除附件 第二张').click();
+      await editor.fill('');
+      console.log('PASS rejected oversized images by content before uploading any bytes');
       const zip = join(root, '压缩包.zip');
       const archive = Buffer.concat([Buffer.from('504b0506', 'hex'), Buffer.alloc(18)]);
       writeFileSync(zip, archive);

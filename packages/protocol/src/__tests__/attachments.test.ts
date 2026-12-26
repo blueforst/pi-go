@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ATTACHMENT_BATCH_BYTES, ATTACHMENT_COUNT, ATTACHMENT_FILE_BYTES,
-  attachmentLimitError, attachmentPrompt, attachmentSummary, splitAttachmentPrompt
+  attachmentImageType, attachmentLimitError, attachmentPrompt, attachmentSummary, splitAttachmentPrompt
 } from '../attachments.js';
 import { bytesToBase64Url } from '../encoding.js';
 
@@ -17,6 +17,19 @@ it('encodes just the chunk view without padding with and without native base64',
     } });
     expect(bytesToBase64Url(view)).toBe(expected);
   }
+});
+
+it('recognizes the same image signatures from a header or an entire byte view', () => {
+  for (const [header, type] of [
+    ['\x89PNG\r\n\x1a\n', 'image/png'], ['\xff\xd8\xff', 'image/jpeg'],
+    ['GIF87a', 'image/gif'], ['GIF89a', 'image/gif'], ['RIFF\0\0\0\0WEBP', 'image/webp']
+  ] as const) {
+    const view = new Uint8Array(Buffer.from('!' + header + 'payload', 'latin1')).subarray(1);
+    expect(attachmentImageType(view)).toBe(type);
+    expect(attachmentImageType(view.subarray(0, header.length))).toBe(type);
+    expect(attachmentImageType(view.subarray(0, header.length - 1))).toBeUndefined();
+  }
+  expect(attachmentImageType(Buffer.from('RIFFabcdWAVE'))).toBeUndefined();
 });
 
 describe('structured prompts', () => {

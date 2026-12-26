@@ -1,5 +1,6 @@
 import {
-  ATTACHMENT_CHUNK_BYTES, ATTACHMENT_IMAGE_BYTES, attachmentLimitError, bytesToBase64Url, bytesToHex, sha256Hex,
+  ATTACHMENT_CHUNK_BYTES, ATTACHMENT_HEADER_BYTES, ATTACHMENT_IMAGE_BYTES, attachmentImageLimitError,
+  attachmentImageType, attachmentLimitError, bytesToBase64Url, bytesToHex, sha256Hex,
   type AttachmentProgress, type AttachmentReceipt, type AttachmentTarget
 } from '@pi-go/protocol';
 import type { PiGoTransport } from './transport';
@@ -44,10 +45,10 @@ interface TransferOptions {
   onProgress: (progress: UploadProgress) => void;
 }
 
-async function readFile(file: File) {
+async function readFile(file: File, limit = file.size) {
   try {
-    const data = await file.arrayBuffer();
-    if (data.byteLength !== file.size) throw new Error();
+    const data = await (limit < file.size ? file.slice(0, limit) : file).arrayBuffer();
+    if (data.byteLength !== Math.min(limit, file.size)) throw new Error();
     return data;
   } catch {
     throw new Error(`无法读取「${file.name}」，请重新选择文件`);
@@ -130,6 +131,19 @@ export async function uploadAttachments(options: TransferOptions): Promise<Attac
     return cached;
   }
   const total = files.reduce((n, item) => n + item.file.size, 0);
+  // Check only batches that could exceed the image allowance. Read at
+  // most 12 bytes per file before hashing or opening any remote uploads.
+  if (total > ATTACHMENT_IMAGE_BYTES) {
+    onProgress({ index: 0, name: files[0]!.file.name, sent: 0, total });
+    const sizes = await Promise.all(files.map(async ({ file }) => {
+      const image = 'uploadId' in file ? file.imageType
+        : attachmentImageType(new Uint8Array(await readFile(file, ATTACHMENT_HEADER_BYTES)));
+      return image ? file.size : 0;
+    }));
+    check();
+    const error = attachmentImageLimitError(sizes.reduce((a, b) => a + b, 0));
+    if (error) throw new Error(error);
+  }
   const result: AttachmentReceipt[] = [];
   let completed = 0;
   let images = 0;
@@ -177,7 +191,8 @@ export async function uploadAttachments(options: TransferOptions): Promise<Attac
   for (const [index, item] of files.entries()) {
     const receipt = await uploadOne(item, index);
     if (receipt.imageType) images += receipt.size;
-    if (images > ATTACHMENT_IMAGE_BYTES) throw new Error(`图片合计最多 ${ATTACHMENT_IMAGE_BYTES / 1024 / 1024} MB，请压缩或分开发送`);
+    const imageError = attachmentImageLimitError(images);
+    if (imageError) throw new Error(imageError);
     result.push(receipt);
     completed += receipt.size;
   }

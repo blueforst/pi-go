@@ -1,14 +1,16 @@
 import { memo, useEffect, useState } from 'react';
 import { Check, File as FileSymbol, FileImage, Paperclip, X } from '@phosphor-icons/react';
 import {
-  ATTACHMENT_COUNT, ATTACHMENT_FILE_BYTES, ATTACHMENT_RETENTION_DAYS, splitAttachmentPrompt,
+  ATTACHMENT_BATCH_BYTES, ATTACHMENT_COUNT, ATTACHMENT_FILE_BYTES, ATTACHMENT_IMAGE_BYTES,
+  ATTACHMENT_RETENTION_DAYS, splitAttachmentPrompt,
   type AttachmentFile
 } from '@pi-go/protocol';
 import { formatBytes } from '../../lib/format';
 import { useCopyFeedback } from '../useCopyFeedback';
 import type { AttachmentComposer } from './useAttachmentComposer';
 
-const hint = `添加附件，支持拖放或粘贴图片。最多 ${ATTACHMENT_COUNT} 个，每个不超过 ${formatBytes(ATTACHMENT_FILE_BYTES)}`;
+const hint = `添加附件，支持拖放或粘贴图片。最多 ${ATTACHMENT_COUNT} 个，每个不超过 ${formatBytes(ATTACHMENT_FILE_BYTES)}，`
+  + `总计 ${formatBytes(ATTACHMENT_BATCH_BYTES)}，其中图片最多 ${formatBytes(ATTACHMENT_IMAGE_BYTES)}`;
 
 export function AttachmentPicker({ composer }: { composer: AttachmentComposer }) {
   return (

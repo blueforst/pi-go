@@ -3,6 +3,7 @@ export const ATTACHMENT_CHUNK_BYTES = 144 * 1024;
 export const ATTACHMENT_FILE_BYTES = 20 * 1024 * 1024;
 export const ATTACHMENT_BATCH_BYTES = 40 * 1024 * 1024;
 export const ATTACHMENT_IMAGE_BYTES = 12 * 1024 * 1024;
+export const ATTACHMENT_HEADER_BYTES = 12;
 export const ATTACHMENT_COUNT = 8;
 export const ATTACHMENT_RETENTION_DAYS = 7;
 
@@ -30,6 +31,21 @@ export interface AttachmentFile {
 
 export interface AttachmentReceipt extends AttachmentFile {
   uploadId: string;
+}
+
+/** Same byte signatures on both sides. File extensions and browser MIME
+ * types can be missing or inaccurate, especially after drag and drop. */
+export function attachmentImageType(head: Uint8Array): AttachmentFile['imageType'] {
+  const header = String.fromCharCode(...head.subarray(0, ATTACHMENT_HEADER_BYTES));
+  if (header.startsWith('\x89PNG\r\n\x1a\n')) return 'image/png';
+  if (header.startsWith('\xff\xd8\xff')) return 'image/jpeg';
+  if (/^GIF8[79]a/.test(header)) return 'image/gif';
+  if (header.startsWith('RIFF') && header.slice(8) === 'WEBP') return 'image/webp';
+}
+
+export function attachmentImageLimitError(bytes: number): string | null {
+  return bytes > ATTACHMENT_IMAGE_BYTES
+    ? `图片合计最多 ${ATTACHMENT_IMAGE_BYTES / 1024 / 1024} MB，请压缩或分开发送` : null;
 }
 
 export type AttachmentRequest =

@@ -5,9 +5,9 @@ import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { checkAttachmentDir, verifyAttachmentFile } from './attachment-file.js';
 import { MANAGED_DIR, RETENTION_MS, RetainedAttachments, saveAttachmentRecord } from './retained-attachments.js';
 import {
-  ATTACHMENT_BATCH_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_COUNT, ATTACHMENT_IMAGE_BYTES,
-  attachmentLimitError, attachmentPrompt,
-  type AttachmentFile, type AttachmentProgress, type AttachmentReceipt,
+  ATTACHMENT_BATCH_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_COUNT, ATTACHMENT_HEADER_BYTES,
+  attachmentImageLimitError, attachmentImageType, attachmentLimitError, attachmentPrompt,
+  type AttachmentProgress, type AttachmentReceipt,
   type AttachmentStart, type AttachmentTarget
 } from '@pi-go/protocol';
 
@@ -23,13 +23,6 @@ export function attachmentTargetKey(target: AttachmentTarget): string {
     return 'workspace:' + target.workspaceId;
   }
   throw new Error('请先选择附件所属的工作区或会话');
-}
-
-function imageType(head: Buffer): AttachmentFile['imageType'] {
-  if (head.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
-  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image/jpeg';
-  if (/^GIF8[79]a/.test(head.toString('latin1', 0, 6))) return 'image/gif';
-  if (head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
 }
 
 interface Upload {
@@ -263,7 +256,9 @@ export class AttachmentStore {
       this.drop(upload);
       throw err;
     }
-    if (offset < 12) upload.head = Buffer.concat([upload.head, bytes.subarray(0, 12 - offset)]);
+    if (offset < ATTACHMENT_HEADER_BYTES) {
+      upload.head = Buffer.concat([upload.head, bytes.subarray(0, ATTACHMENT_HEADER_BYTES - offset)]);
+    }
     upload.hash.update(bytes);
     upload.offset += bytes.length;
     upload.touched = Date.now();
@@ -278,7 +273,7 @@ export class AttachmentStore {
         fs.closeSync(upload.fd);
         upload.fd = null;
         if (upload.hash.digest('hex') !== upload.expected) throw new Error('附件校验失败，请重新上传');
-        upload.file.imageType = imageType(upload.head);
+        upload.file.imageType = attachmentImageType(upload.head);
         checkAttachmentDir(this.root);
         checkAttachmentDir(upload.dir);
         saveAttachmentRecord(upload.dir, upload.file, upload.expected);
@@ -315,9 +310,8 @@ export class AttachmentStore {
     if (error) throw new Error(error);
     const pictures = files.filter(file => file.imageType);
     if (pictures.length && blockImages) throw new Error('宿主机已禁用图片输入，请先在 Pi 设置中启用或移除图片');
-    if (pictures.reduce((n, f) => n + f.size, 0) > ATTACHMENT_IMAGE_BYTES) {
-      throw new Error(`一条消息中的图片不能超过 ${ATTACHMENT_IMAGE_BYTES / 1024 / 1024} MB`);
-    }
+    const imageError = attachmentImageLimitError(pictures.reduce((n, f) => n + f.size, 0));
+    if (imageError) throw new Error(imageError);
     return { uploads, files };
   }
 
