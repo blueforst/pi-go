@@ -798,6 +798,8 @@ fn start_local_host(
     let target_port = resolve_target_port(port);
     state.start(target_port, || {
         let path_env = build_effective_path();
+        #[cfg(windows)]
+        let path_env = dependencies::host_path(&desktop_runtime_root(), path_env);
 
         let LocalHostBinary { bin, pre_args, .. } = resolve_local_host_binary(&path_env)
             .ok_or_else(|| {

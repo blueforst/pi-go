@@ -1,6 +1,10 @@
 // Desktop-owned tools live next to the managed Host and Pi installations.
 // No global PATH changes, package-manager elevation or writes to Pi settings.
 mod archives;
+#[cfg(windows)]
+mod windows_path;
+#[cfg(windows)]
+pub(super) use windows_path::host_path;
 
 use crate::{
     extract_semver, find_bin_in_dir, find_command_in_path, parse_semver_tuple, run_command_capture,

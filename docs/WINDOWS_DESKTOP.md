@@ -103,6 +103,7 @@ Invoke-RestMethod 'http://127.0.0.1:7788/healthz' | Select-Object ok, relayConne
 | 没有统计或附件入口不可用 | 核对当前选中的 Host 和版本。检查是否已安装新版内置 Host、是否存在优先启动的旧版更新。 |
 | 图片发送失败 | 检查「禁止向模型发送图片」和当前模型的图片能力。仅上传普通文件不需要视觉模型。 |
 | 能配对但不能发消息 | 核对 Pi 版本、工作区权限和模型配置。托管 Pi 无需在全局 PATH 中出现。 |
+| 中文用户目录下 Pi 报 `No bash shell found` | 桌面端会尝试使用 Windows 短路径解决命令查找时的编码问题。若系统不提供可用短路径，可将 Pi 的 `shellPath` 设为实际的 Bash 绝对路径，例如 `C:/Users/用户名/.pi-go/runtime/deps/git/usr/bin/bash.exe`。已有的自定义 Shell 设置优先。 |
 | 升级后本机直连不可用 | 先核对 Host 正在使用的版本和更新记录。旧 Host 可能还不支持桌面直连。 |
 
 ## 从源码构建
