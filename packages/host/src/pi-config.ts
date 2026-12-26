@@ -1,3 +1,4 @@
+import { PiConfigEdits, readPiObject } from './config-files.js';
 import { findExecutable } from './cli-command.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -430,20 +431,14 @@ function levelsEqual(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-function readJsonSafe<T>(filePath: string, fallback: T): T {
+/** Read-only views remain usable when just one file needs repair. */
+function readForDisplay<T extends object>(filename: string, warnings?: string[]): T {
   try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
-  } catch {
-    return fallback;
+    return readPiObject<T>(filename);
+  } catch (err) {
+    if (err instanceof Error) warnings?.push(err.message);
+    return {} as T;
   }
-}
-
-function writeJsonSafe(filePath: string, data: unknown, mode = 0o600): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode });
-  fs.renameSync(tmp, filePath);
 }
 
 function maskKey(key: string): string {
@@ -521,14 +516,16 @@ export class PiConfigManager {
 
   listProviders(): {
     providers: PiProviderEntry[];
+    warnings?: string[];
     enabledModels: string[];
     defaultModel?: string;
     defaultThinkingLevel?: string;
   } {
-    const auth = readJsonSafe<PiAuthFile>(this.authPath, {});
-    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
-    const settings = readJsonSafe<PiSettingsFile>(this.settingsPath, {});
-    const metaFile = readJsonSafe<PiGoModelMetaFile>(this.metaPath, {});
+    const warnings: string[] = [];
+    const auth = readForDisplay<PiAuthFile>(this.authPath, warnings);
+    const modelsFile = readForDisplay<PiModelsFile>(this.modelsPath, warnings);
+    const settings = readForDisplay<PiSettingsFile>(this.settingsPath, warnings);
+    const metaFile = readForDisplay<PiGoModelMetaFile>(this.metaPath, warnings);
     const enabledSet = new Set(settings.enabledModels ?? []);
     const customProvMap = modelsFile.providers ?? {};
     const providers: PiProviderEntry[] = [];
@@ -694,6 +691,7 @@ export class PiConfigManager {
 
     return {
       providers,
+      ...(warnings.length ? { warnings } : {}),
       enabledModels: [...enabledSet],
       defaultModel:
         settings.defaultProvider && settings.defaultModel
@@ -712,17 +710,17 @@ export class PiConfigManager {
     apiKey?: string;
     headers: ProviderHeaderEntry[];
   }): void {
+    const edits = new PiConfigEdits();
     if (params.apiKey && params.apiKey.trim()) {
-      const auth = readJsonSafe<PiAuthFile>(this.authPath, {});
+      const auth = edits.edit<PiAuthFile>(this.authPath);
       auth[params.id] = { type: 'api_key', key: params.apiKey.trim() };
-      writeJsonSafe(this.authPath, auth, 0o600);
     }
 
     const builtins = getActiveBuiltinProviders();
     const builtinDef = builtins.find((p) => p.id === params.id);
     const headerRec = headersToRecord(params.headers);
     const baseUrlChanged = Boolean(builtinDef && params.baseUrl.trim() && params.baseUrl.trim() !== builtinDef.baseUrl);
-    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+    const modelsFile = edits.edit<PiModelsFile>(this.modelsPath);
     const existingOverride = modelsFile.providers?.[params.id];
     const hadCustomHeaders = Boolean(existingOverride?.headers && Object.keys(existingOverride.headers).length > 0);
     const shouldWriteModelsJson = params.custom || Boolean(headerRec) || baseUrlChanged || hadCustomHeaders;
@@ -741,24 +739,26 @@ export class PiConfigManager {
       if (!headerRec) {
         delete modelsFile.providers[params.id]!.headers;
       }
-      writeJsonSafe(this.modelsPath, modelsFile, 0o600);
     }
+    edits.commit();
   }
 
   deleteCustomProvider(providerId: string): void {
+    const edits = new PiConfigEdits();
     const isBuiltin = getActiveBuiltinProviders().some((p) => p.id === providerId);
     if (isBuiltin) {
       throw new Error(`Cannot delete built-in Pi provider: ${providerId}`);
     }
-    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+    const modelsFile = edits.edit<PiModelsFile>(this.modelsPath);
     if (modelsFile.providers && providerId in modelsFile.providers) {
       delete modelsFile.providers[providerId];
-      writeJsonSafe(this.modelsPath, modelsFile, 0o600);
     }
+    edits.commit();
   }
 
   addCustomModel(providerId: string, model: PiModelEntry): void {
-    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+    const edits = new PiConfigEdits();
+    const modelsFile = edits.edit<PiModelsFile>(this.modelsPath);
     modelsFile.providers = modelsFile.providers ?? {};
     const prev = modelsFile.providers[providerId] ?? {};
     const list = prev.models ?? [];
@@ -774,17 +774,16 @@ export class PiConfigManager {
       input: model.vision ? ['text', 'image'] : ['text']
     });
     modelsFile.providers[providerId] = { ...prev, models: list };
-    writeJsonSafe(this.modelsPath, modelsFile, 0o600);
 
     if (model.pinned) {
-      const settings = readJsonSafe<PiSettingsFile>(this.settingsPath, {});
+      const settings = edits.edit<PiSettingsFile>(this.settingsPath, 0o644);
       const key = `${providerId}/${model.id}`;
       const existing = Array.isArray(settings.enabledModels) ? settings.enabledModels : [];
       if (!existing.includes(key)) {
         settings.enabledModels = [...existing, key];
-        writeJsonSafe(this.settingsPath, settings, 0o644);
       }
     }
+    edits.commit();
   }
 
   updateModel(
@@ -801,6 +800,7 @@ export class PiConfigManager {
       video?: boolean;
     }
   ): void {
+    const edits = new PiConfigEdits();
     const normalizedLevels =
       patch.thinkingLevels !== undefined ? normalizeThinkingLevels(patch.thinkingLevels) : undefined;
     const effectiveLevels =
@@ -832,7 +832,7 @@ export class PiConfigManager {
     const builtinModel = builtinDef?.models.find((m) => m.id === modelId);
 
     if (hasModelsJsonChange) {
-      const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+      const modelsFile = edits.edit<PiModelsFile>(this.modelsPath);
       modelsFile.providers = modelsFile.providers ?? {};
       const prev = modelsFile.providers[providerId] ?? {};
       const customList = prev.models ?? [];
@@ -887,18 +887,17 @@ export class PiConfigManager {
           modelsFile.providers[providerId] = { ...prev, modelOverrides: overrides };
         }
       }
-      writeJsonSafe(this.modelsPath, modelsFile, 0o600);
     }
 
     if (patch.video !== undefined || effectiveLevels !== undefined || patch.resetThinkingLevels) {
-      const metaFile = readJsonSafe<PiGoModelMetaFile>(this.metaPath, {});
+      const metaFile = edits.edit<PiGoModelMetaFile>(this.metaPath);
       const metaKey = `${providerId}/${modelId}`;
       const prevMeta = metaFile[metaKey] ?? {};
 
       // Compute the model's native Pi default thinking levels so matching defaults aren't frozen as custom overrides
       let nativeDefaultLevels: string[] | undefined;
       if (effectiveLevels !== undefined) {
-        const latestModels = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+        const latestModels = edits.edit<PiModelsFile>(this.modelsPath);
         const provEntry = latestModels.providers?.[providerId];
         if (builtinModel) {
           nativeDefaultLevels = this.resolveBuiltinDefaultLevels(
@@ -939,33 +938,34 @@ export class PiConfigManager {
       } else {
         metaFile[metaKey] = nextMeta;
       }
-      writeJsonSafe(this.metaPath, metaFile, 0o600);
     }
+    edits.commit();
   }
 
   deleteCustomModel(providerId: string, modelId: string): void {
-    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+    const edits = new PiConfigEdits();
+    const modelsFile = edits.edit<PiModelsFile>(this.modelsPath);
     const prov = modelsFile.providers?.[providerId];
     if (!prov?.models) return;
     prov.models = prov.models.filter((m) => m.id !== modelId);
-    writeJsonSafe(this.modelsPath, modelsFile, 0o600);
-    const metaFile = readJsonSafe<PiGoModelMetaFile>(this.metaPath, {});
+    const metaFile = edits.edit<PiGoModelMetaFile>(this.metaPath);
     const metaKey = `${providerId}/${modelId}`;
     if (metaKey in metaFile) {
       delete metaFile[metaKey];
-      writeJsonSafe(this.metaPath, metaFile, 0o600);
     }
+    edits.commit();
   }
 
   setEnabledModels(enabledModels: string[], defaultModel?: string): void {
-    const settings = readJsonSafe<PiSettingsFile>(this.settingsPath, {});
+    const edits = new PiConfigEdits();
+    const settings = edits.edit<PiSettingsFile>(this.settingsPath, 0o644);
     settings.enabledModels = enabledModels;
     if (defaultModel && defaultModel.includes('/')) {
       const idx = defaultModel.indexOf('/');
       settings.defaultProvider = defaultModel.slice(0, idx);
       settings.defaultModel = defaultModel.slice(idx + 1);
     }
-    writeJsonSafe(this.settingsPath, settings, 0o644);
+    edits.commit();
   }
 
   /**
@@ -974,7 +974,7 @@ export class PiConfigManager {
    * global default or per-host override has been explicitly saved.
    */
   readRuntimeProfile(fallback: PiRuntimeProfile = DEFAULT_PI_RUNTIME_PROFILE): PiRuntimeProfile {
-    const settings = readJsonSafe<PiSettingsFile>(this.settingsPath, {});
+    const settings = readForDisplay<PiSettingsFile>(this.settingsPath);
     const draft = normalizePiRuntimeProfile(fallback);
 
     if (Array.isArray(settings.defaultTools)) {
@@ -1080,8 +1080,15 @@ export class PiConfigManager {
    * preserving all unrelated Pi settings (models, packages, theme, compaction budgets, custom extensions).
    */
   applyRuntimeProfile(profile: PiRuntimeProfile): PiRuntimeProfile {
+    const edits = new PiConfigEdits();
+    const normalized = this.stageRuntimeProfile(edits, profile);
+    edits.commit();
+    return normalized;
+  }
+
+  stageRuntimeProfile(edits: PiConfigEdits, profile: PiRuntimeProfile): PiRuntimeProfile {
     const normalized = normalizePiRuntimeProfile(profile);
-    const settings = readJsonSafe<PiSettingsFile>(this.settingsPath, {});
+    const settings = edits.edit<PiSettingsFile>(this.settingsPath, 0o644);
 
     settings.defaultTools = normalized.toolsEnabled ? ([...normalized.enabledTools] as PiBuiltinToolName[]) : [];
 
@@ -1141,7 +1148,6 @@ export class PiConfigManager {
 
     settings.defaultProjectTrust = normalized.defaultProjectTrust;
 
-    writeJsonSafe(this.settingsPath, settings, 0o644);
     return normalized;
   }
 
@@ -1154,8 +1160,14 @@ export class PiConfigManager {
     modelId?: string;
   }): Promise<ProviderTestResult> {
     const startedAt = Date.now();
-    const auth = readJsonSafe<PiAuthFile>(this.authPath, {});
-    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+    let auth: PiAuthFile;
+    let modelsFile: PiModelsFile;
+    try {
+      auth = readPiObject<PiAuthFile>(this.authPath);
+      modelsFile = readPiObject<PiModelsFile>(this.modelsPath);
+    } catch (err) {
+      return { ok: false, latencyMs: Date.now() - startedAt, message: err instanceof Error ? err.message : '读取配置失败' };
+    }
     const override = modelsFile.providers?.[params.providerId];
     const builtinDef = getActiveBuiltinProviders().find((p) => p.id === params.providerId);
     const modelMeta = params.modelId
@@ -1452,8 +1464,15 @@ export class PiConfigManager {
     const modelId = cleanKey.slice(slash + 1).trim();
     if (!providerId || !modelId) return null;
 
-    const auth = readJsonSafe<PiAuthFile>(this.authPath, {});
-    const modelsFile = readJsonSafe<PiModelsFile>(this.modelsPath, {});
+    let auth: PiAuthFile;
+    let modelsFile: PiModelsFile;
+    try {
+      auth = readPiObject<PiAuthFile>(this.authPath);
+      modelsFile = readPiObject<PiModelsFile>(this.modelsPath);
+    } catch {
+      // An invalid override must not redirect a title prompt to a default endpoint.
+      return null;
+    }
     const override = modelsFile.providers?.[providerId];
     const builtinDef = getActiveBuiltinProviders().find((p) => p.id === providerId);
     const modelMeta = cachedCatalog?.modelMeta.get(`${providerId}/${modelId}`);

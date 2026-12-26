@@ -85,7 +85,7 @@ describe('R08: multi-host Relay URL isolation and stale hydration guard', () => 
         } as never;
       }
       if (req.method === 'workspaces.list') return { workspaces: [] } as never;
-      if (req.method === 'providers.list') return { providers: [] } as never;
+      if (req.method === 'providers.list') return { providers: [], warnings: ['请修复 models.json'] } as never;
       if (req.method === 'devices.list') return { devices: [] } as never;
       if (req.method === 'sessions.list') return { sessions: [] } as never;
       if (req.method === 'commands.list') return { commands: [] } as never;
@@ -103,6 +103,8 @@ describe('R08: multi-host Relay URL isolation and stale hydration guard', () => 
     }>;
     const recA = saved.find((h) => h.hostId === 'host-a');
     const recB = saved.find((h) => h.hostId === 'host-b');
+    expect(useAppStore.getState().providerWarnings).toEqual(['请修复 models.json']);
+    expect(useAppStore.getState().connectedHostId).toBe('host-a');
     expect(recA?.relayUrl).toBe('https://relay-a.example.com');
     expect(recB?.relayUrl).toBe('https://relay-b.example.com');
     expect(useAppStore.getState().hosts.find((h) => h.id === 'host-a')?.relayUrl).toBe('https://relay-a.example.com');

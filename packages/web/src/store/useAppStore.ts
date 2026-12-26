@@ -903,6 +903,7 @@ export interface AppState {
 
   // Providers & Models (synced from Pi native config on Host)
   providers: PiProviderEntry[];
+  providerWarnings: string[];
   activeModelKey: string;
   activeThinking: string;
   defaultModelKey: string;
@@ -1608,6 +1609,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearPendingDraftRestore: () => set({ pendingDraftRestore: null }),
 
   providers: [],
+  providerWarnings: [],
   activeModelKey: '',
   activeThinking: 'high',
   defaultModelKey: '',
@@ -4531,6 +4533,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }),
         liveTransport.rpc<{
           providers: PiProviderEntry[];
+          warnings?: string[];
           defaultModel?: string;
           defaultThinkingLevel?: string;
           enabledModels?: string[];
@@ -4766,6 +4769,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           sidebarWorkspaceId: nextSidebarWs,
           hosts: [mergedLiveHost, ...others],
           providers,
+          providerWarnings: provRes.warnings ?? [],
           defaultModelKey: nextDefault,
           activeModelKey: activeEntry?.key || nextActiveModelKey,
           activeThinking: nextActiveThinking,
@@ -4791,6 +4795,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       if (resumedChatId) void loadHistory(resumedChatId, 'resume');
 
+      if (saved && provRes.warnings?.length) {
+        get().showToast('已连接，部分 Pi 配置读取失败，请查看「模型」设置');
+        return;
+      }
       get().showToast(saved
         ? `已连接宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`
         : '宿主机已连接，但绑定保存失败，请检查浏览器存储');

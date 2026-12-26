@@ -45,6 +45,7 @@ import {
   SessionReadError
 } from './jsonl-indexer.js';
 import { getMagicContextConfig, updateMagicContextConfig } from './magic-context.js';
+import { PiConfigEdits } from './config-files.js';
 import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
 import { OperationLog } from './operations.js';
 import { SessionPool } from './session-pool.js';
@@ -753,7 +754,12 @@ export class PiGoHostDaemon {
           this.broadcastDevicesUpdated();
         }
       } else if (msg.type === 'hub_pi_defaults') {
-        this.handleHubPiDefaults(msg.defaults);
+        try {
+          this.handleHubPiDefaults(msg.defaults);
+        } catch (err) {
+          // A damaged local file must not end the Relay connection or the Host.
+          console.error('[pi-go] Cannot apply Relay Pi settings', err instanceof Error ? err.message : 'unknown error');
+        }
       } else if (msg.type === 'hub_trusted_devices') {
         this.handleHubTrustedDevices(msg.fleet);
       } else if (msg.type === 'hub_command') {
@@ -1982,17 +1988,11 @@ export class PiGoHostDaemon {
     const hadGlobal = Boolean(prevRec.globalDefaults);
     const prevRev = prevRec.globalDefaults?.revision ?? 0;
 
-    this.store.savePiProfileRecord({
-      ...prevRec,
-      globalDefaults: normalized
-    });
-
-    if (!prevRec.overrideEnabled) {
-      if (!hadGlobal || !arePiRuntimeProfilesEqual(prevEffective, normalized.profile)) {
-        this.piConfig.applyRuntimeProfile(normalized.profile);
-        this.pool.recycleIdleWorkers();
-      }
-    }
+    const edits = new PiConfigEdits();
+    const apply = !prevRec.overrideEnabled && (!hadGlobal || !arePiRuntimeProfilesEqual(prevEffective, normalized.profile));
+    if (apply) this.piConfig.stageRuntimeProfile(edits, normalized.profile);
+    this.store.savePiProfileRecord({ ...prevRec, globalDefaults: normalized }, edits);
+    if (apply) this.pool.recycleIdleWorkers();
 
     if (prevRev !== normalized.revision || !arePiRuntimeProfilesEqual(prevEffective, normalized.profile)) {
       this.broadcastToPeers({
@@ -2013,10 +2013,10 @@ export class PiGoHostDaemon {
       updatedByHostName: this.config.hostName
     };
 
-    this.store.savePiProfileRecord({
-      ...prevRec,
-      globalDefaults: nextEnvelope
-    });
+    // Only publish a revision after both local files have been saved.
+    const edits = new PiConfigEdits();
+    if (!prevRec.overrideEnabled) this.piConfig.stageRuntimeProfile(edits, normalized);
+    this.store.savePiProfileRecord({ ...prevRec, globalDefaults: nextEnvelope }, edits);
 
     let syncedToRelay = false;
     if (this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN) {
@@ -2033,7 +2033,6 @@ export class PiGoHostDaemon {
     let recycledIdleWorkers = 0;
     let activeRunningWorkers = this.pool.busyWorkerCount;
     if (!prevRec.overrideEnabled) {
-      this.piConfig.applyRuntimeProfile(normalized);
       const res = this.pool.recycleIdleWorkers();
       recycledIdleWorkers = res.recycled;
       activeRunningWorkers = res.activeRunning;
@@ -2060,14 +2059,15 @@ export class PiGoHostDaemon {
       nextHostOverride = clonePiRuntimeProfile(base);
     }
 
+    const effective = nextOverrideEnabled && nextHostOverride
+      ? nextHostOverride : prevRec.globalDefaults?.profile ?? this.piConfig.readRuntimeProfile();
+    const edits = new PiConfigEdits();
+    this.piConfig.stageRuntimeProfile(edits, effective);
     this.store.savePiProfileRecord({
       ...prevRec,
       overrideEnabled: nextOverrideEnabled,
       hostOverride: nextHostOverride
-    });
-
-    const effective = this.getEffectivePiProfile();
-    this.piConfig.applyRuntimeProfile(effective);
+    }, edits);
     const { recycled, activeRunning } = this.pool.recycleIdleWorkers();
 
     const state = this.getPiSettingsState();

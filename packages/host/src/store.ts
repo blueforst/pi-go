@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { PiConfigEdits } from './config-files.js';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -62,7 +63,7 @@ function readRegistry<T>(filePath: string, empty: T, valid: (value: T) => boolea
     throw new Error(`HOST_STORE_UNREADABLE: 无法读取 ${filePath}，请检查磁盘和权限`, { cause: error });
   }
   try {
-    const value = JSON.parse(raw) as T;
+    const value = JSON.parse(raw.replace(/^\uFEFF/, '')) as T;
     if (!valid(value)) throw new Error('Invalid registry contents');
     return value;
   } catch (error) {
@@ -121,7 +122,7 @@ export class HostStore {
       throw new Error(`HOST_CONFIG_UNREADABLE: 无法读取 ${this.configPath}，请检查文件权限`, { cause: error });
     }
     try {
-      const existing = JSON.parse(raw) as HostConfig;
+      const existing = JSON.parse(raw.replace(/^\uFEFF/, '')) as HostConfig;
       const identity = existing?.identity;
       if (![identity?.id, identity?.publicKey, identity?.privateKey].every(nonEmpty)) {
         throw new Error('Missing Host identity');
@@ -429,13 +430,14 @@ export class HostStore {
     return { globalDefaults, overrideEnabled, hostOverride };
   }
 
-  savePiProfileRecord(record: HostPiProfileRecord): HostPiProfileRecord {
+  savePiProfileRecord(record: HostPiProfileRecord, edits = new PiConfigEdits()): HostPiProfileRecord {
     const clean: HostPiProfileRecord = {
       globalDefaults: record.globalDefaults ? normalizePiProfileEnvelope(record.globalDefaults) : null,
       overrideEnabled: Boolean(record.overrideEnabled),
       hostOverride: record.hostOverride ? normalizePiRuntimeProfile(record.hostOverride) : null
     };
-    writeJsonAtomic(this.piProfilePath, clean, 0o644);
+    Object.assign(edits.edit(this.piProfilePath, 0o644), clean);
+    edits.commit();
     return clean;
   }
 }

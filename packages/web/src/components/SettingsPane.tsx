@@ -156,6 +156,7 @@ export function SettingsPane() {
     hosts,
     activeHostId,
     providers,
+    providerWarnings,
     defaultModelKey,
     titleSummaryModel,
     relayUrl,
@@ -1595,6 +1596,12 @@ export function SettingsPane() {
           {/* 2. PROVIDERS LIST (Level 1: Top Search + Add Custom + Configured-First) */}
           {settingsPage === 'models' && (
             <>
+              {providerWarnings.length > 0 && (
+                <div role="alert" className="dsh-glass-card rounded-[16px] px-3 py-2.5 text-xs leading-relaxed">
+                  <div className="font-semibold">部分 Pi 配置无法读取</div>
+                  {providerWarnings.map(message => <div key={message}>{message}</div>)}
+                </div>
+              )}
               <div>
                 <div className="flex items-center gap-2">
                   <div className="flex-1 min-w-0 flex items-center gap-1.5 px-3 h-9 rounded-full dsh-glass-card">
