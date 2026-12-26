@@ -31,6 +31,7 @@ export async function checkLocalPairing(browser, origin, listenPort) {
           if (command === 'desktop_env_status') return {
             runtimeDir: 'C:\\Local Host', nodeInstalled: true, nodeVersion: '24.0.0', npmInstalled: true,
             hostInstalled: true, hostManaged: true, hostRunning: true, hostDirectUrl: base,
+            hostVersion: '0.1.0', hostBuildId: 'previous-local', bundledHostBuildId: 'new-desktop',
             piInstalled: true, piManaged: true, piPackage: '@earendil-works/pi-coding-agent', piVersion: '1.11.0',
             piUpdateAvailable: false, checkedAt: new Date().toISOString()
           };
@@ -52,6 +53,10 @@ export async function checkLocalPairing(browser, origin, listenPort) {
     await page.getByTitle('展开侧边栏').first().click();
     await button('设置').click();
     await runtime.click();
+    await page.getByText('previous-local', { exact: true }).waitFor();
+    await page.getByText('new-desktop', { exact: true }).waitFor();
+    await page.getByText(/本机 Host 与内置包的构建不同/).waitFor();
+    assert(await button('重新安装内置 Host').isDisabled());
     await button('直连本机').click();
     await page.waitForFunction(() => !!window.releaseLocalPair);
     await button('返回上一页').click();

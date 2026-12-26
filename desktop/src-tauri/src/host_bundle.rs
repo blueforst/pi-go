@@ -23,6 +23,40 @@ struct Release {
     build_id: String,
 }
 
+// Older installs may carry just a version. Never infer a build identity
+// from semver, the directory name or a running process.
+pub(super) fn installed_release(dir: &Path) -> (Option<String>, Option<String>) {
+    let metadata = fs::File::open(dir.join("release.json"))
+        .ok()
+        .and_then(|file| {
+            serde_json::from_reader::<_, serde_json::Value>(file.take(64 * 1024)).ok()
+        });
+    let field = |name: &str| {
+        let value = metadata.as_ref()?.get(name)?.as_str()?.trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    };
+    (field("version"), field("buildId"))
+}
+
+// Read the same release.json that install() unpacks. The local bundle puts
+// this entry first. No extraction or writes are needed for an environment probe.
+pub(super) fn bundled_build_id() -> Option<&'static str> {
+    static BUILD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BUILD
+        .get_or_init(|| {
+            let mut archive = tar::Archive::new(GzDecoder::new(EMBEDDED?));
+            for entry in archive.entries().ok()? {
+                let entry = entry.ok()?;
+                if entry.path().ok()?.as_ref() == Path::new("release.json") {
+                    let release: Release = serde_json::from_reader(entry.take(64 * 1024)).ok()?;
+                    return Some(release.build_id);
+                }
+            }
+            None
+        })
+        .as_deref()
+}
+
 #[derive(Deserialize)]
 struct Artifact {
     url: String,
@@ -181,6 +215,22 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn reads_legacy_and_current_release_metadata_without_requiring_a_build_id() {
+        let root = tempfile::tempdir().unwrap();
+        let release = root.path().join("release.json");
+        assert_eq!(installed_release(root.path()), (None, None));
+        fs::write(&release, r#"{"version":"0.1.0"}"#).unwrap();
+        assert_eq!(installed_release(root.path()), (Some("0.1.0".into()), None));
+        fs::write(&release, r#"{"version":"0.1.0","buildId":"local-A"}"#).unwrap();
+        assert_eq!(
+            installed_release(root.path()),
+            (Some("0.1.0".into()), Some("local-A".into()))
+        );
+        fs::write(&release, r#"{"version":"#).unwrap();
+        assert_eq!(installed_release(root.path()), (None, None));
+    }
+
+    #[test]
     fn rejects_links_and_preserves_the_previous_install_on_failure() {
         let root = tempfile::tempdir().unwrap();
         let previous = root.path().join("host");
@@ -266,6 +316,11 @@ mod tests {
         let cli = installed.path.unwrap();
         let data = fs::read(root.path().join("host/release.json")).unwrap();
         let release: Release = serde_json::from_slice(&data).unwrap();
+        assert_eq!(bundled_build_id(), Some(release.build_id.as_str()));
+        assert_eq!(
+            installed_release(&root.path().join("host")).1.as_deref(),
+            bundled_build_id()
+        );
         let download = root.path().join("private.tar.gz");
         fs::write(&download, bytes).unwrap();
         let checksum = compute_file_sha256(&download).unwrap();

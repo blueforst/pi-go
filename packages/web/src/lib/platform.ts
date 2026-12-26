@@ -35,6 +35,8 @@ export interface DesktopEnvStatus {
   hostInstalled: boolean;
   hostManaged: boolean;
   hostVersion?: string;
+  hostBuildId?: string | null;
+  bundledHostBuildId?: string | null;
   hostPath?: string;
   hostRunning: boolean;
   hostPid?: number;

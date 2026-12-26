@@ -17,6 +17,27 @@ import { DEFAULT_HOST_LISTEN_PORT } from '../../lib/platform';
 import { isLocalHostRoute, localHostPort } from '../../lib/connectionAddress';
 import { platformBridge } from '../../lib/runtime';
 
+function HostBuildInfo({ installed, bundled }: { installed?: string | null; bundled?: string | null }) {
+  if (!installed && !bundled) return null;
+  const same = installed && installed === bundled;
+  return (
+    <div className="mt-1.5 space-y-1 text-[11px] dsh-text-sec leading-relaxed">
+      <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+        {installed && <span>已安装构建 <code className="break-all">{installed}</code></span>}
+        {same
+          ? <span style={{ color: 'var(--dsh-ok)' }}>与内置包一致</span>
+          : bundled && <span>内置构建 <code className="break-all">{bundled}</code></span>}
+      </div>
+      {installed && bundled && !same && (
+        <p className="flex items-start gap-1.5 rounded-lg px-2 py-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+          <WarningCircle size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--dsh-warn)' }} />
+          <span>本机 Host 与内置包的构建不同。可继续使用当前构建。如需切换，请在 Host 停止后选择「重新安装内置 Host」。</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function LocalRuntimePage() {
   const {
     hosts, relayUrl, desktopEnv, desktopEnvLoading, desktopHostBusy, desktopPiBusy,
@@ -195,6 +216,7 @@ export function LocalRuntimePage() {
                     ? `${desktopEnv.hostManaged ? '托管安装 · ' : '系统 PATH · '}${desktopEnv.hostPath}`
                     : '桌面端已内置 Host，安装后可直接连接本机。远程使用时可在高级选项中配置 Relay。'}
                 </div>
+                <HostBuildInfo installed={desktopEnv?.hostBuildId} bundled={desktopEnv?.bundledHostBuildId} />
               </div>
             </div>
 

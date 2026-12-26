@@ -96,6 +96,8 @@ struct DesktopEnvStatus {
     host_installed: bool,
     host_managed: bool,
     host_version: Option<String>,
+    host_build_id: Option<String>,
+    bundled_host_build_id: Option<&'static str>,
     host_path: Option<String>,
     host_running: bool,
     host_pid: Option<u32>,
@@ -446,13 +448,23 @@ fn resolve_relay_url(relay_url: &str, artifact_path: &str) -> String {
     format!("{base}/{rel}")
 }
 
-/// Resolves how to invoke local `pi-go-host`:
-/// 1. Embedded or Relay bundle: `~/.pi-go/runtime/host/packages/host/dist/cli.js` (via `node`)
-/// 2. Managed npm prefix:   `~/.pi-go/runtime/host/node_modules/.bin/pi-go-host`
-/// 3. Global PATH binary:   `pi-go-host`
-fn resolve_local_host_binary(
-    path_env: &str,
-) -> Option<(PathBuf, Vec<String>, bool, Option<String>)> {
+struct LocalHostBinary {
+    bin: PathBuf,
+    pre_args: Vec<String>,
+    managed: bool,
+    version: Option<String>,
+    build_id: Option<String>,
+}
+
+fn package_version(file: PathBuf) -> Option<String> {
+    let file = std::fs::File::open(file).ok()?;
+    let package: Value = serde_json::from_reader(file.take(1024 * 1024)).ok()?;
+    Some(package.get("version")?.as_str()?.to_owned())
+}
+
+/// Prefer an installed bundle, then a managed npm binary and finally PATH.
+/// Only bundles carry the Pi-Go release identity, independent of semver.
+fn resolve_local_host_binary(path_env: &str) -> Option<LocalHostBinary> {
     let managed = managed_host_dir();
     let bundled_cli = managed
         .join("packages")
@@ -460,56 +472,33 @@ fn resolve_local_host_binary(
         .join("dist")
         .join("cli.js");
     if bundled_cli.is_file() {
-        let node = find_command_in_path("node", path_env)?;
-        let version = std::fs::read_to_string(managed.join("release.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| {
-                v.get("version")
-                    .and_then(|x| x.as_str())
-                    .map(|s| s.to_string())
-            })
-            .or_else(|| {
-                std::fs::read_to_string(managed.join("packages").join("host").join("package.json"))
-                    .ok()
-                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                    .and_then(|v| {
-                        v.get("version")
-                            .and_then(|x| x.as_str())
-                            .map(|s| s.to_string())
-                    })
-            });
-        return Some((
-            node,
-            vec![bundled_cli.to_string_lossy().to_string()],
-            true,
-            version,
-        ));
-    }
-
-    if let Some(bin) = find_bin_in_dir(&managed.join("node_modules").join(".bin"), "pi-go-host") {
-        let version = std::fs::read_to_string(
-            managed
-                .join("node_modules")
-                .join("@pi-go")
-                .join("host")
-                .join("package.json"),
-        )
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| {
-            v.get("version")
-                .and_then(|x| x.as_str())
-                .map(|s| s.to_string())
+        let bin = find_command_in_path("node", path_env)?;
+        let (version, build_id) = host_bundle::installed_release(&managed);
+        return Some(LocalHostBinary {
+            bin,
+            pre_args: vec![bundled_cli.to_string_lossy().to_string()],
+            managed: true,
+            version: version
+                .or_else(|| package_version(managed.join("packages/host/package.json"))),
+            build_id,
         });
-        return Some((bin, vec![], true, version));
     }
-
-    if let Some(global_bin) = find_command_in_path("pi-go-host", path_env) {
-        return Some((global_bin, vec![], false, None));
+    if let Some(bin) = find_bin_in_dir(&managed.join("node_modules/.bin"), "pi-go-host") {
+        return Some(LocalHostBinary {
+            bin,
+            pre_args: vec![],
+            managed: true,
+            version: package_version(managed.join("node_modules/@pi-go/host/package.json")),
+            build_id: None,
+        });
     }
-
-    None
+    find_command_in_path("pi-go-host", path_env).map(|bin| LocalHostBinary {
+        bin,
+        pre_args: vec![],
+        managed: false,
+        version: None,
+        build_id: None,
+    })
 }
 
 fn resolve_local_pi_binary(path_env: &str) -> Option<(PathBuf, bool)> {
@@ -655,22 +644,28 @@ fn desktop_env_status(
         .and_then(|s| extract_semver(&s));
 
     let host_found = resolve_local_host_binary(&path_env);
-    let (host_installed, host_managed, host_version, host_path) = match host_found {
-        Some((bin, pre_args, managed, known_ver)) => {
+    let (host_installed, host_managed, host_version, host_build_id, host_path) = match host_found {
+        Some(LocalHostBinary {
+            bin,
+            pre_args,
+            managed,
+            version,
+            build_id,
+        }) => {
             let display_path = pre_args
                 .first()
                 .cloned()
                 .unwrap_or_else(|| bin.to_string_lossy().to_string());
-            let ver = known_ver.or_else(|| {
+            let ver = version.or_else(|| {
                 let mut args: Vec<&str> = pre_args.iter().map(|s| s.as_str()).collect();
                 args.push("status");
                 run_command_capture(&bin, &args, &path_env)
                     .ok()
                     .and_then(|s| extract_semver(&s))
             });
-            (true, managed, ver, Some(display_path))
+            (true, managed, ver, build_id, Some(display_path))
         }
-        None => (false, false, None, None),
+        None => (false, false, None, None, None),
     };
 
     let pi_pkg = extract_pi_package_name(pi_package.as_deref());
@@ -732,6 +727,8 @@ fn desktop_env_status(
         host_installed,
         host_managed,
         host_version,
+        host_build_id,
+        bundled_host_build_id: host_bundle::bundled_build_id(),
         host_path,
         host_running: host_live.running,
         host_pid: host_live.pid,
@@ -1101,7 +1098,7 @@ fn start_local_host(
     check_host_port(target_port)?;
     let path_env = build_effective_path();
 
-    let (bin, pre_args, _managed, _ver) =
+    let LocalHostBinary { bin, pre_args, .. } =
         resolve_local_host_binary(&path_env).ok_or_else(|| {
             "未检测到本机 pi-go-host，请先在「设置 → 本机 Host 与 Pi 内核」中点击一键安装 Host"
                 .to_string()
