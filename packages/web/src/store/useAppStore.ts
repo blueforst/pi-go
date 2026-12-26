@@ -4,6 +4,7 @@ import { isPendingChatId } from './sessionSelectors';
 import { create } from 'zustand';
 import { createHostActions } from './hostActions';
 import { idleHostRequests, initialHostState } from './hostState';
+import { createDesktopActions } from './desktopActions';
 import { createConnections } from './connectionActions';
 import { rebindComposerDraft, restoreComposerDraft, setComposerDraft } from './composerDrafts';
 import { liveTailSize, mergeHistoryPage, trimInactiveHistories, type HistorySnapshot, type HistoryDelta } from './sessionHistory';
@@ -24,7 +25,7 @@ import {
 import { LAYOUT_LIMITS } from '../lib/layout';
 import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewWidgets';
 import { DeliveryUnknownError } from '../lib/delivery';
-import { isLocalHostRoute, localHostPort, relayAddress } from '../lib/connectionAddress';
+import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
 import { workspacePathKey } from '../lib/workspacePath';
 import { deriveChangedFilesFromSteps } from '../lib/toolSteps';
 import {
@@ -258,7 +259,6 @@ function bufferEarlySessionEvent(msg: SessionEventMessage): void {
 }
 
 const connections = createConnections(liveTransport, platformBridge, cancelHydration);
-let desktopEnvRequestSeq = 0;
 let hydrationSeq = 0;
 let hydrationTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -862,148 +862,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  fetchDesktopEnvStatus: async (opts) => {
-    if (!platformBridge.getDesktopEnvStatus) return null;
-    const seq = ++desktopEnvRequestSeq;
-    set({ desktopEnvLoading: true });
-    try {
-      const status = await platformBridge.getDesktopEnvStatus({
-        checkLatest: Boolean(opts?.checkLatest),
-        piPackage: opts?.piPackage
-      });
-      if (seq !== desktopEnvRequestSeq) return null;
-      set({ desktopEnv: status, desktopEnvLoading: false });
-      if (!opts?.silent && opts?.checkLatest) {
-        if (status.piUpdateAvailable && status.piLatestVersion) {
-          get().showToast(`发现 Pi 内核新版本 v${status.piLatestVersion}`);
-        } else if (status.piInstalled && status.piLatestVersion && status.piVersion) {
-          get().showToast(`本机 Pi 内核已是最新 (v${status.piVersion})`);
-        } else if (status.piInstalled) {
-          get().showToast('已找到本机 Pi，但无法确认最新版本');
-        }
-      }
-      return status;
-    } catch (err) {
-      if (seq !== desktopEnvRequestSeq) return null;
-      set({ desktopEnvLoading: false });
-      if (!opts?.silent) {
-        get().showToast(`检测本机环境失败：${err instanceof Error ? err.message : String(err)}`);
-      }
-      return null;
-    }
-  },
-
-  installDesktopLocalHost: async (opts) => {
-    if (!platformBridge.installLocalHost) {
-      get().showToast('仅桌面端支持安装本机 Host');
-      return null;
-    }
-    set({ desktopHostBusy: true });
-    try {
-      const targetRelay = relayAddress(opts?.relayUrl || '');
-      if (opts?.relayUrl?.trim() && !targetRelay) throw new Error('请输入有效的 Relay 地址');
-      const res = await platformBridge.installLocalHost({
-        relayUrl: targetRelay || undefined,
-        packageSpec: opts?.packageSpec?.trim() || undefined
-      });
-      set({ desktopHostBusy: false, desktopInstallLog: res.output || res.error || '' });
-      if (res.ok) {
-        get().showToast(`本机 Host 安装成功${res.version ? ` (v${res.version})` : ''}`);
-        await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
-      } else {
-        get().showToast(res.error || '安装本机 Host 失败');
-      }
-      return res;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      set({ desktopHostBusy: false, desktopInstallLog: msg });
-      get().showToast(`安装本机 Host 失败：${msg}`);
-      return null;
-    }
-  },
-
-  installOrUpdateDesktopPi: async (opts) => {
-    if (!platformBridge.installOrUpdateLocalPi) {
-      get().showToast('仅桌面端支持安装本机 Pi 内核');
-      return null;
-    }
-    set({ desktopPiBusy: true });
-    try {
-      const res = await platformBridge.installOrUpdateLocalPi({
-        packageSpec: opts?.packageSpec?.trim() || undefined,
-        globalInstall: Boolean(opts?.globalInstall)
-      });
-      set({ desktopPiBusy: false, desktopInstallLog: res.output || res.error || '' });
-      if (res.ok) {
-        get().showToast(`Pi 内核已就绪${res.version ? ` (v${res.version})` : ''}`);
-        await get().fetchDesktopEnvStatus({
-          checkLatest: true,
-          piPackage: opts?.packageSpec?.trim() || undefined,
-          silent: true
-        });
-      } else {
-        get().showToast(res.error || '安装/更新 Pi 内核失败');
-      }
-      return res;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      set({ desktopPiBusy: false, desktopInstallLog: msg });
-      get().showToast(`安装/更新 Pi 内核失败：${msg}`);
-      return null;
-    }
-  },
-
-  startDesktopLocalHost: async (opts) => {
-    if (!platformBridge.startLocalHost) {
-      get().showToast('仅桌面端支持启动本机 Host');
-      return;
-    }
-    set({ desktopHostBusy: true });
-    try {
-      const relay = relayAddress(opts?.relayUrl || '');
-      if (opts?.relayUrl?.trim() && !relay) throw new Error('请输入有效的 Relay 地址');
-      if (opts?.relaySecret && !relay) throw new Error('请同时填写本机 Host 连接的 Relay 地址');
-      const st = await platformBridge.startLocalHost(relay || undefined, opts?.port, {
-        relaySecret: opts?.relaySecret,
-        hostName: opts?.hostName
-      });
-      set({ desktopHostBusy: false });
-      get().showToast(st.running ? `本机 Host 已启动 (${st.directUrl || '7788'})` : '本机 Host 未能启动');
-      const current = get();
-      const active = current.hosts.find(h => h.id === current.activeHostId);
-      const port = localHostPort(active?.relayUrl || '');
-      if (active && port && st.running && st.directUrl === `http://127.0.0.1:${port}` &&
-          liveTransport.state === 'disconnected' &&
-          (!liveTransport.activeRelayUrl || liveTransport.activeRelayUrl === active.relayUrl)) {
-        await current.connectSavedHost(active.id);
-      }
-      await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
-    } catch (err) {
-      set({ desktopHostBusy: false });
-      get().showToast(`启动本机 Host 失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  stopDesktopLocalHost: async () => {
-    if (!platformBridge.stopLocalHost) return;
-    set({ desktopHostBusy: true });
-    try {
-      const route = liveTransport.activeRelayUrl;
-      const port = localHostPort(route);
-      const managedUrl = get().desktopEnv?.hostDirectUrl;
-      await platformBridge.stopLocalHost();
-      if (port && (!managedUrl || managedUrl === `http://127.0.0.1:${port}`) && liveTransport.activeRelayUrl === route) {
-        liveTransport.disconnect('本机 Host 已停止');
-      }
-      set({ desktopHostBusy: false });
-      get().showToast('已停止本机 Host');
-      await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
-    } catch (err) {
-      set({ desktopHostBusy: false });
-      get().showToast(`停止本机 Host 失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
+  ...createDesktopActions({ get, set, bridge: platformBridge, transport: liveTransport }),
   ...connections.actions({ get, set }),
 
   respondExtensionUi: async (request, response) => {

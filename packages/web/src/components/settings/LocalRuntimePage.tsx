@@ -41,6 +41,7 @@ export function LocalRuntimePage() {
   const [desktopAdvancedOpen, setDesktopAdvancedOpen] = useState(false);
   const { begin } = usePairingAttempt();
   const [pairingLocal, setPairingLocal] = useState(false);
+  const runtimeBusy = desktopHostBusy || desktopPiBusy || pairingLocal;
   const [hostFromRelay, setHostFromRelay] = useState(false);
   const [hostDownloadRelay, setHostDownloadRelay] = useState('');
   const nodeTooOld = Boolean(desktopEnv?.nodeVersion && compareSemver(desktopEnv.nodeVersion, '22.0.0') < 0);
@@ -102,7 +103,7 @@ export function LocalRuntimePage() {
                 piPackage: desktopPiSpecDraft.trim() || undefined
               })
             }
-            disabled={desktopEnvLoading}
+            disabled={desktopEnvLoading || runtimeBusy}
             className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
           >
             <ArrowClockwise size={13} className={desktopEnvLoading ? 'animate-spin' : ''} />
@@ -200,7 +201,7 @@ export function LocalRuntimePage() {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                disabled={desktopHostBusy || desktopPiBusy || desktopEnv?.hostRunning || !desktopEnv?.nodeInstalled || nodeTooOld}
+                disabled={runtimeBusy || desktopEnv?.hostRunning || !desktopEnv?.nodeInstalled || nodeTooOld}
                 onClick={() => {
                   const source = hostFromRelay ? (hostDownloadRelay.trim() || relayUrl) : undefined;
                   if (hostFromRelay && !source) {
@@ -228,7 +229,7 @@ export function LocalRuntimePage() {
               {desktopEnv?.hostInstalled && (
                 <button
                   type="button"
-                  disabled={desktopHostBusy || pairingLocal || (!desktopEnv.hostRunning && (desktopPiBusy || nodeTooOld || !desktopEnv.nodeInstalled))}
+                  disabled={runtimeBusy || (!desktopEnv.hostRunning && (nodeTooOld || !desktopEnv.nodeInstalled))}
                   onClick={() => {
                     if (desktopEnv.hostRunning) {
                       void stopDesktopLocalHost();
@@ -264,7 +265,7 @@ export function LocalRuntimePage() {
               {desktopEnv?.hostRunning && platformBridge.pairLocalHost && (
                 <button
                   type="button"
-                  disabled={desktopHostBusy || pairingLocal}
+                  disabled={runtimeBusy}
                   onClick={() => void connectLocalHost()}
                   className="flex-1 min-w-[120px] h-9 rounded-xl text-xs font-semibold pressable dsh-accent-btn disabled:opacity-50"
                 >
@@ -317,7 +318,7 @@ export function LocalRuntimePage() {
               </div>
               <button
                 type="button"
-                disabled={desktopEnvLoading || desktopPiBusy}
+                disabled={desktopEnvLoading || runtimeBusy}
                 onClick={() =>
                   void fetchDesktopEnvStatus({
                     checkLatest: true,
@@ -335,7 +336,7 @@ export function LocalRuntimePage() {
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  disabled={desktopPiBusy || desktopHostBusy || !desktopEnv?.npmInstalled}
+                  disabled={runtimeBusy || !desktopEnv?.npmInstalled}
                   onClick={() =>
                     void installOrUpdateDesktopPi({
                       packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
@@ -388,7 +389,7 @@ export function LocalRuntimePage() {
                     />
                     <button
                       type="button"
-                      disabled={desktopPiBusy || desktopHostBusy || !desktopEnv?.npmInstalled}
+                      disabled={runtimeBusy || !desktopEnv?.npmInstalled}
                       onClick={() =>
                         void installOrUpdateDesktopPi({
                           packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,

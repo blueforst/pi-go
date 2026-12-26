@@ -19,8 +19,15 @@ export async function checkLocalPairing(browser, origin, listenPort) {
     const pairing = { ...await response.json(), directUrl };
     await page.addInitScript(({ base, pairing }) => {
       let first = true;
+      let stopped = false;
       window.__TAURI_INTERNALS__ = {
         async invoke(command) {
+          if (command === 'stop_local_host') {
+            await new Promise(resolve => { window.finishStop = resolve; });
+            stopped = true;
+            return { running: false };
+          }
+          if (stopped && command === 'desktop_env_status') throw new Error('probe unavailable');
           if (command === 'desktop_env_status') return {
             runtimeDir: 'C:\\Local Host', nodeInstalled: true, nodeVersion: '24.0.0', npmInstalled: true,
             hostInstalled: true, hostManaged: true, hostRunning: true, hostDirectUrl: base,
@@ -61,8 +68,18 @@ export async function checkLocalPairing(browser, origin, listenPort) {
     assert.deepEqual(sockets, [directUrl]);
     const storedRoute = await page.evaluate(() => JSON.parse(localStorage.getItem('pigo_paired_hosts_v1'))[0].relayUrl);
     assert.equal(storedRoute, directUrl);
+    if (!await button('设置').isVisible()) await page.getByTitle('展开侧边栏').first().click();
+    await button('设置').click();
+    await runtime.click();
+    await button('停止 Host').click();
+    await page.waitForFunction(() => !!window.finishStop);
+    assert(await button('直连本机').isDisabled());
+    assert(await button('停止 Host').isDisabled());
+    await page.evaluate(() => window.finishStop());
+    await button('启动本机 Host').waitFor();
+    assert(await button('启动本机 Host').isEnabled(), 'a failed probe blocked restart');
     assert.deepEqual(errors, []);
-    console.log('PASS cancelled local pairing, native settings and real direct Host channel');
+    console.log('PASS cancelled local pairing, native settings direct Host channel and stop with a failed environment probe');
   } finally {
     await context.close();
   }
