@@ -52,6 +52,35 @@ describe('R05 (Host): abort prompt when model or thinkingLevel setup fails, and 
     return { daemon, store, indexer, ws, sessDir, dispatch };
   }
 
+  it('rejects missing or malformed messages before creating a worker and preserves the failure receipt', async () => {
+    const { daemon, ws, sessDir, dispatch } = setupHost();
+    const ensure = vi.spyOn(daemon.pool, 'ensureWorker');
+    const send = vi.spyOn(daemon.pool, 'sendRpc');
+    for (const [i, prompt] of [undefined, null, {}, ['bad'], 42].entries()) {
+      const operationId = 'invalid-' + i;
+      await expect(dispatch({ id: 'bad', method: 'sessions.create', operationId, params: {
+        workspaceId: ws.id, prompt
+      } })).rejects.toThrow('INVALID_PROMPT');
+      await expect(dispatch({ id: 'receipt', method: 'sessions.operation', params: { operationId } }))
+        .resolves.toMatchObject({ state: 'failed', error: expect.stringContaining('INVALID_PROMPT') });
+    }
+    expect(ensure).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(fs.readdirSync(sessDir)).toEqual([]);
+
+    // A damaged optional title setting must not reject a background task.
+    Object.assign(daemon.config, { titleSummaryModel: 123 });
+    const { sessionId } = await dispatch({ id: 'ok', method: 'sessions.create', params: {
+      workspaceId: ws.id, prompt: 'hello'
+    } }) as { sessionId: string };
+    send.mockClear();
+    await expect(dispatch({ id: 'bad-follow-up', method: 'sessions.prompt', params: { sessionId, text: null } }))
+      .rejects.toThrow('INVALID_PROMPT');
+    expect(send).not.toHaveBeenCalled();
+    await dispatch({ id: 'next', method: 'sessions.prompt', params: { sessionId, text: 'still working' } });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('blocks a second client during setup and keeps the file when Pi has not stopped yet', async () => {
     const { daemon, ws, indexer, dispatch } = setupHost();
     let sid = '';

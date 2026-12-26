@@ -1279,6 +1279,13 @@ export class PiGoHostDaemon {
   }
 
   private async runRpc(req: ClientRpcRequest, device: string): Promise<unknown> {
+    // JSON from another client does not inherit our TypeScript guarantees.
+    // Reject malformed input before spawning Pi, claiming files or creating a
+    // session. An empty string is valid for attachment-only messages.
+    if (req.method === 'sessions.create' || req.method === 'sessions.prompt') {
+      const text = req.method === 'sessions.create' ? req.params?.prompt : req.params?.text;
+      if (typeof text !== 'string') throw new Error('INVALID_PROMPT: 消息内容必须是文本');
+    }
     const sid = 'params' in req && req.params && 'sessionId' in req.params ? req.params.sessionId : undefined;
     // A setup or fork may itself be waiting for an extension dialog.
     const dialog = req.method === 'extensionUi.respond' || req.method === 'extensionUi.list';
@@ -2206,10 +2213,10 @@ export class PiGoHostDaemon {
   }
 
   private async maybeAutoSummarizeTitle(sessionId: string, cwd: string, prompt: string): Promise<void> {
-    const modelKey = (this.config.titleSummaryModel || '').trim();
-    const cleanPrompt = prompt.trim();
-    if (!modelKey || !cleanPrompt || cleanPrompt.startsWith('/')) return;
     try {
+      const modelKey = this.config.titleSummaryModel?.trim();
+      const cleanPrompt = prompt.trim();
+      if (!modelKey || !cleanPrompt || cleanPrompt.startsWith('/')) return;
       const worker = this.pool.getActiveWorkerInfo(sessionId);
       if (!worker || worker.title) return;
       const title = await this.piConfig.generateSessionTitle(modelKey, cleanPrompt);

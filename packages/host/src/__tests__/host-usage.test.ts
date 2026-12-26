@@ -97,6 +97,22 @@ describe('usage of current Host', () => {
     expect((await index.report(7)).endDate).toBe('2026-03-09');
   });
 
+  it('refreshes external-only writes on demand or after 30 seconds, and Host activity immediately', async () => {
+    const file = write('external', response('first'));
+    const snapshot = await index.report('all');
+    const append = (id: string) => fs.appendFileSync(file, JSON.stringify(response(id)) + '\n');
+    append('external-1');
+    now = new Date(now.getTime() + 5_000);
+    expect((await index.report(1)).generatedAt).toBe(snapshot.generatedAt);
+    expect((await index.report(1, true)).totals.requests).toBe(2);
+    append('external-2');
+    now = new Date(now.getTime() + 30_000);
+    expect((await index.report(7)).totals.requests).toBe(3);
+    append('completed-turn');
+    index.invalidate();
+    expect((await index.report(7)).totals.requests).toBe(4);
+  });
+
   it('picks up appends, replacements, deletions and repairs without double counting', async () => {
     const file = write('log', response('first'));
     const scan = vi.spyOn(SessionUsageReader.prototype, 'scan');
