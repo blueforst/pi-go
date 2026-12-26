@@ -228,6 +228,8 @@ export interface DiskUsageCategory {
   path: string;
   bytes: number;
   fileCount: number;
+  /** At least one directory or file could not be measured. */
+  incomplete?: boolean;
 }
 
 export interface HostDiskUsageResult {

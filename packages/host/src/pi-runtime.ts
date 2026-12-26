@@ -3,7 +3,7 @@ import { runRuntimeCommand, type ExecRunner, type ExecRunnerResult } from './run
 import { cliCommand, findBinInDir, findExecutable, isExecutableFile, piCommandPackage } from './cli-command.js';
 import { installRuntime, recoverRuntime } from './runtime-install.js';
 import fs from 'node:fs';
-import os from 'node:os';
+import { desktopRuntimeRoot } from './host-paths.js';
 import path from 'node:path';
 import {
   compareSemver,
@@ -58,7 +58,7 @@ export class PiRuntimeManager {
   constructor(opts: PiRuntimeManagerOptions) {
     this.managedDir = path.join(opts.configDir, 'pi-runtime');
     recoverRuntime(this.managedDir);
-    this.desktopPiDir = opts.desktopRuntimeDir ?? path.join(os.homedir(), '.pi-go', 'runtime', 'pi');
+    this.desktopPiDir = opts.desktopRuntimeDir ?? path.join(desktopRuntimeRoot(), 'pi');
     const runner = opts.execRunner ?? runRuntimeCommand;
     this.exec = async (cmd, args, options) => {
       const signal = opts.getShutdownSignal?.();

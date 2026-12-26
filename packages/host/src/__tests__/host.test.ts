@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { TestCleanup } from './helpers/cleanup.js';
 import WebSocket from 'ws';
 import {
   completeClientHandshake,
@@ -48,13 +49,9 @@ function createJsonReader<T>(ws: WebSocket): () => Promise<T> {
 }
 
 describe('@pi-go/host core & end-to-end Relay bridge', () => {
-  const cleanups: Array<() => Promise<void> | void> = [];
+  const cleanups = new TestCleanup();
 
-  afterEach(async () => {
-    for (const fn of cleanups.splice(0).reverse()) {
-      await fn();
-    }
-  });
+  afterEach(() => cleanups.run());
 
   it('splits JSONL strictly on byte 0x0A without breaking on U+2028/U+2029 (Magic Context guardrail)', () => {
     const splitter = new LineSplitter0x0A();
@@ -92,7 +89,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
 
   it('persists custom providers, HTTP headers, custom models, and enabledModels to Pi native files', () => {
     const agentDir = makeTempDir('pigo-pi-agent-');
-    cleanups.push(() => fs.rmSync(agentDir, { recursive: true, force: true }));
+    cleanups.removeDirectories(agentDir);
     const mgr = new PiConfigManager(agentDir);
 
     mgr.upsertProvider({
@@ -146,7 +143,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
 
   it('updates model contextWindow, maxTokens, image/video multimodal, and reasoning levels while keeping models.json schema-valid', () => {
     const agentDir = makeTempDir('pigo-pi-model-meta-');
-    cleanups.push(() => fs.rmSync(agentDir, { recursive: true, force: true }));
+    cleanups.removeDirectories(agentDir);
     const mgr = new PiConfigManager(agentDir);
 
     mgr.upsertProvider({
@@ -219,10 +216,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
   it('lists and reads workspace files safely while building session branch trees and token usage', async () => {
     const wsDir = makeTempDir('pigo-ws-inspect-');
     const sessDir = makeTempDir('pigo-sess-tree-');
-    cleanups.push(() => {
-      fs.rmSync(wsDir, { recursive: true, force: true });
-      fs.rmSync(sessDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(wsDir, sessDir);
 
     fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(wsDir, 'src', 'app.ts'), 'export const answer = 42;\n', 'utf8');
@@ -283,12 +277,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     const agentDir = makeTempDir('pigo-agent-');
     const sessDir = makeTempDir('pigo-sess-');
     const wsDir = makeTempDir('pigo-ws-');
-    cleanups.push(() => {
-      fs.rmSync(cfgDir, { recursive: true, force: true });
-      fs.rmSync(agentDir, { recursive: true, force: true });
-      fs.rmSync(sessDir, { recursive: true, force: true });
-      fs.rmSync(wsDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(cfgDir, agentDir, sessDir, wsDir);
 
     const relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret: 'e2e-secret' });
     const { port: relayPort } = await relay.start();
@@ -367,10 +356,10 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     const prevXdg = process.env.XDG_CONFIG_HOME;
     const xdgDir = makeTempDir('pigo-xdg-');
     process.env.XDG_CONFIG_HOME = xdgDir;
+    cleanups.removeDirectories(xdgDir);
     cleanups.push(() => {
       if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
       else process.env.XDG_CONFIG_HOME = prevXdg;
-      fs.rmSync(xdgDir, { recursive: true, force: true });
     });
 
     const configReply = nextRpcResponse(clientWs, clientCh, 'rpc-mc-update');
@@ -440,11 +429,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     const cfgDir = makeTempDir('pigo-meta-');
     const sessDir = makeTempDir('pigo-sess-del-');
     const wsDir = makeTempDir('pigo-ws-del-');
-    cleanups.push(() => {
-      fs.rmSync(cfgDir, { recursive: true, force: true });
-      fs.rmSync(sessDir, { recursive: true, force: true });
-      fs.rmSync(wsDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(cfgDir, sessDir, wsDir);
 
     const store = new HostStore(cfgDir);
     const ws = store.addWorkspace(wsDir, 'repo');

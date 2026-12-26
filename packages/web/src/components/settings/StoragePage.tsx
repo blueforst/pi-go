@@ -27,7 +27,8 @@ export function StoragePage() {
     sessions: 'var(--dsh-accent)',
     'pi-agent': 'var(--dsh-ok)',
     'magic-context': '#9B7BD8',
-    'pigo-config': 'var(--dsh-warn)'
+    'pigo-config': 'var(--dsh-warn)',
+    'desktop-runtime': '#349ba8'
   };
   const totalBytes = diskUsage?.totalBytes ?? 0;
 
@@ -75,6 +76,9 @@ export function StoragePage() {
           ) : diskUsage ? (
             <>
               <div className="px-4 pt-3.5 pb-3 space-y-2.5">
+                {diskUsage.categories.some(category => category.incomplete) && (
+                  <p role="status" className="text-xs dsh-text-sec">部分文件无法读取，仅统计可访问的文件。</p>
+                )}
                 <div className="flex items-baseline justify-between gap-2">
                   <div>
                     <div className="text-[22px] font-semibold tabular tracking-tight leading-none">
@@ -137,7 +141,9 @@ export function StoragePage() {
                       </div>
                       <div className="text-right shrink-0">
                         <div className="text-[13px] font-medium tabular">{formatBytes(cat.bytes)}</div>
-                        <div className="text-[10.5px] dsh-text-ter tabular">{cat.fileCount} 个文件</div>
+                          <div className="text-[10.5px] dsh-text-ter tabular">
+                            {cat.incomplete && '部分可读 · '}{cat.fileCount.toLocaleString('zh-CN')} 个文件
+                          </div>
                       </div>
                     </div>
                   </React.Fragment>

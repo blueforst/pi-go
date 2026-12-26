@@ -37,6 +37,8 @@
 
 ### 自动配置和离线安装
 
+在「设置 → 数据管理」可查看当前连接宿主机的存储用量。已创建 `%USERPROFILE%\.pi-go\runtime` 的机器会单列「桌面端 Host、Pi 与依赖」，包括托管安装和保留的下载包。连接远程 Host 时，显示的是远程机器的数据。统计按可读文件的字节数相加，排除目录中的符号链接和重复归类的子目录。文件系统的压缩、硬链接和簇大小可能使实际占用不同。
+
 Host 和 Pi 可以按任意顺序安装。安装器会检查 Node.js 22.19.0 及以上、可用的 npm、Git 2.23 及以上和 Bash。缺少 Node.js 或 npm 时安装 Node.js 24.22.3 及其内置 npm，缺少 Git 或 Bash 时安装 Git for Windows 的 MinGit 2.56.1.2。工具保存在 `%USERPROFILE%\.pi-go\runtime\deps`，仅添加到桌面端启动的子进程环境。无需重启或修改系统 PATH，单独打开 PowerShell 时可能找不到这些命令。
 
 安装器使用 Windows 自带的 `curl.exe` 通过 HTTPS 下载依赖。网络受限时，在另一台设备下载下表中的原始文件并放入 `%USERPROFILE%\.pi-go\runtime\downloads`（可自行创建），或放在桌面端 EXE 旁的 `dependencies` 子目录。保留原文件名，无需解压。下表适用于本版本 x64 桌面端，其他架构或版本请查看对应构建的 [依赖清单和 SHA-256](../desktop/src-tauri/src/dependencies/packages.json)。

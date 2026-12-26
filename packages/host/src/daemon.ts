@@ -1,3 +1,4 @@
+import { measureStorage } from './disk-usage.js';
 import { createUsageService, type UsageReader } from './usage/service.js';
 import { AttachmentStore, attachmentTargetKey } from './attachments.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
@@ -28,7 +29,6 @@ import {
   utf8ToBytes,
   wrapRelayBinary,
   type ClientRpcRequest,
-  type DiskUsageCategory,
   type HandshakeInitMessage,
   type HostDiskUsageResult,
   type HostHubTelemetry,
@@ -146,6 +146,7 @@ export class PiGoHostDaemon {
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
   private shutdown = new AbortController();
+  private diskScan?: { signal: AbortSignal; read: Promise<HostDiskUsageResult> };
   private readonly startedAt = new Date().toISOString();
   private cachedPiInfo: PiRuntimeInfo | null = null;
   private piUpdating = false;
@@ -1311,6 +1312,8 @@ export class PiGoHostDaemon {
         return await this.applyRpc(req, device);
       } finally {
         this.usageIndex.invalidate();
+        // A refresh after a delete/rewind must not join an older measurement.
+        this.diskScan = undefined;
         this.sessionMutations.delete(sid);
       }
     }
@@ -2292,96 +2295,28 @@ export class PiGoHostDaemon {
     return path.resolve(cwd);
   }
 
-  private measureHostDiskUsage(): HostDiskUsageResult {
-    const measureDir = (
-      dirPath: string,
-      excludeResolved?: Set<string>,
-      depth = 0
-    ): { bytes: number; fileCount: number } => {
-      if (depth > 8 || !dirPath || !fs.existsSync(dirPath)) return { bytes: 0, fileCount: 0 };
-      let bytes = 0;
-      let fileCount = 0;
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(dirPath, { withFileTypes: true });
-      } catch {
-        return { bytes: 0, fileCount: 0 };
-      }
-      for (const ent of entries) {
-        const full = path.join(dirPath, ent.name);
-        const resolved = path.resolve(full);
-        if (excludeResolved?.has(resolved)) continue;
-        try {
-          if (ent.isSymbolicLink()) continue;
-          if (ent.isDirectory()) {
-            const sub = measureDir(full, excludeResolved, depth + 1);
-            bytes += sub.bytes;
-            fileCount += sub.fileCount;
-          } else if (ent.isFile()) {
-            const st = fs.lstatSync(full);
-            bytes += st.size;
-            fileCount += 1;
-          }
-        } catch {
-          // ignore unreadable entries
-        }
-      }
-      return { bytes, fileCount };
-    };
+  private measureHostDiskUsage(): Promise<HostDiskUsageResult> {
+    const { signal } = this.shutdown;
+    if (this.diskScan?.signal === signal) return this.diskScan.read;
+    const read = this.readDiskUsage(signal).finally(() => {
+      if (this.diskScan?.read === read) this.diskScan = undefined;
+    });
+    this.diskScan = { signal, read };
+    return read;
+  }
 
-    const sessionsDir = path.resolve(this.indexer.sessionsRoot);
-    const piAgentDir = path.resolve(this.piConfig.agentDir);
-    const pigoConfigDir = path.resolve(this.store.configDir);
-    const xdgData = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
-    const magicDataDir = path.resolve(
-      process.env.MAGIC_CONTEXT_STORAGE_DIR || path.join(xdgData, 'cortexkit', 'magic-context')
-    );
-
-    const sessionsUsage = measureDir(sessionsDir);
-    const piAgentUsage = measureDir(piAgentDir, new Set([sessionsDir]));
-    const magicUsage = measureDir(magicDataDir, new Set([sessionsDir, piAgentDir]));
-    const pigoUsage = measureDir(pigoConfigDir, new Set([sessionsDir, piAgentDir, magicDataDir]));
-
-    const categories: DiskUsageCategory[] = [
-      {
-        key: 'sessions',
-        label: '会话记录',
-        path: sessionsDir,
-        bytes: sessionsUsage.bytes,
-        fileCount: sessionsUsage.fileCount
-      },
-      {
-        key: 'pi-agent',
-        label: 'Pi 配置与扩展',
-        path: piAgentDir,
-        bytes: piAgentUsage.bytes,
-        fileCount: piAgentUsage.fileCount
-      },
-      {
-        key: 'magic-context',
-        label: 'Magic Context 记忆与索引',
-        path: magicDataDir,
-        bytes: magicUsage.bytes,
-        fileCount: magicUsage.fileCount
-      },
-      {
-        key: 'pigo-config',
-        label: 'Pi-Go 宿主机配置',
-        path: pigoConfigDir,
-        bytes: pigoUsage.bytes,
-        fileCount: pigoUsage.fileCount
-      }
-    ];
-
-    const metaMap = this.store.getSessionMetaMap();
-    const allSessions = this.indexer.listSessions(this.store.listWorkspaces(), this.pool.getRunningSessionIds());
-    const archivedCount = allSessions.filter((s) => Boolean(metaMap[s.id]?.archived)).length;
-    const totalBytes = categories.reduce((acc, c) => acc + c.bytes, 0);
-
+  private async readDiskUsage(signal: AbortSignal): Promise<HostDiskUsageResult> {
+    const categories = await measureStorage({
+      sessions: this.indexer.sessionsRoot, agent: this.piConfig.agentDir, config: this.store.configDir
+    }, signal);
+    const listings = await this.indexer.prepareSessionList(signal);
+    signal.throwIfAborted();
+    const meta = this.store.getSessionMetaMap();
+    const visible = listings.filter(item => item.totalEntries && !item.isSubagent);
     return {
-      totalBytes,
-      sessionCount: allSessions.length,
-      archivedCount,
+      totalBytes: categories.reduce((sum, category) => sum + category.bytes, 0),
+      sessionCount: visible.length,
+      archivedCount: visible.filter(item => meta[item.id]?.archived).length,
       categories,
       measuredAt: new Date().toISOString()
     };
