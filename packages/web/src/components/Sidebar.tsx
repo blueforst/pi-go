@@ -1,5 +1,5 @@
-import { createSidebarSelector } from '../store/sessionSelectors';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSessionListHosts } from '../store/useAppFields';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowCircleDown,
@@ -101,7 +101,7 @@ export function Sidebar({
     }))
   );
 
-  const hosts = useAppStore(useMemo(createSidebarSelector, []));
+  const hosts = useSessionListHosts();
 
   const [hostPopoverOpen, setHostPopoverOpen] = useState(false);
   const [wsPopoverOpen, setWsPopoverOpen] = useState(false);

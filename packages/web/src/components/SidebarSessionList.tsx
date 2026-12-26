@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChatItem } from '../store/useAppStore';
 
 export interface SidebarGroup {

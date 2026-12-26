@@ -1,4 +1,6 @@
-import { selectHostInfo, createInspectorSelector } from '../store/sessionSelectors';
+import { useHostInfo } from '../store/useAppFields';
+import { Collapse } from './ui/Collapse';
+import { createInspectorSelector } from '../store/sessionSelectors';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -94,7 +96,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   // Re-render automatically whenever a plugin registers/unregisters custom overview widgets or tabs
   const pluginVersion = useSyncExternalStore(pluginRegistry.subscribe, pluginRegistry.getVersion);
 
-  const host = useAppStore(useShallow(selectHostInfo));
+  const host = useHostInfo();
   const selectInspectorChat = useMemo(createInspectorSelector, []);
   const chat = useAppStore(plan.effectiveRightOpen ? selectInspectorChat : () => null);
   const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;
@@ -580,33 +582,31 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
         </div>
 
         {/* DSH Go calm accent detail tab capsules */}
-        <div className="dsh-collapse shrink-0" data-open={rightView === 'detail' ? 'true' : 'false'}>
-          <div className="dsh-collapse-inner">
-            <div className="px-3 pb-2 flex items-center gap-1 overflow-x-auto quiet-scroll">
-              {detailTabs.map((t) => {
-                const active = detailTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setDetailTab(t.id)}
-                    className="h-[26px] px-2.5 rounded-full text-[11.5px] font-medium shrink-0 pressable transition-colors"
-                    style={{
-                      background: active ? 'var(--dsh-active-row)' : 'transparent',
-                      color: active ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)',
-                      border: active
-                        ? '1px solid color-mix(in srgb, var(--dsh-accent) 22%, transparent)'
-                        : '1px solid transparent'
-                    }}
-                  >
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mx-3 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+        <Collapse open={rightView === 'detail'} className="shrink-0">
+          <div className="px-3 pb-2 flex items-center gap-1 overflow-x-auto quiet-scroll">
+            {detailTabs.map((t) => {
+              const active = detailTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setDetailTab(t.id)}
+                  className="h-[26px] px-2.5 rounded-full text-[11.5px] font-medium shrink-0 pressable transition-colors"
+                  style={{
+                    background: active ? 'var(--dsh-active-row)' : 'transparent',
+                    color: active ? 'var(--dsh-accent)' : 'var(--dsh-text-secondary)',
+                    border: active
+                      ? '1px solid color-mix(in srgb, var(--dsh-accent) 22%, transparent)'
+                      : '1px solid transparent'
+                  }}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
           </div>
-        </div>
+          <div className="mx-3 h-[0.5px]" style={{ background: 'var(--dsh-hairline)' }} />
+        </Collapse>
 
         <div className="flex-1 overflow-y-auto quiet-scroll dsh-scroll-fade px-3 pt-2 pb-5">
           <div

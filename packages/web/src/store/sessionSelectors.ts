@@ -3,19 +3,21 @@ import type { AppState, ChatItem, HostItem } from './useAppStore';
 type SessionState = Pick<AppState, 'hosts' | 'activeHostId' | 'activeChatId' | 'sidebarSearch'>;
 
 // Keep high-frequency reply/thinking changes local to the conversation pane.
-function activeHost(s: SessionState) {
-  return s.hosts.find((h) => h.id === s.activeHostId) ?? s.hosts[0] ?? null;
+export function selectActiveHost({ activeHostId, hosts }: Pick<AppState, 'activeHostId' | 'hosts'>) {
+  // A saved selection can disappear before the next presence snapshot. In
+  // that gap, never display or edit a different Host's data under its name.
+  return (activeHostId ? hosts.find(h => h.id === activeHostId) : hosts[0]) ?? null;
 }
 
 export function selectHostInfo(s: SessionState) {
-  const host = activeHost(s);
+  const host = selectActiveHost(s);
   if (!host) return null;
-  const { id, name, status, shortStatus, detail, workspaces } = host;
-  return { id, name, status, shortStatus, detail, workspaces };
+  const { id, name, status, shortStatus, detail, relayUrl, workspaces } = host;
+  return { id, name, status, shortStatus, detail, relayUrl, workspaces };
 }
 
 export function selectActiveChat(s: SessionState) {
-  return activeHost(s)?.chats.find((c) => c.id === s.activeChatId) ?? null;
+  return selectActiveHost(s)?.chats.find((c) => c.id === s.activeChatId) ?? null;
 }
 
 // The inspector consumes usage, tools, files and timing, never reply text.
@@ -78,6 +80,8 @@ export function createSidebarSelector() {
           h.id !== next.id ||
           h.name !== next.name ||
           h.detail !== next.detail ||
+          h.shortStatus !== next.shortStatus ||
+          h.relayUrl !== next.relayUrl ||
           h.status !== next.status ||
           h.workspaces !== next.workspaces ||
           h.chats.length !== next.chats.length

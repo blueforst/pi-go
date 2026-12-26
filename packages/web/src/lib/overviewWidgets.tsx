@@ -1,3 +1,4 @@
+import { formatCount, formatTokenLimit } from './format';
 import React from 'react';
 import {
   CaretRight,
@@ -10,19 +11,6 @@ import {
   TerminalWindow
 } from '@phosphor-icons/react';
 import type { OverviewCardSlot, OverviewWidgetContext } from './plugins';
-
-function fmtTok(n?: number): string {
-  if (!n) return '默认';
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}K`;
-  return String(n);
-}
-
-function fmtNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 10_000) return `${(n / 1000).toFixed(1)}K`;
-  return n.toLocaleString();
-}
 
 function fmtDuration(ms: number): string {
   if (ms <= 0) return '—';
@@ -182,7 +170,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                   {pct.toFixed(1)}%
                 </span>
                 <span className="text-[11px] dsh-text-ter tabular truncate">
-                  {fmtNum(latestIn)} / {fmtTok(limit)}
+                  {formatCount(latestIn)} / {formatTokenLimit(limit, '默认')}
                   {ctx.activeModel?.name ? ` · ${ctx.activeModel.name}` : ''}
                 </span>
               </div>
@@ -205,7 +193,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                 title="查看用量明细"
               >
                 <div className="text-[13px] font-medium tabular tracking-tight leading-tight truncate">
-                  {fmtNum(totalTokens)}
+                  {formatCount(totalTokens)}
                 </div>
                 <div className="text-[10px] dsh-text-ter mt-0.5">Token</div>
               </button>
@@ -433,14 +421,14 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
               <div className="flex items-stretch">
                 <div className="flex-1 min-w-0 px-3 py-2.5 text-center">
                   <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">
-                    {fmtTok(ctx.activeModel.contextWindow)}
+                    {formatTokenLimit(ctx.activeModel.contextWindow, '默认')}
                   </div>
                   <div className="text-[10.5px] dsh-text-ter mt-0.5">上下文窗口</div>
                 </div>
                 <MetricDivider />
                 <div className="flex-1 min-w-0 px-3 py-2.5 text-center">
                   <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">
-                    {fmtTok(ctx.activeModel.maxTokens)}
+                    {formatTokenLimit(ctx.activeModel.maxTokens, '默认')}
                   </div>
                   <div className="text-[10.5px] dsh-text-ter mt-0.5">最大输出</div>
                 </div>

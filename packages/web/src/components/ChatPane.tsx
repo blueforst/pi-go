@@ -1,6 +1,7 @@
+import { useHostInfo } from '../store/useAppFields';
 import { Collapse } from './ui/Collapse';
 import { restoreComposerDraft, useComposerDraft } from '../store/composerDrafts';
-import { selectHostInfo, selectActiveChat } from '../store/sessionSelectors';
+import { selectActiveChat } from '../store/sessionSelectors';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowCircleDown,
@@ -714,7 +715,7 @@ export function ChatPane({
     }))
   );
 
-  const host = useAppStore(useShallow(selectHostInfo));
+  const host = useHostInfo();
   const isLiveConnected = Boolean(host && connectedHostId === host.id);
   const chat = useAppStore(selectActiveChat);
   const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;

@@ -1,3 +1,4 @@
+import { formatBytes, formatCount, formatTokenLimit } from '../lib/format';
 import { Collapse } from './ui/Collapse';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -29,26 +30,6 @@ import type {
 } from '@pi-go/protocol';
 import { tokenizeCode } from '../lib/markdown';
 import { liveTransport, type ChatItem, type HostItem, type WorkspaceItem, useAppStore } from '../store/useAppStore';
-
-function fmtBytes(bytes?: number): string {
-  if (bytes === undefined) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function fmtNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 10_000) return `${(n / 1000).toFixed(1)}K`;
-  return n.toLocaleString();
-}
-
-function fmtCtx(n?: number): string {
-  if (!n) return '128K';
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}K`;
-  return String(n);
-}
 
 function inferLang(filePath: string): string {
   const ext = filePath.split('.').pop()?.toLowerCase() || '';
@@ -790,7 +771,7 @@ export function ConversationDetail({
             <div className="min-w-0 flex-1 text-center">
               <div className="font-mono font-medium truncate">{splitFilePath(previewFile.relativePath).name}</div>
               <div className="text-[10.5px] dsh-text-ter tabular">
-                {previewFile.binary ? '二进制文件' : `${previewFile.lineCount} 行 · ${fmtBytes(previewFile.size)}`}
+                {previewFile.binary ? '二进制文件' : `${previewFile.lineCount} 行 · ${formatBytes(previewFile.size)}`}
                 {previewFile.truncated ? ' · 已截断前 128KB' : ''}
               </div>
             </div>
@@ -809,7 +790,7 @@ export function ConversationDetail({
           <div className="dsh-glass-card rounded-[14px] overflow-hidden">
             {previewFile.binary ? (
               <div className="p-3.5 text-center text-xs dsh-text-ter">
-                不支持预览二进制文件（{fmtBytes(previewFile.size)}）
+                不支持预览二进制文件（{formatBytes(previewFile.size)}）
               </div>
             ) : (
               <CodePreview content={previewFile.content} filePath={previewFile.relativePath} />
@@ -938,7 +919,7 @@ export function ConversationDetail({
                     {ent.isDir ? (
                       <CaretRight size={13} className="dsh-text-ter shrink-0" />
                     ) : (
-                      <span className="text-[10.5px] dsh-text-ter tabular shrink-0">{fmtBytes(ent.size)}</span>
+                      <span className="text-[10.5px] dsh-text-ter tabular shrink-0">{formatBytes(ent.size)}</span>
                     )}
                   </button>
                 </React.Fragment>
@@ -1270,7 +1251,7 @@ export function ConversationDetail({
                   {ctxPct.toFixed(1)}%
                 </span>
                 <span className="text-[11px] dsh-text-ter tabular truncate">
-                  {fmtNum(latestInput)} / {fmtCtx(ctxLimit)} · 剩 {fmtNum(remainingCtx)}
+                  {formatCount(latestInput)} / {formatTokenLimit(ctxLimit, '128K')} · 剩 {formatCount(remainingCtx)}
                 </span>
               </div>
 
@@ -1286,9 +1267,9 @@ export function ConversationDetail({
 
             <div className="flex items-stretch text-center">
               {[
-                ['当前占用', fmtNum(latestInput)],
-                ['窗口上限', fmtCtx(ctxLimit)],
-                ['最大输出', activeModelMeta?.maxTokens ? fmtCtx(activeModelMeta.maxTokens) : '跟随模型']
+                ['当前占用', formatCount(latestInput)],
+                ['窗口上限', formatTokenLimit(ctxLimit, '128K')],
+                ['最大输出', activeModelMeta?.maxTokens ? formatTokenLimit(activeModelMeta.maxTokens) : '跟随模型']
               ].map(([label, val], idx) => (
                 <React.Fragment key={label}>
                   {idx > 0 && (
@@ -1342,7 +1323,7 @@ export function ConversationDetail({
               </div>
               <span aria-hidden="true" className="w-[0.5px] h-6 self-center shrink-0" style={{ background: 'var(--dsh-hairline)' }} />
               <div className="flex-1 min-w-0 px-3 py-2.5">
-                <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">{fmtNum(cacheRead)}</div>
+                <div className="text-[15px] font-semibold tabular tracking-tight leading-tight">{formatCount(cacheRead)}</div>
                 <div className="text-[10.5px] dsh-text-ter mt-0.5">缓存读取</div>
               </div>
             </div>
@@ -1382,10 +1363,10 @@ export function ConversationDetail({
                           <span className="text-[11px] dsh-text-sec tabular shrink-0 inline-flex items-center gap-1.5">
                             {delta !== null && delta !== 0 && (
                               <span style={{ color: delta > 0 ? 'var(--dsh-text-tertiary)' : 'var(--dsh-ok)' }}>
-                                {delta > 0 ? `+${fmtNum(delta)}` : `−${fmtNum(Math.abs(delta))}`}
+                                {delta > 0 ? `+${formatCount(delta)}` : `−${formatCount(Math.abs(delta))}`}
                               </span>
                             )}
-                            <span>{inp > 0 ? `${fmtNum(inp)} (${pct.toFixed(1)}%)` : '—'}</span>
+                            <span>{inp > 0 ? `${formatCount(inp)} (${pct.toFixed(1)}%)` : '—'}</span>
                           </span>
                         </div>
                         {inp > 0 && (
@@ -1446,7 +1427,7 @@ export function ConversationDetail({
         <div className="dsh-glass-card rounded-[14px] overflow-hidden">
           <div className="px-3.5 pt-3 pb-2.5 flex items-baseline justify-between gap-2">
             <div>
-              <div className="text-[20px] font-semibold tabular tracking-tight leading-none">{fmtNum(totalTokens)}</div>
+              <div className="text-[20px] font-semibold tabular tracking-tight leading-none">{formatCount(totalTokens)}</div>
               <div className="text-[10.5px] dsh-text-ter mt-1">累计总 Token</div>
             </div>
             <div className="text-right">
@@ -1468,9 +1449,9 @@ export function ConversationDetail({
 
           <div className="flex items-stretch text-center">
             {[
-              ['输入', fmtNum(totalInput)],
-              ['输出', fmtNum(totalOutput)],
-              ['缓存读取', fmtNum(cacheRead)],
+              ['输入', formatCount(totalInput)],
+              ['输出', formatCount(totalOutput)],
+              ['缓存读取', formatCount(cacheRead)],
               ['命中率', cacheHitRate !== undefined ? `${cacheHitRate}%` : '—']
             ].map(([label, val], idx) => (
               <React.Fragment key={label}>
@@ -1517,7 +1498,7 @@ export function ConversationDetail({
                           {t.userText || '消息'}
                         </span>
                         <span className="text-[11px] dsh-text-sec tabular shrink-0">
-                          {sum > 0 ? `${fmtNum(inp)} · ${fmtNum(out)}` : t.stats || '—'}
+                          {sum > 0 ? `${formatCount(inp)} · ${formatCount(out)}` : t.stats || '—'}
                         </span>
                       </div>
                       {pct > 0 && (

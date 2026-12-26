@@ -109,9 +109,22 @@ async function checkViewport(browser, relay, host, config, width) {
     writeFileSync(config.modelsPath, '{}');
     await button('创建并进入').click();
     await input('Model ID（如').fill('test-model');
+    const contextSize = main.getByRole('textbox', { name: '上下文', exact: true });
+    await contextSize.fill('12invalid');
+    await button('添加并勾选').click();
+    await page.getByText(/上下文窗口格式无效/).first().waitFor();
+    await contextSize.fill('1M');
     await button('添加并勾选').click();
     await until(() => existsSync(config.settingsPath) &&
       JSON.parse(readFileSync(config.settingsPath, 'utf8')).enabledModels?.includes('ui-check/test-model'), 'model pin');
+    const savedModel = () => JSON.parse(readFileSync(config.modelsPath, 'utf8')).providers['ui-check'].models[0];
+    assert.equal(savedModel().contextWindow, 1_000_000);
+    await text('test-model').click();
+    await input('默认 1M').fill('131072');
+    await page.keyboard.press('Escape');
+    await button('保存并返回').click();
+    await button('修改').waitFor();
+    assert.equal(savedModel().contextWindow, 131_072);
     await button('修改').click();
     const key = input('输入 API Key（留空保持原密钥）');
     await key.fill('second-draft');

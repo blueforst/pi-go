@@ -2722,10 +2722,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setBlankWsId: (blankWsId) => set({ blankWsId }),
   setSidebarWorkspaceId: (sidebarWorkspaceId) =>
-    set((s) => ({
+    set({
       sidebarWorkspaceId,
       ...(sidebarWorkspaceId ? { blankWsId: sidebarWorkspaceId } : {})
-    })),
+    }),
   setSidebarFilter: (sidebarFilter) => set({ sidebarFilter }),
   setSidebarSearch: (sidebarSearch) => set({ sidebarSearch }),
   toggleGroupByWorkspace: () => set((s) => ({ groupByWorkspace: !s.groupByWorkspace })),

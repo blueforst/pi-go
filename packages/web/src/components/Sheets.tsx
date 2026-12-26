@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Check, FolderPlus, FolderSimple, X } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
 import { relayAddress } from '../lib/connectionAddress';
