@@ -265,6 +265,7 @@ export interface AppState {
   desktopRuntimeTask: 'host' | 'pi' | 'dependencies' | 'start' | 'stop' | null;
   desktopInstallLog: string;
   desktopInstallProgress: string;
+  desktopInstallCancel: (() => Promise<void>) | null;
   hostPiInfo: PiRuntimeInfo | null;
   hostPiLoading: boolean;
   hostPiUpdating: boolean;

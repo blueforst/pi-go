@@ -2,9 +2,27 @@ use command_group::{CommandGroup, GroupChild};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_CAPTURE: usize = 256 * 1024;
+
+#[derive(Default)]
+pub(super) struct CancelToken(AtomicBool);
+
+impl CancelToken {
+    pub(super) fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn check(&self) -> Result<(), &'static str> {
+        if self.0.load(Ordering::Relaxed) {
+            Err("安装已取消")
+        } else {
+            Ok(())
+        }
+    }
+}
 
 pub(super) fn spawn_group(command: &mut Command) -> io::Result<GroupChild> {
     let mut group = command.group();
@@ -51,7 +69,17 @@ fn read_log(mut file: File) -> io::Result<Vec<u8>> {
 
 /// A probe or installer can block on its own helpers. Keep stdout and stderr
 /// draining independently even if a helper holds a stream open after exit.
-pub(super) fn output(command: &mut Command, timeout: Duration) -> io::Result<Output> {
+pub(super) fn output(
+    command: &mut Command,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> io::Result<Output> {
+    let check = || {
+        cancel
+            .check()
+            .map_err(|e| io::Error::new(io::ErrorKind::Interrupted, e))
+    };
+    check()?;
     let stdout = tempfile::tempfile()?;
     let stderr = tempfile::tempfile()?;
     command
@@ -61,6 +89,9 @@ pub(super) fn output(command: &mut Command, timeout: Duration) -> io::Result<Out
     let mut child = spawn_group(command)?;
     let deadline = Instant::now() + timeout;
     let error = loop {
+        if let Err(e) = check() {
+            break e;
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 return Ok(Output {
@@ -96,7 +127,7 @@ mod tests {
                 "-e",
                 "console.log('z'.repeat(800000));console.error('e'.repeat(800000));console.error('末尾信息');process.exitCode=9",
             ]),
-            Duration::from_secs(10),
+            Duration::from_secs(10), &CancelToken::default(),
         )
         .unwrap();
         assert_eq!(result.status.code(), Some(9));
@@ -109,6 +140,15 @@ mod tests {
 
     #[test]
     fn timeout_also_stops_the_helper_launched_by_the_command() {
+        check_helper_stops(false);
+    }
+
+    #[test]
+    fn cancellation_stops_a_blocked_command_and_its_helper() {
+        check_helper_stops(true);
+    }
+
+    fn check_helper_stops(cancel_early: bool) {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("slow.cjs");
         std::fs::write(
@@ -126,11 +166,33 @@ if (process.argv[2] === 'child') {
 "#,
         ).unwrap();
         let start = Instant::now();
-        let result = output(
-            Command::new("node").arg(script).current_dir(dir.path()),
-            Duration::from_secs(3),
+        let token = CancelToken::default();
+        let error = std::thread::scope(|scope| {
+            if cancel_early {
+                scope.spawn(|| {
+                    while !dir.path().join("port").is_file()
+                        && start.elapsed() < Duration::from_secs(5)
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    token.cancel();
+                });
+            }
+            output(
+                Command::new("node").arg(script).current_dir(dir.path()),
+                Duration::from_secs(if cancel_early { 30 } else { 3 }),
+                &token,
+            )
+            .unwrap_err()
+        });
+        assert_eq!(
+            error.kind(),
+            if cancel_early {
+                io::ErrorKind::Interrupted
+            } else {
+                io::ErrorKind::TimedOut
+            }
         );
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(6));
         let port: u16 = std::fs::read_to_string(dir.path().join("port"))
             .unwrap()

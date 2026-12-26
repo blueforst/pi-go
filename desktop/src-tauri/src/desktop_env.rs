@@ -14,6 +14,7 @@ pub(super) struct DesktopEnvStatus {
     #[serde(flatten)]
     dependencies: dependencies::Status,
     can_repair_dependencies: bool,
+    can_cancel_install: bool,
     host_installed: bool,
     host_managed: bool,
     host_version: Option<String>,
@@ -128,7 +129,7 @@ pub(super) fn desktop_env_status(
         } else {
             None
         };
-        let dependencies = dependencies::inspect(&root, &path_env);
+        let dependencies = dependencies::inspect(&root, &path_env, &Default::default());
         let version = pending
             .and_then(|task| task.join().ok())
             .unwrap_or_else(read_version);
@@ -157,6 +158,7 @@ pub(super) fn desktop_env_status(
         runtime_dir: root.to_string_lossy().into_owned(),
         dependencies,
         can_repair_dependencies: true,
+        can_cancel_install: true,
         host_installed,
         host_managed,
         host_version,

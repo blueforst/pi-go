@@ -10,6 +10,7 @@ mod local_host;
 mod runtime_install;
 mod runtime_setup;
 
+use command_capture::CancelToken;
 use local_host::{LocalHostState, LocalHostStatus, LocalPairing};
 use serde::Serialize;
 use serde_json::Value;
@@ -113,6 +114,7 @@ fn resolve_login_shell_path() -> Option<String> {
         let output = command_capture::output(
             Command::new(shell).args(["-lc", "printf %s \"$PATH\""]),
             Duration::from_secs(5),
+            &CancelToken::default(),
         )
         .ok()?;
         if output.status.success() {
@@ -228,12 +230,21 @@ fn cli_command(bin: &Path, path_env: &str) -> Command {
 }
 
 fn run_command_capture(bin: &Path, args: &[&str], path_env: &str) -> Result<String, String> {
+    run_cancellable(bin, args, path_env, &CancelToken::default())
+}
+
+fn run_cancellable(
+    bin: &Path,
+    args: &[&str],
+    path_env: &str,
+    cancel: &CancelToken,
+) -> Result<String, String> {
     let timeout = match args.first().copied() {
         Some("install") => Duration::from_secs(15 * 60),
         Some("view") => Duration::from_secs(20),
         _ => Duration::from_secs(15),
     };
-    let out = command_capture::output(cli_command(bin, path_env).args(args), timeout)
+    let out = command_capture::output(cli_command(bin, path_env).args(args), timeout, cancel)
         .map_err(|e| format!("无法运行 {} ({e})", bin.display()))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -484,7 +495,7 @@ fn download_app_update(
     let tmp = updates_dir.path().join("download.part");
 
     let status = download::Download::AppUpdate
-        .fetch(clean_url, &tmp, expected_size)?
+        .fetch(clean_url, &tmp, expected_size, &CancelToken::default())?
         .status;
     if !status.success() {
         let _ = std::fs::remove_file(&tmp);
@@ -674,11 +685,14 @@ fn main() {
             desktop_env::desktop_pi_latest_version,
             runtime_setup::install_local_host,
             runtime_setup::install_or_update_local_pi,
-            runtime_setup::repair_local_dependencies
+            runtime_setup::repair_local_dependencies,
+            runtime_setup::cancel_local_install
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
-                window.state::<LocalHostState>().stop();
+                let state = window.state::<LocalHostState>();
+                state.active_install.cancel(None);
+                state.stop();
             }
         })
         .run(tauri::generate_context!())

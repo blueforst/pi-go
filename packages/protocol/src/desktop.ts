@@ -29,6 +29,8 @@ export interface DesktopEnvStatus {
   dependenciesReady?: boolean;
   /** Desktop can retry dependency setup without replacing Host or Pi. */
   canRepairDependencies?: boolean;
+  /** Cancellation is scoped to a managed install's progress channel. */
+  canCancelInstall?: boolean;
   hostInstalled: boolean;
   hostManaged: boolean;
   hostVersion?: string;
@@ -58,7 +60,7 @@ export interface DesktopInstallResult {
   warning?: string;
 }
 
-export type InstallProgress = (message: string) => void;
+export type InstallProgress = (message: string, cancel?: () => Promise<boolean>) => void;
 export type LocalDependencyInstaller = (onProgress?: InstallProgress) => Promise<DesktopInstallResult>;
 export type DesktopEnvProbe = (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
 export type DesktopPiVersionCheck = (piPackage: string) => Promise<string | null>;

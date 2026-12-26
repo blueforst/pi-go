@@ -1,4 +1,4 @@
-use crate::{compute_file_sha256, download::Download};
+use crate::{compute_file_sha256, download::Download, CancelToken};
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -29,8 +29,8 @@ pub(super) fn fixture_path(dir: &Path, component: &str) -> PathBuf {
     dir.join(url.rsplit('/').next().unwrap())
 }
 
-fn download(url: &str, dest: &Path) -> Result<(), String> {
-    let response = Download::Dependency.fetch(url, dest, MAX_DOWNLOAD)?;
+fn download(url: &str, dest: &Path, cancel: &CancelToken) -> Result<(), String> {
+    let response = Download::Dependency.fetch(url, dest, MAX_DOWNLOAD, cancel)?;
     if !response.status.success() {
         return Err(format!(
             "下载失败 ({})",
@@ -46,6 +46,7 @@ fn acquire(
     offline: &Path,
     temp: &Path,
     progress: &impl Fn(&str),
+    cancel: &CancelToken,
 ) -> Result<PathBuf, String> {
     let dest = temp.join("archive");
     let local = offline.join(name);
@@ -64,7 +65,7 @@ fn acquire(
         fs::copy(path, &dest).map_err(|e| e.to_string())?;
     } else {
         progress(&format!("正在下载 {name}"));
-        download(&source.url, &dest).map_err(|e| {
+        download(&source.url, &dest, cancel).map_err(|e| {
             format!(
                 "{e}。也可从 {} 下载原始文件，放入 {} 后重试",
                 source.url,
@@ -72,6 +73,7 @@ fn acquire(
             )
         })?;
     }
+    cancel.check()?;
     progress(&format!("正在校验 {name}"));
     if fs::metadata(&dest).map_err(|e| e.to_string())?.len() > MAX_DOWNLOAD
         || compute_file_sha256(&dest)? != source.sha256
@@ -89,15 +91,16 @@ pub(super) fn unpack(
     temp: &Path,
     stage: &Path,
     progress: &impl Fn(&str),
+    cancel: &CancelToken,
 ) -> Result<(), String> {
     let source = package(component)?;
     let file = source.url.rsplit('/').next().ok_or("依赖包名无效")?;
-    let archive = acquire(&source, file, offline, temp, progress)?;
+    let archive = acquire(&source, file, offline, temp, progress, cancel)?;
     progress(&format!("正在解压 {file}"));
     let contents = temp.join("unpacked");
     fs::create_dir(&contents).map_err(|e| e.to_string())?;
     let reader = File::open(archive).map_err(|e| e.to_string())?;
-    extract(reader, &contents)?;
+    extract(reader, &contents, cancel)?;
     // Official Node archives have a single versioned top-level directory.
     let root = if component == "node" {
         contents.join(
@@ -120,11 +123,12 @@ fn check_size(index: usize, remaining: &mut u64, size: u64) -> Result<(), String
 }
 
 #[cfg(windows)]
-fn extract(reader: File, dir: &Path) -> Result<(), String> {
+fn extract(reader: File, dir: &Path, cancel: &CancelToken) -> Result<(), String> {
     use std::io::Read;
     let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
     let mut remaining = MAX_UNPACKED;
     for i in 0..archive.len() {
+        cancel.check()?;
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let size = entry.size();
         check_size(i, &mut remaining, size)?;
@@ -153,12 +157,13 @@ fn extract(reader: File, dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn extract(reader: File, dir: &Path) -> Result<(), String> {
+fn extract(reader: File, dir: &Path, cancel: &CancelToken) -> Result<(), String> {
     use flate2::read::GzDecoder;
     let mut archive = tar::Archive::new(GzDecoder::new(reader));
     let mut remaining = MAX_UNPACKED;
     let mut links = Vec::new();
     for (index, entry) in archive.entries().map_err(|e| e.to_string())?.enumerate() {
+        cancel.check()?;
         let mut file = entry.map_err(|e| e.to_string())?;
         check_size(index, &mut remaining, file.size())?;
         let kind = file.header().entry_type();
@@ -188,6 +193,7 @@ fn extract(reader: File, dir: &Path) -> Result<(), String> {
     }
     let root = dir.canonicalize().map_err(|e| e.to_string())?;
     for (path, target) in links {
+        cancel.check()?;
         let resolved = path
             .parent()
             .ok_or("缺少父目录")?
@@ -243,7 +249,14 @@ mod tests {
         fs::write(dest.join("keep"), b"old").unwrap();
         let name = source.url.rsplit('/').next().unwrap();
         fs::write(root.join(name), b"truncated download").unwrap();
-        let result = super::super::provision(super::super::Tool::Node, root, root, "", &|_| {});
+        let result = super::super::provision(
+            super::super::Tool::Node,
+            root,
+            root,
+            "",
+            &|_| {},
+            &CancelToken::default(),
+        );
         assert!(result.unwrap_err().contains("SHA-256"));
         assert_eq!(fs::read(dest.join("keep")).unwrap(), b"old");
         assert_eq!(fs::read_dir(root.join("deps")).unwrap().count(), 1);

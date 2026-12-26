@@ -15,6 +15,7 @@ pub(super) struct LocalHostState {
     // Starting and replacing the runtime must exclude one another. Stopping
     // never needs this lock, even if executable discovery or a probe stalls.
     pub(super) installing: Mutex<()>,
+    pub(super) active_install: super::runtime_setup::ActiveInstall,
     slot: Mutex<HostSlot>,
 }
 
@@ -358,7 +359,7 @@ setTimeout(() => process.exit(1), 10000);
         let port = free_port();
         let state = LocalHostState::default();
         for _ in 0..2 {
-            let install = host_bundle::install(root, None).unwrap();
+            let install = host_bundle::install(root, None, &Default::default()).unwrap();
             assert_eq!(install.source, "bundled");
             let mut cmd = background_command("node");
             cmd.arg(install.path.unwrap())

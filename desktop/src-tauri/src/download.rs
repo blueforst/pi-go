@@ -1,4 +1,4 @@
-use crate::{background_command, command_capture};
+use crate::{background_command, command_capture, CancelToken};
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
@@ -13,7 +13,13 @@ pub(super) enum Download {
 impl Download {
     // Keep every curl process in a managed group. In particular closing the
     // desktop window on Windows also closes the job for an in-flight download.
-    pub(super) fn fetch(self, url: &str, dest: &Path, limit: u64) -> Result<Output, String> {
+    pub(super) fn fetch(
+        self,
+        url: &str,
+        dest: &Path,
+        limit: u64,
+        cancel: &CancelToken,
+    ) -> Result<Output, String> {
         let timeout = match self {
             Self::HostManifest => 20,
             Self::AppUpdate => 300,
@@ -61,6 +67,7 @@ impl Download {
         command_capture::output(
             cmd.arg("--output").arg(dest).arg("--").arg(url),
             Duration::from_secs(deadline),
+            cancel,
         )
         .map_err(|e| format!("无法运行 curl ({e})"))
     }

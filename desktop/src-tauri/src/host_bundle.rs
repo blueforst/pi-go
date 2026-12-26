@@ -1,6 +1,6 @@
 use super::{
     compute_file_sha256, download::Download, resolve_relay_url, runtime_install::stage_runtime,
-    DesktopInstallResult,
+    CancelToken, DesktopInstallResult,
 };
 use flate2::read::GzDecoder;
 use serde::Deserialize;
@@ -81,10 +81,14 @@ struct Manifest {
 
 // A missing catalog is normal for a new Relay. A broken published release
 // must surface as an error, never silently replace an installation.
-fn download(relay: &str, dir: &Path) -> Result<Option<(fs::File, Release)>, String> {
+fn download(
+    relay: &str,
+    dir: &Path,
+    cancel: &CancelToken,
+) -> Result<Option<(fs::File, Release)>, String> {
     let url = resolve_relay_url(relay, "/updates/host/manifest.json");
     let manifest = dir.join("manifest.json");
-    let output = Download::HostManifest.fetch(&url, &manifest, 1024 * 1024)?;
+    let output = Download::HostManifest.fetch(&url, &manifest, 1024 * 1024, cancel)?;
     let status = String::from_utf8_lossy(&output.stdout);
     if output.status.success() && status == "404" {
         return Ok(None);
@@ -111,7 +115,7 @@ fn download(relay: &str, dir: &Path) -> Result<Option<(fs::File, Release)>, Stri
     let path = dir.join("host.tar.gz");
     let url = resolve_relay_url(relay, &artifact.url);
     let status = Download::HostBundle
-        .fetch(&url, &path, artifact.size)?
+        .fetch(&url, &path, artifact.size, cancel)?
         .status;
     if !status.success() || fs::metadata(&path).map_err(|e| e.to_string())?.len() != artifact.size {
         return Err("Host 下载失败或文件大小不符".into());
@@ -125,10 +129,11 @@ fn download(relay: &str, dir: &Path) -> Result<Option<(fs::File, Release)>, Stri
     )))
 }
 
-fn extract(reader: impl Read, dir: &Path) -> Result<Release, String> {
+fn extract(reader: impl Read, dir: &Path, cancel: &CancelToken) -> Result<Release, String> {
     let mut archive = tar::Archive::new(GzDecoder::new(reader));
     let mut remaining = MAX_BYTES;
     for (index, file) in archive.entries().map_err(|e| e.to_string())?.enumerate() {
+        cancel.check()?;
         let mut file = file.map_err(|e| e.to_string())?;
         if index >= 5_000 || file.size() > remaining || !file.header().entry_type().is_file() {
             return Err("Host 包超出大小限制或包含非普通文件".into());
@@ -153,18 +158,25 @@ fn extract(reader: impl Read, dir: &Path) -> Result<Release, String> {
     Ok(release)
 }
 
-pub(super) fn install(root: &Path, relay: Option<&str>) -> Result<DesktopInstallResult, String> {
-    stage_runtime(root, "host", |temp, stage| {
-        let remote = relay.map(|url| download(url, temp)).transpose()?.flatten();
+pub(super) fn install(
+    root: &Path,
+    relay: Option<&str>,
+    cancel: &CancelToken,
+) -> Result<DesktopInstallResult, String> {
+    stage_runtime(root, "host", cancel, |temp, stage| {
+        let remote = relay
+            .map(|url| download(url, temp, cancel))
+            .transpose()?
+            .flatten();
         let (source, release, label) = if let Some((reader, expected)) = remote {
-            let actual = extract(reader, stage)?;
+            let actual = extract(reader, stage, cancel)?;
             if actual.version != expected.version || actual.build_id != expected.build_id {
                 return Err("Host 包版本与清单不一致".into());
             }
             ("relay", actual, "Relay")
         } else {
             let bytes = EMBEDDED.ok_or("当前构建不含 Host，请使用 tauri:build 构建或指定安装源")?;
-            ("bundled", extract(bytes, stage)?, "桌面端内置包")
+            ("bundled", extract(bytes, stage, cancel)?, "桌面端内置包")
         };
         Ok(DesktopInstallResult {
             ok: true,
@@ -215,8 +227,8 @@ mod tests {
         header.set_size(0);
         tar.append_link(&mut header, "cli", "not-a-file").unwrap();
         let bytes = tar.into_inner().unwrap().finish().unwrap();
-        let error = stage_runtime(root.path(), "host", |_, stage| {
-            extract(bytes.as_slice(), stage)?;
+        let error = stage_runtime(root.path(), "host", &CancelToken::default(), |_, stage| {
+            extract(bytes.as_slice(), stage, &CancelToken::default())?;
             panic!("link was accepted")
         })
         .unwrap_err();
@@ -272,7 +284,7 @@ mod tests {
             ("manifest.json", "200 OK", manifest.to_string().into_bytes()),
             ("package.tar.gz", "200 OK", b"bad".to_vec()),
         ]);
-        let error = install(root.path(), Some(&url)).unwrap_err();
+        let error = install(root.path(), Some(&url), &CancelToken::default()).unwrap_err();
         assert!(error.contains("SHA-256"), "{error}");
         assert_eq!(fs::read(old.join("old")).unwrap(), b"original");
     }
@@ -282,7 +294,7 @@ mod tests {
     fn installs_a_valid_private_release_and_rejects_mismatched_metadata() {
         let root = tempfile::tempdir().unwrap();
         let bytes = EMBEDDED.unwrap();
-        let installed = install(root.path(), None).unwrap();
+        let installed = install(root.path(), None, &CancelToken::default()).unwrap();
         let cli = installed.path.unwrap();
         let data = fs::read(root.path().join("host/release.json")).unwrap();
         let release: Release = serde_json::from_slice(&data).unwrap();
@@ -306,10 +318,20 @@ mod tests {
         };
         let old = root.path().join("host/old");
         fs::write(&old, "previous").unwrap();
-        let error = install(root.path(), Some(&serve("wrong-build"))).unwrap_err();
+        let error = install(
+            root.path(),
+            Some(&serve("wrong-build")),
+            &CancelToken::default(),
+        )
+        .unwrap_err();
         assert!(error.contains("版本与清单不一致"), "{error}");
         assert!(old.is_file() && Path::new(&cli).is_file());
-        let remote = install(root.path(), Some(&serve(&release.build_id))).unwrap();
+        let remote = install(
+            root.path(),
+            Some(&serve(&release.build_id)),
+            &CancelToken::default(),
+        )
+        .unwrap();
         assert_eq!(remote.source, "relay");
         assert_eq!(remote.path.as_ref(), Some(&cli));
         assert!(!old.exists() && Path::new(&cli).is_file());
@@ -320,7 +342,7 @@ mod tests {
     fn uses_the_embedded_host_when_no_release_has_been_published() {
         let root = tempfile::tempdir().unwrap();
         let url = relay(vec![("manifest.json", "404 Not Found", vec![])]);
-        let result = install(root.path(), Some(&url)).unwrap();
+        let result = install(root.path(), Some(&url), &CancelToken::default()).unwrap();
         assert_eq!(result.source, "bundled");
         assert!(Path::new(&result.path.unwrap()).is_file());
     }
@@ -329,7 +351,7 @@ mod tests {
     fn relay_error_is_not_treated_as_a_missing_manifest() {
         let root = tempfile::tempdir().unwrap();
         let url = relay(vec![("manifest.json", "503 Service Unavailable", vec![])]);
-        let err = install(root.path(), Some(&url)).unwrap_err();
+        let err = install(root.path(), Some(&url), &CancelToken::default()).unwrap_err();
         assert!(err.contains("HTTP 503"), "{err}");
         assert!(!root.path().join("host").exists());
     }

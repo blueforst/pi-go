@@ -7,8 +7,8 @@ mod windows_path;
 pub(super) use windows_path::host_path;
 
 use crate::{
-    extract_semver, find_bin_in_dir, find_command_in_path, parse_semver_tuple, run_command_capture,
-    runtime_install::stage_directory,
+    extract_semver, find_bin_in_dir, find_command_in_path, parse_semver_tuple, run_cancellable,
+    runtime_install::stage_directory, CancelToken,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -90,8 +90,8 @@ pub(super) fn directories(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn version(bin: Option<&Path>, path: &str) -> Option<String> {
-    let output = run_command_capture(bin?, &["--version"], path).ok()?;
+fn version(bin: Option<&Path>, path: &str, cancel: &CancelToken) -> Option<String> {
+    let output = run_cancellable(bin?, &["--version"], path, cancel).ok()?;
     // Git for Windows reports e.g. 2.56.1.windows.2.
     extract_semver(output.split(".windows.").next()?)
 }
@@ -123,7 +123,7 @@ fn bash(path: &str, git: Option<&Path>) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-pub(super) fn inspect(root: &Path, path: &str) -> Status {
+pub(super) fn inspect(root: &Path, path: &str, cancel: &CancelToken) -> Status {
     let node = find_command_in_path("node", path);
     let npm = find_command_in_path("npm", path);
     let git = find_command_in_path("git", path);
@@ -132,16 +132,16 @@ pub(super) fn inspect(root: &Path, path: &str) -> Status {
         // Launching Apple's stub without Command Line Tools opens a system
         // installer. Simply opening the settings page must not do that.
         bin != Path::new("/usr/bin/git")
-            || run_command_capture(Path::new("/usr/bin/xcode-select"), &["-p"], path).is_ok()
+            || run_cancellable(Path::new("/usr/bin/xcode-select"), &["-p"], path, cancel).is_ok()
     });
     #[cfg(windows)]
     let bash = bash(path, git.as_deref());
     #[cfg(unix)]
     let bash = find_command_in_path("bash", path);
-    let node_version = version(node.as_deref(), path);
-    let npm_version = version(npm.as_deref(), path);
-    let git_version = version(git.as_deref(), path);
-    let bash_version = version(bash.as_deref(), path);
+    let node_version = version(node.as_deref(), path, cancel);
+    let npm_version = version(npm.as_deref(), path, cancel);
+    let git_version = version(git.as_deref(), path, cancel);
+    let bash_version = version(bash.as_deref(), path, cancel);
     let managed = root.join("deps");
     let mut status = Status {
         node_installed: node_version.is_some(),
@@ -167,9 +167,10 @@ fn provision(
     offline: &Path,
     path: &str,
     progress: &impl Fn(&str),
+    cancel: &CancelToken,
 ) -> Result<(), String> {
-    stage_directory(&root.join("deps"), tool.key(), |temp, stage| {
-        archives::unpack(tool.key(), offline, temp, stage, progress)?;
+    stage_directory(&root.join("deps"), tool.key(), cancel, |temp, stage| {
+        archives::unpack(tool.key(), offline, temp, stage, progress, cancel)?;
         #[cfg(windows)]
         if matches!(tool, Tool::Git) {
             // The pinned non-BusyBox MinGit distribution ships GNU Bash as
@@ -185,7 +186,7 @@ fn provision(
         let path = candidate.to_string_lossy();
         let verify = |dir: &Path, name: &str, minimum| {
             let bin = find_bin_in_dir(dir, name);
-            if !at_least(&version(bin.as_deref(), &path), minimum) {
+            if !at_least(&version(bin.as_deref(), &path, cancel), minimum) {
                 return Err(format!("无法运行下载的 {name}，已保留原安装"));
             }
             Ok(())
@@ -215,21 +216,24 @@ pub(super) fn ensure(
     offline: &Path,
     path: &str,
     needs_npm: bool,
+    cancel: &CancelToken,
     progress: impl Fn(&str),
 ) -> Result<Report, String> {
     progress("正在检测 Node.js、npm、Git 和 Bash");
-    let status = inspect(root, path);
+    let status = inspect(root, path, cancel);
     let mut log = Vec::new();
     let mut warnings = Vec::new();
     for tool in [Tool::Node, Tool::Git] {
+        cancel.check()?;
         let name = tool.label();
         if tool.usable(&status) {
             log.push(format!("沿用已有的 {name}"));
             continue;
         }
-        match provision(tool, root, offline, path, &progress) {
+        match provision(tool, root, offline, path, &progress, cancel) {
             Ok(()) => log.push(format!("已自动配置 {name}")),
             Err(e) => {
+                cancel.check()?;
                 let reason = format!("自动配置 {name} 失败。{e}");
                 // Git is optional for ordinary chat. An embedded Host can
                 // also run on Node 22 without npm. Preserve that offline use.
@@ -251,6 +255,7 @@ pub(super) fn ensure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_command_capture;
     #[test]
     fn version_requirements_match_pi_and_git_switch() {
         assert!(!at_least(&Some("22.18.1".into()), NODE_MIN));
@@ -288,15 +293,25 @@ mod tests {
                 std::fs::write(to, b"truncated").unwrap();
             }
         }
-        let first = ensure(root, &partial, &path, true, |s| eprintln!("{s}")).unwrap();
-        assert!(first.warning.unwrap().contains("SHA-256"));
-        assert!(!root.join("deps/git").exists());
-        let report = ensure(root, &offline, &path, true, |msg| {
-            assert!(!msg.contains("node-v"), "{msg}");
+        let first = ensure(root, &partial, &path, true, &CancelToken::default(), |s| {
+            eprintln!("{s}")
         })
         .unwrap();
+        assert!(first.warning.unwrap().contains("SHA-256"));
+        assert!(!root.join("deps/git").exists());
+        let report = ensure(
+            root,
+            &offline,
+            &path,
+            true,
+            &CancelToken::default(),
+            |msg| {
+                assert!(!msg.contains("node-v"), "{msg}");
+            },
+        )
+        .unwrap();
         assert!(report.warning.is_none(), "{:?}", report.warning);
-        let status = inspect(root, &path);
+        let status = inspect(root, &path, &CancelToken::default());
         assert!(
             status.dependencies_ready && status.node_managed && status.git_managed,
             "{status:?}"
@@ -315,9 +330,16 @@ mod tests {
         )
         .unwrap()
         .contains("bash-5."));
-        let report = ensure(root, &offline, &path, true, |msg| {
-            assert!(!msg.contains("下载") && !msg.contains("解压"), "{msg}");
-        })
+        let report = ensure(
+            root,
+            &offline,
+            &path,
+            true,
+            &CancelToken::default(),
+            |msg| {
+                assert!(!msg.contains("下载") && !msg.contains("解压"), "{msg}");
+            },
+        )
         .unwrap();
         assert!(report.log.iter().all(|line| line.starts_with("沿用")));
     }

@@ -1,6 +1,7 @@
 use super::{
     build_effective_path, extract_semver, find_bin_in_dir, install_recovery,
-    resolve_local_pi_binary, run_command_capture, DesktopInstallResult,
+    resolve_local_pi_binary, run_cancellable, run_command_capture, CancelToken,
+    DesktopInstallResult,
 };
 use std::fs;
 use std::path::Path;
@@ -10,9 +11,10 @@ use std::path::Path;
 pub(super) fn stage_runtime(
     root: &Path,
     name: &str,
+    cancel: &CancelToken,
     prepare: impl FnOnce(&Path, &Path) -> Result<DesktopInstallResult, String>,
 ) -> Result<DesktopInstallResult, String> {
-    let mut result = stage_directory(root, name, |temp, stage| {
+    let mut result = stage_directory(root, name, cancel, |temp, stage| {
         fs::create_dir(stage).map_err(|e| e.to_string())?;
         prepare(temp, stage)
     })?;
@@ -25,8 +27,10 @@ pub(super) fn stage_runtime(
 pub(super) fn stage_directory<T>(
     root: &Path,
     name: &str,
+    cancel: &CancelToken,
     prepare: impl FnOnce(&Path, &Path) -> Result<T, String>,
 ) -> Result<T, String> {
+    cancel.check()?;
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let temp = install_recovery::stage(root, name).map_err(|e| e.to_string())?;
     let stage = temp.path().join("stage");
@@ -39,6 +43,9 @@ pub(super) fn stage_directory<T>(
     let dest = root.join(name);
     let backup = temp.path().join("previous");
     let replacing = install_recovery::present(&dest)?;
+    // Once the swap starts it must run to completion, even if a late
+    // cancellation arrives while we're replacing the live directory.
+    cancel.check()?;
     if replacing {
         fs::rename(&dest, &backup).map_err(|e| {
             format!("无法备份 {name}，请先停止本机 Host 并关闭正在使用它的进程 ({e})")
@@ -68,18 +75,19 @@ pub(super) fn install_npm(
     npm: &Path,
     path_env: &str,
     spec: &str,
+    cancel: &CancelToken,
 ) -> Result<DesktopInstallResult, String> {
     let (name, executable, source) = match runtime {
         Runtime::Host => ("host", "pi-go-host", "npm"),
         Runtime::Pi => ("pi", "pi", "npm-managed"),
     };
-    stage_runtime(root, name, |_, stage| {
+    stage_runtime(root, name, cancel, |_, stage| {
         fs::write(
             stage.join("package.json"),
             format!(r#"{{"name":"pi-go-desktop-{name}","private":true}}"#),
         )
         .map_err(|e| e.to_string())?;
-        let output = run_command_capture(
+        let output = run_cancellable(
             npm,
             &[
                 "install",
@@ -91,11 +99,12 @@ pub(super) fn install_npm(
                 spec,
             ],
             path_env,
+            cancel,
         )?;
         let bin = find_bin_in_dir(&stage.join("node_modules/.bin"), executable)
             .ok_or_else(|| format!("此 npm 包没有提供 {executable} 命令，已保留原安装"))?;
         let version = if matches!(runtime, Runtime::Pi) {
-            let out = run_command_capture(&bin, &["--version"], path_env)
+            let out = run_cancellable(&bin, &["--version"], path_env, cancel)
                 .map_err(|e| format!("Pi 启动验证失败，已保留原安装 ({e})"))?;
             Some(extract_semver(&out).ok_or("未能识别 Pi 版本，已保留原安装")?)
         } else {
@@ -150,4 +159,31 @@ pub(super) fn install_global_pi(
         error: None,
         warning: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_after_preparation_preserves_the_live_install() {
+        let root = tempfile::tempdir().unwrap();
+        let live = root.path().join("pi");
+        fs::create_dir(&live).unwrap();
+        fs::write(live.join("version"), "previous").unwrap();
+        let token = CancelToken::default();
+        let err = stage_directory(root.path(), "pi", &token, |_, stage| {
+            fs::create_dir(stage).unwrap();
+            fs::write(stage.join("version"), "replacement").unwrap();
+            token.cancel();
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err, "安装已取消");
+        assert_eq!(
+            fs::read_to_string(live.join("version")).unwrap(),
+            "previous"
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 }

@@ -16,10 +16,11 @@ async function checkRuntimeSetup(browser, origin) {
       const callbacks = new Map();
       const env = {
         runtimeDir: 'C:\\测试账号\\.pi-go\\runtime', nodeInstalled: false, npmInstalled: false,
-        dependenciesReady: false, canRepairDependencies: true,
+        dependenciesReady: false, canRepairDependencies: true, canCancelInstall: true,
         hostInstalled: false, hostRunning: false, piInstalled: false
       };
       let id = 0;
+      let currentRepair;
       window.callbackCount = () => callbacks.size;
       window.__TAURI_INTERNALS__ = {
         transformCallback(fn) { callbacks.set(++id, fn); return id; },
@@ -38,11 +39,19 @@ async function checkRuntimeSetup(browser, origin) {
             });
             return { ok: true, source: 'host', output: 'Git 下载失败', warning: 'Git 下载失败' };
           }
+          if (command === 'cancel_local_install') {
+            if (args.id !== currentRepair) return false;
+            window.finishRepair(true);
+            return true;
+          }
           if (command === 'repair_local_dependencies') {
             const progress = callbacks.get(args.progress.id);
+            currentRepair = args.progress.id;
             progress({ index: 0, message: '正在验证 Git 和 Bash' });
-            await new Promise(resolve => { window.finishRepair = resolve; });
+            const cancelled = await new Promise(resolve => { window.finishRepair = resolve; });
+            currentRepair = undefined;
             progress({ index: 1, end: true });
+            if (cancelled) return { ok: false, source: 'dependencies', error: '安装已取消' };
             Object.assign(env, {
               gitManaged: true, gitVersion: '2.56.1', bashVersion: '5.3.20', dependenciesReady: true
             });
@@ -77,6 +86,12 @@ async function checkRuntimeSetup(browser, origin) {
     assert(await button('启动本机 Host').isDisabled());
     assert(await button('一键安装 Pi 内核').isDisabled());
     assert(await button('重新安装内置 Host').isDisabled());
+    await button('取消安装').click();
+    await button('补齐依赖').waitFor();
+    assert.equal(await button('取消安装').count(), 0);
+    assert.equal(await page.evaluate(() => window.callbackCount()), 0);
+    await button('补齐依赖').click();
+    await page.getByText('正在验证 Git 和 Bash', { exact: true }).waitFor();
     await page.evaluate(() => window.finishRepair());
     await tools.getByText(/Git v2\.56\.1.*托管/).waitFor();
     await tools.getByText('Bash v5.3.20').waitFor();
@@ -85,7 +100,7 @@ async function checkRuntimeSetup(browser, origin) {
     assert(await button('一键安装 Pi 内核').isEnabled());
     assert.equal(await page.evaluate(() => window.callbackCount()), 0);
     assert.deepEqual(errors, []);
-    console.log('PASS desktop prerequisites, installation progress across navigation and managed tool versions');
+    console.log('PASS desktop prerequisites, progress across navigation, cancellation, retry and managed tool versions');
   } finally {
     await context.close();
   }

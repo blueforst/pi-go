@@ -42,11 +42,11 @@ function HostBuildInfo({ installed, bundled }: { installed?: string | null; bund
 export function LocalRuntimePage() {
   const {
     hosts, relayUrl, desktopEnv, desktopEnvLoading, desktopRuntimeTask, repairDesktopDependencies,
-    desktopInstallLog, desktopInstallProgress, fetchDesktopEnvStatus, installDesktopLocalHost, installOrUpdateDesktopPi,
+    desktopInstallLog, desktopInstallProgress, desktopInstallCancel, fetchDesktopEnvStatus, installDesktopLocalHost, installOrUpdateDesktopPi,
     pairHostWithShortCode, startDesktopLocalHost, stopDesktopLocalHost, showToast
   } = useAppFields(
     'hosts', 'relayUrl', 'desktopEnv', 'desktopEnvLoading', 'desktopRuntimeTask', 'repairDesktopDependencies',
-    'desktopInstallLog', 'desktopInstallProgress', 'fetchDesktopEnvStatus', 'installDesktopLocalHost',
+    'desktopInstallLog', 'desktopInstallProgress', 'desktopInstallCancel', 'fetchDesktopEnvStatus', 'installDesktopLocalHost',
     'installOrUpdateDesktopPi', 'pairHostWithShortCode', 'startDesktopLocalHost',
     'stopDesktopLocalHost', 'showToast'
   );
@@ -144,6 +144,7 @@ export function LocalRuntimePage() {
             env={desktopEnv}
             busy={runtimeBusy}
             onRepair={() => void repairDesktopDependencies()}
+            onCancel={desktopInstallCancel}
             progress={desktopInstallProgress || (desktopEnvLoading && !desktopEnv ? '正在检测本机环境…' : '')}
           />
         )}

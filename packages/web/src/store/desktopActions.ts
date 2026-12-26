@@ -110,14 +110,31 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
       };
       const automatic = get().desktopEnv?.dependenciesReady !== undefined;
       let acceptingProgress = true;
-      const progress = (message: string) => {
-        if (acceptingProgress) set({ desktopInstallProgress: message });
+      let cancelling = false;
+      const progress: InstallProgress = (message, cancel) => {
+        if (!acceptingProgress || cancelling) return;
+        const requestCancel = async () => {
+          if (!acceptingProgress || cancelling || !cancel) return;
+          cancelling = true;
+          set({ desktopInstallProgress: '正在取消安装…', desktopInstallCancel: null });
+          // Keep the install lock until the original command has cleaned up.
+          const accepted = await cancel().catch(() => false);
+          if (!accepted && acceptingProgress) {
+            cancelling = false;
+            progress(message, cancel);
+            get().showToast('未能取消安装，请重试');
+          }
+        };
+        set({
+          desktopInstallProgress: message,
+          desktopInstallCancel: cancel && get().desktopEnv?.canCancelInstall ? requestCancel : null
+        });
       };
       set({ desktopInstallProgress: '正在准备安装…', desktopInstallLog: '' });
       try {
         const result = await command(automatic ? progress : undefined);
         acceptingProgress = false;
-        set({ desktopInstallLog: result.output || result.error || '' });
+        set({ desktopInstallCancel: null, desktopInstallLog: result.output || result.error || '' });
         if (result.ok) {
           get().showToast(result.warning
             ? '安装已完成，部分依赖尚未配置，请查看安装输出'
@@ -138,7 +155,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         return null;
       } finally {
         acceptingProgress = false;
-        set({ desktopInstallProgress: '' });
+        set({ desktopInstallProgress: '', desktopInstallCancel: null });
       }
     });
   }

@@ -119,7 +119,7 @@ pi-go/
 外网部署、切网重连和任务超时处理请参阅[外网连接和任务恢复](docs/CONNECTION_RECOVERY.md)。
 长会话内存管理、历史分页和压力测试请参阅[长会话性能复测](docs/LONG_SESSION_PERFORMANCE.md)。
 通过 Relay 分发四端离线签名自更新请参阅[四端自更新指南](docs/SELF_UPDATE.md)。
-Windows 桌面端可直接安装内置 Host，操作步骤见 [Windows 安装与测试指南](docs/WINDOWS_DESKTOP.md)。
+Windows 桌面端安装内置 Host 或 Pi 时会自动补齐 Node.js、npm、Git 和 Bash。离线包、取消与重试方法见 [Windows 安装与测试指南](docs/WINDOWS_DESKTOP.md)。
 
 ### 方式一：Docker Compose 一键部署（Relay + Host）
 

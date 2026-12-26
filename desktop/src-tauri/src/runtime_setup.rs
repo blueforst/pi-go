@@ -4,10 +4,39 @@ use super::{
     build_effective_path, dependencies, desktop_runtime_root, find_command_in_path, host_bundle,
     install_recovery,
     runtime_install::{self, Runtime},
-    DesktopInstallResult, LocalHostState, DEFAULT_PI_PACKAGE,
+    CancelToken, DesktopInstallResult, LocalHostState, DEFAULT_PI_PACKAGE,
 };
 use std::path::Path;
+use std::sync::{Arc, Mutex, Weak};
 use tauri::State;
+
+// Independent of the install lock so the cancel command never waits for
+// npm/curl. A delayed click must not cancel a newer installation.
+#[derive(Default)]
+pub(super) struct ActiveInstall(Mutex<(Option<u32>, Weak<CancelToken>)>);
+
+impl ActiveInstall {
+    fn register(&self, channel: Option<u32>, token: &Arc<CancelToken>) {
+        *self.0.lock().unwrap() = (channel, Arc::downgrade(token));
+    }
+
+    pub(super) fn cancel(&self, channel: Option<u32>) -> bool {
+        let active = self.0.lock().unwrap();
+        if channel.is_some() && channel != active.0 {
+            return false;
+        }
+        let Some(token) = active.1.upgrade() else {
+            return false;
+        };
+        token.cancel();
+        true
+    }
+}
+
+#[tauri::command]
+pub(super) fn cancel_local_install(state: State<'_, LocalHostState>, id: u32) -> bool {
+    state.active_install.cancel(Some(id))
+}
 
 fn is_valid_pi_package_spec(spec: &str) -> bool {
     let trimmed = spec.trim();
@@ -75,17 +104,23 @@ impl Task<'_> {
         }
     }
 
-    fn install(&self, root: &Path, path: &str) -> Result<DesktopInstallResult, String> {
+    fn install(
+        &self,
+        root: &Path,
+        path: &str,
+        cancel: &CancelToken,
+    ) -> Result<DesktopInstallResult, String> {
+        cancel.check()?;
         let npm = || find_command_in_path("npm", path).ok_or("未能找到 npm");
         match self {
-            Self::Host { relay } => host_bundle::install(root, *relay),
+            Self::Host { relay } => host_bundle::install(root, *relay, cancel),
             Self::NpmHost(spec) => {
-                runtime_install::install_npm(Runtime::Host, root, &npm()?, path, spec)
+                runtime_install::install_npm(Runtime::Host, root, &npm()?, path, spec, cancel)
             }
             Self::Pi {
                 spec,
                 global: false,
-            } => runtime_install::install_npm(Runtime::Pi, root, &npm()?, path, spec),
+            } => runtime_install::install_npm(Runtime::Pi, root, &npm()?, path, spec, cancel),
             Self::Pi { spec, global: true } => {
                 runtime_install::install_global_pi(&npm()?, path, spec)
             }
@@ -118,6 +153,13 @@ fn setup(
     let Ok(_installing) = state.installing.try_lock() else {
         return DesktopInstallResult::failure(source, "正在安装运行环境或启动 Host");
     };
+    let cancel = Arc::new(CancelToken::default());
+    // A global npm install writes in place and has no rollback directory.
+    if !matches!(task, Task::Pi { global: true, .. }) {
+        state
+            .active_install
+            .register(progress.as_ref().map(|p| p.id()), &cancel);
+    }
     if matches!(task, Task::Host { .. } | Task::NpmHost(_)) && state.status().running {
         return DesktopInstallResult::failure(source, "请先停止本机 Host 再安装");
     }
@@ -128,19 +170,25 @@ fn setup(
     };
     let path = build_effective_path();
     let needs_npm = !matches!(task, Task::Host { .. });
-    let report =
-        match dependencies::ensure(&root, &root.join("downloads"), &path, needs_npm, announce) {
-            Ok(report) => report,
-            Err(e) => return DesktopInstallResult::failure("dependencies", e),
-        };
+    let report = match dependencies::ensure(
+        &root,
+        &root.join("downloads"),
+        &path,
+        needs_npm,
+        &cancel,
+        announce,
+    ) {
+        Ok(report) => report,
+        Err(e) => return DesktopInstallResult::failure("dependencies", e),
+    };
     match task {
         Task::Pi { .. } => announce("正在安装 Pi 内核"),
         Task::Host { .. } | Task::NpmHost(_) => announce("正在安装本机 Host"),
         Task::Dependencies => {}
     }
-    let mut result = task
-        .install(&root, &path)
-        .unwrap_or_else(|e| DesktopInstallResult::failure(source, e));
+    let mut result = task.install(&root, &path, &cancel).unwrap_or_else(|e| {
+        DesktopInstallResult::failure(source, cancel.check().err().unwrap_or(&e))
+    });
     let mut log = report.log;
     if let Some(warning) = report.warning {
         // An optional tool failing is a warning during Host/Pi installation,
@@ -219,4 +267,24 @@ pub(super) fn install_or_update_local_pi(
         global: global_install.unwrap_or(false),
     };
     setup(&state, task, webview, progress)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_only_applies_to_the_current_channel_and_lifetime() {
+        let active = ActiveInstall::default();
+        let token = Arc::new(CancelToken::default());
+        active.register(Some(1), &token);
+        drop(token);
+        assert!(!active.cancel(Some(1)));
+        let retry = Arc::new(CancelToken::default());
+        active.register(Some(2), &retry);
+        assert!(!active.cancel(Some(1)));
+        retry.check().unwrap();
+        assert!(active.cancel(Some(2)));
+        assert!(retry.check().is_err());
+    }
 }

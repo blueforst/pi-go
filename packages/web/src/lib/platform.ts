@@ -120,10 +120,13 @@ export function initNativeBridge(): void {
   const tauriInvoke = win.__TAURI_INTERNALS__?.invoke;
   if (typeof tauriInvoke === 'function') {
     // The browser and older shells do not need the native channel code.
-    const progressArgs = async (onProgress?: InstallProgress) => {
+    const progressArgs = async (onProgress?: InstallProgress, cancellable = true) => {
       if (!onProgress || typeof win.__TAURI_INTERNALS__?.transformCallback !== 'function') return {};
       const { Channel } = await import('@tauri-apps/api/core');
-      return { progress: new Channel<string>(onProgress) };
+      const progress = new Channel<string>();
+      const cancel = cancellable ? () => tauriInvoke<boolean>('cancel_local_install', { id: progress.id }) : undefined;
+      progress.onmessage = message => onProgress(message, cancel);
+      return { progress };
     };
     const appVersion = getCompiledAppVersion();
     const appBuildId = getCompiledBuildId();
@@ -158,7 +161,7 @@ export function initNativeBridge(): void {
         }),
       installOrUpdateLocalPi: async (opts, onProgress) =>
         tauriInvoke<DesktopInstallResult>('install_or_update_local_pi', {
-          ...await progressArgs(onProgress),
+          ...await progressArgs(onProgress, !opts?.globalInstall),
           packageSpec: opts?.packageSpec ?? null,
           globalInstall: Boolean(opts?.globalInstall)
         }),

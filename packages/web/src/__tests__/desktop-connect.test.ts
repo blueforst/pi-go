@@ -1,4 +1,4 @@
-import { bytesToBase64Url, utf8ToBytes } from '@pi-go/protocol';
+import { bytesToBase64Url, utf8ToBytes, type InstallProgress } from '@pi-go/protocol';
 import { parsePairingLink } from '../lib/pairingLink';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clientSocketAddress, isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
@@ -248,6 +248,53 @@ describe('Desktop routing', () => {
       expect(bridge.getDesktopEnvStatus).toHaveBeenLastCalledWith(expect.objectContaining({ checkLatest: false }));
     } finally {
       release();
+      useAppStore.setState(initial, true);
+    }
+  });
+
+  it('keeps cancellation tied to the active install until its cleanup completes', async () => {
+    const { useAppStore } = await import('../store/useAppStore');
+    const initial = useAppStore.getState();
+    const cancel = vi.fn().mockRejectedValueOnce(new Error('IPC failed')).mockResolvedValue(true);
+    let release!: () => void;
+    let report!: InstallProgress;
+    const bridge = {
+      kind: 'desktop-tauri',
+      installLocalHost: async (_options: unknown, progress: InstallProgress) => {
+        report = progress;
+        progress('正在下载 Host', cancel);
+        await new Promise<void>(resolve => { release = resolve; });
+        return { ok: false, error: '安装已取消' };
+      },
+      getDesktopEnvStatus: async () => ({ dependenciesReady: true, canCancelInstall: true })
+    };
+    vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: bridge });
+    const get = useAppStore.getState;
+    useAppStore.setState({ showToast: vi.fn() });
+    try {
+      await get().fetchDesktopEnvStatus();
+      const install = get().installDesktopLocalHost();
+      const stale = get().desktopInstallCancel!;
+      await stale();
+      expect(get().desktopInstallProgress).toBe('正在下载 Host');
+      await get().desktopInstallCancel!();
+      stale();
+      report('正在解压 Host', cancel);
+      expect(get().desktopInstallCancel).toBeNull();
+      expect(get().desktopInstallProgress).toBe('正在取消安装…');
+      expect(await get().installDesktopLocalHost()).toBeNull();
+      release();
+      expect((await install)?.ok).toBe(false);
+      expect(get().desktopRuntimeTask).toBeNull();
+      expect(get().desktopInstallLog).toBe('安装已取消');
+      const retry = get().installDesktopLocalHost();
+      stale();
+      expect(cancel).toHaveBeenCalledTimes(2);
+      expect(get().desktopInstallProgress).toBe('正在下载 Host');
+      release();
+      await retry;
+    } finally {
+      release?.();
       useAppStore.setState(initial, true);
     }
   });
