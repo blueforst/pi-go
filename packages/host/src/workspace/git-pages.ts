@@ -1,11 +1,9 @@
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { WORKSPACE_GIT_PAGE_SIZE as PAGE, type WorkspaceGitOptions } from '@pi-go/protocol';
+import { GitSnapshots } from './git-snapshots.js';
 import { GitCommand } from './git-command.js';
 import { GIT_INDEX_BUDGET, GitPageIndex, matchesPath, pageOffset, pathQuery } from './git-page-index.js';
 import { pathBatches, readStatus, type Change } from './git-status.js';
-
-const MAX_SNAPSHOTS = 4;
 
 interface Listing {
   branch: string;
@@ -25,7 +23,7 @@ interface Snapshot extends Listing {
   root: string;
   cwd: string;
   prefix: string;
-  rows: GitPageIndex;
+  rows: GitPageIndex<Change>;
 }
 
 interface PendingScan {
@@ -47,7 +45,7 @@ async function scan(
   if (!location) return null;
   const { git, prefix } = location;
   const query = pathQuery(options.query);
-  const rows = retain && new GitPageIndex();
+  const rows = retain && new GitPageIndex(matchesPath, PAGE, GIT_INDEX_BUDGET);
   let totalFiles = 0;
   let matchedFiles = 0;
   let selected: Change[] = [];
@@ -64,7 +62,7 @@ async function scan(
     matchedFiles++;
   });
   const listing = { ...head, totalFiles };
-  const snapshotId = rows?.finish() ? retain?.({ ...listing, root, cwd: git.cwd, prefix, rows }) : undefined;
+  const snapshotId = totalFiles && rows?.finish() ? retain?.({ ...listing, root, cwd: git.cwd, prefix, rows }) : undefined;
   return { ...listing, git, selected, matchedFiles, offset: pageOffset(offset, matchedFiles), snapshotId };
 }
 
@@ -74,8 +72,8 @@ async function fromSnapshot(index: Snapshot, snapshotId: string, offset: number,
   const { cwd, prefix, branch, oid, totalFiles } = index;
   const git = new GitCommand(cwd);
   const page = await index.rows.page(pathQuery(options.query), offset);
-  const selected = options.file === undefined ? page.changes : page.changes.filter(change => matchesFile(change, options));
-  const result = { git, branch, oid, totalFiles, selected, offset: page.offset, matchedFiles: page.matchedFiles, snapshotId };
+  const selected = options.file === undefined ? page.items : page.items.filter(change => matchesFile(change, options));
+  const result = { git, branch, oid, totalFiles, selected, offset: page.offset, matchedFiles: page.total, snapshotId };
   if (options.summaryOnly && options.deferCounts) return result;
 
   const key = (change: Change) => JSON.stringify([change.path, change.originalPath, change.status]);
@@ -91,52 +89,27 @@ async function fromSnapshot(index: Snapshot, snapshotId: string, offset: number,
 /** Owned by the daemon. Only an explicit token can reuse a completed scan.
  * Concurrent opens can share a scan. Refresh always requests a new listing. */
 export class GitChangeCache {
-  private readonly snapshots = new Map<string, { index: Snapshot; timer: NodeJS.Timeout; previous?: string }>();
+  private readonly snapshots: GitSnapshots<Snapshot>;
   private readonly pending = new Map<string, PendingScan>();
-  private bytes = 0;
 
-  constructor(private readonly ttlMs = 90_000) {}
-
-  private remove(id: string) {
-    const entry = this.snapshots.get(id);
-    if (!entry) return;
-    clearTimeout(entry.timer);
-    this.bytes -= entry.index.rows.bytes;
-    this.snapshots.delete(id);
+  constructor(ttlMs = 90_000) {
+    this.snapshots = new GitSnapshots(GIT_INDEX_BUDGET, ttlMs);
   }
 
   clear() {
     this.pending.clear();
-    for (const id of this.snapshots.keys()) this.remove(id);
-  }
-
-  private retain(index: Snapshot, previous?: string) {
-    for (const id of this.snapshots.keys()) {
-      if (this.snapshots.size < MAX_SNAPSHOTS && this.bytes + index.rows.bytes <= GIT_INDEX_BUDGET) break;
-      this.remove(id);
-    }
-    const id = randomUUID();
-    const timer = setTimeout(() => this.remove(id), this.ttlMs).unref();
-    this.snapshots.set(id, { index, timer, previous });
-    this.bytes += index.rows.bytes;
-    return id;
+    this.snapshots.clear();
   }
 
   async load(root: string, options: WorkspaceGitOptions) {
     root = path.resolve(root);
     const offset = pageOffset(options.offset);
-    let id = options.snapshotId;
-    // A panel can remain open past expiry. Refresh once on its first patch
-    // and let subsequent expansions reuse that replacement until a new list.
-    if (id && !this.snapshots.has(id)) {
-      const replacement = [...this.snapshots].find(([, s]) => s.previous === id && s.index.root === root);
-      if (replacement) id = replacement[0];
-    }
-    const entry = id && this.snapshots.get(id);
-    if (id && entry && entry.index.root === root) {
-      const hit = await fromSnapshot(entry.index, id, offset, options);
+    const id = options.snapshotId;
+    const entry = this.snapshots.get(root, id);
+    if (entry) {
+      const hit = await fromSnapshot(entry.index, entry.id, offset, options);
       if (hit) return hit;
-      this.remove(id);
+      this.snapshots.remove(entry.id);
     }
     if (options.file !== undefined) {
       if (!id) return scan(root, offset, options);
@@ -160,8 +133,8 @@ export class GitChangeCache {
       const page = active.first.then(result => {
         if (!result?.totalFiles) return result;
         const id = result.snapshotId;
-        const entry = id && this.snapshots.get(id);
-        if (id && entry) return fromSnapshot(entry.index, id, offset, { query, summaryOnly: true, deferCounts: true });
+        const entry = this.snapshots.get(root, id);
+        if (entry) return fromSnapshot(entry.index, entry.id, offset, { query, summaryOnly: true, deferCounts: true });
         // An oversized or invalidated index can't supply another page. Stream
         // just that selection without building another discarded index.
         return scan(root, offset, { query });
@@ -171,7 +144,7 @@ export class GitChangeCache {
     }
     const first: Promise<Page | null> = scan(root, offset, { query }, index => {
       const pending = this.pending.get(root);
-      return pending?.first === first ? this.retain(index, pending.previous) : '';
+      return pending?.first === first ? this.snapshots.retain(index, index.rows.bytes, pending.previous) : '';
     });
     this.pending.set(root, { first, pages: new Map([[key, first]]), previous: replaces });
     try {

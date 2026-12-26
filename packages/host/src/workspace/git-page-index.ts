@@ -4,8 +4,8 @@ import type { Change } from './git-status.js';
 
 export const GIT_INDEX_BUDGET = 24 * 1024 * 1024;
 
-export function pageOffset(offset = 0, total = Infinity) {
-  return Math.max(0, Math.floor(Math.min(Number(offset) || 0, total - 1) / PAGE) * PAGE);
+export function pageOffset(offset = 0, total = Infinity, limit: number = PAGE) {
+  return Math.max(0, Math.floor(Math.min(Number(offset) || 0, total - 1) / limit) * limit);
 }
 
 export function pathQuery(query?: string) {
@@ -16,23 +16,29 @@ export function pathQuery(query?: string) {
 }
 
 export function matchesPath(change: Change, query: string) {
-  return !query || change.path.toLowerCase().includes(query) || change.originalPath?.toLowerCase().includes(query);
+  return !query || change.path.toLowerCase().includes(query) || !!change.originalPath?.toLowerCase().includes(query);
 }
 
 // Each page is independent of the rest of Git's output. Retaining sliced
-// strings instead would keep the full porcelain chunks alive in V8.
-export class GitPageIndex {
+// strings instead would keep the full stdout chunks alive in V8.
+export class GitPageIndex<T> {
   private pages: Buffer[] = [];
-  private current: Change[] = [];
+  private current: T[] = [];
   private lastSearch?: { query: string; positions: Promise<Uint32Array> };
   private count = 0;
   bytes = 0;
 
-  add(change: Change) {
-    if (this.bytes > GIT_INDEX_BUDGET) return;
-    this.current.push(change);
+  constructor(
+    private readonly matches: (row: T, query: string) => boolean,
+    private readonly limit: number,
+    private readonly budget: number
+  ) {}
+
+  add(row: T) {
+    if (this.bytes > this.budget) return;
+    this.current.push(row);
     this.count++;
-    if (this.current.length === PAGE) this.flush();
+    if (this.current.length === this.limit) this.flush();
   }
 
   private flush() {
@@ -42,7 +48,7 @@ export class GitPageIndex {
     // Include space for one optional search result, even before its first use.
     this.bytes += length + this.current.length * Uint32Array.BYTES_PER_ELEMENT;
     this.current = [];
-    if (this.bytes > GIT_INDEX_BUDGET) {
+    if (this.bytes > this.budget) {
       this.pages = [];
       return;
     }
@@ -55,10 +61,10 @@ export class GitPageIndex {
 
   finish() {
     this.flush();
-    return this.pages.length > 0;
+    return this.bytes <= this.budget;
   }
 
-  private read(page: number): Change[] {
+  private read(page: number): T[] {
     return JSON.parse(this.pages[page]!.toString());
   }
 
@@ -67,9 +73,9 @@ export class GitPageIndex {
     let found = 0;
     let started = performance.now();
     for (let p = 0; p < this.pages.length; p++) {
-      const changes = this.read(p);
-      for (let i = 0; i < changes.length; i++) {
-        if (matchesPath(changes[i]!, query)) positions[found++] = p * PAGE + i;
+      const items = this.read(p);
+      for (let i = 0; i < items.length; i++) {
+        if (this.matches(items[i]!, query)) positions[found++] = p * this.limit + i;
       }
       // Keep chat and heartbeat processing responsive during a large search.
       if (performance.now() - started >= 4) {
@@ -82,23 +88,23 @@ export class GitPageIndex {
 
   async page(query: string, requested: number) {
     if (!query) {
-      const offset = pageOffset(requested, this.count);
-      return { offset, matchedFiles: this.count, changes: this.read(offset / PAGE) };
+      const offset = pageOffset(requested, this.count, this.limit);
+      return { offset, total: this.count, items: this.count ? this.read(offset / this.limit) : [] };
     }
     if (this.lastSearch?.query !== query) this.lastSearch = { query, positions: this.search(query) };
     const positions = await this.lastSearch.positions;
-    const offset = pageOffset(requested, positions.length);
+    const offset = pageOffset(requested, positions.length, this.limit);
     let current = -1;
-    let rows: Change[] = [];
-    const changes: Change[] = [];
-    for (const pos of positions.subarray(offset, offset + PAGE)) {
-      const page = Math.floor(pos / PAGE);
+    let rows: T[] = [];
+    const items: T[] = [];
+    for (const pos of positions.subarray(offset, offset + this.limit)) {
+      const page = Math.floor(pos / this.limit);
       if (current !== page) {
         rows = this.read(page);
         current = page;
       }
-      changes.push(rows[pos % PAGE]!);
+      items.push(rows[pos % this.limit]!);
     }
-    return { offset, matchedFiles: positions.length, changes };
+    return { offset, total: positions.length, items };
   }
 }
