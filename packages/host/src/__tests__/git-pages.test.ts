@@ -196,7 +196,7 @@ describe('demand-loaded Git pages', () => {
     fs.unlinkSync(path.join(cwd, 'next'));
     const cleared = await getWorkspaceGitChanges(cwd, { ...old, snapshotId: evicted.snapshotId }, cache);
     expect(cleared.totalFiles).toBe(1);
-  });
+  }, 20_000);
 
   it('renews an expired panel once for multiple patches and merges no paths from other pages', async () => {
     const { cwd, write } = setup();

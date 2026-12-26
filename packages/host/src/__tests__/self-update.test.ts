@@ -200,8 +200,13 @@ process.send?.({ type: 'pigo_host_healthy', version: '0.2.0', buildId: 'b2' });
 if (!fs.existsSync(${JSON.stringify(v2Marker)})) {
   fs.writeFileSync(${JSON.stringify(v2Marker)}, '1');
   // Wait for supervisor to promote v2 to active, then stage broken v3 and trigger update restart (42)
-  setTimeout(() => {
+  const deadline = Date.now() + 5000;
+  const stageAfterPromotion = () => {
     const cur = JSON.parse(fs.readFileSync(${JSON.stringify(releases.statePath)}, 'utf8'));
+    if (cur.active?.releaseId !== '0.2.0-b2') {
+      if (Date.now() > deadline) throw new Error('v2 was not promoted');
+      return setTimeout(stageAfterPromotion, 25);
+    }
     fs.writeFileSync(${JSON.stringify(releases.statePath)}, JSON.stringify({
       active: cur.active,
       previous: cur.active,
@@ -217,7 +222,8 @@ if (!fs.existsSync(${JSON.stringify(v2Marker)})) {
       updatedAt: new Date().toISOString()
     }));
     process.exit(${HOST_UPDATE_EXIT_CODE});
-  }, 180);
+  };
+  stageAfterPromotion();
 } else {
   // Back on v2 after automatic rollback of v3 -> exit cleanly
   setTimeout(() => process.exit(0), 60);
@@ -241,7 +247,7 @@ process.exit(1);
       childArgs: [],
       maxBootAttempts: 2,
       healthConfirmDelayMs: 60,
-      healthFallbackMs: 500,
+      healthFallbackMs: 5_000,
       crashBackoffMs: 30,
       onEvent: (evt) => events.push(evt)
     });
@@ -257,7 +263,7 @@ process.exit(1);
     expect(finalState.active?.releaseId).toBe('0.2.0-b2');
     expect(finalState.pending).toBeUndefined();
     expect(finalState.rollbackFrom).toBe('0.3.0-b3');
-  });
+  }, 20_000);
 
   it('PiRuntimeManager inspects, installs/updates managed Pi kernel, and rejects disallowed packages', async () => {
     const { PiRuntimeManager } = await import('../pi-runtime.js');

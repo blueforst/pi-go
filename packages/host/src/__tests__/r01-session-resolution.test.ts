@@ -148,8 +148,8 @@ describe('R01: session file resolution, resume vs create, and duplicate ID confl
       const sessionsDir = path.join(agentDir, 'sessions');
       const wsDir = makeTempDir('pigo-r01-real-ws-');
       cleanups.push(() => {
-        fs.rmSync(agentDir, { recursive: true, force: true });
-        fs.rmSync(wsDir, { recursive: true, force: true });
+        fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5 });
+        fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 5 });
       });
 
       const id = randomUUID();

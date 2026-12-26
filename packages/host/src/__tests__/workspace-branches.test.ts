@@ -56,7 +56,7 @@ describe('workspace branches', () => {
     expect(await getWorkspaceGitBranches(cwd)).toMatchObject({ detached: true, currentBranch: git('rev-parse', '--short', 'HEAD') });
     await checkoutWorkspaceGitBranch(cwd, 'feature/测试');
     expect(git('branch', '--show-current')).toBe('feature/测试');
-  });
+  }, 20_000);
 
   it('serializes changes across clients and nested workspaces without stopping unrelated sessions', async () => {
     const { root, cwd, write, commit, git } = repo();

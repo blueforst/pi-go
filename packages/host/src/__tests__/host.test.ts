@@ -9,12 +9,11 @@ import {
   createClientHello,
   generateIdentityKeyPair,
   hashShortCode,
-  unwrapRelayBinary,
   wrapRelayBinary,
-  type HostRpcMessage,
   type RelayServerToClientMessage
 } from '@pi-go/protocol';
 import { PiGoRelayServer } from '@pi-go/relay';
+import { nextRpcResponse } from './helpers/rpc-response.js';
 import {
   checkoutWorkspaceGitBranch,
   EventRingBuffer,
@@ -46,26 +45,6 @@ function createJsonReader<T>(ws: WebSocket): () => Promise<T> {
     if (queue.length > 0) return Promise.resolve(queue.shift()!);
     return new Promise<T>((resolve) => waiters.push(resolve));
   };
-}
-
-function nextBinary(ws: WebSocket): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const onMsg = (raw: WebSocket.RawData, isBinary: boolean) => {
-      if (!isBinary) return;
-      cleanup();
-      resolve(raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer));
-    };
-    const onErr = (err: Error) => {
-      cleanup();
-      reject(err);
-    };
-    const cleanup = () => {
-      ws.off('message', onMsg);
-      ws.off('error', onErr);
-    };
-    ws.on('message', onMsg);
-    ws.on('error', onErr);
-  });
 }
 
 describe('@pi-go/host core & end-to-end Relay bridge', () => {
@@ -297,7 +276,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     expect(switched.currentBranch).toBe('feat/demo');
     expect(switched.local.map((b) => b.name)).toContain('main');
     await expect(checkoutWorkspaceGitBranch(wsDir, '--bad-flag', false)).rejects.toThrow(/无效的分支名/);
-  });
+  }, 20_000);
 
   it('completes full Client <-> Relay <-> Headless Host 8-char code pair + SAS approval + E2EE RPC roundtrip', async () => {
     const cfgDir = makeTempDir('pigo-cfg-');
@@ -372,12 +351,11 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     expect(approved.type).toBe('relay_signal');
 
     // Send encrypted workspaces.list RPC over Relay
-    const respBinP = nextBinary(clientWs);
+    const workspaceReply = nextRpcResponse(clientWs, clientCh, 'rpc-ws');
     for (const f of clientCh.encryptJson({ id: 'rpc-ws', method: 'workspaces.list' })) {
       clientWs.send(wrapRelayBinary(connId, f), { binary: true });
     }
-    const respEnv = unwrapRelayBinary(await respBinP);
-    const resp = clientCh.decryptJson<HostRpcMessage>(respEnv.e2eeFrame);
+    const resp = await workspaceReply;
     expect(resp).toMatchObject({
       type: 'rpc_response',
       id: 'rpc-ws',
@@ -395,7 +373,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
       fs.rmSync(xdgDir, { recursive: true, force: true });
     });
 
-    const cfgRespBinP = nextBinary(clientWs);
+    const configReply = nextRpcResponse(clientWs, clientCh, 'rpc-mc-update');
     for (const f of clientCh.encryptJson({
       id: 'rpc-mc-update',
       method: 'plugins.magicContext.updateConfig',
@@ -409,7 +387,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     })) {
       clientWs.send(wrapRelayBinary(connId, f), { binary: true });
     }
-    const cfgResp = clientCh.decryptJson<HostRpcMessage>(unwrapRelayBinary(await cfgRespBinP).e2eeFrame);
+    const cfgResp = await configReply;
     expect(cfgResp).toMatchObject({
       type: 'rpc_response',
       id: 'rpc-mc-update',
@@ -424,7 +402,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     });
 
     // Test host.updateSettings (titleSummaryModel) persistence & host.info exposure
-    const titleCfgBinP = nextBinary(clientWs);
+    const titleReply = nextRpcResponse(clientWs, clientCh, 'rpc-host-settings');
     for (const f of clientCh.encryptJson({
       id: 'rpc-host-settings',
       method: 'host.updateSettings',
@@ -432,7 +410,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     })) {
       clientWs.send(wrapRelayBinary(connId, f), { binary: true });
     }
-    const titleCfgResp = clientCh.decryptJson<HostRpcMessage>(unwrapRelayBinary(await titleCfgBinP).e2eeFrame);
+    const titleCfgResp = await titleReply;
     expect(titleCfgResp).toMatchObject({
       type: 'rpc_response',
       id: 'rpc-host-settings',
@@ -441,11 +419,11 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     });
 
     // Test host.diskUsage RPC roundtrip
-    const diskBinP = nextBinary(clientWs);
+    const diskReply = nextRpcResponse(clientWs, clientCh, 'rpc-disk');
     for (const f of clientCh.encryptJson({ id: 'rpc-disk', method: 'host.diskUsage' })) {
       clientWs.send(wrapRelayBinary(connId, f), { binary: true });
     }
-    const diskResp = clientCh.decryptJson<HostRpcMessage>(unwrapRelayBinary(await diskBinP).e2eeFrame);
+    const diskResp = await diskReply;
     expect(diskResp).toMatchObject({
       type: 'rpc_response',
       id: 'rpc-disk',

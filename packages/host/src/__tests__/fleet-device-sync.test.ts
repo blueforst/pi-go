@@ -9,14 +9,13 @@ import {
   generateIdentityKeyPair,
   hashShortCode,
   signB64,
-  unwrapRelayBinary,
   utf8ToBytes,
   wrapRelayBinary,
-  type HostRpcMessage,
   type IdentityKeyPair,
   type RelayServerToClientMessage
 } from '@pi-go/protocol';
 import { PiGoRelayServer } from '@pi-go/relay';
+import { nextRpcResponse } from './helpers/rpc-response.js';
 import { PiGoHostDaemon } from '../daemon.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { PiConfigManager } from '../pi-config.js';
@@ -82,43 +81,6 @@ function createJsonReader<T>(ws: WebSocket): {
     }
   };
   return { next, nextWhere, drain: () => queue.splice(0) };
-}
-
-function nextRpcResponse(
-  ws: WebSocket, channel: ReturnType<typeof completeClientHandshake>, id: string, timeoutMs = 4000
-): Promise<HostRpcMessage> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error('Timed out waiting for RPC ' + id));
-    }, timeoutMs);
-    const onMsg = (raw: WebSocket.RawData, isBinary: boolean) => {
-      if (!isBinary) return;
-      // A devices_updated push may arrive between the handshake and the
-      // reply. Process each frame in order and match the requested RPC.
-      try {
-        const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer);
-        const msg = channel.decryptJson<HostRpcMessage>(unwrapRelayBinary(bytes).e2eeFrame);
-        if (msg?.type !== 'rpc_response' || msg.id !== id) return;
-        cleanup();
-        resolve(msg);
-      } catch (err) {
-        cleanup();
-        reject(err);
-      }
-    };
-    const onErr = (err: Error) => {
-      cleanup();
-      reject(err);
-    };
-    const cleanup = () => {
-      clearTimeout(timer);
-      ws.off('message', onMsg);
-      ws.off('error', onErr);
-    };
-    ws.on('message', onMsg);
-    ws.on('error', onErr);
-  });
 }
 
 async function authClientWithDiscover(
