@@ -20,6 +20,13 @@ export function selectHostInfo(s: SessionState) {
   return { id, name, status, shortStatus, detail, relayUrl, workspaces };
 }
 
+// Only fall back to the first workspace when there was no explicit choice.
+// A removed workspace must not redirect file or branch actions elsewhere.
+export function selectWorkspace(host: Pick<HostItem, 'workspaces'> | null | undefined, selectedId?: string) {
+  if (!host) return null;
+  return (selectedId ? host.workspaces.find(w => w.id === selectedId) : host.workspaces[0]) ?? null;
+}
+
 export function selectActiveChat(s: SessionState) {
   return selectActiveHost(s)?.chats.find((c) => c.id === s.activeChatId) ?? null;
 }

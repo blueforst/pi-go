@@ -1,6 +1,6 @@
 import { useHostInfo } from '../store/useAppFields';
 import { Collapse } from './ui/Collapse';
-import { createInspectorSelector } from '../store/sessionSelectors';
+import { createInspectorSelector, selectWorkspace } from '../store/sessionSelectors';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -101,7 +101,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
   const host = useHostInfo();
   const selectInspectorChat = useMemo(createInspectorSelector, []);
   const chat = useAppStore(plan.effectiveRightOpen ? selectInspectorChat : () => null);
-  const ws = host?.workspaces.find((w) => w.id === (chat?.wsId ?? blankWsId)) ?? host?.workspaces[0] ?? null;
+  const ws = selectWorkspace(host, chat?.wsId ?? blankWsId);
 
   // Single-pass static overview summary: independent of the 1s running clock so
   // long sessions never re-scan turns or clone all steps every second.
@@ -854,7 +854,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               const tabOverride = pluginRegistry.getTabOverride(detailTab, caps);
               if (tabOverride) return tabOverride.render(tabCtx);
               if (BUILTIN_TABS.some((t) => t.id === detailTab)) {
-                return <ConversationDetail tab={detailTab} host={host} chat={chat} workspace={ws} />;
+                return rightVisible && <ConversationDetail tab={detailTab} host={host} chat={chat} workspace={ws} />;
               }
               return extraPluginTabs.find((p) => p.id === detailTab)?.render(tabCtx) ?? null;
             })()}

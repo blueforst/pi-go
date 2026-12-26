@@ -1,6 +1,6 @@
 import { parsePairingLink } from '../lib/pairingLink';
 import type { ProviderSnapshot } from './providerActions';
-import { isPendingChatId } from './sessionSelectors';
+import { isPendingChatId, selectWorkspace } from './sessionSelectors';
 import { create } from 'zustand';
 import { createHostActions } from './hostActions';
 import { idleHostRequests, initialHostState } from './hostState';
@@ -1256,9 +1256,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!curChat || (isPendingChatId(curChat.id) && curChat.createFailed)) {
       const retryTempId = curChat && isPendingChatId(curChat.id) && curChat.createFailed ? curChat.id : null;
       const explicitWsId = (curChat?.wsId || s.blankWsId || '').trim();
-      const matchedWs = explicitWsId
-        ? host.workspaces.find((w) => w.id === explicitWsId)
-        : host.workspaces[0];
+      const matchedWs = selectWorkspace(host, explicitWsId);
       if (!matchedWs) {
         s.showToast('请先选择或添加有效的工作区目录');
         set({ activeSheet: 'picker' });

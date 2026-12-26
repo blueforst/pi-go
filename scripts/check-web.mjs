@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { checkWorkspaceViews } from './check-workspace-views.mjs';
 import { checkLocalPairing } from './check-local-pairing.mjs';
 
 const executablePath = [
@@ -326,6 +327,10 @@ try {
       if (width === 1380) {
         await checkLocalPairing(browser, 'http://127.0.0.1:' + port, listenPort);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'desktop disconnect');
+      }
+      if (width === 1380) {
+        await checkWorkspaceViews(browser, host, root, until);
+        await until(() => host.peers.size === 0 && relay.clients.size === 0, 'workspace disconnect');
       }
       await checkViewport(browser, relay, host, config, width);
     } finally {

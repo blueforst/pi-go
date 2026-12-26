@@ -1,3 +1,4 @@
+import { selectWorkspace } from '../store/sessionSelectors';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
 
@@ -281,4 +282,12 @@ describe('R03 (Web): blocks creating a session without a valid workspace and ope
     expect(after.blankWsId).toBe('other');
     expect(after.activeSheet).toBe('pair');
   });
+});
+
+it('does not redirect a missing workspace to an unrelated directory', () => {
+  const workspaces = ['alpha', 'beta'].map(id => ({ id, name: id, path: '/' + id, branch: 'main', files: [] }));
+  expect(selectWorkspace({ workspaces }, '')).toBe(workspaces[0]);
+  expect(selectWorkspace({ workspaces }, 'beta')).toBe(workspaces[1]);
+  expect(selectWorkspace({ workspaces }, 'missing')).toBeNull();
+  expect(selectWorkspace(null, 'beta')).toBeNull();
 });
