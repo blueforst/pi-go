@@ -157,6 +157,7 @@ export function SettingsPane() {
     activeHostId,
     providers,
     providerWarnings,
+    providerSaving,
     defaultModelKey,
     titleSummaryModel,
     relayUrl,
@@ -638,7 +639,7 @@ export function SettingsPane() {
     currentModelLevels
   ]);
 
-  const handleSaveModelDetail = useCallback((): boolean => {
+  const handleSaveModelDetail = useCallback(async (): Promise<boolean> => {
     if (!activeProv || !activeModel) return false;
     const levelsChanged = editModelThinkingLevels.join(',') !== currentModelLevels.join(',');
     const matchesPiDefault =
@@ -684,7 +685,7 @@ export function SettingsPane() {
       patch.maxTokens = parsedMax;
     }
 
-    updateModelConfig(activeProv.id, activeModel.id, patch);
+    if (!await updateModelConfig(activeProv.id, activeModel.id, patch)) return false;
     setEditModelCtx('');
     setEditModelMaxTokens('');
     return true;
@@ -723,13 +724,14 @@ export function SettingsPane() {
     return JSON.stringify(normDraft) !== JSON.stringify(normSaved);
   }, [settingsPage, activeProv, editingAuth, editUrl, editKey, editHeaders]);
 
-  const handleSaveProviderAuth = useCallback((): boolean => {
+  const handleSaveProviderAuth = useCallback(async (): Promise<boolean> => {
     if (!activeProv) return false;
-    updateProviderConfig(activeProv.id, {
+    const saved = await updateProviderConfig(activeProv.id, {
       baseUrl: editUrl,
       apiKey: editKey,
       headers: editHeaders.filter((h) => h.key.trim())
     });
+    if (!saved) return false;
     setEditKey('');
     setEditingAuth(false);
     return true;
@@ -781,7 +783,7 @@ export function SettingsPane() {
       return {
         visible: true,
         dirty: modelDetailDirty,
-        saving: false,
+        saving: providerSaving,
         label: '保存',
         onSave: handleSaveModelDetail,
         onRevert: handleRevertModelDetail
@@ -791,7 +793,7 @@ export function SettingsPane() {
       return {
         visible: true,
         dirty: providerAuthDirty,
-        saving: false,
+        saving: providerSaving,
         label: '保存',
         onSave: handleSaveProviderAuth,
         onRevert: handleRevertProviderAuth
@@ -822,6 +824,7 @@ export function SettingsPane() {
     handleRevertModelDetail,
     editingAuth,
     providerAuthDirty,
+    providerSaving,
     handleSaveProviderAuth,
     handleRevertProviderAuth,
     relayDirty,
@@ -849,13 +852,13 @@ export function SettingsPane() {
   }, [settingsPage, setSettingsPage, closeSettings]);
 
   const handleBack = useCallback(() => {
-    if (activeSaveState?.saving || confirmSaving) return;
+    if (activeSaveState?.saving || confirmSaving || providerSaving) return;
     if (shouldConfirmUnsavedBack(activeSaveState)) {
       setUnsavedConfirmOpen(true);
       return;
     }
     performBack();
-  }, [activeSaveState, confirmSaving, performBack]);
+  }, [activeSaveState, confirmSaving, providerSaving, performBack]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1126,7 +1129,12 @@ export function SettingsPane() {
       </header>
 
       <div className="flex-1 overflow-y-auto quiet-scroll px-3 pt-14 pb-8 overflow-x-hidden">
-        <div key={`${settingsPage}:${selectedProviderId ?? ''}:${selectedModelId ?? ''}`} className={`max-w-[640px] mx-auto space-y-3.5 ${pageAnimClass}`}>
+        <fieldset
+          key={`${settingsPage}:${selectedProviderId ?? ''}:${selectedModelId ?? ''}`}
+          disabled={providerSaving}
+          aria-busy={providerSaving}
+          className={`min-w-0 max-w-[640px] mx-auto space-y-3.5 ${pageAnimClass}`}
+        >
           {/* 1. SETTINGS HUB */}
           {settingsPage === 'hub' && (
             <>
@@ -1655,12 +1663,12 @@ export function SettingsPane() {
                           <button type="button" onClick={() => setAddingProvider(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               if (!newProvName.trim() || !newProvUrl.trim()) {
                                 showToast('请至少填写名称和 Base URL');
                                 return;
                               }
-                              const id = addCustomProvider({
+                              const id = await addCustomProvider({
                                 name: newProvName,
                                 id: newProvId,
                                 api: newProvApi,
@@ -1668,6 +1676,7 @@ export function SettingsPane() {
                                 apiKey: newProvKey,
                                 headers: newProvHeaders.filter((h) => h.key.trim())
                               });
+                              if (!id) return;
                               setAddingProvider(false);
                               setNewProvName('');
                               setNewProvId('');
@@ -2032,13 +2041,13 @@ export function SettingsPane() {
                             <button type="button" onClick={() => setAddingModel(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={async () => {
                                 if (!newModelId.trim()) {
                                   showToast('请填写 Model ID');
                                   return;
                                 }
                                 const name = newModelName.trim() || newModelId.trim();
-                                addCustomModel(activeProv.id, {
+                                const saved = await addCustomModel(activeProv.id, {
                                   id: newModelId.trim(),
                                   name,
                                   shortName: name.slice(0, 16),
@@ -2047,6 +2056,7 @@ export function SettingsPane() {
                                   thinkingLevels: newModelReasoning ? [...DEFAULT_REASONING_THINKING_LEVELS] : ['off'],
                                   vision: newModelVision
                                 });
+                                if (!saved) return;
                                 setNewModelId('');
                                 setNewModelName('');
                                 setAddingModel(false);
@@ -2302,10 +2312,7 @@ export function SettingsPane() {
                     <button
                       type="button"
                       disabled={!configured || isDef}
-                      onClick={() => {
-                        if (!activeModel.pinned) togglePinModel(activeProv.id, activeModel.id);
-                        setDefaultModel(mKey);
-                      }}
+                      onClick={() => void setDefaultModel(mKey)}
                       className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable dsh-row disabled:opacity-60"
                     >
                       <span className="text-[14.5px]">设为默认模型</span>
@@ -2443,12 +2450,10 @@ export function SettingsPane() {
                               editModelThinkingLevels.join(',') !== activeModel.defaultThinkingLevels.join(',')) && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const defLevels = activeModel.defaultThinkingLevels ?? ['off'];
-                                  setEditModelThinkingLevels([...defLevels]);
-                                  if (activeModel.thinkingLevelsCustom) {
-                                    updateModelConfig(activeProv.id, activeModel.id, { resetThinkingLevels: true });
-                                  }
+                                onClick={async () => {
+                                  if (activeModel.thinkingLevelsCustom &&
+                                      !await updateModelConfig(activeProv.id, activeModel.id, { resetThinkingLevels: true })) return;
+                                  setEditModelThinkingLevels([...(activeModel.defaultThinkingLevels ?? ['off'])]);
                                 }}
                                 className="text-[11px] font-medium pressable"
                                 style={{ color: 'var(--dsh-accent)' }}
@@ -2506,9 +2511,8 @@ export function SettingsPane() {
                 {activeModel.custom && (
                   <button
                     type="button"
-                    onClick={() => {
-                      deleteCustomModel(activeProv.id, activeModel.id);
-                      setSettingsPage('provider-detail');
+                    onClick={async () => {
+                      if (await deleteCustomModel(activeProv.id, activeModel.id)) setSettingsPage('provider-detail');
                     }}
                     className="w-full h-9 rounded-full text-xs font-medium pressable"
                     style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
@@ -4391,7 +4395,7 @@ export function SettingsPane() {
               </div>
             );
           })()}
-        </div>
+        </fieldset>
       </div>
 
       {unsavedConfirmOpen && activeSaveState && (

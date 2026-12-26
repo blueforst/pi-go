@@ -53,6 +53,7 @@ describe('Web Store: setTitleSummaryModel boolean result & rollback', () => {
   beforeEach(() => {
     useAppStore.setState({
       titleSummaryModel: 'openai/gpt-4o-mini',
+      activeHostId: 'h1',
       connectedHostId: 'h1',
       showToast: () => {}
     });
@@ -88,12 +89,21 @@ describe('Web Store: setTitleSummaryModel boolean result & rollback', () => {
     expect(toasts.at(-1)).toContain('network timeout');
   });
 
-  it('returns true for local-only updates when no host is connected', async () => {
+  it('does not mistake a disconnected host for a change to a local preference', async () => {
     connectedSpy = vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(false);
     useAppStore.setState({ connectedHostId: null });
+    expect(await useAppStore.getState().setTitleSummaryModel('other/m')).toBe(false);
+    expect(useAppStore.getState().titleSummaryModel).toBe('openai/gpt-4o-mini');
+  });
+
+  it('returns true for local-only updates when no host is selected', async () => {
+    connectedSpy = vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(false);
+    const toast = vi.fn();
+    useAppStore.setState({ activeHostId: '', connectedHostId: null, showToast: toast });
 
     const ok = await useAppStore.getState().setTitleSummaryModel('anthropic/claude-haiku');
     expect(ok).toBe(true);
     expect(useAppStore.getState().titleSummaryModel).toBe('anthropic/claude-haiku');
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('仅本次打开有效'));
   });
 });
