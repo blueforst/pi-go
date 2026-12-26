@@ -82,6 +82,8 @@ export type RelayHostToServerMessage =
       op: 'revoke';
       publicKey: string;
       deviceId?: string;
+      /** Original Host removal time, including after offline delivery. */
+      revokedAt?: string;
     }
   | {
       type: 'host_fleet_sync_mode';

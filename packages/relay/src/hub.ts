@@ -343,6 +343,7 @@ export class RelayHostHub {
 
   revokeFleetTrustedDevice(input: {
     publicKey: string;
+    revokedAt?: string;
     hostId?: string;
     hostName?: string;
   }): RelayFleetTrustedDevicesEnvelope {
@@ -353,12 +354,19 @@ export class RelayHostHub {
     if (!pk) {
       throw new Error('Missing device publicKey to revoke');
     }
+    const queuedAt = parseIsoMs(input.revokedAt);
+    // A retry can arrive after either an acknowledgement was lost or a
+    // newer pairing was approved on a different Host.
+    if (queuedAt && (
+      this.fleetDevices.revoked.some(r => r.publicKey === pk && parseIsoMs(r.revokedAt) >= queuedAt) ||
+      this.fleetDevices.devices.some(d => d.publicKey === pk && parseIsoMs(d.addedAt) > queuedAt)
+    )) return this.getFleetTrustedDevices();
     const now = new Date().toISOString();
     const nextDevices = this.fleetDevices.devices.filter((d) => d.publicKey !== pk);
     const nextRevoked = this.fleetDevices.revoked.filter((r) => r.publicKey !== pk);
     nextRevoked.push({
       publicKey: pk,
-      revokedAt: now,
+      revokedAt: queuedAt ? new Date(queuedAt).toISOString() : now,
       ...(input.hostId?.trim() ? { revokedByHostId: input.hostId.trim() } : {})
     });
     const next: RelayFleetTrustedDevicesEnvelope = {

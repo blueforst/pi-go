@@ -126,3 +126,60 @@ it('keeps credentials bound to the configured Relay when startup overrides are m
   expect(store.loadOrCreateConfig({ relayUrl: 'https://relay.example/b', relaySecret: 'next' }))
     .toMatchObject({ relayUrl: 'https://relay.example/b', relaySecret: 'next' });
 });
+
+it('scopes offline removals to the original Relay and does not trust a stale device after an interrupted save', () => {
+  const relay = 'https://hub.example/pi';
+  const saved = store.addOrUpdateDevice(device);
+  expect(store.revokeDevice(device.id, relay)).toBe(true);
+  const [removal] = store.pendingRevocations('wss://hub.example/pi/ws/host');
+  expect(removal?.publicKey).toBe(device.publicKey);
+  expect(store.pendingRevocations('https://hub.example/other')).toEqual([]);
+  // Simulate shutdown right after the removal was persisted.
+  fs.writeFileSync(store.devicesPath, JSON.stringify([saved]));
+  const reopened = new HostStore(root);
+  expect(reopened.listDevices()).toEqual([]);
+  const snapshot = { revision: 1, updatedAt: saved.addedAt, devices: [saved], revoked: [] };
+  reopened.mergeFleetTrustedDevices(snapshot, relay);
+  expect(reopened.listDevices()).toEqual([]);
+  expect(reopened.pendingRevocations(relay)).toEqual([removal]);
+  reopened.mergeFleetTrustedDevices({ ...snapshot, devices: [], revoked: [removal!] }, relay);
+  expect(reopened.pendingRevocations(relay)).toEqual([]);
+  expect(reopened.listDevices()).toEqual([]);
+});
+
+it('lets a new explicit pairing supersede an offline removal locally or at another Host', () => {
+  const relay = 'https://hub.example';
+  store.addOrUpdateDevice(device);
+  store.revokeDevice(device.id, relay);
+  const again = store.addOrUpdateDevice(device);
+  expect(store.pendingRevocations(relay)).toEqual([]);
+  expect(store.listDevices()).toEqual([again]);
+  store.revokeDevice(device.id, relay);
+  const [removal] = store.pendingRevocations(relay);
+  const later = { ...again, addedAt: new Date(Date.parse(removal!.revokedAt) + 100).toISOString() };
+  store.mergeFleetTrustedDevices({ devices: [later], revoked: [], revision: 3, updatedAt: later.addedAt }, relay);
+  expect(store.listDevices()).toEqual([later]);
+  expect(store.pendingRevocations(relay)).toEqual([]);
+});
+
+it('rolls back a pending fleet removal when the local registry cannot be replaced', () => {
+  const relay = 'https://hub.example';
+  const saved = store.addOrUpdateDevice(device);
+  const rename = fs.renameSync;
+  vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === store.devicesPath) throw new Error('disk busy');
+    rename(from, to);
+  });
+  expect(() => store.revokeDevice(device.id, relay)).toThrow('disk busy');
+  expect(store.listDevices()).toEqual([saved]);
+  expect(store.pendingRevocations(relay)).toEqual([]);
+  expect(fs.readdirSync(root)).toEqual(['devices.json']);
+});
+
+it('does not ignore an unreadable offline removal log or overwrite it with a pairing', () => {
+  store.addOrUpdateDevice(device);
+  fs.writeFileSync(store.pendingRevocationsPath, '[{');
+  expect(() => store.listDevices()).toThrow('HOST_STORE_INVALID');
+  expect(() => store.addOrUpdateDevice(device)).toThrow('HOST_STORE_INVALID');
+  expect(fs.readFileSync(store.pendingRevocationsPath, 'utf8')).toBe('[{');
+});

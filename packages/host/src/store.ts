@@ -13,6 +13,7 @@ import {
   type PiProfileEnvelope,
   type PiRuntimeProfile,
   type RelayFleetTrustedDevicesEnvelope,
+  type RevokedDeviceTombstone,
   type TrustedDeviceSummary,
   type WorkspaceRecord
 } from '@pi-go/protocol';
@@ -62,6 +63,11 @@ function readRegistry<T>(filePath: string, empty: T, valid: (value: T) => boolea
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return empty;
     throw new Error(`HOST_STORE_UNREADABLE: 无法读取 ${filePath}，请检查磁盘和权限`, { cause: error });
   }
+  return parseRegistry(filePath, raw, empty, valid);
+}
+
+function parseRegistry<T>(filePath: string, raw: string | null, empty: T, valid: (value: T) => boolean): T {
+  if (raw === null) return empty;
   try {
     const value = JSON.parse(raw.replace(/^\uFEFF/, '')) as T;
     if (!valid(value)) throw new Error('Invalid registry contents');
@@ -87,6 +93,17 @@ function writeJsonAtomic(filePath: string, data: unknown, mode = 0o600): void {
   }
 }
 
+function validDevices(devices: TrustedDeviceSummary[]): boolean {
+  return Array.isArray(devices) && devices.every(d => nonEmpty(d?.id) && nonEmpty(d?.publicKey));
+}
+
+type PendingRevocation = RevokedDeviceTombstone & { relay: string };
+
+function validRevocations(rows: PendingRevocation[]): boolean {
+  return Array.isArray(rows) && rows.every(r =>
+    nonEmpty(r?.relay) && nonEmpty(r?.publicKey) && nonEmpty(r?.revokedAt) && Number.isFinite(Date.parse(r.revokedAt)));
+}
+
 export interface SessionMetaRecord {
   pinned?: boolean;
   archived?: boolean;
@@ -97,6 +114,7 @@ export class HostStore {
   readonly configDir: string;
   readonly configPath: string;
   readonly devicesPath: string;
+  readonly pendingRevocationsPath: string;
   readonly workspacesPath: string;
   readonly sessionMetaPath: string;
   readonly piProfilePath: string;
@@ -108,6 +126,7 @@ export class HostStore {
       path.join(os.homedir(), '.config', 'pi-go');
     this.configPath = path.join(this.configDir, 'config.json');
     this.devicesPath = path.join(this.configDir, 'devices.json');
+    this.pendingRevocationsPath = path.join(this.configDir, 'pending-revocations.json');
     this.workspacesPath = path.join(this.configDir, 'workspaces.json');
     this.sessionMetaPath = path.join(this.configDir, 'session-meta.json');
     this.piProfilePath = path.join(this.configDir, 'pi-profile.json');
@@ -194,10 +213,31 @@ export class HostStore {
     writeJsonAtomic(this.configPath, cfg, 0o600);
   }
 
+  private editDevices(edits: PiConfigEdits): TrustedDeviceSummary[] {
+    return edits.edit<TrustedDeviceSummary[]>(this.devicesPath, 0o600, (file, raw) =>
+      parseRegistry<TrustedDeviceSummary[]>(file, raw, [], validDevices));
+  }
+
+  private revocations(edits?: PiConfigEdits): PendingRevocation[] {
+    if (!edits) return readRegistry<PendingRevocation[]>(this.pendingRevocationsPath, [], validRevocations);
+    return edits.edit<PendingRevocation[]>(this.pendingRevocationsPath, 0o600, (file, raw) =>
+      parseRegistry<PendingRevocation[]>(file, raw, [], validRevocations));
+  }
+
+  pendingRevocations(relayUrl: string): RevokedDeviceTombstone[] {
+    const relay = normalizeRelayHttpBase(relayUrl);
+    return this.revocations().filter(r => r.relay === relay)
+      .map(({ publicKey, revokedAt }) => ({ publicKey, revokedAt }));
+  }
+
   listDevices(): TrustedDeviceSummary[] {
-    return readRegistry<TrustedDeviceSummary[]>(this.devicesPath, [], devices =>
-      Array.isArray(devices) && devices.every(d => nonEmpty(d?.id) && nonEmpty(d?.publicKey))
-    );
+    const devices = readRegistry<TrustedDeviceSummary[]>(this.devicesPath, [], validDevices);
+    if (!devices.length) return devices;
+    // A power loss between persisting a revocation and updating devices.json
+    // must not re-enable an old entry on the next startup.
+    const pending = this.revocations();
+    return pending.length ? devices.filter(d => !pending.some(r => r.publicKey === d.publicKey &&
+      (Date.parse(d.addedAt) || 0) <= Date.parse(r.revokedAt))) : devices;
   }
 
   getDevice(deviceIdOrPubKey: string): TrustedDeviceSummary | undefined {
@@ -210,39 +250,55 @@ export class HostStore {
 
   addOrUpdateDevice(dev: Omit<TrustedDeviceSummary, 'addedAt'>): TrustedDeviceSummary {
     if (!nonEmpty(dev.id) || !nonEmpty(dev.publicKey)) throw new Error('Missing device identity');
-    const list = this.listDevices();
-    const now = new Date().toISOString();
-    const idx = list.findIndex((d) => d.publicKey === dev.publicKey || d.id === dev.id);
-    if (idx >= 0) {
-      const updated: TrustedDeviceSummary = {
-        ...list[idx]!,
-        ...dev,
-        lastSeenAt: now
-      };
-      list[idx] = updated;
-      writeJsonAtomic(this.devicesPath, list, 0o600);
-      return updated;
-    }
-    const created: TrustedDeviceSummary = { ...dev, addedAt: now, lastSeenAt: now };
-    list.push(created);
-    writeJsonAtomic(this.devicesPath, list, 0o600);
-    return created;
+    const edits = new PiConfigEdits('HOST_STORE');
+    const list = this.editDevices(edits);
+    const pending = this.revocations(edits);
+    const idx = list.findIndex(d => d.publicKey === dev.publicKey || d.id === dev.id);
+    const old = list[idx];
+    const removals = pending.filter(r => r.publicKey === dev.publicKey);
+    const pairingAgain = removals.length > 0;
+    const now = new Date(Math.max(Date.now(), ...removals.map(r => Date.parse(r.revokedAt) + 1))).toISOString();
+    const saved: TrustedDeviceSummary = {
+      ...old, ...dev, addedAt: old && !pairingAgain ? old.addedAt : now, lastSeenAt: now
+    };
+    if (idx >= 0) list[idx] = saved;
+    else list.push(saved);
+    // A successful explicit pairing supersedes any unsent earlier removal.
+    if (pairingAgain) pending.splice(0, pending.length, ...pending.filter(r => r.publicKey !== dev.publicKey));
+    edits.commit();
+    return saved;
   }
 
-  revokeDevice(deviceIdOrPubKey: string): boolean {
-    const list = this.listDevices();
-    const next = list.filter((d) => d.id !== deviceIdOrPubKey && d.publicKey !== deviceIdOrPubKey);
-    if (next.length === list.length) return false;
-    writeJsonAtomic(this.devicesPath, next, 0o600);
+  revokeDevice(deviceIdOrPubKey: string, relayUrl?: string): boolean {
+    const edits = new PiConfigEdits('HOST_STORE');
+    const relay = relayUrl ? normalizeRelayHttpBase(relayUrl) : '';
+    // Write the removal first. A restart can then finish the local removal
+    // even if devices.json has not yet been replaced.
+    const pending = relay ? this.revocations(edits) : null;
+    const list = this.editDevices(edits);
+    const targets = list.filter(d => d.id === deviceIdOrPubKey || d.publicKey === deviceIdOrPubKey);
+    if (!targets.length) return false;
+    for (const device of targets) {
+      list.splice(list.indexOf(device), 1);
+      if (!pending) continue;
+      const old = pending.find(r => r.publicKey === device.publicKey && r.relay === relay);
+      const revokedAt = new Date(Math.max(Date.now(), Date.parse(device.addedAt) || 0)).toISOString();
+      if (old) old.revokedAt = revokedAt;
+      else pending.push({ publicKey: device.publicKey, relay, revokedAt });
+    }
+    edits.commit();
     return true;
   }
 
-  mergeFleetTrustedDevices(fleet: RelayFleetTrustedDevicesEnvelope): {
+  mergeFleetTrustedDevices(fleet: RelayFleetTrustedDevicesEnvelope, relayUrl = ''): {
     changed: boolean;
     addedPubKeys: string[];
     revokedPubKeys: string[];
   } {
-    const list = this.listDevices();
+    const edits = new PiConfigEdits('HOST_STORE');
+    const list = this.editDevices(edits);
+    const pending = this.revocations(edits);
+    const relay = normalizeRelayHttpBase(relayUrl);
     const parseMs = (iso?: string): number => {
       if (!iso) return 0;
       const ms = Date.parse(iso);
@@ -253,6 +309,17 @@ export class HostStore {
     for (const r of fleet.revoked ?? []) {
       if (!nonEmpty(r?.publicKey)) continue;
       revokedMap.set(r.publicKey.trim(), parseMs(r.revokedAt));
+    }
+
+    // Relay registration can deliver a stale snapshot before it receives
+    // our offline removals. A later explicit pairing can supersede them.
+    for (let i = pending.length - 1; i >= 0; i--) {
+      const row = pending[i]!;
+      if (row.relay !== relay) continue;
+      const at = parseMs(row.revokedAt);
+      const newerPair = fleet.devices?.some(d => d.publicKey === row.publicKey && parseMs(d.addedAt) > at);
+      if ((revokedMap.get(row.publicKey) ?? 0) >= at || newerPair) pending.splice(i, 1);
+      revokedMap.set(row.publicKey, Math.max(at, revokedMap.get(row.publicKey) ?? 0));
     }
 
     const next: TrustedDeviceSummary[] = [];
@@ -273,6 +340,8 @@ export class HostStore {
     for (const raw of fleet.devices ?? []) {
       if (!nonEmpty(raw?.id) || !nonEmpty(raw?.publicKey)) continue;
       const pk = raw.publicKey.trim();
+      const revAt = revokedMap.get(pk);
+      if (revAt !== undefined && parseMs(raw.addedAt) <= revAt) continue;
       const idx = next.findIndex((d) => d.publicKey === pk);
       if (idx < 0) {
         next.push({
@@ -299,9 +368,8 @@ export class HostStore {
       }
     }
 
-    if (changed) {
-      writeJsonAtomic(this.devicesPath, next, 0o600);
-    }
+    if (changed) list.splice(0, list.length, ...next);
+    edits.commit();
     return { changed, addedPubKeys, revokedPubKeys };
   }
 

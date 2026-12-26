@@ -79,6 +79,43 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     }
   });
 
+  it('keeps the Host connected and allows resync if the initial device merge cannot be saved', async () => {
+    relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret: 'test' });
+    const { port } = await relay.start();
+    const ws = await openWs(`ws://127.0.0.1:${port}/ws/host`);
+    openSockets.push(ws);
+    const host = generateIdentityKeyPair();
+    const messages: RelayServerToHostMessage[] = [];
+    ws.on('message', msg => messages.push(JSON.parse(msg.toString())));
+    vi.spyOn(relay.hub, 'mergeHostTrustedDevices').mockImplementationOnce(() => { throw new Error('disk busy'); });
+    const trustedDevices = [{
+      id: 'phone', name: 'Phone', publicKey: 'phone-key', platform: 'web', addedAt: new Date().toISOString()
+    }];
+    ws.send(JSON.stringify({
+      type: 'host_register', hostId: host.id, hostSignPub: host.publicKey, hostName: 'Test Host',
+      relaySecret: 'test', allowedClientPubKeys: ['phone-key'], trustedDevices
+    }));
+    await vi.waitFor(() => expect(messages.some(m => m.type === 'host_error')).toBe(true));
+    const health = await fetch(`http://127.0.0.1:${port}/healthz`);
+    expect(health.ok).toBe(true);
+    await health.text();
+    ws.send(JSON.stringify({ type: 'host_fleet_sync_mode', fleetDeviceSync: true, trustedDevices }));
+    await vi.waitFor(() => expect(messages.some(m => m.type === 'hub_trusted_devices')).toBe(true));
+    expect(relay.hub.getFleetTrustedDevices().devices).toEqual(trustedDevices);
+  });
+
+  it('deduplicates a retried removal and preserves a newer explicit pairing', () => {
+    relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret: 'test' });
+    const { hub } = relay;
+    const action = { publicKey: 'phone-key', revokedAt: '2026-01-01T12:00:00.000Z' };
+    const removed = hub.revokeFleetTrustedDevice(action);
+    expect(hub.revokeFleetTrustedDevice(action)).toEqual(removed);
+    const device = { id: 'phone', name: 'Phone', publicKey: action.publicKey, platform: 'web', addedAt: '2026-01-01T12:00:01.000Z' };
+    const added = hub.upsertFleetTrustedDevice({ device });
+    expect(hub.revokeFleetTrustedDevice(action)).toEqual(added);
+    expect(hub.revokeFleetTrustedDevice({ publicKey: action.publicKey }).devices).toEqual([]);
+  });
+
   it('stops with a host that has not registered yet, including clients delaying their close reply', async () => {
     relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret: 'test' });
     const { port } = await relay.start();

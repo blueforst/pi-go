@@ -126,6 +126,7 @@ export class PiGoHostDaemon {
   private relayWs: WebSocket | null = null;
   private relayRegistered = false;
   private relayFleetSyncEnabled = true;
+  private readonly sentRevocations = new Map<string, string>();
   private relayFailures = 0;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
@@ -463,17 +464,26 @@ export class PiGoHostDaemon {
     );
   }
 
-  private pushRevokedDeviceToRelay(publicKey: string, deviceId?: string): void {
-    if (!this.isFleetDeviceSyncEnabled() || !this.relayFleetSyncEnabled) return;
-    if (!this.relayWs || this.relayWs.readyState !== WebSocket.OPEN) return;
-    this.relayWs.send(
-      JSON.stringify({
-        type: 'host_trusted_devices_push',
-        op: 'revoke',
-        publicKey,
-        ...(deviceId ? { deviceId } : {})
-      })
-    );
+  private flushPendingRevocations(): void {
+    const { relayUrl } = this.config;
+    if (!relayUrl || !this.isFleetDeviceSyncEnabled() || !this.relayFleetSyncEnabled) return;
+    if (!this.relayRegistered || this.relayWs?.readyState !== WebSocket.OPEN) return;
+    try {
+      const pending = this.store.pendingRevocations(relayUrl);
+      let sent = false;
+      for (const { publicKey, revokedAt } of pending) {
+        // Older Relays only return a snapshot on the next registration.
+        if (this.sentRevocations.get(publicKey) === revokedAt) continue;
+        this.evictPeersByPublicKey(publicKey);
+        this.relayWs.send(JSON.stringify({ type: 'host_trusted_devices_push', op: 'revoke', publicKey, revokedAt }));
+        this.sentRevocations.set(publicKey, revokedAt);
+        sent = true;
+      }
+      if (sent) this.syncWhitelistToRelay();
+      if (!pending.length) this.sentRevocations.clear();
+    } catch (err) {
+      console.error('[pi-go] Cannot sync pending device removals', err);
+    }
   }
 
   private broadcastDevicesUpdated(): void {
@@ -492,7 +502,7 @@ export class PiGoHostDaemon {
   private handleHubTrustedDevices(fleet: RelayFleetTrustedDevicesEnvelope): void {
     if (!this.isFleetDeviceSyncEnabled()) return;
     try {
-      const merged = this.store.mergeFleetTrustedDevices(fleet);
+      const merged = this.store.mergeFleetTrustedDevices(fleet, this.config.relayUrl);
       for (const pk of merged.revokedPubKeys) {
         this.evictPeersByPublicKey(pk);
       }
@@ -687,7 +697,12 @@ export class PiGoHostDaemon {
     const ws = new WebSocket(wsUrl, { handshakeTimeout: 15_000 });
     this.relayWs = ws;
     this.relayRegistered = false;
+    this.sentRevocations.clear();
     monitorSocket(ws, this.heartbeatMs, () => this.relayWs === ws && this.relayRegistered);
+    ws.on('pong', () => {
+      // Also pick up removals made by the separate CLI process.
+      if (this.relayWs === ws) this.flushPendingRevocations();
+    });
 
     ws.on('open', () => {
       if (this.relayWs !== ws) return ws.terminate();
@@ -761,6 +776,10 @@ export class PiGoHostDaemon {
           this.relayFleetSyncEnabled = nextRelayFleetSync;
           this.broadcastDevicesUpdated();
         }
+        this.flushPendingRevocations();
+      } else if (msg.type === 'host_error') {
+        // Retry unacknowledged removals on the next heartbeat.
+        this.sentRevocations.clear();
       } else if (msg.type === 'hub_pi_defaults') {
         try {
           this.handleHubPiDefaults(msg.defaults);
@@ -1855,15 +1874,14 @@ export class PiGoHostDaemon {
 
       case 'devices.revoke': {
         const target = this.store.getDevice(req.params.deviceId);
-        const revoked = this.store.revokeDevice(req.params.deviceId);
+        const relayUrl = this.isFleetDeviceSyncEnabled() && this.relayFleetSyncEnabled ? this.config.relayUrl : undefined;
+        const revoked = this.store.revokeDevice(req.params.deviceId, relayUrl);
         if (revoked) {
           if (target?.publicKey) {
             this.evictPeersByPublicKey(target.publicKey);
           }
-          this.syncWhitelistToRelay();
-          if (target?.publicKey) {
-            this.pushRevokedDeviceToRelay(target.publicKey, target.id);
-          }
+          if (relayUrl) this.flushPendingRevocations();
+          else this.syncWhitelistToRelay();
           this.broadcastDevicesUpdated();
         }
         return {
@@ -1888,6 +1906,7 @@ export class PiGoHostDaemon {
               ...(enabled ? { trustedDevices: devices } : {})
             })
           );
+          if (enabled) this.flushPendingRevocations();
         }
         this.broadcastDevicesUpdated();
         return {

@@ -5,12 +5,12 @@ import path from 'node:path';
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-function readRaw(file: string): string | null {
+function readRaw(file: string, prefix = 'PI_CONFIG'): string | null {
   try {
     return fs.readFileSync(file, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw new Error(`PI_CONFIG_UNREADABLE: 无法读取 ${path.basename(file)}，请检查磁盘和权限`);
+    throw new Error(`${prefix}_UNREADABLE: 无法读取 ${path.basename(file)}，请检查磁盘和权限`);
   }
 }
 
@@ -74,11 +74,17 @@ interface Edit {
 export class PiConfigEdits {
   private readonly edits = new Map<string, Edit>();
 
-  edit<T extends object>(file: string, mode = 0o600): T {
+  constructor(private readonly prefix: 'PI_CONFIG' | 'HOST_STORE' = 'PI_CONFIG') {}
+
+  edit<T extends object>(
+    file: string,
+    mode = 0o600,
+    parse: (file: string, raw: string | null) => object = parseObject
+  ): T {
     const existing = this.edits.get(file);
     if (existing) return existing.data as T;
-    const raw = readRaw(file);
-    const data = parseObject(file, raw);
+    const raw = readRaw(file, this.prefix);
+    const data = parse(file, raw);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     // Edit the target of a linked config without replacing the link.
     const target = stat?.isSymbolicLink() ? fs.realpathSync(file) : file;
@@ -100,8 +106,8 @@ export class PiConfigEdits {
         fs.writeFileSync(tmp, body, { flag: 'wx', mode, flush: true });
       }
       for (const edit of staged) {
-        if (readRaw(edit.file) !== edit.raw) {
-          throw new Error(`PI_CONFIG_CHANGED: ${path.basename(edit.file)} 已被其他进程修改，请刷新后重试`);
+        if (readRaw(edit.file, this.prefix) !== edit.raw) {
+          throw new Error(`${this.prefix}_CHANGED: ${path.basename(edit.file)} 已被其他进程修改，请刷新后重试`);
         }
         fs.renameSync(edit.tmp, edit.file);
         replaced.push(edit);
@@ -111,7 +117,7 @@ export class PiConfigEdits {
       for (const { file, raw, tmp, body, mode } of replaced.reverse()) {
         try {
           // Never overwrite a newer external edit during rollback.
-          if (readRaw(file) !== body) throw new Error();
+          if (readRaw(file, this.prefix) !== body) throw new Error();
           if (raw === null) fs.unlinkSync(file);
           else {
             fs.writeFileSync(tmp, raw, { flag: 'wx', mode, flush: true });
@@ -121,7 +127,7 @@ export class PiConfigEdits {
           failed.push(path.basename(file));
         }
       }
-      if (failed.length) throw new Error(`PI_CONFIG_RESTORE_FAILED: 保存失败，需检查 ${failed.join('、')}`);
+      if (failed.length) throw new Error(`${this.prefix}_RESTORE_FAILED: 保存失败，需检查 ${failed.join('、')}`);
       throw error;
     } finally {
       for (const { tmp } of staged) {

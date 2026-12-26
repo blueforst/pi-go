@@ -22,7 +22,8 @@ import {
   type RelayHubCommandResult,
   type RelayHubSnapshot,
   type RelayServerToClientMessage,
-  type RelayServerToHostMessage
+  type RelayServerToHostMessage,
+  type TrustedDeviceSummary
 } from '@pi-go/protocol';
 import { ShortCodeGuard } from './short-code.js';
 import { sendFile } from './send-file.js';
@@ -275,6 +276,22 @@ export class PiGoRelayServer {
     if (!defaults) return;
     for (const host of this.hosts.values()) {
       sendJson(host.ws, { type: 'hub_pi_defaults', defaults });
+    }
+  }
+
+  private syncHostDevices(session: HostSession, devices?: TrustedDeviceSummary[]): void {
+    if (!session.fleetDeviceSync || this.hub.getPolicy().fleetDeviceSync === false) return;
+    try {
+      const changed = Array.isArray(devices) && devices.length > 0 && this.hub.mergeHostTrustedDevices({
+        devices, hostId: session.hostId, hostName: session.hostName
+      }).changed;
+      if (this.hub.hasFleetTrustedData()) {
+        sendJson(session.ws, { type: 'hub_trusted_devices', fleet: this.hub.getFleetTrustedDevices() });
+        if (changed) this.broadcastFleetTrustedDevices(session.hostId);
+      }
+    } catch (err) {
+      console.error('[pi-go-relay] Failed to sync fleet trusted devices', err);
+      sendJson(session.ws, { type: 'host_error', error: 'Failed to sync fleet trusted devices' });
     }
   }
 
@@ -687,23 +704,7 @@ export class PiGoRelayServer {
         if (piDefaults) {
           sendJson(ws, { type: 'hub_pi_defaults', defaults: piDefaults });
         }
-        if (hubPolicy.fleetDeviceSync !== false && session.fleetDeviceSync) {
-          let mergedChanged = false;
-          if (Array.isArray(msg.trustedDevices) && msg.trustedDevices.length > 0) {
-            const merged = this.hub.mergeHostTrustedDevices({
-              devices: msg.trustedDevices,
-              hostId: session.hostId,
-              hostName: session.hostName
-            });
-            mergedChanged = merged.changed;
-          }
-          if (this.hub.hasFleetTrustedData()) {
-            sendJson(ws, { type: 'hub_trusted_devices', fleet: this.hub.getFleetTrustedDevices() });
-            if (mergedChanged) {
-              this.broadcastFleetTrustedDevices(session.hostId);
-            }
-          }
-        }
+        this.syncHostDevices(session, msg.trustedDevices);
         const hostUpdate = this.updates.getTargetSummary('host');
         if (hostUpdate) {
           sendJson(ws, {
@@ -765,10 +766,12 @@ export class PiGoRelayServer {
           } else if (msg.op === 'revoke') {
             this.hub.revokeFleetTrustedDevice({
               publicKey: msg.publicKey,
+              revokedAt: msg.revokedAt,
               hostId: session.hostId,
               hostName: session.hostName
             });
-            this.broadcastFleetTrustedDevices(session.hostId);
+            // Echo the durable snapshot to the sender as its acknowledgement.
+            this.broadcastFleetTrustedDevices();
           }
         } catch (err) {
           sendJson(ws, {
@@ -781,23 +784,7 @@ export class PiGoRelayServer {
 
       if (msg.type === 'host_fleet_sync_mode') {
         session.fleetDeviceSync = Boolean(msg.fleetDeviceSync);
-        if (session.fleetDeviceSync && this.hub.getPolicy().fleetDeviceSync !== false) {
-          let mergedChanged = false;
-          if (Array.isArray(msg.trustedDevices) && msg.trustedDevices.length > 0) {
-            const merged = this.hub.mergeHostTrustedDevices({
-              devices: msg.trustedDevices,
-              hostId: session.hostId,
-              hostName: session.hostName
-            });
-            mergedChanged = merged.changed;
-          }
-          if (this.hub.hasFleetTrustedData()) {
-            sendJson(ws, { type: 'hub_trusted_devices', fleet: this.hub.getFleetTrustedDevices() });
-            if (mergedChanged) {
-              this.broadcastFleetTrustedDevices(session.hostId);
-            }
-          }
-        }
+        this.syncHostDevices(session, msg.trustedDevices);
         return;
       }
 

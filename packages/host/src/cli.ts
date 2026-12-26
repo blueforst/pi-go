@@ -119,7 +119,8 @@ async function main(): Promise<void> {
   if (cmd === 'devices') {
     const sub = args[1] || 'list';
     if (sub === 'revoke' && args[2]) {
-      const ok = store.revokeDevice(args[2]);
+      const config = store.readConfig();
+      const ok = store.revokeDevice(args[2], config?.fleetDeviceSync === false ? undefined : config?.relayUrl);
       console.log(ok ? `Revoked device ${args[2]}` : `Device not found: ${args[2]}`);
       return;
     }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import {
   completeClientHandshake,
@@ -149,7 +149,7 @@ describe('Fleet trusted-device sync & authenticated Relay host auto-discovery', 
   async function spawnHost(
     relayPort: number,
     hostName: string,
-    opts?: { fleetDeviceSync?: boolean; preSeedDevice?: { id: string; name: string; platform: string; publicKey: string; addedAt: string } }
+    opts?: { heartbeatMs?: number; fleetDeviceSync?: boolean; preSeedDevice?: { id: string; name: string; platform: string; publicKey: string; addedAt: string } }
   ) {
     const cfgDir = makeTempDir(`pigo-fleet-host-${hostName}-`);
     const agentDir = makeTempDir(`pigo-fleet-agent-${hostName}-`);
@@ -175,6 +175,7 @@ describe('Fleet trusted-device sync & authenticated Relay host auto-discovery', 
 
     const daemon = new PiGoHostDaemon({
       store,
+      heartbeatMs: opts?.heartbeatMs,
       piConfig: new PiConfigManager(agentDir),
       indexer: new ReadOnlySessionIndexer(sessDir),
       forceMockPi: true
@@ -190,6 +191,63 @@ describe('Fleet trusted-device sync & authenticated Relay host auto-discovery', 
       info: { hostId: cfg.identity.id, hostName: cfg.hostName, hostSignPub: cfg.identity.publicKey }
     };
   }
+
+  it('keeps a direct revocation through a Relay outage and Host restart before propagating it', async () => {
+    const dataDir = makeTempDir('pigo-offline-revoke-');
+    cleanups.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const opts = { host: '127.0.0.1', relaySecret: 'fleet-test-secret', dataDir };
+    const first = new PiGoRelayServer({ ...opts, port: 0 });
+    const { port } = await first.start();
+    cleanups.push(() => first.stop());
+    const device = {
+      id: 'phone', name: 'Phone', platform: 'web', publicKey: generateIdentityKeyPair().publicKey,
+      addedAt: new Date(Date.now() - 60_000).toISOString()
+    };
+    const direct = await spawnHost(port, 'Offline', { preSeedDevice: device });
+    const sibling = await spawnHost(port, 'Sibling');
+    await waitFor(() => sibling.store.isDeviceTrusted(device.publicKey));
+    await first.stop();
+    await waitFor(() => !direct.daemon['relayRegistered']);
+    const result = await direct.dispatch({ id: 'd', method: 'devices.revoke', params: { deviceId: device.id } });
+    expect(result).toMatchObject({ revoked: true, relayConnected: false });
+    expect(direct.store.isDeviceTrusted(device.publicKey)).toBe(false);
+    await direct.daemon.stop();
+
+    const next = new PiGoRelayServer({ ...opts, port });
+    await next.start();
+    cleanups.push(() => next.stop());
+    const reopened = new PiGoHostDaemon({
+      store: new HostStore(direct.store.configDir), piConfig: direct.daemon.piConfig, forceMockPi: true
+    });
+    await reopened.start();
+    cleanups.push(() => reopened.stop());
+    await waitFor(() => next.getHubSnapshot().hosts.length === 2);
+    expect(reopened.store.isDeviceTrusted(device.publicKey)).toBe(false);
+    await waitFor(() => !sibling.store.isDeviceTrusted(device.publicKey));
+    expect(next.hub.getFleetTrustedDevices().revoked.map(d => d.publicKey)).toContain(device.publicKey);
+    await waitFor(() => reopened.store.pendingRevocations(`http://127.0.0.1:${port}`).length === 0);
+  }, 15_000);
+
+  it('retries a CLI removal after a transient Relay write failure without resending successful changes', async () => {
+    const relay = new PiGoRelayServer({ host: '127.0.0.1', port: 0, relaySecret: 'fleet-test-secret' });
+    const { port } = await relay.start();
+    cleanups.push(() => relay.stop());
+    const device = {
+      id: 'phone', name: 'Phone', platform: 'web', publicKey: generateIdentityKeyPair().publicKey,
+      addedAt: new Date(Date.now() - 1000).toISOString()
+    };
+    const host = await spawnHost(port, 'Retrier', { heartbeatMs: 150, preSeedDevice: device });
+    await waitFor(() => relay.hub.getFleetTrustedDevices().devices.length === 1);
+    const revoke = vi.spyOn(relay.hub, 'revokeFleetTrustedDevice').mockImplementationOnce(() => {
+      throw new Error('disk busy');
+    });
+    const url = `http://127.0.0.1:${port}`;
+    new HostStore(host.store.configDir).revokeDevice(device.id, url);
+    await waitFor(() => host.store.pendingRevocations(url).length === 0);
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(relay.hub.getFleetTrustedDevices().devices).toEqual([]);
+    expect(relay.hub.getFleetTrustedDevices().revoked.map(d => d.publicKey)).toEqual([device.publicKey]);
+  });
 
   it('syncs paired device across same-Relay hosts, auto-discovers hosts (zero stranger leak), connects E2EE to sibling host, and enforces revocation tombstones', async () => {
     const relayDataDir = makeTempDir('pigo-relay-fleet-');
