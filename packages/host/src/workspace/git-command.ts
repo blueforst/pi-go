@@ -1,8 +1,27 @@
 import { execFile } from 'node:child_process';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { directoryKey } from '../host-paths.js';
 
 const exec = promisify(execFile);
+
+// Git for Windows uses the spelling of cwd as a literal pathspec, even when
+// core.ignorecase is enabled. A mismatched prefix hides tracked changes.
+async function diskSpelling(cwd: string, prefix: string) {
+  const parts = prefix.split('/').filter(Boolean);
+  let dir = path.resolve(await fs.realpath(cwd), '../'.repeat(parts.length));
+  let actual = '';
+  for (const part of parts) {
+    const names = await fs.readdir(dir);
+    const folded = part.toLowerCase();
+    const name = names.includes(part) ? part : names.find(n => n.toLowerCase() === folded);
+    if (!name) return;
+    dir = path.join(dir, name);
+    actual += name + '/';
+  }
+  if (actual !== prefix && directoryKey(dir) === directoryKey(cwd)) return { dir, prefix: actual };
+}
 
 function environment() {
   const env = { ...process.env };
@@ -67,5 +86,18 @@ export class GitCommand {
     const value = await this.run(['rev-parse', '--is-inside-work-tree', '--show-toplevel'], { allowNonRepo: true });
     if (!value.startsWith('true\n')) return null;
     return path.resolve(value.slice(5).replace(/\n$/, ''));
+  }
+
+  async statusLocation(): Promise<{ git: GitCommand; prefix: string } | null> {
+    const raw = await this.run(['rev-parse', '--is-inside-work-tree', '--show-prefix'], { allowNonRepo: true });
+    if (!raw.startsWith('true\n')) return null;
+    const prefix = raw.slice(5).replace(/\n$/, '');
+    if (prefix && (process.platform === 'win32' || process.platform === 'darwin')) {
+      // Parent directories can be traversable but not listable. Git can
+      // still operate in the original workspace in that case.
+      const disk = await diskSpelling(this.cwd, prefix).catch(() => undefined);
+      if (disk) return { git: new GitCommand(disk.dir, this.deadline - Date.now()), prefix: disk.prefix };
+    }
+    return { git: this, prefix };
   }
 }

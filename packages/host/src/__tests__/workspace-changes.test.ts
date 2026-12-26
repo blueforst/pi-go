@@ -38,6 +38,26 @@ describe('workspace Git changes', () => {
     expect((await getWorkspaceGitChanges(path.join(cwd, dir), { file: '../outside' })).files).toEqual([]);
   });
 
+  it('uses the actual nested directory name without merging case-sensitive siblings', async () => {
+    const { cwd, write, commit } = setup();
+    const spelling = 'Src 目录/Pages';
+    const alias = 'SRC 目录/pages';
+    write(spelling + '/active.txt', 'original\n');
+    const same = fs.existsSync(path.join(cwd, alias));
+    if (!same) write(alias + '/separate.txt', 'original\n');
+    commit();
+    const file = same ? 'active.txt' : 'separate.txt';
+    write(spelling + '/active.txt', 'edited\n');
+    if (!same) write(alias + '/separate.txt', 'edited\n');
+    write(alias + '/new.txt', 'new\n');
+    const root = path.join(cwd, alias);
+    const result = await getWorkspaceGitChanges(root, { summaryOnly: true });
+    expect(result.files.map(f => f.path).sort()).toEqual([file, 'new.txt'].sort());
+    const changes = await getWorkspaceGitChanges(root, { file });
+    expect(changes.files).toMatchObject([{ path: file, status: 'M', added: 1, deleted: 1 }]);
+    expect(changes.files[0]?.diff).toContain('+edited');
+  });
+
   it('keeps both sides of a rename even if the working file was then rewritten', async () => {
     const { cwd, write, git, commit } = setup();
     write('旧文件', 'line\n');

@@ -40,10 +40,9 @@ async function untracked(cwd: string, file: WorkspaceGitChange) {
 export async function getWorkspaceGitChanges(
   workspaceRoot: string, options: WorkspaceGitOptions = {}
 ): Promise<WorkspaceGitChangesResult> {
-  const git = new GitCommand(workspaceRoot);
-  const inside = await git.run(['rev-parse', '--is-inside-work-tree', '--show-prefix'], { allowNonRepo: true });
-  if (!inside.startsWith('true\n')) return { isGitRepo: false, branch: '', files: [] };
-  const prefix = inside.slice(5).replace(/\n$/, '');
+  const location = await new GitCommand(workspaceRoot).statusLocation();
+  if (!location) return { isGitRepo: false, branch: '', files: [] };
+  const { git, prefix } = location;
   const status = await git.run(['status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind', '--untracked-files=all', '--', '.']);
   const { branch, changes, oid } = parseStatus(status, prefix);
   const totalFiles = changes.length;
