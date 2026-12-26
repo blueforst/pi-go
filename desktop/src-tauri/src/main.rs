@@ -2,18 +2,18 @@
 
 mod command_capture;
 mod host_bundle;
+mod local_host;
 mod runtime_install;
 
-use command_group::GroupChild;
+use local_host::{LocalHostState, LocalHostStatus, LocalPairing};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{Manager, State};
 
 const DEFAULT_HOST_PORT: u16 = 7788;
@@ -34,37 +34,6 @@ fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-struct LocalHostState {
-    child: Mutex<Option<ManagedHost>>,
-    installing: Mutex<()>,
-}
-
-struct ManagedHost {
-    process: GroupChild,
-    port: u16,
-}
-
-impl ManagedHost {
-    fn status(&self) -> LocalHostStatus {
-        LocalHostStatus {
-            running: true,
-            managed_by_desktop: true,
-            pid: Some(self.process.id()),
-            direct_url: Some(format!("http://127.0.0.1:{}", self.port)),
-        }
-    }
-}
-
-impl Drop for ManagedHost {
-    fn drop(&mut self) {
-        // The supervisor spawns a daemon which in turn launches Pi workers.
-        // Killing only the supervisor leaves a listener behind on the next start.
-        if self.process.kill().is_ok() {
-            let _ = self.process.wait();
-        }
-    }
-}
-
 struct StagedDesktopUpdate {
     file_path: PathBuf,
     sha256: String,
@@ -73,15 +42,6 @@ struct StagedDesktopUpdate {
 
 struct DesktopUpdateState {
     staged: Mutex<Option<StagedDesktopUpdate>>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LocalHostStatus {
-    running: bool,
-    managed_by_desktop: bool,
-    pid: Option<u32>,
-    direct_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -528,71 +488,9 @@ fn resolve_target_port(explicit_port: Option<u16>) -> u16 {
     DEFAULT_HOST_PORT
 }
 
-// HTTP/1.0 with Connection: close keeps these small loopback responses unchunked.
-fn local_request(port: u16, pairing: bool) -> Option<Value> {
-    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(350)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(1)))
-        .ok()?;
-    let request = if pairing {
-        "POST /__local/pair/desktop"
-    } else {
-        "GET /healthz"
-    };
-    write!(stream,
-        "{request} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-    ).ok()?;
-    let mut buf = String::new();
-    stream.take(16 * 1024).read_to_string(&mut buf).ok()?;
-    let (headers, body) = buf.split_once("\r\n\r\n")?;
-    if !(headers.starts_with("HTTP/1.1 200 ") || headers.starts_with("HTTP/1.0 200 ")) {
-        return None;
-    }
-    serde_json::from_str(body).ok()
-}
-
-fn probe_healthz(port: u16) -> bool {
-    local_request(port, false).is_some_and(|json| {
-        json["ok"] == true && json["hostId"].as_str().is_some_and(|id| !id.is_empty())
-    })
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LocalPairing {
-    direct_url: String,
-    code: String,
-    host_sign_pub: String,
-}
-
-fn request_local_pairing(port: u16) -> Result<LocalPairing, String> {
-    let data = local_request(port, true)
-        .ok_or("无法向本机 Host 请求配对，请确认已启动并更新至支持桌面直连的版本")?;
-    let code = data["code"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("本机配对码无效")?;
-    let key = data["hostSignPub"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("本机 Host 不支持桌面直连，请先更新 Host")?;
-    Ok(LocalPairing {
-        direct_url: format!("ws://127.0.0.1:{port}/ws/direct"),
-        code: code.into(),
-        host_sign_pub: key.into(),
-    })
-}
-
 #[tauri::command(async)]
 fn pair_local_host(state: State<'_, LocalHostState>) -> Result<LocalPairing, String> {
-    let mut guard = state.child.lock().unwrap();
-    let host = guard.as_mut().ok_or("请先启动本机 Host")?;
-    if !matches!(host.process.try_wait(), Ok(None)) {
-        return Err("本机 Host 已停止".into());
-    }
-    request_local_pairing(host.port)
+    state.pair()
 }
 
 #[tauri::command]
@@ -1000,7 +898,7 @@ fn install_app_update_and_restart(
     #[cfg(target_os = "macos")]
     {
         Command::new("open")
-            .arg(&file_path)
+            .arg(file_path)
             .spawn()
             .map_err(|e| format!("Failed to open macOS update package: {e}"))?;
     }
@@ -1012,7 +910,7 @@ fn install_app_update_and_restart(
             let backup = PathBuf::from(format!("{appimage}.bak"));
             let _ = std::fs::remove_file(&backup);
             let _ = std::fs::rename(&current, &backup);
-            std::fs::copy(&file_path, &current)
+            std::fs::copy(file_path, &current)
                 .map_err(|e| format!("Failed to replace AppImage: {e}"))?;
             let _ = Command::new("chmod").args(["+x"]).arg(&current).status();
             Command::new(&current)
@@ -1020,7 +918,7 @@ fn install_app_update_and_restart(
                 .map_err(|e| format!("Failed to relaunch updated AppImage: {e}"))?;
         } else {
             Command::new("xdg-open")
-                .arg(&file_path)
+                .arg(file_path)
                 .spawn()
                 .map_err(|e| format!("Failed to open Linux update package: {e}"))?;
         }
@@ -1050,28 +948,6 @@ fn install_app_update_and_restart(
     Ok(())
 }
 
-impl LocalHostState {
-    fn status(&self) -> LocalHostStatus {
-        let mut guard = self.child.lock().unwrap();
-        if let Some(host) = guard.as_mut() {
-            if matches!(host.process.try_wait(), Ok(None)) {
-                return host.status();
-            }
-            *guard = None;
-        }
-        LocalHostStatus {
-            running: false,
-            managed_by_desktop: false,
-            pid: None,
-            direct_url: None,
-        }
-    }
-
-    fn stop(&self) {
-        *self.child.lock().unwrap() = None;
-    }
-}
-
 #[tauri::command(async)]
 fn local_host_status(state: State<'_, LocalHostState>) -> LocalHostStatus {
     state.status()
@@ -1085,82 +961,46 @@ fn start_local_host(
     relay_secret: Option<String>,
     host_name: Option<String>,
 ) -> Result<LocalHostStatus, String> {
-    let _installing = state
-        .installing
-        .try_lock()
-        .map_err(|_| "正在安装或启动 Host")?;
-    let current = state.status();
-    if current.running {
-        return Ok(current);
-    }
-    let mut guard = state.child.lock().unwrap();
     let target_port = resolve_target_port(port);
-    check_host_port(target_port)?;
-    let path_env = build_effective_path();
+    state.start(target_port, || {
+        let path_env = build_effective_path();
 
-    let LocalHostBinary { bin, pre_args, .. } =
-        resolve_local_host_binary(&path_env).ok_or_else(|| {
-            "未检测到本机 pi-go-host，请先在「设置 → 本机 Host 与 Pi 内核」中点击一键安装 Host"
-                .to_string()
-        })?;
+        let LocalHostBinary { bin, pre_args, .. } = resolve_local_host_binary(&path_env)
+            .ok_or_else(|| {
+                "未检测到本机 pi-go-host，请先在「设置 → 本机 Host 与 Pi 内核」中点击一键安装 Host"
+                    .to_string()
+            })?;
 
-    let mut cmd = cli_command(&bin, &path_env);
-    for arg in &pre_args {
-        cmd.arg(arg);
-    }
-    cmd.arg("supervisor");
-    cmd.env("PI_GO_LISTEN_PORT", target_port.to_string());
-    if let Some((pi_bin, true)) = resolve_local_pi_binary(&path_env) {
-        cmd.env("PI_BIN", pi_bin);
-    }
-    if let Some(url) = relay_url {
-        if !url.trim().is_empty() {
-            cmd.env("PI_GO_RELAY_URL", url.trim());
+        let mut cmd = cli_command(&bin, &path_env);
+        for arg in &pre_args {
+            cmd.arg(arg);
         }
-    }
-    if let Some(secret) = relay_secret {
-        if !secret.trim().is_empty() {
-            cmd.env("RELAY_SECRET", secret.trim());
+        cmd.arg("supervisor");
+        cmd.env("PI_GO_LISTEN_PORT", target_port.to_string());
+        if let Some((pi_bin, true)) = resolve_local_pi_binary(&path_env) {
+            cmd.env("PI_BIN", pi_bin);
         }
-    }
-    if let Some(name) = host_name {
-        if !name.trim().is_empty() {
-            cmd.env("PI_GO_HOST_NAME", name.trim());
+        if let Some(url) = relay_url {
+            if !url.trim().is_empty() {
+                cmd.env("PI_GO_RELAY_URL", url.trim());
+            }
         }
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        if let Some(secret) = relay_secret {
+            if !secret.trim().is_empty() {
+                cmd.env("RELAY_SECRET", secret.trim());
+            }
+        }
+        if let Some(name) = host_name {
+            if !name.trim().is_empty() {
+                cmd.env("PI_GO_HOST_NAME", name.trim());
+            }
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
 
-    let host = launch_host(&mut cmd, target_port)?;
-    let status = host.status();
-    *guard = Some(host);
-    Ok(status)
-}
-
-fn check_host_port(port: u16) -> Result<(), String> {
-    TcpListener::bind(("127.0.0.1", port))
-        .map(|_| ())
-        .map_err(|e| format!("本机端口 {port} 已被占用或无法监听，请更换端口 ({e})"))
-}
-
-fn launch_host(cmd: &mut Command, port: u16) -> Result<ManagedHost, String> {
-    let process =
-        command_capture::spawn_group(cmd).map_err(|e| format!("启动本机 pi-go-host 失败 ({e})"))?;
-    let mut host = ManagedHost { process, port };
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        if let Some(exit) = host.process.try_wait().map_err(|e| e.to_string())? {
-            return Err(format!("本机 pi-go-host 在端口 {port} 提前退出 ({exit})"));
-        }
-        if probe_healthz(port) {
-            return Ok(host);
-        }
-        std::thread::sleep(Duration::from_millis(120));
-    }
-    Err(format!(
-        "本机 Host 未能在 15 秒内就绪，请检查 Node.js 版本、Host 配置和端口 {port}"
-    ))
+        Ok(cmd)
+    })
 }
 
 #[tauri::command(async)]
@@ -1177,10 +1017,7 @@ fn pick_local_directory() -> Option<String> {
 
 fn main() {
     tauri::Builder::default()
-        .manage(LocalHostState {
-            child: Mutex::new(None),
-            installing: Mutex::new(()),
-        })
+        .manage(LocalHostState::default())
         .manage(DesktopUpdateState {
             staged: Mutex::new(None),
         })
@@ -1219,23 +1056,6 @@ mod tests {
             compute_file_sha256(&file).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-    }
-
-    #[test]
-    fn refuses_an_occupied_port_and_unrelated_http_response() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert!(check_host_port(port).is_err());
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0; 256];
-            let _ = stream.read(&mut buf).unwrap();
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ok\":true}")
-                .unwrap();
-        });
-        assert!(!probe_healthz(port));
-        server.join().unwrap();
     }
 
     #[cfg(all(feature = "bundled-host", windows))]
@@ -1299,53 +1119,5 @@ mod tests {
         .unwrap();
         std::fs::write(package.parent().unwrap().join("other.js"), b"").unwrap();
         assert!(npm_entry(&shim).is_none());
-    }
-
-    #[cfg(feature = "bundled-host")]
-    #[test]
-    fn bundled_supervisor_stops_its_daemon_and_reuses_the_port() {
-        let temp = tempfile::Builder::new()
-            .prefix("Pi 测试 & 本机 ")
-            .tempdir()
-            .unwrap();
-        let root = temp.path();
-        let port = TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        for _ in 0..2 {
-            let install = host_bundle::install(root, None).unwrap();
-            assert_eq!(install.source, "bundled");
-            let mut cmd = background_command("node");
-            cmd.arg(install.path.unwrap())
-                .arg("supervisor")
-                .env("PIGO_CONFIG_DIR", root.join("config"))
-                .env("PI_CODING_AGENT_DIR", root.join("agent"))
-                .env("PI_GO_LISTEN_PORT", port.to_string())
-                .env("PI_GO_AUTO_UPDATE", "0")
-                .env("PI_OFFLINE", "1")
-                .env_remove("PI_GO_RELAY_URL")
-                .env_remove("RELAY_SECRET")
-                .env_remove("PI_GO_WORKSPACES")
-                .stdin(Stdio::null());
-            check_host_port(port).unwrap();
-            let host = launch_host(&mut cmd, port).unwrap();
-            assert!(host.status().running);
-            assert!(probe_healthz(port));
-            let pairing = request_local_pairing(port).unwrap();
-            assert_eq!(
-                pairing.direct_url,
-                format!("ws://127.0.0.1:{port}/ws/direct")
-            );
-            assert_eq!(pairing.code.replace('-', "").len(), 8);
-            assert!(!pairing.host_sign_pub.is_empty());
-            drop(host);
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while check_host_port(port).is_err() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            check_host_port(port).unwrap();
-        }
     }
 }

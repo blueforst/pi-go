@@ -15,6 +15,24 @@ pub(super) fn spawn_group(command: &mut Command) -> io::Result<GroupChild> {
     group.spawn()
 }
 
+pub(super) fn terminate(child: &mut GroupChild) {
+    if child.kill().is_err() {
+        let _ = child.inner().kill();
+    }
+    #[cfg(windows)]
+    {
+        // GroupChild::wait() can wait indefinitely for a Windows job
+        // notification. Check the process handle directly and bound shutdown.
+        // Dropping the job also terminates its remaining descendants.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while matches!(child.inner().try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = child.wait();
+}
+
 fn read_log(mut file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let size = file.metadata()?.len();
@@ -61,10 +79,7 @@ pub(super) fn output(command: &mut Command, timeout: Duration) -> io::Result<Out
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
         }
     };
-    if child.kill().is_err() {
-        let _ = child.inner().kill();
-    }
-    let _ = child.inner().wait();
+    terminate(&mut child);
     Err(error)
 }
 
