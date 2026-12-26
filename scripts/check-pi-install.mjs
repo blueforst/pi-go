@@ -10,14 +10,16 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cliCommand } from '../packages/host/dist/cli-command.js';
-import { PiRuntimeManager } from '../packages/host/dist/pi-runtime.js';
+import { HostStore, PiConfigManager, PiGoHostDaemon, PiRuntimeManager, ReadOnlySessionIndexer } from '../packages/host/dist/index.js';
 import { packTarGz } from '../packages/host/dist/tarball.js';
 import { DEFAULT_PI_PACKAGE as name } from '../packages/protocol/dist/index.js';
 
 const archives = new Map();
 const versions = {};
 const root = mkdtempSync(join(tmpdir(), 'Pi 更新 & 100% '));
+let pauseRegistry = false;
 const server = createServer((req, res) => {
+  if (pauseRegistry) return;
   const path = decodeURIComponent(req.url);
   if (req.method === 'GET' && path === '/' + name) {
     res.setHeader('content-type', 'application/json');
@@ -106,6 +108,31 @@ try {
   }
   const last = await install('latest');
   assert(last.ok, last.error);
+  await checkActive('1.3.0');
+  const daemon = new PiGoHostDaemon({
+    store: new HostStore(root),
+    piConfig: new PiConfigManager(join(root, 'agent')),
+    indexer: new ReadOnlySessionIndexer(join(root, 'sessions')),
+    forceMockPi: true
+  });
+  pauseRegistry = true;
+  process.env.npm_config_cache = join(root, 'stall-cache');
+  const download = once(server, 'request', { signal: AbortSignal.timeout(25_000) });
+  const update = daemon.piRuntime.installOrUpdate();
+  try {
+    const [req] = await download;
+    const begin = Date.now();
+    await daemon.stop();
+    for (let i = 0; i < 40 && !req.socket.destroyed; i++) await delay(50);
+    assert(req.socket.destroyed, 'Host stopped with npm still downloading');
+    const result = await update;
+    assert(!result.ok && result.error.includes('取消'), result.error);
+    assert(!readdirSync(root).some(name => name.startsWith('.pi-runtime-update-')));
+    console.log('PASS', process.platform, 'stop Host with a stalled npm request in', Date.now() - begin, 'ms');
+  } finally {
+    server.closeAllConnections();
+    await update;
+  }
   await checkActive('1.3.0');
   console.log('PASS', process.platform, 'real npm with local fixtures, broken/missing versions, mismatched tag, rollback, interrupted backup & publish, activation');
 } finally {

@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runRuntimeCommand, type ExecRunner, type ExecRunnerResult } from './runtime-command.js';
 import { cliCommand, findBinInDir, findExecutable, isExecutableFile, piCommandPackage } from './cli-command.js';
 import { installRuntime, recoverRuntime } from './runtime-install.js';
 import fs from 'node:fs';
@@ -13,50 +14,14 @@ import {
   type PiUpdateResult
 } from '@pi-go/protocol';
 
-export interface ExecRunnerResult {
-  stdout: string;
-  stderr: string;
-}
-
-export type ExecRunner = (
-  cmd: string,
-  args: string[],
-  opts?: { timeoutMs?: number; cwd?: string }
-) => Promise<ExecRunnerResult>;
+export type { ExecRunner, ExecRunnerResult } from './runtime-command.js';
 
 export interface PiRuntimeManagerOptions {
   configDir: string;
   desktopRuntimeDir?: string;
   execRunner?: ExecRunner;
   canActivate?: () => boolean;
-}
-
-function defaultExecRunner(
-  cmd: string,
-  args: string[],
-  opts?: { timeoutMs?: number; cwd?: string }
-): Promise<ExecRunnerResult> {
-  return new Promise((resolve, reject) => {
-    const command = cliCommand(cmd, args);
-    execFile(
-      command.file,
-      command.args,
-      {
-        cwd: opts?.cwd,
-        timeout: opts?.timeoutMs ?? 15_000,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          const detail = [stderr?.trim(), stdout?.trim(), err.message].filter(Boolean).join('\n');
-          reject(new Error(detail || `Command failed: ${cmd}`));
-          return;
-        }
-        resolve({ stdout: stdout || '', stderr: stderr || '' });
-      }
-    );
-  });
+  getShutdownSignal?: () => AbortSignal;
 }
 
 function extractSemverToken(raw: string): string | undefined {
@@ -86,6 +51,7 @@ export class PiRuntimeManager {
   readonly managedDir: string;
   readonly desktopPiDir: string;
   private readonly exec: ExecRunner;
+  private readonly pending = new Set<Promise<ExecRunnerResult>>();
   private readonly canActivate: () => boolean;
   private inFlightUpdate: { spec: string; result: Promise<PiUpdateResult> } | null = null;
 
@@ -93,8 +59,29 @@ export class PiRuntimeManager {
     this.managedDir = path.join(opts.configDir, 'pi-runtime');
     recoverRuntime(this.managedDir);
     this.desktopPiDir = opts.desktopRuntimeDir ?? path.join(os.homedir(), '.pi-go', 'runtime', 'pi');
-    this.exec = opts.execRunner ?? defaultExecRunner;
+    const runner = opts.execRunner ?? runRuntimeCommand;
+    this.exec = async (cmd, args, options) => {
+      const signal = opts.getShutdownSignal?.();
+      if (signal?.aborted) throw new Error('Host 正在关闭，已取消 Pi 操作');
+      const task = runner(cmd, args, { ...options, signal });
+      this.pending.add(task);
+      try {
+        return await task;
+      } finally {
+        this.pending.delete(task);
+      }
+    };
     this.canActivate = opts.canActivate ?? (() => true);
+  }
+
+  /** Let cancelled commands exit and release their staging directories
+   * before the CLI exits. A stuck OS process must not block shutdown. */
+  async drain(): Promise<void> {
+    if (!this.pending.size && !this.inFlightUpdate) return;
+    await Promise.race([
+      Promise.allSettled([...this.pending, this.inFlightUpdate?.result]),
+      delay(4000, undefined, { ref: false })
+    ]);
   }
 
   /**

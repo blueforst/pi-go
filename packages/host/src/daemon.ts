@@ -183,6 +183,7 @@ export class PiGoHostDaemon {
     this.piRuntime = new PiRuntimeManager({
       configDir: this.store.configDir,
       execRunner: opts.piExecRunner,
+      getShutdownSignal: () => this.shutdown.signal,
       canActivate: () => !this.stopping && this.pool.busyWorkerCount === 0
     });
     this.pool = new SessionPool({
@@ -339,6 +340,7 @@ export class PiGoHostDaemon {
     this.pool.stopAll();
     await Promise.all([
       closeSocketServer(this.httpServer, sockets),
+      this.piRuntime.drain(),
       this.usageIndex.close?.()
     ]);
   }
