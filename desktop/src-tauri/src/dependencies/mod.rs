@@ -137,33 +137,6 @@ fn version(bin: Option<&Path>, path: &str, cancel: &CancelToken) -> Option<Strin
     versions::tool(output.split(".windows.").next()?)
 }
 
-#[cfg(windows)]
-fn bash(path: &str, git: Option<&Path>) -> Option<PathBuf> {
-    // The System32 bash launcher is a WSL shim and may have no distribution.
-    let system = std::env::var_os("SystemRoot").map(PathBuf::from);
-    let mut dirs = Vec::new();
-    for key in ["ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(dir) = std::env::var_os(key) {
-            dirs.push(PathBuf::from(dir).join("Git/bin"));
-        }
-    }
-    if let Some(parent) = git.and_then(Path::parent).and_then(Path::parent) {
-        dirs.push(parent.join("bin"));
-        dirs.push(parent.join("usr/bin"));
-    }
-    dirs.into_iter()
-        .chain(std::env::split_paths(path))
-        .filter(|path| {
-            path.is_absolute()
-                && !system.as_ref().is_some_and(|root| path.starts_with(root))
-                && !path
-                    .iter()
-                    .any(|part| part.eq_ignore_ascii_case("WindowsApps"))
-        })
-        .map(|dir| dir.join("bash.exe"))
-        .find(|path| path.is_file())
-}
-
 pub(super) fn inspect(root: &Path, path: &str, cancel: &CancelToken) -> Status {
     let node = find_command_in_path("node", path);
     let npm = find_command_in_path("npm", path);
@@ -176,7 +149,7 @@ pub(super) fn inspect(root: &Path, path: &str, cancel: &CancelToken) -> Status {
             || run_cancellable(Path::new("/usr/bin/xcode-select"), &["-p"], path, cancel).is_ok()
     });
     #[cfg(windows)]
-    let bash = bash(path, git.as_deref());
+    let bash = windows_path::bash(path, git.as_deref());
     #[cfg(unix)]
     let bash = find_command_in_path("bash", path);
     let node_version = version(node.as_deref(), path, cancel);

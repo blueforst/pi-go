@@ -41,6 +41,8 @@
 
 Host 和 Pi 可以按任意顺序安装。安装器会检查 Node.js 22.19.0 及以上、可用的 npm、Git 2.23 及以上和 Bash。缺少 Node.js 或 npm 时安装 Node.js 24.22.3 及其内置 npm，缺少 Git 或 Bash 时安装 Git for Windows 的 MinGit 2.56.1.2。工具保存在 `%USERPROFILE%\.pi-go\runtime\deps`，仅添加到桌面端启动的子进程环境。无需重启或修改系统 PATH，单独打开 PowerShell 时可能找不到这些命令。
 
+如果已安装便携版 Git，即使 PATH 中只有 Git 的 `cmd` 目录，桌面端也会查找同一安装目录下的 `bin\bash.exe` 和 `usr\bin\bash.exe`。启动本机 Host 时会让 Pi 能找到可用的 Bash，避免误用 Windows 自带的 WSL 启动器。已在 Pi 中指定 `shellPath` 的用户仍以自己的设置为准。
+
 安装器使用 Windows 自带的 `curl.exe` 通过 HTTPS 下载依赖。网络受限时，在另一台设备下载下表中的原始文件并放入 `%USERPROFILE%\.pi-go\runtime\downloads`（可自行创建），或放在桌面端 EXE 旁的 `dependencies` 子目录。保留原文件名，无需解压。下表适用于本版本 x64 桌面端，其他架构或版本请查看对应构建的 [依赖清单和 SHA-256](../desktop/src-tauri/src/dependencies/packages.json)。
 
 | 依赖 | Windows x64 原始文件 |
