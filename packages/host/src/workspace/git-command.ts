@@ -63,7 +63,11 @@ export class GitCommand {
   // Status is unbounded even when a page has only a few names. Decode UTF-8
   // across chunks, and keep just the unfinished NUL-delimited record.
   async status(paths: string[], onRecord: (row: string) => void): Promise<void> {
-    const child = spawn('git', [...gitArgs, 'status', '--porcelain=v2', '-z', '--branch',
+    // Git for Windows can stat missing files repeatedly during one status.
+    // Cache directory entries for that process only. A targeted recheck should
+    // not enumerate an entire directory just to inspect a single path.
+    const cache = process.platform === 'win32' && !paths.length ? ['-c', 'core.fscache=true'] : [];
+    const child = spawn('git', [...gitArgs, ...cache, 'status', '--porcelain=v2', '-z', '--branch',
       '--no-ahead-behind', paths.length ? '--untracked-files=normal' : '--untracked-files=all',
       '--', ...(paths.length ? paths : ['.'])], {
       cwd: this.cwd, env: environment(), timeout: this.timeout(), killSignal: 'SIGKILL',

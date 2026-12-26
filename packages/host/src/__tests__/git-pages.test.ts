@@ -25,6 +25,24 @@ describe('demand-loaded Git pages', () => {
     while (cleanups.length) cleanups.pop()!();
   });
 
+  it('sees restored files after scanning a removed directory without changing Git config', async () => {
+    const { cwd, git, write, commit } = setup();
+    git('config', 'core.fscache', 'false');
+    for (let i = 0; i <= PAGE; ++i) write('gone/' + doc(i), 'original\n');
+    commit();
+    fs.rmSync(path.join(cwd, 'gone'), { recursive: true });
+    const first = await getWorkspaceGitChanges(cwd, list, cache);
+    expect(first.totalFiles).toBe(PAGE + 1);
+    expect(first.files.every(f => f.status === 'D')).toBe(true);
+    const file = 'gone/' + doc(0);
+    write(file, 'restored\n');
+    const stale = await getWorkspaceGitChanges(cwd, { snapshotId: first.snapshotId, file, fileStatus: 'D' }, cache);
+    expect(stale.files).toEqual([]);
+    const fresh = await getWorkspaceGitChanges(cwd, list, cache);
+    expect(fresh.files[0]).toMatchObject({ path: file, status: 'M' });
+    expect(git('config', '--local', 'core.fscache')).toBe('false');
+  });
+
   it('shares concurrent scans and does no extra Git or untracked file reads when paging', async () => {
     const { cwd, write } = setup();
     for (let i = 0; i < PAGE * 2 + 3; ++i) write(doc(i), 'first\n');
