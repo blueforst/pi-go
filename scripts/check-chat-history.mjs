@@ -25,14 +25,47 @@ function writeTranscript(file) {
   appendFileSync(file, rows.join('\n') + '\n');
 }
 
-function writeTable(file, count) {
-  const rows = Array.from({ length: count }, (_, i) => '| ' + (i + 1) + ' | **项目 ' + (i + 1) + '** | OK | `v1` | 42 |');
-  const reply = ['| 序号 | 项目名称 | 状态 | 版本 | 数值 |', '|---|---|---|---|---|', ...rows].join('\n');
-  const messages = [{ role: 'user', content: '表格分页检查' }, { role: 'assistant', content: reply }];
+function writeReply(file, title, reply) {
+  const messages = [{ role: 'user', content: title }, { role: 'assistant', content: reply }];
   appendFileSync(file, messages.map((message, i) => JSON.stringify({
-    type: 'message', id: 'table-' + i, timestamp: new Date().toISOString(), message
+    type: 'message', id: 'reply-' + i, timestamp: new Date().toISOString(), message
   })).join('\n') + '\n');
   return reply;
+}
+
+function writeTable(file, count) {
+  const rows = Array.from({ length: count }, (_, i) => '| ' + (i + 1) + ' | **项目 ' + (i + 1) + '** | OK | `v1` | 42 |');
+  return writeReply(file, '表格分页检查', ['| 序号 | 项目名称 | 状态 | 版本 | 数值 |', '|---|---|---|---|---|', ...rows].join('\n'));
+}
+
+async function checkList(page, width, count) {
+  const tile = page.locator('.dsh-session-tile').filter({ hasText: '列表分页检查' }).first();
+  await tile.waitFor();
+  const started = Date.now();
+  await tile.getByText(/列表分页检查/).first().click();
+  const turn = page.locator('[data-chat-scroll] [data-turn-id]').last();
+  const items = turn.locator('ol li');
+  await items.first().waitFor();
+  const { mounted, nodes } = await turn.evaluate(async el => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return { mounted: el.querySelectorAll('ol li').length, nodes: el.querySelectorAll('*').length };
+  });
+  console.log(width, 'px', count, 'list rows,', mounted, 'mounted,', nodes, 'elements,', Date.now() - started, 'ms');
+  assert(mounted > 0 && mounted <= 100 && nodes < 1200);
+  await turn.getByRole('navigation', { name: '回答列表' }).getByRole('button', { name: '下一页' }).click();
+  await items.first().getByText('项目 ' + (mounted + 1), { exact: true }).waitFor();
+  const search = turn.getByRole('searchbox', { name: '筛选回答列表' });
+  await search.fill('项目 ' + count);
+  await items.first().getByText('项目 ' + count, { exact: true }).waitFor();
+  assert.equal(await items.count(), 1);
+  assert.equal(await items.first().evaluate(li => li.value), count);
+  assert(await turn.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (process.env.PI_GO_SCREENSHOTS) {
+    await search.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'conversation-list-' + width + '.png') });
+  }
+  await search.fill('');
+  await items.first().getByText('项目 ' + (mounted + 1), { exact: true }).waitFor();
 }
 
 async function checkTable(page, width, count, original) {
@@ -67,6 +100,16 @@ async function checkTable(page, width, count, original) {
   await table.getByText('项目 ' + count, { exact: true }).waitFor();
   assert(await nav.getByRole('button', { name: '下一页' }).isDisabled());
   assert(await turn.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  const search = turn.getByRole('searchbox', { name: '筛选回答表格' });
+  await search.fill('no matching row');
+  await turn.getByText('没有匹配项').waitFor();
+  await search.fill('ok');
+  await table.getByText('项目 1', { exact: true }).waitFor();
+  await search.fill('项目 78');
+  await table.getByText('项目 78', { exact: true }).waitFor();
+  assert.equal(await table.locator('tbody tr').first().getAttribute('aria-rowindex'), '79');
+  await search.fill('');
+  await table.getByText('项目 ' + count, { exact: true }).waitFor();
   if (process.env.PI_GO_SCREENSHOTS) {
     mkdirSync(process.env.PI_GO_SCREENSHOTS, { recursive: true });
     await nav.scrollIntoViewIfNeeded();
@@ -138,6 +181,9 @@ export async function checkChatHistory(browser, host, width) {
   const tableFile = host.indexer.createSessionFile(id + '-table', host.store.listWorkspaces()[0].path);
   const tableRows = process.argv.includes('--large') ? 4097 : 83;
   const table = writeTable(tableFile, tableRows);
+  const listFile = host.indexer.createSessionFile(id + '-list', host.store.listWorkspaces()[0].path);
+  writeReply(listFile, '列表分页检查',
+    Array.from({ length: tableRows }, (_, i) => (i + 1) + '. **项目 ' + (i + 1) + '** | OK | `v1` | 42').join('\n'));
   const context = await browser.newContext({ viewport: { width, height: 810 }, reducedMotion: 'reduce', locale: 'zh-CN' });
   const page = await context.newPage();
   const errors = [];
@@ -152,6 +198,8 @@ export async function checkChatHistory(browser, host, width) {
     await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
     if (width < 700) await page.getByTitle('展开侧边栏').first().click();
     await checkTable(page, width, tableRows, table);
+    if (width < 700) await page.getByTitle('展开侧边栏').first().click();
+    await checkList(page, width, tableRows);
     if (width < 700) await page.getByTitle('展开侧边栏').first().click();
     await checkFileChanges(page, width, count);
     if (width < 700) await page.getByTitle('展开侧边栏').first().click();
@@ -216,6 +264,7 @@ export async function checkChatHistory(browser, host, width) {
     throw err;
   } finally {
     await context.close();
+    unlinkSync(listFile);
     unlinkSync(tableFile);
     unlinkSync(changeFile);
     unlinkSync(file);

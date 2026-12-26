@@ -1,4 +1,5 @@
 import { MarkdownTable } from './chat/MarkdownTable';
+import { ReplyPages } from './chat/ReplyPages';
 import { HighlightedCode } from './ui/HighlightedCode';
 import { useCopyFeedback } from './useCopyFeedback';
 import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -271,28 +272,25 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
       </blockquote>
     );
   }
-  if (block.type === 'ul') {
-    return (
-      <ul>
-        {block.items.map((it, li) => (
-          <li key={li}>
-            {renderInline(it)}
-            {li === block.items.length - 1 ? cursor : null}
-          </li>
-        ))}
-      </ul>
+  if (block.type === 'ul' || block.type === 'ol') {
+    const List = block.type;
+    const { items } = block;
+    const limit = 60;
+    const entry = (i: number) => (
+      <li key={i} value={List === 'ol' ? i + 1 : undefined}>
+        {renderInline(items[i]!)}
+        {i === items.length - 1 ? cursor : null}
+      </li>
     );
-  }
-  if (block.type === 'ol') {
+    if (items.length <= limit) return <List>{items.map((_, i) => entry(i))}</List>;
     return (
-      <ol>
-        {block.items.map((it, li) => (
-          <li key={li}>
-            {renderInline(it)}
-            {li === block.items.length - 1 ? cursor : null}
-          </li>
-        ))}
-      </ol>
+      <ReplyPages label="回答列表" rows={items} limit={limit}>
+        {indices => (
+          <List className="py-1 pr-3" style={{ paddingLeft: List === 'ol' ? (String(items.length).length + 3) + 'ch' : '2em' }}>
+            {indices.map(entry)}
+          </List>
+        )}
+      </ReplyPages>
     );
   }
   if (block.type === 'table') {

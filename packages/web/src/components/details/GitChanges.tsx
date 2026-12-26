@@ -3,7 +3,7 @@ import { ArrowClockwise, CaretRight, GitBranch, GitDiff } from '@phosphor-icons/
 import { WORKSPACE_GIT_PAGE_SIZE, type WorkspaceGitChange } from '@pi-go/protocol';
 import { Collapse } from '../ui/Collapse';
 import { GitPatch } from './GitPatch';
-import { ListFilter } from './ListFilter';
+import { ListFilter } from '../ui/ListFilter';
 import { PageNav } from '../ui/PageNav';
 import { fileKey, useGitListing } from './useGitListing';
 import { splitFilePath, type WorkspaceViewProps } from './workspace';

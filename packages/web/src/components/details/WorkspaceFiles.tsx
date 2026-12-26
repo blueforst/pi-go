@@ -4,7 +4,7 @@ import type { WorkspaceFileListing, WorkspaceFileReadResult } from '@pi-go/proto
 import { formatBytes } from '../../lib/format';
 import { FilePreview } from './FilePreview';
 import { useAppFields } from '../../store/useAppFields';
-import { ListFilter } from './ListFilter';
+import { ListFilter } from '../ui/ListFilter';
 import { PageNav } from '../ui/PageNav';
 import { useHostRequest } from '../useHostRequest';
 import type { WorkspaceViewProps } from './workspace';

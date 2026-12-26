@@ -1,5 +1,5 @@
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { PageNav } from '../ui/PageNav';
+import { memo, type ReactNode } from 'react';
+import { ReplyPages } from './ReplyPages';
 
 type RenderInline = (value: string) => ReactNode;
 
@@ -25,19 +25,11 @@ export function MarkdownTable({ headers, rows, inline }: {
   headers: string[]; rows: string[][]; inline: RenderInline;
 }) {
   const limit = Math.max(1, Math.min(24, Math.floor(240 / Math.max(1, headers.length))));
-  const [start, setStart] = useState(0);
-  const last = Math.max(0, Math.floor((rows.length - 1) / limit) * limit);
-  const offset = Math.min(last, start);
-  const viewport = useRef<HTMLDivElement>(null);
   const paged = rows.length > limit;
-  useLayoutEffect(() => {
-    if (viewport.current) viewport.current.scrollTop = 0;
-  }, [offset]);
 
   return (
-    <div className="my-2 rounded-[11px] overflow-hidden border border-[var(--dsh-hairline)] bg-[var(--dsh-code-bg)]">
-      <PageNav label="回答表格" total={rows.length} limit={limit} offset={offset} onChange={setStart} />
-      <div ref={viewport} className={paged ? 'overflow-auto quiet-scroll max-h-[min(48vh,420px)]' : 'overflow-x-auto'}>
+    <ReplyPages label="回答表格" rows={rows} limit={limit}>
+      {indices => (
         <table aria-rowcount={rows.length + 1} className="w-full text-left border-collapse text-[12.5px]">
           <thead className={paged ? 'sticky top-0 bg-[var(--dsh-bg-top)] dsh-hair-b' : 'bg-[var(--dsh-code-head)] dsh-hair-b'}>
             <tr aria-rowindex={1}>
@@ -47,12 +39,10 @@ export function MarkdownTable({ headers, rows, inline }: {
             </tr>
           </thead>
           <tbody>
-            {rows.slice(offset, offset + limit).map((cells, i) =>
-              <BodyRow key={offset + i} cells={cells} index={offset + i} inline={inline} />
-            )}
+            {indices.map(i => <BodyRow key={i} cells={rows[i]!} index={i} inline={inline} />)}
           </tbody>
         </table>
-      </div>
-    </div>
+      )}
+    </ReplyPages>
   );
 }

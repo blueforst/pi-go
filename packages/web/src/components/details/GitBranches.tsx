@@ -5,7 +5,7 @@ import { WORKSPACE_BRANCH_PAGE_SIZE as PAGE } from '@pi-go/protocol';
 import { PageNav } from '../ui/PageNav';
 import { Collapse } from '../ui/Collapse';
 import { useCopyFeedback } from '../useCopyFeedback';
-import { ListFilter } from './ListFilter';
+import { ListFilter } from '../ui/ListFilter';
 import { useGitBranches } from './useGitBranches';
 import type { WorkspaceViewProps } from './workspace';
 
