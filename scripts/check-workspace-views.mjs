@@ -52,7 +52,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
   let gate;
   host.runRpc = async function (req, device) {
     calls.push(req);
-    const delay = gate && req.method === gate.method && req.params.workspaceId === first.id ? gate : null;
+    const delay = gate && !gate.ready && req.method === gate.method && req.params.workspaceId === gate.workspaceId ? gate : null;
     const start = performance.now();
     const result = await original.call(this, req, device);
     if (large && req.method === 'workspaces.gitChanges' && req.params.workspaceId === large.id) {
@@ -82,10 +82,10 @@ export async function checkWorkspaceViews(browser, host, root, until) {
       await picker.getByTitle(ws.path, { exact: true }).click();
       await picker.waitFor({ state: 'hidden' });
     };
-    const hold = method => {
+    const hold = (method, workspaceId = first.id) => {
       let release;
       const wait = new Promise(resolve => { release = resolve; });
-      gate = { method, wait, release, ready: false };
+      gate = { method, workspaceId, wait, release, ready: false };
     };
     const flush = async () => {
       const frame = channel.waitForEvent('framereceived', { timeout: 5000 });
@@ -167,8 +167,11 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await diffPages.waitFor();
     assert(!lists().at(-1).params.snapshotId, 'manual refresh must scan for new files');
     await label('69 文件').waitFor();
+    await label('item-58').scrollIntoViewIfNeeded();
+    assert((await diffPages.boundingBox()).y > 0, 'page controls disappeared near the last row');
     await diffPages.getByRole('button', { name: '下一页' }).click();
     await label('item-67').waitFor();
+    assert((await label('69 文件').boundingBox()).y > 0, 'new page did not start at the top');
     const secondPage = lists().at(-1).params;
     assert(secondPage.snapshotId && secondPage.deferCounts && secondPage.offset === 60);
     assert.equal(patches().length, before, 'a collapsed patch was fetched');
@@ -217,9 +220,15 @@ export async function checkWorkspaceViews(browser, host, root, until) {
       const rows = panel.locator('button[aria-expanded]').filter({ hasText: '产品说明.md' });
       assert.equal(await rows.count(), 60);
       const input = diffPages.getByLabel('跳转到页码');
+      await label(gitFile(59)).scrollIntoViewIfNeeded();
+      if (process.env.PI_GO_SCREENSHOTS) {
+        mkdirSync(process.env.PI_GO_SCREENSHOTS, { recursive: true });
+        await panel.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'git-scrolled.png') });
+      }
       await input.fill('1000');
       await input.press('Enter');
       await label(gitFile(59_999)).waitFor();
+      assert((await label(gitFile(59_940)).boundingBox()).y > 0, 'page jump kept stale scroll offset');
       assert.equal(await rows.count(), 60);
       assert.equal(patches().length, count);
       assert.equal(lists().at(-1).params.offset, 59_940);
@@ -241,6 +250,25 @@ export async function checkWorkspaceViews(browser, host, root, until) {
         await panel.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'git-large.png') });
       }
       console.log('PASS 60000 changes, 60 mounted rows, Host ms [open, page 1000, untracked, page 2, tracked]', times);
+    } else {
+      // A completed turn refreshes the requested page, even if the previous
+      // listing has not yet arrived. Old pages must not replace new data.
+      await button('改动').click();
+      await label('item-00').waitFor();
+      hold('workspaces.gitChanges', second.id);
+      await diffPages.getByRole('button', { name: '下一页' }).click();
+      await until(() => gate.ready, 'delayed second page');
+      const beforeTurn = lists().length;
+      writeFileSync(join(second.path, 'item-68'), 'new during chat\n');
+      await page.locator('textarea.dsh-composer-input').fill('测试翻页');
+      await button('发送').click();
+      await until(() => lists().length > beforeTurn, 'refresh after turn');
+      assert.equal(lists().at(-1).params.offset, 60, 'turn refresh reset a pending page');
+      assert(!lists().at(-1).params.snapshotId);
+      await label('item-68').waitFor();
+      await flush();
+      assert(await label('item-68').isVisible(), 'late page replaced fresh changes');
+      assert.equal(lists().length, beforeTurn + 1, 'a single turn triggered redundant scans');
     }
     assert.deepEqual(errors, []);
     console.log('PASS workspace isolation, pages, 100k lines, minified file, delayed previews, Git diff, branches and checkout');

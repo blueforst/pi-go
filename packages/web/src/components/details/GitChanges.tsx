@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowClockwise, CaretRight, GitBranch, GitDiff } from '@phosphor-icons/react';
 import { WORKSPACE_GIT_PAGE_SIZE, type WorkspaceGitChange, type WorkspaceGitChangesResult } from '@pi-go/protocol';
 import { Collapse } from '../ui/Collapse';
@@ -16,19 +16,22 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
   const [expanded, setExpanded] = useState<string | null>();
   const [counting, setCounting] = useState(false);
   const [revision, setRevision] = useState(0);
-  const currentOffset = useRef(0);
+  const requestedOffset = useRef(0);
+  const header = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const workspaceId = workspace?.id;
   const isConnected = Boolean(hostId && workspaceId);
   const gitError = counting ? null : error;
 
-  const loadGitChanges = useCallback((offset = currentOffset.current, snapshotId?: string, count = false) => {
+  const loadGitChanges = useCallback((offset = requestedOffset.current, snapshotId?: string, count = false) => {
     if (!workspaceId) return;
+    // A completed turn can refresh while a page change is still in flight.
+    requestedOffset.current = offset;
     setCounting(count);
     return run({ method: 'workspaces.gitChanges', params: {
       workspaceId, summaryOnly: true, deferCounts: !count, offset, snapshotId
     } }, result => {
-      currentOffset.current = result.offset ?? offset;
+      requestedOffset.current = result.offset ?? offset;
       if (!count || result.snapshotId !== snapshotId) setRevision(value => value + 1);
       setExpanded(prev => {
         // Respect an explicit collapse, including when just one file remains.
@@ -51,7 +54,10 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
   }, [loadGitChanges, running, turns]);
 
   const files: WorkspaceGitChange[] = gitError ? [] : gitData?.files ?? [];
-  const offset = gitData?.offset ?? currentOffset.current;
+  const offset = gitData?.offset ?? requestedOffset.current;
+  useLayoutEffect(() => {
+    header.current?.scrollIntoView({ block: 'nearest' });
+  }, [offset]);
   const total = gitData?.totalFiles ?? files.length;
   const paged = total > files.length;
   const partial = files.some(file => file.countsPartial);
@@ -68,7 +74,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
 
   return (
     <div className="space-y-2.5">
-      <div className="px-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+      <div ref={header} className="scroll-mt-2 px-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
         <div className="min-w-0 flex flex-1 items-center gap-1.5">
           <GitDiff size={13} className="dsh-text-sec opacity-75 shrink-0" />
           <span className="font-medium dsh-text-sec shrink-0">工作区改动</span>
@@ -140,8 +146,12 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
         </div>
       ) : (
         <div className="space-y-2">
-          <PageNav label="改动文件" total={total} offset={offset}
-            limit={WORKSPACE_GIT_PAGE_SIZE} onChange={next => void loadGitChanges(next, gitData?.snapshotId)} />
+          {paged && (
+            <div className="sticky top-0 z-10 bg-[var(--dsh-bg-top)] before:absolute before:inset-x-0 before:bottom-full before:h-2 before:bg-inherit">
+              <PageNav label="改动文件" total={total} offset={offset}
+                limit={WORKSPACE_GIT_PAGE_SIZE} onChange={next => void loadGitChanges(next, gitData?.snapshotId)} />
+            </div>
+          )}
           {partial && <p className="text-[11px] dsh-text-sec">* 大文件新增行数仅统计已读取的部分</p>}
           {files.map((f) => {
             const key = fileKey(f);
@@ -154,7 +164,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
                   type="button"
                   aria-expanded={open}
                   onClick={() => setExpanded(open ? null : key)}
-                  className="w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                  className="w-full scroll-mt-11 px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
                 >
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     <span
