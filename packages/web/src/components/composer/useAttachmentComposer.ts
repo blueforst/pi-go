@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent 
 import { attachmentLimitError, type AttachmentTarget } from '@pi-go/protocol';
 import { discardUploads, uploadAttachments, type UploadProgress } from '../../lib/attachmentTransfer';
 import { liveTransport } from '../../lib/runtime';
+import { isSlashCommand } from '../../lib/commands';
 import {
   getAttachmentDraft, newAttachment, setAttachmentDraft, useAttachmentDraft
 } from '../../store/attachmentDrafts';
@@ -74,7 +75,7 @@ export function useAttachmentComposer(scope: ComposerScope, createFailed: boolea
 
   async function submit(original: string) {
     if (!ready() || !files.length) return;
-    if (original.startsWith('/')) return showToast('请将斜杠指令和附件分开发送');
+    if (isSlashCommand(original, useAppStore.getState().hostCommands)) return showToast('请将斜杠指令和附件分开发送');
     if (!chatId && !workspaceId) {
       showToast('附件已保留在本机，请选择工作区后再次发送');
       useAppStore.getState().setActiveSheet('picker');

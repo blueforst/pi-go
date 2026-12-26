@@ -31,6 +31,7 @@ import {
 import { LAYOUT_LIMITS } from '../lib/layout';
 import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewCatalog';
 import { DeliveryUnknownError } from '../lib/delivery';
+import { isSlashCommand } from '../lib/commands';
 import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
 import { workspacePathKey } from '../lib/workspacePath';
 import {
@@ -1096,6 +1097,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return false;
     }
 
+    const command = isSlashCommand(batch ? batch.original : text, s.hostCommands);
     if (batch) {
       const active = s.hosts.find(h => h.id === s.activeHostId);
       const chat = active?.chats.find(c => c.id === s.activeChatId);
@@ -1109,14 +1111,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         s.showToast('新对话正在创建，完成后即可发送附件');
         return false;
       }
-      if (text.startsWith('/')) {
+      if (command) {
         s.showToast('斜杠指令不能同时发送附件');
         return false;
       }
     }
 
     // 3-way slash dispatch (§5.5)
-    if (text.startsWith('/')) {
+    if (command) {
       const [cmd, ...rest] = text.split(/\s+/);
       const arg = rest.join(' ').trim();
       if (cmd === '/new') {

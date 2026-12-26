@@ -197,6 +197,11 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     assert.equal(await tray.getByRole('button').count(), 3);
     assert.equal(calls.length, 0, 'draft files were sent before the user submitted');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await editor.fill('/name /tmp/报告.txt');
+    await button('发送').click();
+    await page.getByText('请将斜杠指令和附件分开发送').first().waitFor();
+    assert.equal(calls.length, 0, 'a slash command must not transfer any attachments');
+    assert.equal(await tray.getByRole('button').count(), 3);
     await editor.fill('核对附件');
     await selectWorkspace(other);
     assert(!await tray.isVisible(), 'files followed a workspace switch');
@@ -314,7 +319,8 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     await latest('撤回并编辑').click();
     await tray.getByText(/已上传/).waitFor();
     assert.equal(await editor.inputValue(), '');
-    await editor.fill('再看一下');
+    const edited = width > 800 ? '/tmp/文件夹/报告.txt 再看一下' : '/ctx-data/图片.png 再看一下';
+    await editor.fill(edited);
     if (width > 800) {
       await choose({ name: '补充.txt', mimeType: 'text/plain', buffer: Buffer.from('additional') });
       await tray.getByText('补充.txt', { exact: true }).waitFor();
@@ -325,7 +331,7 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       await until(() => calls.slice(saved).includes('attachments.cancel'), 'cancel the new upload');
       free();
       await tray.getByText(/已上传/).waitFor();
-      assert.equal(await editor.inputValue(), '再看一下');
+      assert.equal(await editor.inputValue(), edited);
     }
     await button('发送').click();
     await until(() => sent.length === 4, 'edit a recalled message after cancellation');
@@ -334,7 +340,7 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       'attachments.begin', 'attachments.write', 'attachments.finish'
     ] : [], 'only the added file should be transferred and cancelled');
     assert.equal(sent[3].images[0].data, png);
-    assert.equal(splitAttachmentPrompt(sent[3].message).text, '再看一下');
+    assert.equal(splitAttachmentPrompt(sent[3].message).text, edited);
     assert.equal(splitAttachmentPrompt(sent[3].message).files[0].path, retainedPath);
     if (width > 800) {
       const added = splitAttachmentPrompt(sent[3].message).files[1];

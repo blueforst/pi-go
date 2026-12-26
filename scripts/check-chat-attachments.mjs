@@ -101,10 +101,11 @@ try {
   assert.equal(edited.attachments?.length, 1, 'the Host did not restore the image');
   assert.equal(edited.attachments[0].path, again.path);
   assert.notEqual(edited.attachments[0].uploadId, again.uploadId);
-  await request('sessions.prompt', { sessionId, text: 'regenerated', attachmentIds: [edited.attachments[0].uploadId] }, randomUUID());
+  const pathMessage = '/tmp/示例.png regenerated';
+  await request('sessions.prompt', { sessionId, text: pathMessage, attachmentIds: [edited.attachments[0].uploadId] }, randomUUID());
   await settled(4);
   const regenerated = requests.at(-1).filter(m => m.role === 'user').at(-1);
-  assert(regenerated.content.some(c => c.text?.includes('regenerated')));
+  assert(regenerated.content.some(c => c.text?.includes(pathMessage)));
   assert(regenerated.content.some(c => c.image_url?.url === 'data:image/png;base64,' + png), 'Image was lost on regenerate');
   const changed = Buffer.from(png, 'base64');
   changed[changed.length - 1] ^= 1;

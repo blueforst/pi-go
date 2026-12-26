@@ -1,4 +1,5 @@
 import { composerKey } from '../store/composerScope';
+import { isSlashCommand } from '../lib/commands';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getAttachmentDraft, newAttachment, setAttachmentDraft, type PreparedAttachments
@@ -15,6 +16,16 @@ const item = (id: string): ChatItem => ({
   turns: [{ id: 't', userText: 'hello', reply: '', stats: '', steps: [], changedFiles: [] }]
 });
 const current = () => app.getState().hosts[0]!.chats[0]!;
+
+it('allows absolute paths in prompts but reserves the first word for slash commands', () => {
+  const commands = [{ name: '/custom/run', source: 'extension' as const, description: 'custom' }];
+  for (const input of ['/tmp/a.txt 读一下', '/ctx-test/my folder', '//server/share', 'C:\\a.txt', '普通文本']) {
+    expect(isSlashCommand(input, commands)).toBe(false);
+  }
+  for (const input of ['/', '/name /tmp/a', '/ctx-status', '/new\n/tmp/a', '/custom/run abc', '/skill:x']) {
+    expect(isSlashCommand(input, commands)).toBe(true);
+  }
+});
 
 describe('composer drafts and asynchronous controls', () => {
   beforeEach(() => {
