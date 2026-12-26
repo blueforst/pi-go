@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { TestCleanup } from './helpers/cleanup.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { SessionPool } from '../session-pool.js';
 import { findRealPiBinary } from './helpers/find-pi.js';
@@ -36,21 +37,16 @@ function writeSeedSession(root: string, id: string, cwd: string): string {
 }
 
 describe('R06: never fall back to mock responses after Pi exit, missing binary, spawn failure, or stop', () => {
-  const cleanups: Array<() => void> = [];
+  const cleanups = new TestCleanup();
 
-  afterEach(() => {
-    while (cleanups.length > 0) {
-      cleanups.pop()?.();
-    }
+  afterEach(async () => {
+    await cleanups.run();
   });
 
   it('rejects cleanly without writing mock replies when pi executable is missing', async () => {
     const root = makeTempDir('pigo-r06-missing-');
     const ws = makeTempDir('pigo-r06-ws-');
-    cleanups.push(() => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(ws, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(root, ws);
 
     const indexer = new ReadOnlySessionIndexer(root);
     const id = randomUUID();
@@ -77,10 +73,7 @@ describe('R06: never fall back to mock responses after Pi exit, missing binary, 
     const ws = makeTempDir('pigo-r06-ws-');
     const fakeScript = path.join(root, 'broken-pi.mjs');
     fs.writeFileSync(fakeScript, '#!/usr/bin/env node\nconsole.error("fatal pi boot error"); process.exit(1);\n', { mode: 0o755 });
-    cleanups.push(() => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(ws, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(root, ws);
 
     const indexer = new ReadOnlySessionIndexer(root);
     const id = randomUUID();
@@ -129,10 +122,7 @@ process.stdin.on('data', (chunk) => {
 `,
       { mode: 0o755 }
     );
-    cleanups.push(() => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(ws, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(root, ws);
 
     const indexer = new ReadOnlySessionIndexer(root);
     const id = randomUUID();
@@ -189,11 +179,7 @@ process.stdin.on('data', (chunk) => {
       const root = makeTempDir('pigo-r06-real-');
       const agentDir = makeTempDir('pigo-r06-agent-');
       const ws = makeTempDir('pigo-r06-ws-');
-      cleanups.push(() => {
-        fs.rmSync(root, { recursive: true, force: true });
-        fs.rmSync(agentDir, { recursive: true, force: true });
-        fs.rmSync(ws, { recursive: true, force: true });
-      });
+      cleanups.removeDirectories(root, agentDir, ws);
 
       const indexer = new ReadOnlySessionIndexer(root);
       const id = randomUUID();

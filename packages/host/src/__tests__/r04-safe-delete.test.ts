@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TestCleanup } from './helpers/cleanup.js';
 import { PiGoHostDaemon } from '../daemon.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { PiConfigManager } from '../pi-config.js';
@@ -12,13 +13,11 @@ function makeTempDir(prefix: string): string {
 }
 
 describe('R04 (Host): safe session deletion distinguishes deleted, not_found, io_error, and conflict', () => {
-  const cleanups: Array<() => void> = [];
+  const cleanups = new TestCleanup();
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-    while (cleanups.length > 0) {
-      cleanups.pop()?.();
-    }
+    await cleanups.run();
   });
 
   function denyRead(target: string) {
@@ -54,11 +53,7 @@ describe('R04 (Host): safe session deletion distinguishes deleted, not_found, io
     const sessDir = path.join(agentDir, 'sessions');
     const wsDir = makeTempDir('pigo-r04-ws-');
     fs.mkdirSync(sessDir, { recursive: true });
-    cleanups.push(() => {
-      fs.rmSync(cfgDir, { recursive: true, force: true });
-      fs.rmSync(agentDir, { recursive: true, force: true });
-      fs.rmSync(wsDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(cfgDir, agentDir, wsDir);
 
     const store = new HostStore(cfgDir);
     const ws = store.addWorkspace(wsDir, 'repo');
@@ -69,9 +64,7 @@ describe('R04 (Host): safe session deletion distinguishes deleted, not_found, io
       indexer,
       forceMockPi: true
     });
-    cleanups.push(() => {
-      void daemon.stop();
-    });
+    cleanups.push(() => daemon.stop());
 
     const broadcasts: unknown[] = [];
     vi.spyOn(daemon as unknown as { broadcastToPeers: (m: unknown) => void }, 'broadcastToPeers').mockImplementation(

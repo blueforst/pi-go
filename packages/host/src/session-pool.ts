@@ -107,6 +107,7 @@ export class SessionPool {
   private readonly forceMock: boolean;
   private readonly agentDir: string;
   private readonly getPiSpawnArgs?: () => string[];
+  private readonly getShutdownSignal?: () => AbortSignal;
 
   constructor(opts: {
     maxWorkers?: number;
@@ -116,6 +117,7 @@ export class SessionPool {
     resolvePiCommand?: () => string | null;
     agentDir?: string;
     getPiSpawnArgs?: () => string[];
+    getShutdownSignal?: () => AbortSignal;
     indexer: ReadOnlySessionIndexer;
     onEvent: SessionEventListener;
     onPendingRpcChange?: () => void;
@@ -130,6 +132,7 @@ export class SessionPool {
     this.resolvePiCommand = opts.resolvePiCommand;
     this.agentDir = piAgentDir(opts.agentDir);
     this.getPiSpawnArgs = opts.getPiSpawnArgs;
+    this.getShutdownSignal = opts.getShutdownSignal;
     this.indexer = opts.indexer;
     this.onEvent = opts.onEvent;
     this.onPendingRpcChange = opts.onPendingRpcChange;
@@ -505,6 +508,7 @@ export class SessionPool {
   }
 
   ensureWorker(sessionId: string, cwd: string, opts?: { create?: boolean }): WorkerEntry {
+    if (this.getShutdownSignal?.().aborted) throw new Error('HOST_STOPPING: Host 正在停止，无法启动 Pi');
     if (this.isStoppingForFileChange(sessionId)) throw new Error('SESSION_BUSY: 正在等待 Pi 会话进程退出');
     const create = Boolean(opts?.create);
     const existing = this.workers.get(sessionId);
@@ -1334,9 +1338,25 @@ export class SessionPool {
     return { recycled, activeRunning };
   }
 
-  stopAll(): void {
+  async stopAll(): Promise<void> {
     for (const id of [...this.workers.keys()]) {
       this.stopWorkerGracefully(id);
+    }
+    // A signal does not release a Windows working directory immediately.
+    // Include processes retired by eviction or restart before this shutdown.
+    const pending = Array.from(this.exiting.values()).flatMap(group => [...group]);
+    if (!pending.length) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.all(pending),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, 2000);
+          timer.unref();
+        })
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

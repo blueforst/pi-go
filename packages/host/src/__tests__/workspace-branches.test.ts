@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TestCleanup } from './helpers/cleanup.js';
 import { WORKSPACE_BRANCH_PAGE_SIZE as PAGE } from '@pi-go/protocol';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { SessionPool } from '../session-pool.js';
@@ -10,12 +11,12 @@ import { GitCommand } from '../workspace/git-command.js';
 import { makeRepo } from './helpers/git.js';
 
 describe('workspace branches', () => {
-  const cleanups: Array<() => void> = [];
-  afterEach(() => {
+  const cleanups = new TestCleanup();
+  afterEach(async () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.useRealTimers();
-    while (cleanups.length) cleanups.pop()!();
+    await cleanups.run();
   });
   function repo() {
     const r = makeRepo();

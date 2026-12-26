@@ -190,6 +190,7 @@ export class PiGoHostDaemon {
       maxWorkers: this.config.maxConcurrentWorkers,
       piCommand: this.config.piCommand,
       resolvePiCommand: () => this.piRuntime.resolveExecutable(this.config.piCommand)?.path ?? null,
+      getShutdownSignal: () => this.shutdown.signal,
       agentDir: this.piConfig.agentDir,
       getPiSpawnArgs: () => buildPiSpawnArgs(this.getEffectivePiProfile()),
       indexer: this.indexer,
@@ -337,8 +338,8 @@ export class PiGoHostDaemon {
     this.relayWs = null;
     this.peers.clear();
     for (const id of this.pendingPairs.keys()) this.forgetPendingPair(id);
-    this.pool.stopAll();
     await Promise.all([
+      this.pool.stopAll(),
       closeSocketServer(this.httpServer, sockets),
       this.piRuntime.drain(),
       this.usageIndex.close?.()

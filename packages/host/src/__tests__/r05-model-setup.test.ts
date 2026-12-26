@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TestCleanup } from './helpers/cleanup.js';
 import { PiGoHostDaemon } from '../daemon.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { PiConfigManager } from '../pi-config.js';
@@ -12,13 +13,11 @@ function makeTempDir(prefix: string): string {
 }
 
 describe('R05 (Host): abort prompt when model or thinkingLevel setup fails, and report effective model state', () => {
-  const cleanups: Array<() => void> = [];
+  const cleanups = new TestCleanup();
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-    while (cleanups.length > 0) {
-      cleanups.pop()?.();
-    }
+    await cleanups.run();
   });
 
   function setupHost() {
@@ -27,11 +26,7 @@ describe('R05 (Host): abort prompt when model or thinkingLevel setup fails, and 
     const sessDir = path.join(agentDir, 'sessions');
     const wsDir = makeTempDir('pigo-r05-ws-');
     fs.mkdirSync(sessDir, { recursive: true });
-    cleanups.push(() => {
-      fs.rmSync(cfgDir, { recursive: true, force: true });
-      fs.rmSync(agentDir, { recursive: true, force: true });
-      fs.rmSync(wsDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(cfgDir, agentDir, wsDir);
 
     const store = new HostStore(cfgDir);
     const ws = store.addWorkspace(wsDir, 'repo');
@@ -42,9 +37,7 @@ describe('R05 (Host): abort prompt when model or thinkingLevel setup fails, and 
       indexer,
       forceMockPi: true
     });
-    cleanups.push(() => {
-      void daemon.stop();
-    });
+    cleanups.push(() => daemon.stop());
 
     const dispatch = (req: Record<string, unknown>) =>
       (daemon as unknown as { dispatchRpc: (r: Record<string, unknown>) => Promise<unknown> }).dispatchRpc(req);

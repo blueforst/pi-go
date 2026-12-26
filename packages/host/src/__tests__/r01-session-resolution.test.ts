@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { TestCleanup } from './helpers/cleanup.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { SessionPool } from '../session-pool.js';
 import { findRealPiBinary } from './helpers/find-pi.js';
@@ -32,21 +33,16 @@ function writePiSessionFile(filePath: string, id: string, cwd: string, userMessa
 }
 
 describe('R01: session file resolution, resume vs create, and duplicate ID conflict detection', () => {
-  const cleanups: Array<() => void> = [];
+  const cleanups = new TestCleanup();
 
-  afterEach(() => {
-    while (cleanups.length > 0) {
-      cleanups.pop()?.();
-    }
+  afterEach(async () => {
+    await cleanups.run();
   });
 
   it('resumes an existing timestamped Pi JSONL file without creating a duplicate', () => {
     const root = makeTempDir('pigo-r01-ts-');
     const wsDir = makeTempDir('pigo-r01-ws-');
-    cleanups.push(() => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(wsDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(root, wsDir);
 
     const id = randomUUID();
     const origFile = path.resolve(root, 'existing', `2026-01-01_${id}.jsonl`);
@@ -73,10 +69,7 @@ describe('R01: session file resolution, resume vs create, and duplicate ID confl
   it('resumes a normal <id>.jsonl file and keeps single row across restart', () => {
     const root = makeTempDir('pigo-r01-plain-');
     const wsDir = makeTempDir('pigo-r01-ws-');
-    cleanups.push(() => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(wsDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(root, wsDir);
 
     const id = randomUUID();
     const origFile = path.resolve(root, 'plain', `${id}.jsonl`);
@@ -94,10 +87,7 @@ describe('R01: session file resolution, resume vs create, and duplicate ID confl
   it('detects duplicate ID conflicts and blocks ambiguous reads/writes without modifying either file', () => {
     const root = makeTempDir('pigo-r01-conflict-');
     const wsDir = makeTempDir('pigo-r01-ws-');
-    cleanups.push(() => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(wsDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(root, wsDir);
 
     const id = randomUUID();
     const fileA = path.resolve(root, 'dir-a', `2026-01-01_${id}.jsonl`);
@@ -126,10 +116,7 @@ describe('R01: session file resolution, resume vs create, and duplicate ID confl
   it('separates resume from create: resuming an unknown session ID throws without creating a file', () => {
     const root = makeTempDir('pigo-r01-missing-');
     const wsDir = makeTempDir('pigo-r01-ws-');
-    cleanups.push(() => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(wsDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(root, wsDir);
 
     const id = randomUUID();
     const indexer = new ReadOnlySessionIndexer(root);
@@ -147,10 +134,7 @@ describe('R01: session file resolution, resume vs create, and duplicate ID confl
       const agentDir = makeTempDir('pigo-r01-real-agent-');
       const sessionsDir = path.join(agentDir, 'sessions');
       const wsDir = makeTempDir('pigo-r01-real-ws-');
-      cleanups.push(() => {
-        fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5 });
-        fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 5 });
-      });
+      cleanups.removeDirectories(agentDir, wsDir);
 
       const id = randomUUID();
       const origFile = path.resolve(sessionsDir, 'existing', `2026-01-01_${id}.jsonl`);

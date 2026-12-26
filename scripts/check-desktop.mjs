@@ -45,7 +45,7 @@ async function checkRealPi() {
     assert.equal(result.isStreaming, false);
     console.log('PASS offline Pi ' + runtime.currentVersion + ' RPC in a workspace with Chinese and shell characters');
   } finally {
-    pool.stopAll();
+    await pool.stopAll();
   }
 }
 

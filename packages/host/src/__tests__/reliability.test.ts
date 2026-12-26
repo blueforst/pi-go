@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
+import { PiGoHostDaemon } from '../daemon.js';
+import { PiConfigManager } from '../pi-config.js';
 import { HostStore } from '../store.js';
 import { SessionPool } from '../session-pool.js';
 import { OperationLog } from '../operations.js';
@@ -70,6 +72,66 @@ describe('Host recovery', () => {
     }, async () => result);
     for (const id of ['one', 'two']) {
       expect(log.status('A', id)).toEqual({ state: 'accepted', sessionId: 's', disposition: 'handled' });
+    }
+  });
+
+  function attachWorker(pool: SessionPool, create = true) {
+    const worker = pool.ensureWorker('shutdown', root, { create });
+    const proc = Object.assign(new EventEmitter(), {
+      exitCode: null, signalCode: null, stdin: { end: vi.fn() }, kill: vi.fn()
+    });
+    worker.proc = proc as unknown as NonNullable<typeof worker.proc>;
+    return proc;
+  }
+
+  it('waits for both the replaced and current Pi on Host shutdown and prevents late spawns', async () => {
+    const store = new HostStore(path.join(root, 'host'));
+    store.loadOrCreateConfig();
+    const host = new PiGoHostDaemon({
+      store, indexer: new ReadOnlySessionIndexer(path.join(root, 'sessions')),
+      piConfig: new PiConfigManager(path.join(root, 'agent')), forceMockPi: true
+    });
+    const old = attachWorker(host.pool);
+    host.pool.stopWorkerGracefully('shutdown');
+    const current = attachWorker(host.pool, false);
+    let closed = false;
+    const closing = host.stop().then(() => { closed = true; });
+    try {
+      expect(old.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(current.kill).toHaveBeenCalledWith('SIGTERM');
+      current.emit('exit');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(closed).toBe(false);
+      expect(() => host.pool.ensureWorker('late', root, { create: true })).toThrow(/HOST_STOPPING/);
+      old.emit('close');
+      await closing;
+      expect(closed).toBe(true);
+      expect(host.pool.activeWorkerCount).toBe(0);
+      expect(old.listenerCount('exit')).toBe(0);
+    } finally {
+      old.emit('close');
+      current.emit('exit');
+      await closing;
+    }
+  });
+
+  it('bounds shutdown time if a retiring process never acknowledges SIGTERM', async () => {
+    vi.useFakeTimers();
+    const indexer = new ReadOnlySessionIndexer(path.join(root, 'sessions'));
+    const pool = new SessionPool({ indexer, forceMock: true, onEvent() {} });
+    const proc = attachWorker(pool);
+    try {
+      let stopped = false;
+      const closing = pool.stopAll().then(() => { stopped = true; });
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(stopped).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await closing;
+      expect(stopped).toBe(true);
+      expect(proc.kill).toHaveBeenCalledTimes(1);
+    } finally {
+      proc.emit('close');
+      vi.useRealTimers();
     }
   });
 

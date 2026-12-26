@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { TestCleanup } from './helpers/cleanup.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { SessionPool } from '../session-pool.js';
 
@@ -10,19 +11,18 @@ function makeTempDir(prefix: string): string {
 }
 
 describe('R09: SessionPool enforces maxWorkers concurrency limit and treats pending RPCs as busy', () => {
-  const cleanups: Array<() => void> = [];
+  const cleanups = new TestCleanup();
 
-  afterEach(() => {
-    while (cleanups.length > 0) {
-      cleanups.pop()?.();
-    }
+  afterEach(async () => {
+    await cleanups.run();
   });
 
   it('reserves the worker across retries and automatic compaction until Pi settles', () => {
     const root = makeTempDir('pigo-settle-');
     const indexer = new ReadOnlySessionIndexer(root);
     const pool = new SessionPool({ indexer, maxWorkers: 1, forceMock: true, onEvent() {} });
-    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }), () => pool.stopAll());
+    cleanups.removeDirectories(root);
+    cleanups.push(() => pool.stopAll());
     const worker = pool.ensureWorker('first', root, { create: true });
     const feed = (event: Record<string, unknown>) => pool['handleWorkerLine'](worker, JSON.stringify(event));
 
@@ -55,10 +55,7 @@ describe('R09: SessionPool enforces maxWorkers concurrency limit and treats pend
   it('rejects new session without creating files when maxWorkers=1 and existing worker is running or has pending RPC', () => {
     const root = makeTempDir('pigo-r09-busy-');
     const ws = makeTempDir('pigo-r09-ws-');
-    cleanups.push(() => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(ws, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(root, ws);
 
     const indexer = new ReadOnlySessionIndexer(root);
     const pool = new SessionPool({ maxWorkers: 1, indexer, forceMock: true, onEvent() {} });
@@ -106,10 +103,7 @@ describe('R09: SessionPool enforces maxWorkers concurrency limit and treats pend
   it('protects worker waiting on pending extension UI dialog from eviction until answered, cancelled, or timed out', async () => {
     const root = makeTempDir('pigo-r09-ui-');
     const ws = makeTempDir('pigo-r09-ui-ws-');
-    cleanups.push(() => {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(ws, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(root, ws);
 
     const resolvedIds: string[] = [];
     const indexer = new ReadOnlySessionIndexer(root);
@@ -178,10 +172,7 @@ describe('R09: SessionPool enforces maxWorkers concurrency limit and treats pend
     async (maxWorkers) => {
       const root = makeTempDir(`pigo-c1-cap${maxWorkers}-`);
       const ws = makeTempDir(`pigo-c1-ws${maxWorkers}-`);
-      cleanups.push(() => {
-        fs.rmSync(root, { recursive: true, force: true });
-        fs.rmSync(ws, { recursive: true, force: true });
-      });
+      cleanups.removeDirectories(root, ws);
 
       const emittedA: Array<{ seq: number; streamId?: string; type: unknown }> = [];
       const indexer = new ReadOnlySessionIndexer(root);

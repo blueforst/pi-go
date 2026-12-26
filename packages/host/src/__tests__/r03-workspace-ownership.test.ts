@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TestCleanup } from './helpers/cleanup.js';
 import { PiGoHostDaemon } from '../daemon.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { PiConfigManager } from '../pi-config.js';
@@ -12,12 +13,10 @@ function makeTempDir(prefix: string): string {
 }
 
 describe('R03: strict workspace validation and session ownership (no silent fallback to homedir or ws[0])', () => {
-  const cleanups: Array<() => void> = [];
+  const cleanups = new TestCleanup();
 
-  afterEach(() => {
-    while (cleanups.length > 0) {
-      cleanups.pop()?.();
-    }
+  afterEach(async () => {
+    await cleanups.run();
   });
 
   function createIsolatedDaemon() {
@@ -25,10 +24,7 @@ describe('R03: strict workspace validation and session ownership (no silent fall
     const agentDir = makeTempDir('pigo-r03-agent-');
     const sessDir = path.join(agentDir, 'sessions');
     fs.mkdirSync(sessDir, { recursive: true });
-    cleanups.push(() => {
-      fs.rmSync(cfgDir, { recursive: true, force: true });
-      fs.rmSync(agentDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(cfgDir, agentDir);
 
     const store = new HostStore(cfgDir);
     const daemon = new PiGoHostDaemon({
@@ -37,9 +33,7 @@ describe('R03: strict workspace validation and session ownership (no silent fall
       indexer: new ReadOnlySessionIndexer(sessDir),
       forceMockPi: true
     });
-    cleanups.push(() => {
-      void daemon.stop();
-    });
+    cleanups.push(() => daemon.stop());
     return { daemon, store, sessDir };
   }
 
@@ -47,10 +41,7 @@ describe('R03: strict workspace validation and session ownership (no silent fall
     const { daemon, store, sessDir } = createIsolatedDaemon();
     const ws1Dir = makeTempDir('pigo-r03-ws1-');
     const wsGoneDir = makeTempDir('pigo-r03-gone-');
-    cleanups.push(() => {
-      fs.rmSync(ws1Dir, { recursive: true, force: true });
-      fs.rmSync(wsGoneDir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(ws1Dir, wsGoneDir);
 
     const pool = (daemon as unknown as { pool: { sendRpc: (...args: unknown[]) => Promise<unknown> } }).pool;
     const sendSpy = vi.spyOn(pool, 'sendRpc');
@@ -84,7 +75,7 @@ describe('R03: strict workspace validation and session ownership (no silent fall
   it('rejects sessions.prompt for an unknown session ID without invoking Pi or creating files', async () => {
     const { daemon, store, sessDir } = createIsolatedDaemon();
     const ws1Dir = makeTempDir('pigo-r03-ws1-');
-    cleanups.push(() => fs.rmSync(ws1Dir, { recursive: true, force: true }));
+    cleanups.removeDirectories(ws1Dir);
     store.addWorkspace(ws1Dir, 'ws1');
 
     const pool = (daemon as unknown as { pool: { sendRpc: (...args: unknown[]) => Promise<unknown> } }).pool;
@@ -104,10 +95,7 @@ describe('R03: strict workspace validation and session ownership (no silent fall
     const { daemon, store } = createIsolatedDaemon();
     const ws1Dir = makeTempDir('pigo-r03-ws1-');
     const ws2Dir = makeTempDir('pigo-r03-ws2-');
-    cleanups.push(() => {
-      fs.rmSync(ws1Dir, { recursive: true, force: true });
-      fs.rmSync(ws2Dir, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(ws1Dir, ws2Dir);
 
     store.addWorkspace(ws1Dir, 'first');
     const ws2 = store.addWorkspace(ws2Dir, 'second');
@@ -156,7 +144,7 @@ describe('R03: strict workspace validation and session ownership (no silent fall
   it('preserves the identity of a workspace when its name differs only in case on disk', () => {
     const { daemon, store } = createIsolatedDaemon();
     const parent = makeTempDir('pigo-workspace-case-');
-    cleanups.push(() => fs.rmSync(parent, { recursive: true, force: true }));
+    cleanups.removeDirectories(parent);
     const first = path.join(parent, 'Project');
     const second = path.join(parent, 'project');
     fs.mkdirSync(first);
@@ -174,7 +162,7 @@ describe('R03: strict workspace validation and session ownership (no silent fall
   it('only creates the requested child directory, leaving missing parents and existing names alone', async () => {
     const { daemon } = createIsolatedDaemon();
     const parent = makeTempDir('pigo-workspace-new-');
-    cleanups.push(() => fs.rmSync(parent, { recursive: true, force: true }));
+    cleanups.removeDirectories(parent);
     const create = (name: string, parentPath = parent) => daemon['dispatchRpc']({
       id: 'dir', method: 'directoryPicker.createDirectory', params: { name, parentPath }
     });
@@ -193,10 +181,7 @@ describe('R03: strict workspace validation and session ownership (no silent fall
     const linkParent = makeTempDir('pigo-ws-link-');
     const linkDir = path.join(linkParent, 'alias-dir');
     fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
-    cleanups.push(() => {
-      fs.rmSync(realDir, { recursive: true, force: true });
-      fs.rmSync(linkParent, { recursive: true, force: true });
-    });
+    cleanups.removeDirectories(realDir, linkParent);
 
     const dispatch = (req: Record<string, unknown>) =>
       (daemon as unknown as { dispatchRpc: (r: Record<string, unknown>) => Promise<unknown> }).dispatchRpc(req);
