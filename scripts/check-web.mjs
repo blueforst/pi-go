@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,7 @@ assert(existsSync(join(webDistDir, 'index.html')), 'Run pnpm build first');
 
 const root = mkdtempSync(join(tmpdir(), 'pi-go-web-'));
 const agent = join(root, 'agent');
+const desktopRuntimeDir = join(homedir(), '.pi-go', 'runtime', 'pi');
 Object.assign(process.env, {
   HOME: root, USERPROFILE: root, PI_CODING_AGENT_DIR: agent, PI_GO_AUTO_UPDATE: '0', PI_OFFLINE: '1'
 });
@@ -316,12 +317,16 @@ async function checkViewport(browser, relay, host, config, width) {
 
 let browser;
 try {
-  const { PiGoHostDaemon, HostStore, PiConfigManager, ReadOnlySessionIndexer } = await import('../packages/host/dist/index.js');
+  const { PiGoHostDaemon, HostStore, PiConfigManager, PiRuntimeManager, ReadOnlySessionIndexer } = await import('../packages/host/dist/index.js');
   const { PiGoRelayServer, ShortCodeGuard } = await import('../packages/relay/dist/index.js');
   browser = await chromium.launch({ headless: true, executablePath });
   const onlyUsage = process.argv.includes('--usage');
   const onlyWorkspace = process.argv.includes('--workspace');
   const onlyHistory = process.argv.includes('--history');
+  const livePi = process.argv.includes('--live-pi');
+  const runtime = livePi && new PiRuntimeManager({ configDir: join(root, 'runtime'), desktopRuntimeDir });
+  const pi = runtime && await runtime.inspect(process.env.PI_BIN || 'pi', { checkLatest: false });
+  if (livePi) assert(pi.binaryPath, 'Install Pi or set PI_BIN to an installed CLI');
   const widths = onlyWorkspace ? [1380] : onlyUsage && process.env.PI_GO_USAGE_WIDTHS ? process.env.PI_GO_USAGE_WIDTHS.split(',').map(Number) : [1380, 390];
   for (const width of widths) {
     const relaySecret = randomUUID();
@@ -332,21 +337,38 @@ try {
       shortCodeGuard: new ShortCodeGuard({ maxPerMin: 12 })
     });
     let host;
+    let fixture;
     try {
       const { port } = await relay.start();
       const store = new HostStore(join(root, 'config-' + width));
       store.loadOrCreateConfig({ hostName: onlyUsage ? '示例宿主机' : '测试 Host', listenPort: 0, listenHost: '127.0.0.1',
-        relayUrl: 'http://127.0.0.1:' + port, relaySecret });
+        relayUrl: 'http://127.0.0.1:' + port, relaySecret, ...(pi ? { piCommand: pi.binaryPath } : {}) });
       const dir = join(agent, String(width));
       mkdirSync(dir, { recursive: true });
       const config = new PiConfigManager(dir);
-      writeFileSync(config.modelsPath, onlyUsage ? '{}' : '{"providers":[]}');
-      store.addWorkspace(dir);
+      const project = livePi ? join(root, '项目 & 100% ' + width) : dir;
+      if (livePi) {
+        const { createAttachmentModel } = await import('./fixtures/attachment-model.mjs');
+        Object.assign(process.env, {
+          PI_CODING_AGENT_DIR: dir, PI_SESSIONS_DIR: join(dir, 'sessions'), NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1'
+        });
+        mkdirSync(project);
+        fixture = createAttachmentModel({ pauseThirdRequest: true });
+        await fixture.start(dir);
+      } else {
+        writeFileSync(config.modelsPath, onlyUsage ? '{}' : '{"providers":[]}');
+      }
+      const workspace = store.addWorkspace(project);
       host = new PiGoHostDaemon({
-        store, piConfig: config, indexer: new ReadOnlySessionIndexer(join(dir, 'sessions')), forceMockPi: true
+        store, piConfig: config, indexer: new ReadOnlySessionIndexer(join(dir, 'sessions')), forceMockPi: !livePi
       });
       const { listenPort } = await host.start();
       await until(() => relay.getHubSnapshot().hosts.length === 1, 'Host registration');
+      if (fixture) {
+        const { checkLiveChat } = await import('./check-live-chat.mjs');
+        await checkLiveChat({ browser, host, relay, width, until, fixture, workspace });
+        continue;
+      }
       if (onlyWorkspace) {
         await checkWorkspaceViews(browser, host, root, until);
         continue;
@@ -374,6 +396,7 @@ try {
       }
       await checkChatUpload(browser, relay, host, root, width, until);
     } finally {
+      fixture?.stop();
       await host?.stop();
       await relay.stop();
     }
