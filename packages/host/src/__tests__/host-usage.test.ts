@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HostUsageIndex } from '../usage/index.js';
-import { SessionUsageReader } from '../usage/sessionRows.js';
+import { SessionUsageReader, type SessionRows } from '../usage/sessionRows.js';
 
 let root: string;
 let index: HostUsageIndex;
@@ -129,6 +129,75 @@ describe('usage of current Host', () => {
     expect((await index.report(1, true)).totals.requests).toBe(0);
     fs.unlinkSync(file);
     expect((await index.report('all', true)).totals.requests).toBe(0);
+  });
+
+  it('resumes a large live session after a whole record, keeping the model fallback and no prompt text', async () => {
+    const file = write('live', user('u1'), response('one'),
+      { type: 'message', message: { role: 'toolResult', content: 'private'.repeat(50_000) } },
+      { type: 'model_change', modelId: 'next', provider: 'beta' });
+    const reader = new SessionUsageReader(root);
+    const snapshots: SessionRows[] = [];
+    const read = () => reader.scan(async session => { snapshots.push(session); }, true);
+    await read();
+    const second = response('two', 10, undefined, '', '');
+    const append = (value: string) => fs.appendFileSync(file, value);
+    append(JSON.stringify(second) + '\r\n');
+    await read();
+    expect(snapshots[1]!.rows[0]).toBe(snapshots[0]!.rows[0]);
+    expect(snapshots[0]!.rows).toHaveLength(2);
+    expect(snapshots[1]!.rows).toHaveLength(3);
+    expect(snapshots[1]!.rows.at(-1)?.usage).toMatchObject({ provider: 'beta', model: 'next' });
+    expect(JSON.stringify(snapshots)).not.toContain('private');
+    append('{"type":');
+    await read();
+    expect(snapshots.at(-1)?.invalidEntries).toBe(1);
+    append(JSON.stringify(response('repair')).slice('{"type":'.length) + '\n');
+    await read();
+    expect(snapshots.at(-1)?.invalidEntries).toBe(0);
+    expect(snapshots.at(-1)?.rows).toHaveLength(4);
+  });
+
+  it('rechecks a large file after external replacement, rewrite, truncation or manual refresh', async () => {
+    const tool = { type: 'message', message: { role: 'toolResult', content: 'x'.repeat(310_000) } };
+    const file = write('big', response('before'), tool);
+    expect((await index.report(7)).totals.requests).toBe(1);
+    const live = async () => {
+      index.invalidate();
+      return (await index.report(7)).totals.requests;
+    };
+    write('big', user('changed'), tool, tool);
+    expect(await live()).toBe(0);
+    fs.renameSync(file, file + '.old');
+    write('big', user('changed'), response('replaced'), tool, tool, tool);
+    expect(await live()).toBe(1);
+    write('big', tool, response('first'), tool, response('end'));
+    expect(await live()).toBe(2);
+    fs.appendFileSync(file, JSON.stringify(response('tail')) + '\n');
+    expect(await live()).toBe(3);
+    // Rewrite the interior in place with a matching prefix and suffix.
+    const original = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, original.replace('"first"', '"other"').replace('"assistant"', '"ignoredxx"') + '\n');
+    await live();
+    expect((await index.report(7, true)).totals.requests).toBe(2);
+    fs.truncateSync(file, 0);
+    expect(await live()).toBe(0);
+  });
+
+  it('verifies resumed rows within 30 seconds even when new replies keep arriving', async () => {
+    const file = write('long', response('first'), { type: 'ignored', payload: 'x'.repeat(320_000) });
+    const scan = vi.spyOn(SessionUsageReader.prototype, 'scan');
+    for (const elapsed of [0, 8, 14, 29, 30]) {
+      now = new Date(at(10, 23).getTime() + elapsed * 1000);
+      fs.appendFileSync(file, JSON.stringify(response('id-' + elapsed)) + '\n');
+      index.invalidate();
+      await index.report('all');
+    }
+    expect(scan.mock.calls.map(([, live]) => live)).toEqual([false, true, true, true, false]);
+    expect((await index.report('all')).totals.requests).toBe(6);
+    index.invalidate();
+    const [live, manual] = await Promise.all([index.report(30), index.report(30, true)]);
+    expect(live.totals).toEqual(manual.totals);
+    expect(scan.mock.calls.slice(-2).map(([, live]) => live)).toEqual([true, false]);
   });
 
   it.each([{ files: 2, rows: 10 }, { files: 8, rows: 4 }])(

@@ -1,5 +1,6 @@
 import { type Stats } from 'node:fs';
-import { open, readdir, lstat } from 'node:fs/promises';
+import { open, readdir, lstat, type FileHandle } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { readPiUsage, type UsageBreakdown } from '@pi-go/protocol';
@@ -26,15 +27,42 @@ export function localDay(date: Date) {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
 }
 
-interface SessionRows {
+interface Model {
+  provider: string;
+  model: string;
+}
+
+interface Cursor extends Model {
+  identity: string;
+  size: number;
+  fingerprint: string;
+}
+
+export interface SessionRows {
   signature: string;
   rows: UsageRow[];
   invalidEntries: number;
   missingUsage: number;
+  cursor?: Cursor;
+  resumed?: boolean;
 }
 
 function signature(stat: Stats) {
   return [stat.dev, stat.ino, stat.mtimeMs, stat.ctimeMs, stat.size, stat.mode].join(':');
+}
+
+// Pi appends whole JSONL records. Check both ends of the indexed region
+// and one interior sample before resuming. Keep no raw conversation bytes
+// in this cache. Manual refreshes and periodic checks re-read resumed files.
+async function fingerprint(input: FileHandle, size: number) {
+  const width = 512;
+  const data = Buffer.allocUnsafe(width);
+  const digest = createHash('sha256');
+  for (const offset of [0, Math.floor(size / 2), size - width]) {
+    if ((await input.read(data, 0, width, offset)).bytesRead !== width) throw new Error('Session truncated');
+    digest.update(data);
+  }
+  return digest.digest('base64');
 }
 
 function label(value: unknown, max = 160): string {
@@ -64,7 +92,7 @@ function compactPrefix(first: Buffer, next: Buffer): Buffer | undefined {
   } catch { /* Not the standard Pi layout. */ }
 }
 
-function parseRow(data: Buffer, session: SessionRows, last: { provider: string; model: string }) {
+function parseRow(data: Buffer, session: SessionRows, last: Model) {
   if (!data.length) return;
   let entry: Record<string, unknown>;
   try {
@@ -112,7 +140,7 @@ function parseRow(data: Buffer, session: SessionRows, last: { provider: string; 
 
 /** Split only on byte 0x0A. Read a fixed-size snapshot, including an
  * unterminated last record, without chasing writes to an active session. */
-async function readRows(file: string, stat: Stats): Promise<SessionRows> {
+async function readRows(file: string, stat: Stats, previous?: SessionRows): Promise<SessionRows> {
   const result: SessionRows = { signature: signature(stat), rows: [], invalidEntries: 0, missingUsage: 0 };
   const last = { provider: '', model: '' };
   const input = await open(file, 'r');
@@ -120,6 +148,21 @@ async function readRows(file: string, stat: Stats): Promise<SessionRows> {
     const actual = await input.stat();
     if (!actual.isFile() || actual.ino !== stat.ino || actual.dev !== stat.dev || actual.size < stat.size) {
       throw new Error('Session replaced');
+    }
+    // Some filesystems report ctime as birthtime, including Windows under
+    // Wine. Use the same device/file identity as the JSONL session index.
+    const identity = actual.dev + ':' + actual.ino;
+    const cursor = previous?.cursor;
+    let start = 0;
+    if (previous && cursor && cursor.identity === identity && cursor.size < stat.size &&
+        cursor.fingerprint === await fingerprint(input, cursor.size)) {
+      start = cursor.size;
+      last.provider = cursor.provider;
+      last.model = cursor.model;
+      result.rows = previous.rows.slice();
+      result.invalidEntries = previous.invalidEntries;
+      result.missingUsage = previous.missingUsage;
+      result.resumed = true;
     }
     const parts: Buffer[] = [];
     let size = 0;
@@ -151,8 +194,8 @@ async function readRows(file: string, stat: Stats): Promise<SessionRows> {
         parts.length = 0;
       }
     }
-    const buf = Buffer.allocUnsafe(Math.min(stat.size, 128 * 1024));
-    for (let pos = 0; pos < stat.size;) {
+    const buf = Buffer.allocUnsafe(Math.min(stat.size - start, 128 * 1024));
+    for (let pos = start; pos < stat.size;) {
       const { bytesRead } = await input.read(buf, 0, Math.min(buf.length, stat.size - pos), pos);
       if (!bytesRead) throw new Error('Session truncated');
       const chunk = buf.subarray(0, bytesRead);
@@ -164,7 +207,16 @@ async function readRows(file: string, stat: Stats): Promise<SessionRows> {
       if (i < bytesRead) consume(chunk.subarray(i), false);
       pos += bytesRead;
     }
-    if (size) consume(Buffer.alloc(0), true);
+    if (size) {
+      // May be valid JSON already, or a partial write that Pi will finish.
+      // Never resume past an unterminated record.
+      consume(Buffer.alloc(0), true);
+    } else if (stat.size >= 256 * 1024 && actual.ino && signature(actual) === result.signature) {
+      const hash = await fingerprint(input, stat.size);
+      if (signature(await input.stat()) === result.signature) {
+        result.cursor = { identity, size: stat.size, fingerprint: hash, ...last };
+      }
+    }
     return result;
   } finally {
     await input.close();
@@ -188,13 +240,13 @@ export class SessionUsageReader {
     this.files.delete(file);
   }
 
-  private async load(file: string) {
+  private async load(file: string, allowResume: boolean) {
     const stat = await lstat(file);
     if (!stat.isFile()) throw new Error('Not a session file');
     const cached = this.files.get(file);
-    if (cached?.signature === signature(stat)) return cached;
+    if (cached?.signature === signature(stat) && (allowResume || !cached.resumed)) return cached;
     this.drop(file);
-    const next = await readRows(file, stat);
+    const next = await readRows(file, stat, allowResume ? cached : undefined);
     // Scans walk every file in directory order. Evicting the oldest entry
     // here would evict the very next file on every subsequent scan. Keep
     // unchanged entries and refill slots freed by edits or deletion.
@@ -207,7 +259,7 @@ export class SessionUsageReader {
 
   /** Include archived sessions and subagents. Ignore symlinks and directories
    * outside the same depth as ReadOnlySessionIndexer. */
-  async scan(accept: (session: SessionRows) => Promise<void>) {
+  async scan(accept: (session: SessionRows) => Promise<void>, allowResume = false) {
     // Calendar fields are cached with each row, so discard them if the
     // Host changes time zone without restarting.
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -234,7 +286,7 @@ export class SessionUsageReader {
           live.add(file);
           let session;
           try {
-            session = await this.load(file);
+            session = await this.load(file, allowResume);
           } catch {
             unreadable++;
             continue;

@@ -66,11 +66,17 @@ try {
   assert.equal(tail.totalTurns, turns);
   assert.equal(tail.entries.at(-1).id, 'a' + (turns - 1));
   appendFileSync(first, JSON.stringify(model(files * turns)) + '\n');
+  // Notify the real usage worker as a completed Pi response would.
+  host.usageIndex.invalidate();
   const t2 = performance.now();
-  const [list, updated] = await Promise.all([rpc('sessions.list'), rpc('host.usage', { range: 'all', refresh: true })]);
+  const [list, updated] = await Promise.all([rpc('sessions.list'), rpc('host.usage', { range: 'all' })]);
   const refresh = performance.now() - t2;
   assert.equal(updated.totals.totalTokens, report.totals.totalTokens + 80);
   assert.equal(list.sessions.find(s => s.id === 'test-0').messageCount, turns * 2 + 1);
+  const verified = await rpc('host.usage', { range: 'all', refresh: true });
+  assert.deepEqual(verified.totals, updated.totals);
+  assert.deepEqual(verified.models, updated.models);
+  assert.deepEqual(verified.diagnostics, updated.diagnostics);
   await tick();
   console.log('PASS', process.platform, files * turns, 'turns, two clients, usage, pagination and append', {
     coldMs: Math.round(cold), refreshMs: Math.round(refresh), maxLoopDelayMs: Math.round(probe.max / 1e6)

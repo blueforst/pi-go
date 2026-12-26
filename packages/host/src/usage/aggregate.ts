@@ -69,7 +69,7 @@ function groupAt(map: Map<number, Group>, index: number) {
   return group;
 }
 
-export async function scanUsage(reader: SessionUsageReader, now: Date) {
+export async function scanUsage(reader: SessionUsageReader, now: Date, live = false) {
   const today = localDay(now);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const days = new Map<number, Group>();
@@ -101,7 +101,7 @@ export async function scanUsage(reader: SessionUsageReader, now: Date) {
       groupAt(days, day).include(session, row);
       if (day === today) groupAt(hours, row.hour).include(session, row);
     }
-  });
+  }, live);
   return { today, days, hours, undated, diagnostics, generatedAt: now.toISOString(), timeZone };
 }
 
