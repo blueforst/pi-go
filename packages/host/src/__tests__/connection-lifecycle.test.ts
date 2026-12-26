@@ -55,6 +55,88 @@ describe('Host connection lifecycle', () => {
     expect(host['peers'].size).toBe(1);
   });
 
+  it.each(['timer', 'wake'] as const)('expires a pending approval even if the client remains online (%s)', async mode => {
+    const { host, open } = await start({ requireSasConfirm: true });
+    const pending = await open();
+    const identity = generateIdentityKeyPair();
+    const { hello } = createClientHello({
+      connId: 'manual', hostId: 'pending-pair', identity,
+      pairCodeHash: hashShortCode(host.startPairWindow().code)
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      pending.send(JSON.stringify(hello));
+      await once(pending, 'message');
+      const { pendingId } = host.listPendingPairs()[0]!;
+      const rejected = once(pending, 'message');
+      if (mode === 'timer') {
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(host.listPendingPairs()).toEqual([]);
+      } else {
+        // A laptop can resume with a wall clock ahead of queued timers.
+        vi.setSystemTime(Date.now() + 121_000);
+      }
+      expect(host.decidePair(pendingId, true)).toBe(false);
+      expect(host.store.isDeviceTrusted(identity.publicKey)).toBe(false);
+      expect(host.listPendingPairs()).toEqual([]);
+      expect(JSON.parse(String((await rejected)[0]))).toMatchObject({ type: 'pair_rejected', reason: expect.stringContaining('超时') });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reserves a one-time code for only one manual approval', async () => {
+    const { host, open } = await start({ requireSasConfirm: true });
+    const pairCodeHash = hashShortCode(host.startPairWindow().code);
+    const send = (ws: WebSocket, connId: string) => {
+      const { hello } = createClientHello({ connId, hostId: 'pending-pair', identity: generateIdentityKeyPair(), pairCodeHash });
+      ws.send(JSON.stringify(hello));
+    };
+    const first = await open();
+    send(first, 'first');
+    await once(first, 'message');
+    const pending = host.listPendingPairs()[0]!;
+    const second = await open();
+    send(second, 'second');
+    const outcome = await Promise.race([once(second, 'message').then(() => 0), once(second, 'close').then(([code]) => code)]);
+    expect(outcome).toBe(4003);
+    expect(host.listPendingPairs()).toHaveLength(1);
+    expect(host.decidePair(pending.pendingId, false)).toBe(true);
+    expect(host.decidePair(pending.pendingId, true)).toBe(false);
+    expect(host.listPendingPairs()).toEqual([]);
+  });
+
+  it('keeps an approved connection alive past the confirmation deadline and preserves a newer code', async () => {
+    const { host, open } = await start({ requireSasConfirm: true });
+    const first = await open();
+    const second = await open();
+    const send = (ws: WebSocket, connId: string, code: string) => {
+      const { hello } = createClientHello({
+        connId, hostId: 'pending-pair', identity: generateIdentityKeyPair(), pairCodeHash: hashShortCode(code)
+      });
+      ws.send(JSON.stringify(hello));
+      return once(ws, 'message');
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      await send(first, 'first', host.startPairWindow().code);
+      const next = host.startPairWindow().code;
+      const request = host.listPendingPairs()[0]!;
+      const approved = once(first, 'message');
+      expect(host.decidePair(request.pendingId, true)).toBe(true);
+      expect(JSON.parse(String((await approved)[0]))).toMatchObject({ type: 'pair_approved' });
+      expect(host.store.isDeviceTrusted(request.clientSignPub)).toBe(true);
+      await send(second, 'second', next);
+      expect(host.listPendingPairs().map(r => r.connId)).toEqual(['second']);
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(host.listPendingPairs()).toEqual([]);
+      expect(first.readyState).toBe(WebSocket.OPEN);
+      expect(host['peers'].size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops with sockets before hello and during manual confirmation, then reuses the port', async () => {
     const { host, open, listenPort } = await start({ requireSasConfirm: true });
     const idle = await open();

@@ -16,6 +16,7 @@ import {
   MAX_WIRE_FRAME_BYTES,
   normalizePiProfileEnvelope,
   normalizePiRuntimeProfile,
+  PAIR_APPROVAL_TIMEOUT_MS,
   randomBytes,
   unwrapRelayBinary,
   utf8ToBytes,
@@ -135,7 +136,11 @@ export class PiGoHostDaemon {
   private readonly operations = new OperationLog();
   private readonly sessionMutations = new Set<string>();
   private readonly peers = new Map<string, ActivePeer>();
-  private readonly pendingPairs = new Map<string, PendingPairRequest>();
+  private readonly pendingPairs = new Map<string, {
+    request: PendingPairRequest;
+    expiresAt: number;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
   private activePairCode: { code: string; codeHash: string; expiresAt: number } | null = null;
   private desktopPairCode: { codeHash: string; expiresAt: number } | null = null;
   private readonly requireSasConfirm: boolean;
@@ -294,7 +299,7 @@ export class PiGoHostDaemon {
     if (this.relayWs) sockets.push(this.relayWs);
     this.relayWs = null;
     this.peers.clear();
-    this.pendingPairs.clear();
+    for (const id of this.pendingPairs.keys()) this.forgetPendingPair(id);
     this.pool.stopAll();
     await closeSocketServer(this.httpServer, sockets);
   }
@@ -327,13 +332,34 @@ export class PiGoHostDaemon {
   }
 
   listPendingPairs(): PendingPairRequest[] {
-    return [...this.pendingPairs.values()];
+    return [...this.pendingPairs.values()].map(p => p.request);
+  }
+
+  private forgetPendingPair(id: string): void {
+    const entry = this.pendingPairs.get(id);
+    if (entry) clearTimeout(entry.timer);
+    this.pendingPairs.delete(id);
+  }
+
+  private expirePendingPair(id: string): void {
+    const entry = this.pendingPairs.get(id);
+    if (entry) this.rejectPendingPair(entry.request, '等待宿主机批准超时，请重新配对');
   }
 
   decidePair(pendingId: string, approve: boolean): boolean {
-    const req = this.pendingPairs.get(pendingId);
-    if (!req) return false;
-
+    const entry = this.pendingPairs.get(pendingId);
+    if (!entry) return false;
+    // A sleeping machine can resume before the timeout callback is dispatched.
+    if (Date.now() >= entry.expiresAt) {
+      this.expirePendingPair(pendingId);
+      return false;
+    }
+    const req = entry.request;
+    const socket = req.via === 'relay' ? this.relayWs : req.directWs;
+    if (socket?.readyState !== WebSocket.OPEN) {
+      this.forgetPendingPair(pendingId);
+      return false;
+    }
     if (approve) {
       const addedDevice = this.store.addOrUpdateDevice({
         id: req.deviceId,
@@ -341,7 +367,7 @@ export class PiGoHostDaemon {
         platform: req.platform,
         publicKey: req.clientSignPub
       });
-      this.pendingPairs.delete(pendingId);
+      this.forgetPendingPair(pendingId);
       this.peers.set(req.connId, {
         connId: req.connId,
         deviceId: req.deviceId,
@@ -364,20 +390,19 @@ export class PiGoHostDaemon {
       return true;
     }
 
-    this.pendingPairs.delete(pendingId);
+    this.rejectPendingPair(req, '宿主机拒绝了此设备的绑定请求');
+    return true;
+  }
+
+  private rejectPendingPair(req: PendingPairRequest, reason: string): void {
+    this.forgetPendingPair(req.pendingId);
+    const payload = { type: 'pair_rejected', reason };
     if (req.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
-      this.relayWs.send(
-        JSON.stringify({
-          type: 'relay_signal',
-          connId: req.connId,
-          payload: { type: 'pair_rejected', reason: '宿主机拒绝了此设备的绑定请求' }
-        })
-      );
+      this.relayWs.send(JSON.stringify({ type: 'relay_signal', connId: req.connId, payload }));
     } else if (req.via === 'direct' && req.directWs?.readyState === WebSocket.OPEN) {
-      req.directWs.send(JSON.stringify({ type: 'pair_rejected', reason: '宿主机拒绝了绑定请求' }));
+      req.directWs.send(JSON.stringify(payload));
       req.directWs.close();
     }
-    return true;
   }
 
   private relayWhitelist(ws: WebSocket): string[] | null {
@@ -746,7 +771,7 @@ export class PiGoHostDaemon {
       } else if (msg.type === 'client_disconnected') {
         this.peers.delete(msg.connId);
         for (const [pid, pending] of this.pendingPairs) {
-          if (pending.connId === msg.connId) this.pendingPairs.delete(pid);
+          if (pending.request.via === 'relay' && pending.request.connId === msg.connId) this.forgetPendingPair(pid);
         }
       }
     });
@@ -757,7 +782,7 @@ export class PiGoHostDaemon {
       this.relayRegistered = false;
       // Relay routes are scoped to this socket. Direct clients survive its loss.
       for (const [id, peer] of this.peers) if (peer.via === 'relay') this.peers.delete(id);
-      for (const [id, req] of this.pendingPairs) if (req.via === 'relay') this.pendingPairs.delete(id);
+      for (const [id, { request }] of this.pendingPairs) if (request.via === 'relay') this.forgetPendingPair(id);
       if (!this.stopping) {
         const delay = Math.min(30_000, 2000 * 2 ** Math.min(this.relayFailures++, 4));
         this.relayReconnectTimer = setTimeout(() => {
@@ -908,8 +933,8 @@ export class PiGoHostDaemon {
 
     ws.on('close', () => {
       if (boundConnId && this.peers.get(boundConnId)?.directWs === ws) this.peers.delete(boundConnId);
-      for (const [id, request] of this.pendingPairs) {
-        if (request.directWs === ws) this.pendingPairs.delete(id);
+      for (const [id, { request }] of this.pendingPairs) {
+        if (request.directWs === ws) this.forgetPendingPair(id);
       }
     });
   }
@@ -977,7 +1002,17 @@ export class PiGoHostDaemon {
       return;
     }
 
-    if (localPair && pairValid) this.desktopPairCode = null;
+    const consumeCode = () => {
+      if (!pairValid) return;
+      if (localPair) {
+        this.desktopPairCode = null;
+      } else {
+        this.activePairCode = null;
+        if (this.relayWs?.readyState === WebSocket.OPEN) {
+          this.relayWs.send(JSON.stringify({ type: 'host_pair_code_clear' }));
+        }
+      }
+    };
     if (autoApprovePair) {
       let addedDevice: TrustedDeviceSummary;
       try {
@@ -990,7 +1025,7 @@ export class PiGoHostDaemon {
       } catch (error) {
         return rejectStorageFailure(error);
       }
-      if (!localPair) this.activePairCode = null;
+      consumeCode();
       this.peers.set(params.connId, {
         connId: params.connId,
         deviceId: params.hello.deviceId,
@@ -1000,7 +1035,6 @@ export class PiGoHostDaemon {
         directWs: params.directWs
       });
       if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
-        this.relayWs.send(JSON.stringify({ type: 'host_pair_code_clear' }));
         this.relayWs.send(JSON.stringify({ type: 'relay_signal', connId: params.connId, payload: ack }));
         this.relayWs.send(
           JSON.stringify({ type: 'relay_signal', connId: params.connId, payload: { type: 'pair_approved' } })
@@ -1018,6 +1052,9 @@ export class PiGoHostDaemon {
       return;
     }
 
+    // A manual confirmation belongs to one request. A later code may be
+    // issued before it is approved, so reserve this code at handshake time.
+    consumeCode();
     if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
       this.relayWs.send(JSON.stringify({ type: 'relay_signal', connId: params.connId, payload: ack }));
     } else if (params.directWs?.readyState === WebSocket.OPEN) {
@@ -1050,7 +1087,9 @@ export class PiGoHostDaemon {
       channel,
       directWs: params.directWs
     };
-    this.pendingPairs.set(pendingId, pendingReq);
+    const timer = setTimeout(() => this.expirePendingPair(pendingId), PAIR_APPROVAL_TIMEOUT_MS);
+    timer.unref();
+    this.pendingPairs.set(pendingId, { request: pendingReq, expiresAt: Date.now() + PAIR_APPROVAL_TIMEOUT_MS, timer });
 
     // Notify existing already-trusted devices so the owner can approve remotely too!
     this.broadcastToPeers({

@@ -12,6 +12,9 @@ import type {
 // ============================================================================
 // 1. Pairing Payload (QR / #pair=<base64url> / 8-char code)
 // ============================================================================
+/** Deadline for an already initiated manual pairing, independent of short code TTL. */
+export const PAIR_APPROVAL_TIMEOUT_MS = 120_000;
+
 export interface PairingLinkPayload {
   v: 1;
   hostId: string;

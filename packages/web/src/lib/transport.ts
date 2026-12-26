@@ -6,6 +6,7 @@ import {
   createClientHello,
   E2EEChannel,
   hashShortCode,
+  PAIR_APPROVAL_TIMEOUT_MS,
   randomBytes,
   signB64,
   unwrapRelayBinary,
@@ -19,8 +20,6 @@ import {
   type RelayServerToClientMessage,
   type UpdateTarget
 } from '@pi-go/protocol';
-
-const PAIR_APPROVAL_TIMEOUT_MS = 120_000;
 
 export type TransportState = 'disconnected' | 'connecting' | 'ready';
 
