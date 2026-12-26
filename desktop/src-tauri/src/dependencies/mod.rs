@@ -172,11 +172,21 @@ pub(super) fn inspect(root: &Path, path: &str, cancel: &CancelToken) -> Status {
     let bash = windows_path::bash(path, git.as_deref());
     #[cfg(unix)]
     let bash = find_command_in_path("bash", path);
-    let node_version = version(node.as_deref(), path, cancel);
-    let npm_version = version(npm.as_deref(), path, cancel);
-    let git_version = version(git.as_deref(), path, cancel);
-    let bash_version = version(bash.as_deref(), path, cancel);
     let managed = root.join("deps");
+    let version_of = |bin: &Option<PathBuf>| version(bin.as_deref(), path, cancel);
+    // Use at most two helpers, regardless of the number of optional tools.
+    // All probes share cancellation and finish before any installation starts.
+    let ((node_version, npm_version), (git_version, bash_version), search_tools) =
+        std::thread::scope(|scope| {
+            let runtime = versions::probe(scope, node.is_some() || npm.is_some(), || {
+                (version_of(&node), version_of(&npm))
+            });
+            let git_tools = versions::probe(scope, git.is_some() || bash.is_some(), || {
+                (version_of(&git), version_of(&bash))
+            });
+            let search = search::inspect(&search::agent_dir(), &managed, path, cancel);
+            (runtime(), git_tools(), search)
+        });
     let mut status = Status {
         node_installed: node_version.is_some(),
         node_managed: node.as_ref().is_some_and(|p| p.starts_with(&managed)),
@@ -189,7 +199,7 @@ pub(super) fn inspect(root: &Path, path: &str, cancel: &CancelToken) -> Status {
         git_version,
         bash_path: bash,
         bash_version,
-        search_tools: search::inspect(&search::agent_dir(), &managed, path, cancel),
+        search_tools,
         dependencies_ready: false,
     };
     let ready = required(&status, Scope::Full).all(|tool| tool.usable(&status));

@@ -118,21 +118,10 @@ pub(super) fn desktop_env_status(
         let output = run_command_capture(bin, &["--version"], &path_env).ok()?;
         versions::pi(&output)
     };
-    // Independent local checks can overlap. Limit this to one helper thread
-    // and fall back to serial probes on resource-constrained systems.
     let (dependencies, pi_version) = std::thread::scope(|scope| {
-        let pending = if pi.is_some() {
-            std::thread::Builder::new()
-                .spawn_scoped(scope, read_version)
-                .ok()
-        } else {
-            None
-        };
+        let pi_version = versions::probe(scope, pi.is_some(), read_version);
         let dependencies = dependencies::inspect(&root, &path_env, &Default::default());
-        let version = pending
-            .and_then(|task| task.join().ok())
-            .unwrap_or_else(read_version);
-        (dependencies, version)
+        (dependencies, pi_version())
     });
 
     // Keep the combined command for existing native bridge callers. New

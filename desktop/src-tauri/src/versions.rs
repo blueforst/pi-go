@@ -4,6 +4,25 @@ use std::path::Path;
 pub(super) const PI_PACKAGES: &[&str] =
     &[crate::DEFAULT_PI_PACKAGE, "@mariozechner/pi-coding-agent"];
 
+/// Overlap independent read-only version checks. If a helper cannot be
+/// started, run the same check on the calling thread when collecting it.
+pub(super) fn probe<'a, T: Send + 'a>(
+    scope: &'a std::thread::Scope<'a, '_>,
+    enabled: bool,
+    check: impl Fn() -> T + Copy + Send + 'a,
+) -> impl FnOnce() -> T + 'a {
+    let pending = if enabled {
+        std::thread::Builder::new().spawn_scoped(scope, check).ok()
+    } else {
+        None
+    };
+    move || {
+        pending
+            .and_then(|task| task.join().ok())
+            .unwrap_or_else(check)
+    }
+}
+
 pub(super) fn pi_package(spec: &str) -> Option<&'static str> {
     let spec = spec.trim();
     PI_PACKAGES.iter().copied().find(|package| {
@@ -104,6 +123,21 @@ mod tests {
     use super::*;
     use crate::DEFAULT_PI_PACKAGE;
     use std::fs;
+
+    #[test]
+    fn collects_background_and_inline_checks_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let check = || calls.fetch_add(1, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let inline = probe(scope, false, check);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            let background = probe(scope, true, check);
+            assert_eq!(background(), 0);
+            assert_eq!(inline(), 1);
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn discovers_the_package_owning_the_command_and_requires_exact_names() {
