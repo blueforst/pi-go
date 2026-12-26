@@ -1,6 +1,7 @@
 import { createHash, randomBytes, type Hash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { checkAttachmentDir, verifyAttachmentFile } from './attachment-file.js';
 import { MANAGED_DIR, RETENTION_MS, RetainedAttachments, saveAttachmentRecord } from './retained-attachments.js';
 import {
@@ -66,6 +67,8 @@ export class AttachmentStore {
   private reserved = 0;
   private count = 0;
   private ready = false;
+  private cleanup?: Promise<void>;
+  private generation = 0;
 
   constructor(configDir: string) {
     this.root = path.resolve(configDir, 'attachments');
@@ -80,49 +83,85 @@ export class AttachmentStore {
   }
 
   stop() {
+    this.generation++;
+    this.cleanup = undefined;
+    this.ready = false;
     clearInterval(this.timer);
     this.timer = undefined;
     this.retained.clear();
     for (const upload of this.pending.values()) this.drop(upload);
   }
 
-  sweep(now = Date.now()) {
+  sweep(now = Date.now()): Promise<void> {
+    if (this.cleanup) return this.cleanup;
     this.retained.sweep(now);
     for (const upload of this.pending.values()) {
-      if (now - upload.touched >= PENDING_MS) this.drop(upload);
+      if (now - upload.touched < PENDING_MS) continue;
+      // A partially published batch has already lost its incoming- prefix.
+      if (upload.dir === path.dirname(upload.file.path)) this.drop(upload);
+      else this.release(upload);
     }
     let names: string[];
+    let root: fs.Stats | undefined;
     try {
-      checkAttachmentDir(this.root);
+      root = checkAttachmentDir(this.root);
       names = fs.readdirSync(this.root);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         this.ready = false;
         console.warn('[pi-go] 无法读取附件目录', String(error));
-        return;
+        return Promise.resolve();
       }
       names = [];
     }
     let reserved = 0;
     let count = 0;
+    const expired: { name: string; size: number }[] = [];
     for (const name of names) {
       const match = MANAGED_DIR.exec(name);
       if (!match) continue;
-      const expired = now - Number(match[2]) >= (match[1] ? PENDING_MS : RETENTION_MS);
-      if (expired && !this.pending.has(match[4]!)) {
-        try {
-          fs.rmSync(path.join(this.root, name), { recursive: true, force: true });
-          continue;
-        } catch (error) {
-          console.warn('[pi-go] 无法清理过期附件', String(error));
-        }
+      const size = Number(match[3]);
+      if (now - Number(match[2]) >= (match[1] ? PENDING_MS : RETENTION_MS) && !this.pending.has(match[4]!)) {
+        expired.push({ name, size });
       }
-      reserved += Number(match[3]);
+      reserved += size;
       count++;
     }
     this.reserved = reserved;
     this.count = count;
     this.ready = true;
+    if (!root || !expired.length) return Promise.resolve();
+    // Account for the whole snapshot before yielding. Uploads and cancels
+    // between slices then adjust the same totals as successful removals.
+    const generation = this.generation;
+    this.cleanup = this.removeExpired(root, expired, generation).catch(error => {
+      if (generation !== this.generation) return;
+      this.ready = false;
+      console.warn('[pi-go] 无法读取附件目录', String(error));
+    }).finally(() => {
+      if (generation === this.generation) this.cleanup = undefined;
+    });
+    return this.cleanup;
+  }
+
+  private async removeExpired(root: fs.Stats, expired: { name: string; size: number }[], generation: number) {
+    let deadline = 0;
+    for (const { name, size } of expired) {
+      if (performance.now() >= deadline) {
+        await yieldToHost();
+        if (generation !== this.generation) return;
+        const current = checkAttachmentDir(this.root);
+        if (current.dev !== root.dev || current.ino !== root.ino) throw new Error('附件目录已改变');
+        deadline = performance.now() + 4;
+      }
+      try {
+        fs.rmSync(path.join(this.root, name), { recursive: true, force: true });
+        this.reserved -= size;
+        this.count--;
+      } catch (error) {
+        console.warn('[pi-go] 无法清理过期附件', String(error));
+      }
+    }
   }
 
   private get(owner: string, id: string) {
@@ -131,12 +170,16 @@ export class AttachmentStore {
     return upload;
   }
 
-  private drop(upload: Upload) {
+  private release(upload: Upload) {
     this.pending.delete(upload.file.uploadId);
     if (upload.fd !== null) {
       try { fs.closeSync(upload.fd); } catch { /* already closed */ }
       upload.fd = null;
     }
+  }
+
+  private drop(upload: Upload) {
+    this.release(upload);
     try {
       checkAttachmentDir(this.root);
       fs.rmSync(upload.dir, { recursive: true, force: true });
@@ -147,7 +190,11 @@ export class AttachmentStore {
     }
   }
 
-  begin(owner: string, params: AttachmentStart): AttachmentProgress {
+  private full(size: number) {
+    return this.count >= MAX_FILES || this.reserved + size > MAX_STORAGE;
+  }
+
+  async begin(owner: string, params: AttachmentStart): Promise<AttachmentProgress> {
     const { name, size, sha256, resumeId } = params;
     const target = attachmentTargetKey(params.target);
     const problem = attachmentLimitError([params]);
@@ -162,7 +209,12 @@ export class AttachmentStore {
       return { uploadId: resumeId, offset: prev.offset };
     }
     if (!this.ready) this.sweep();
-    if (!this.ready || this.count >= MAX_FILES || this.reserved + size > MAX_STORAGE) {
+    if (this.cleanup && this.full(size)) {
+      const generation = this.generation;
+      await this.cleanup;
+      if (generation !== this.generation) throw new Error('宿主机已停止，请重新上传');
+    }
+    if (!this.ready || this.full(size)) {
       throw new Error('宿主机附件存储已满或不可用，请检查附件目录');
     }
     const own = [...this.pending.values()].filter(u => u.owner === owner);

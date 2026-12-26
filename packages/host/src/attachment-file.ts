@@ -6,7 +6,9 @@ import type { AttachmentFile } from '@pi-go/protocol';
 const CHUNK_BYTES = 128 * 1024;
 
 export function checkAttachmentDir(dir: string) {
-  if (!fs.lstatSync(dir).isDirectory()) throw new Error('附件目录已改变，请检查附件目录');
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory()) throw new Error('附件目录已改变，请检查附件目录');
+  return stat;
 }
 
 function sameFile(a: fs.Stats, b: fs.Stats) {
