@@ -1,9 +1,9 @@
+import { HighlightedCode } from './ui/HighlightedCode';
 import { useCopyFeedback } from './useCopyFeedback';
 import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowsOutSimple, Check, Copy, TextAlignLeft } from '@phosphor-icons/react';
 import {
   parseMarkdownBlocksIncremental,
-  tokenizeCode,
   tokenizeInline,
   type IncrementalMarkdownState,
   type InlineToken,
@@ -50,14 +50,6 @@ const CodeBlockView = memo(function CodeBlockView({ lang, content, incomplete }:
   const [wrap, setWrap] = useState(false);
   const { copiedKey, copyText } = useCopyFeedback();
   const copied = copiedKey === 'source';
-  // Do not re-tokenize an unfinished fence for every incoming token. A
-  // single very large paste can otherwise create tens of thousands of spans.
-  const tokens = useMemo(() => {
-    if (incomplete || content.length > 32_768) return null;
-    const result = tokenizeCode(content, lang);
-    return result.length <= 2000 ? result : null;
-  }, [content, lang, incomplete]);
-
   const onCopy = () => void copyText('source', content);
 
   const lineCount = useMemo(() => (content ? content.replace(/\n$/, '').split('\n').length : 0), [content]);
@@ -92,15 +84,7 @@ const CodeBlockView = memo(function CodeBlockView({ lang, content, incomplete }:
       </div>
       <pre className="dsh-code-pre">
         <code>
-          {tokens === null ? content : tokens.map((t, i) =>
-            t.kind === 'plain' ? (
-              <React.Fragment key={i}>{t.text}</React.Fragment>
-            ) : (
-              <span key={i} className={`tok-${t.kind}`}>
-                {t.text}
-              </span>
-            )
-          )}
+          <HighlightedCode code={content} lang={lang} enabled={!incomplete} />
         </code>
       </pre>
     </div>

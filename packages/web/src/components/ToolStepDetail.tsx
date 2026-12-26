@@ -1,7 +1,7 @@
 import React, { memo, useMemo } from 'react';
 import { Code, FileText, PencilSimple, TerminalWindow, WarningCircle } from '@phosphor-icons/react';
 import type { ChatStep } from '../store/types';
-import { tokenizeCode } from '../lib/markdown';
+import { HighlightedCode } from './ui/HighlightedCode';
 import { extractJsonStringField, langFromPath, parseStepDetail } from '../lib/toolSteps';
 
 const MAX_PREVIEW_LINES = 160;
@@ -22,18 +22,6 @@ function Box({ icon, title, trailing, children }: { icon?: React.ReactNode; titl
       </div>
       {children}
     </div>
-  );
-}
-
-function Highlighted({ code, lang }: { code: string; lang: string }) {
-  const tokens = useMemo(() => (code.length > 24_000 ? null : tokenizeCode(code, lang)), [code, lang]);
-  if (!tokens) return <>{code}</>;
-  return (
-    <>
-      {tokens.map((t, i) =>
-        t.kind === 'plain' ? <React.Fragment key={i}>{t.text}</React.Fragment> : <span key={i} className={`tok-${t.kind}`}>{t.text}</span>
-      )}
-    </>
   );
 }
 
@@ -121,7 +109,7 @@ export const ToolStepDetail = memo(function ToolStepDetail({ step }: { step: Cha
         trailing={<span className="font-mono">{lang}</span>}
       >
         <pre className="dsh-tool-pre">
-          <Highlighted code={clip.text} lang={lang} />
+          <HighlightedCode code={clip.text} lang={lang} enabled={clip.text.length <= 24_000} />
           {clip.clipped > 0 && <span className="block dsh-text-ter mt-1">… 另有 {clip.clipped} 行</span>}
         </pre>
       </Box>

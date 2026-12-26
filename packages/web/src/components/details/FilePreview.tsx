@@ -1,7 +1,7 @@
 import { ArrowLeft, Check, Copy } from '@phosphor-icons/react';
 import type { WorkspaceFileReadResult } from '@pi-go/protocol';
 import { formatBytes } from '../../lib/format';
-import { tokenizeCode } from '../../lib/markdown';
+import { HighlightedCode } from '../ui/HighlightedCode';
 import { useCopyFeedback } from '../useCopyFeedback';
 import { PagedLines } from './PreviewPages';
 
@@ -35,19 +35,14 @@ function CodePreview({ content, filePath }: { content: string; filePath: string 
   const highlight = content.length < 48 * 1024;
   return (
     <PagedLines content={content}>
-      {(line, idx) => {
-        const tokens = highlight && line.length <= 2000 ? tokenizeCode(line, lang) : [];
-        return (
-          <div key={idx} className="px-2.5 flex gap-2 whitespace-pre">
-            <span className="min-w-[6ch] text-right shrink-0 select-none dsh-text-ter opacity-55 tabular">{idx + 1}</span>
-            <span className="flex-1 min-w-0">
-              {tokens.length === 0 || tokens.length > 160 ? line || ' ' : tokens.map((tok, ti) => (
-                <span key={ti} className={tok.kind === 'plain' ? undefined : `tok-${tok.kind}`}>{tok.text}</span>
-              ))}
-            </span>
-          </div>
-        );
-      }}
+      {(line, idx) => (
+        <div key={idx} className="px-2.5 flex gap-2 whitespace-pre">
+          <span className="min-w-[6ch] text-right shrink-0 select-none dsh-text-ter opacity-55 tabular">{idx + 1}</span>
+          <span className="flex-1 min-w-0">
+            <HighlightedCode code={line || ' '} lang={lang} enabled={highlight && line.length <= 2000} maxTokens={160} />
+          </span>
+        </div>
+      )}
     </PagedLines>
   );
 }

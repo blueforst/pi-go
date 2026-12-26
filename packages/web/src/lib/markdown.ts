@@ -19,6 +19,16 @@ export interface IncrementalMarkdownState {
   items: ParsedMdBlock[];
 }
 
+function openingFence(trimmed: string) {
+  const marker = /^(?:`{3,}|~{3,})/.exec(trimmed)?.[0];
+  if (!marker) return null;
+  const info = trimmed.slice(marker.length).trim();
+  // An inline code span at the start of a paragraph isn't an opening fence.
+  if (marker[0] === '`' && info.includes('`')) return null;
+  const lang = /^[a-zA-Z0-9_+#.-]{1,64}(?=\s|$)/.exec(info)?.[0] || 'text';
+  return { marker, lang };
+}
+
 export function parseMarkdownBlocksWithOffsets(md: string, baseOffset = 0): ParsedMdBlock[] {
   const src = String(md || '');
   // Split into line records preserving exact source character offsets (works for LF and CRLF)
@@ -46,7 +56,7 @@ export function parseMarkdownBlocksWithOffsets(md: string, baseOffset = 0): Pars
   const isBlockStart = (l: string, nextL?: string): boolean => {
     const t = l.trim();
     if (!t) return true;
-    if (/^```/.test(t)) return true;
+    if (openingFence(t)) return true;
     if (/^#{1,6}\s+/.test(t)) return true;
     if (/^(?:---+|\*\*\*+|___+)\s*$/.test(t)) return true;
     if (/^>\s?/.test(t)) return true;
@@ -67,9 +77,9 @@ export function parseMarkdownBlocksWithOffsets(md: string, baseOffset = 0): Pars
     }
     const blockStart = lineObj.start;
 
-    const fenceMatch = trimmed.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
-    if (fenceMatch) {
-      const lang = fenceMatch[1] || 'text';
+    const fence = openingFence(trimmed);
+    if (fence) {
+      const { marker, lang } = fence;
       const buf: string[] = [];
       let blockEnd = lineObj.end;
       i++;
@@ -77,7 +87,8 @@ export function parseMarkdownBlocksWithOffsets(md: string, baseOffset = 0): Pars
       while (i < rawLines.length) {
         const cur = rawLines[i]!;
         blockEnd = cur.end;
-        if (/^```\s*$/.test(cur.text.trim())) {
+        const candidate = cur.text.trim();
+        if (candidate.startsWith(marker) && /^(?:`+|~+)$/.test(candidate)) {
           closed = true;
           i++;
           break;
@@ -231,7 +242,11 @@ export interface CodeToken {
   text: string;
 }
 
-export function tokenizeCode(raw: string, lang: string): CodeToken[] {
+// A dense array or minified source can generate more DOM nodes than a
+// whole conversation. Keep the original string available for copy/search.
+export function tokenizeCode(raw: string, lang: string, maxTokens = 2000): CodeToken[] {
+  const plain = (): CodeToken[] => [{ kind: 'plain', text: raw }];
+  if (raw.length > 32_768) return plain();
   const isPy = /^(py|python)$/i.test(lang || '');
   const tokenRe = isPy
     ? /(#[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|@[A-Za-z_][\w.]*|\b(?:def|return|for|in|with|if|else|elif|import|from|as|class|pass|yield|lambda|and|or|not|True|False|None|sum)\b|\b\d+(?:\.\d+)?\b)/g
@@ -248,10 +263,11 @@ export function tokenizeCode(raw: string, lang: string): CodeToken[] {
     else if (/^\d/.test(tok)) out.push({ kind: 'num', text: tok });
     else if (/^[A-Z]/.test(tok) && !['True', 'False', 'None'].includes(tok)) out.push({ kind: 'type', text: tok });
     else out.push({ kind: 'kw', text: tok });
+    if (out.length > maxTokens) return plain();
     pos = tokenRe.lastIndex;
   }
   if (pos < raw.length) out.push({ kind: 'plain', text: raw.slice(pos) });
-  return out;
+  return out.length > maxTokens ? plain() : out;
 }
 
 export type InlineToken =
@@ -263,7 +279,24 @@ export type InlineToken =
 
 // Order matters: code spans win over everything, then links, then emphasis.
 const INLINE_RE =
-  /(`[^`\n]+`)|\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)|(https?:\/\/[^\s<>"'`，。、；：！？）】」]+)|\*\*([^*\n]+?)\*\*|~~([^~\n]+?)~~|(^|[^*\w])\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?![*\w])|(§\d+§)/g;
+  /(`[^`\n]+`)|\[([^\[\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)|(https?:\/\/[^\s<>"'`，。、；：！？）】」]+)|\*\*([^*\n]+?)\*\*|~~([^~\n]+?)~~|(^|[^*\w])\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?![*\w])|(§\d+§)/g;
+
+// Count parentheses once. Recounting the surviving URL after stripping
+// each unmatched ')' stalls rendering on long pasted logs.
+function trimBareUrl(url: string): string {
+  if (!/[.,;:!?)\]]$/.test(url)) return url;
+  let extra = 0;
+  for (let i = 0; i < url.length; i++) {
+    if (url[i] === '(') extra--;
+    else if (url[i] === ')') extra++;
+  }
+  let end = url.length;
+  while (end > 0 && '.,;:!?)]'.includes(url.charAt(end - 1))) {
+    if (url[end - 1] === ')' && extra-- <= 0) break;
+    end--;
+  }
+  return url.slice(0, end);
+}
 
 /** Tokenize a single line of inline Markdown (code, links, autolinks, bold, italic, strike). */
 export function tokenizeInline(text: string, depth = 0): InlineToken[] {
@@ -290,11 +323,7 @@ export function tokenizeInline(text: string, depth = 0): InlineToken[] {
       out.push({ kind: 'link', href: m[3], children: nest(m[2]) });
     } else if (m[4] !== undefined) {
       // Trim trailing punctuation and unbalanced closing brackets from bare URLs.
-      let url = m[4];
-      while (/[.,;:!?)\]]$/.test(url)) {
-        if (url.endsWith(')') && (url.match(/\(/g)?.length ?? 0) >= (url.match(/\)/g)?.length ?? 0)) break;
-        url = url.slice(0, -1);
-      }
+      const url = trimBareUrl(m[4]);
       end = start + url.length;
       re.lastIndex = end;
       pushText(text.slice(pos, start));
@@ -315,6 +344,7 @@ export function tokenizeInline(text: string, depth = 0): InlineToken[] {
       pushText(text.slice(pos, start));
       out.push({ kind: 'ref', text: m[9] });
     }
+    if (out.length > 2000) return [{ kind: 'text', text }];
     pos = end;
   }
   pushText(text.slice(pos));
