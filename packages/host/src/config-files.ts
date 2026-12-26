@@ -18,7 +18,10 @@ function readRaw(file: string, prefix = 'PI_CONFIG'): string | null {
 const optionalString = (value: unknown) => value === undefined || typeof value === 'string';
 const optionalStrings = (value: unknown) =>
   value === undefined || (Array.isArray(value) && value.every(item => typeof item === 'string'));
-const validModel = (item: unknown) => record(item) && optionalString(item.name) && optionalStrings(item.input);
+const validHeaders = (value: unknown) =>
+  value === undefined || (record(value) && Object.values(value).every(entry => typeof entry === 'string'));
+const validModel = (item: unknown) => record(item) && optionalString(item.name) && optionalStrings(item.input) &&
+  optionalString(item.api) && optionalString(item.baseUrl) && validHeaders(item.headers);
 
 function usable(name: string, obj: Record<string, unknown>): boolean {
   switch (name) {
@@ -27,7 +30,7 @@ function usable(name: string, obj: Record<string, unknown>): boolean {
     case 'models.json':
       return obj.providers === undefined || (record(obj.providers) && Object.values(obj.providers).every(p =>
         record(p) && optionalString(p.name) && optionalString(p.api) && optionalString(p.baseUrl) && optionalString(p.apiKey) &&
-        (p.headers === undefined || (record(p.headers) && Object.values(p.headers).every(optionalString))) &&
+        validHeaders(p.headers) &&
         (p.modelOverrides === undefined || (record(p.modelOverrides) && Object.values(p.modelOverrides).every(validModel))) &&
         (p.models === undefined || (Array.isArray(p.models) && p.models.every(m => validModel(m) && typeof m.id === 'string')))
       ));

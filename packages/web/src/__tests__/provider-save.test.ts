@@ -54,6 +54,18 @@ describe('settings saves', () => {
     expect(JSON.stringify(toast.mock.calls)).not.toContain(patch.apiKey);
   });
 
+  it('passes a cleared URL through for built-ins and rejects it for custom providers', async () => {
+    const builtin = { ...provider, custom: false };
+    const rpc = vi.spyOn(wire, 'rpc').mockResolvedValue({ providers: [builtin] });
+    expect(await state().updateProviderConfig(provider.id, { baseUrl: ' ' })).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+    app.setState({ providers: [builtin] });
+    expect(await state().updateProviderConfig(provider.id, { baseUrl: ' ' })).toBe(true);
+    expect(rpc.mock.calls[0]?.[0]).toMatchObject({
+      method: 'providers.upsert', params: { provider: { baseUrl: '' } }
+    });
+  });
+
   it('keeps the form on a disk failure and never pretends a failed write succeeded', async () => {
     vi.spyOn(wire, 'rpc').mockRejectedValue(new Error('配置文件只读'));
     const actions = [

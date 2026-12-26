@@ -64,7 +64,7 @@ export function ProviderPage({ activeProv, activeModel, addModel, onSaveState }:
       modelId,
       ...(editingAuth
         ? {
-            baseUrl: editUrl || undefined,
+            baseUrl: editUrl.trim(),
             apiKey: editKey || undefined,
             headers: editHeaders.filter((h) => h.key.trim())
           }
@@ -251,7 +251,10 @@ export function ProviderPage({ activeProv, activeModel, addModel, onSaveState }:
 
           <Collapse open={editingAuth}>
             <div className="px-3 py-2 dsh-hair-t space-y-2" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 4%, transparent)' }}>
-              <input value={editUrl} onChange={(e) => setEditUrl(e.target.value)} placeholder="Base URL（内置供应商可保持默认）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+              <input value={editUrl} onChange={(e) => setEditUrl(e.target.value)} placeholder="Base URL" aria-label="Base URL" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+              {!activeProv.custom && (
+                <p className="dsh-text-ter text-[11px]">清空 Base URL 并保存，可恢复各模型的内置地址。</p>
+              )}
               <input type="password" value={editKey} onChange={(e) => setEditKey(e.target.value)} placeholder="输入 API Key（留空保持原密钥）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
               {(activeProv.builtinHeaders?.length ?? 0) > 0 && (
                 <div className="rounded-xl p-2.5 space-y-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
@@ -283,7 +286,7 @@ export function ProviderPage({ activeProv, activeModel, addModel, onSaveState }:
                   onClick={() =>
                     void runProviderTest({
                       providerId: activeProv.id,
-                      baseUrl: editUrl || undefined,
+                      baseUrl: editUrl.trim(),
                       apiKey: editKey || undefined,
                       headers: editHeaders.filter((h) => h.key.trim())
                     })

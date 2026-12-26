@@ -3150,12 +3150,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   updateProviderConfig: async (providerId, patch) => {
     const p = get().providers.find(p => p.id === providerId);
     if (!p) return false;
+    if (p.custom && patch.baseUrl !== undefined && !patch.baseUrl.trim()) {
+      get().showToast('请填写自定义供应商的 Base URL');
+      return false;
+    }
     return saveProviderChange({
       method: 'providers.upsert',
       params: {
         provider: {
           id: p.id, name: p.name, custom: p.custom, api: p.api,
-          baseUrl: patch.baseUrl?.trim() || p.baseUrl,
+          baseUrl: patch.baseUrl?.trim() ?? p.baseUrl,
           apiKey: patch.apiKey?.trim() || undefined,
           headers: patch.headers ?? p.headers
         }
