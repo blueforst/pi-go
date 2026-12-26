@@ -40,7 +40,7 @@ import {
 } from '../lib/platform';
 import { DeliveryUnknownError } from '../lib/delivery';
 import { PiGoTransport } from '../lib/transport';
-import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
+import { isLocalHostRoute, localHostPort, relayAddress } from '../lib/connectionAddress';
 import { workspacePathKey } from '../lib/workspacePath';
 import { computeToolEditStats, deriveChangedFilesFromSteps, formatEditDiff } from '../lib/toolSteps';
 import {
@@ -1658,7 +1658,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeHostId: restoredHosts[0]!.id
     });
 
-    await get().connectSavedHost(saved[0]!.hostId);
+    const first = saved[0]!;
+    // The desktop owns the local process. Wait for the user to start it instead
+    // of opening a failing socket and backing off for up to 30 seconds.
+    if (isLocalHostRoute(first.relayUrl) && platformBridge.localHostStatus) {
+      const attempt = connectAttemptSeq;
+      const local = await platformBridge.localHostStatus().catch(() => null);
+      if (attempt !== connectAttemptSeq || get().activeHostId !== first.hostId) return;
+      if (local && !local.running) {
+        set(s => ({
+          hosts: s.hosts.map(h => h.id === first.hostId
+            ? { ...h, status: 'offline' as const, shortStatus: '等待启动本机 Host' }
+            : h)
+        }));
+        return;
+      }
+    }
+    await get().connectSavedHost(first.hostId);
   },
 
   checkClientUpdate: async (opts) => {
@@ -1933,6 +1949,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       set({ desktopHostBusy: false });
       get().showToast(st.running ? `本机 Host 已启动 (${st.directUrl || '7788'})` : '本机 Host 未能启动');
+      const current = get();
+      const active = current.hosts.find(h => h.id === current.activeHostId);
+      const port = localHostPort(active?.relayUrl || '');
+      if (active && port && st.running && st.directUrl === `http://127.0.0.1:${port}` &&
+          liveTransport.state === 'disconnected' &&
+          (!liveTransport.activeRelayUrl || liveTransport.activeRelayUrl === active.relayUrl)) {
+        await current.connectSavedHost(active.id);
+      }
       await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });
     } catch (err) {
       set({ desktopHostBusy: false });
@@ -1944,7 +1968,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!platformBridge.stopLocalHost) return;
     set({ desktopHostBusy: true });
     try {
+      const route = liveTransport.activeRelayUrl;
+      const port = localHostPort(route);
+      const managedUrl = get().desktopEnv?.hostDirectUrl;
       await platformBridge.stopLocalHost();
+      if (port && (!managedUrl || managedUrl === `http://127.0.0.1:${port}`) && liveTransport.activeRelayUrl === route) {
+        liveTransport.disconnect('本机 Host 已停止');
+      }
       set({ desktopHostBusy: false });
       get().showToast('已停止本机 Host');
       await get().fetchDesktopEnvStatus({ checkLatest: false, silent: true });

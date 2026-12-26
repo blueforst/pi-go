@@ -47,7 +47,8 @@ import {
   type RelayHubSnapshot,
   type RelayRolloutStrategy
 } from '@pi-go/protocol';
-import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
+import { DEFAULT_HOST_LISTEN_PORT } from '../lib/platform';
+import { isLocalHostRoute, localHostPort, relayAddress } from '../lib/connectionAddress';
 import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
 import { platformBridge, THINKING_LABELS, useAppStore } from '../store/useAppStore';
 import { PiGoLogo } from './PiGoLogo';
@@ -244,7 +245,7 @@ export function SettingsPane() {
   const [desktopPiSpecDraft, setDesktopPiSpecDraft] = useState(`${DEFAULT_PI_PACKAGE}@latest`);
   const [desktopPiGlobal, setDesktopPiGlobal] = useState(false);
   const [desktopHostSpecDraft, setDesktopHostSpecDraft] = useState('');
-  const [desktopHostPortDraft, setDesktopHostPortDraft] = useState('7788');
+  const [desktopHostPortDraft, setDesktopHostPortDraft] = useState('');
   const [desktopHostRelayDraft, setDesktopHostRelayDraft] = useState('');
   const [desktopHostSecretDraft, setDesktopHostSecretDraft] = useState('');
   const [desktopAdvancedOpen, setDesktopAdvancedOpen] = useState(false);
@@ -399,6 +400,8 @@ export function SettingsPane() {
   };
 
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
+  const savedLocalPort = localHostPort(host?.relayUrl || '') ??
+    localHostPort(hosts.find((h) => isLocalHostRoute(h.relayUrl || ''))?.relayUrl || '') ?? DEFAULT_HOST_LISTEN_PORT;
   const [hostRelayDraft, setHostRelayDraft] = useState('');
   useEffect(() => {
     setHostRelayDraft(host?.relayUrl ?? '');
@@ -2738,7 +2741,7 @@ export function SettingsPane() {
                             if (desktopEnv.hostRunning) {
                               void stopDesktopLocalHost();
                             } else {
-                              const parsedPort = Number(desktopHostPortDraft.trim() || '7788');
+                              const parsedPort = Number(desktopHostPortDraft.trim() || savedLocalPort);
                               if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
                                 showToast('监听端口必须是 1 到 65535 的整数');
                                 return;
@@ -2939,7 +2942,7 @@ export function SettingsPane() {
                               type="text"
                               value={desktopHostPortDraft}
                               onChange={(e) => setDesktopHostPortDraft(e.target.value)}
-                              placeholder="7788"
+                              placeholder={String(savedLocalPort)}
                               className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
                               style={{ background: 'var(--dsh-pill-bg)' }}
                             />

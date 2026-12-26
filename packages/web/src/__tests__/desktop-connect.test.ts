@@ -4,7 +4,10 @@ import { workspaceName, workspacePathKey } from '../lib/workspacePath';
 import { detectPlatformBridge, initNativeBridge } from '../lib/platform';
 import { runClientUpdateCheck } from '../lib/updater';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('Desktop routing', () => {
   it('keeps reverse proxy prefixes and permits a real loopback Relay', () => {
@@ -75,6 +78,55 @@ describe('Desktop routing', () => {
     entry.size = 42;
     entry.sha256 = 'invalid';
     await expect(bridge.checkAppUpdate!(source)).rejects.toThrow('桌面端更新清单无效');
+  });
+
+  it('waits for the managed Host, then reconnects the saved port without switching away from another route', async () => {
+    const { liveTransport, useAppStore } = await import('../store/useAppStore');
+    const initial = useAppStore.getState();
+    const route = 'ws://127.0.0.1:8912/ws/direct';
+    const saved = { hostId: 'my-pc', hostName: 'PC', hostSignPub: 'pinned-key', relayUrl: route };
+    const localHostStatus = vi.fn().mockResolvedValue({ running: false });
+    const startLocalHost = vi.fn(async (_relay: unknown, port: number) => ({
+      running: true, directUrl: 'http://127.0.0.1:' + port, managedByDesktop: true
+    }));
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => key === 'pigo_paired_hosts_v1' ? JSON.stringify([saved]) : null
+    });
+    vi.stubGlobal('window', {
+      location: { hash: '' },
+      __PIGO_NATIVE_BRIDGE__: {
+        kind: 'desktop-tauri', localHostStatus, startLocalHost,
+        stopLocalHost: vi.fn().mockResolvedValue({ running: false }),
+        getOrCreateIdentity: vi.fn().mockResolvedValue({ id: 'this-client' })
+      }
+    });
+    const connect = vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockResolvedValue(undefined);
+    const disconnect = vi.spyOn(liveTransport, 'disconnect').mockImplementation(() => {});
+    const active = vi.spyOn(liveTransport, 'activeRelayUrl', 'get').mockReturnValue('');
+    useAppStore.setState({ showToast: vi.fn(), relayUrl: '' });
+    try {
+      const actions = useAppStore.getState();
+      await actions.bootstrapConnection();
+      expect(localHostStatus).toHaveBeenCalledOnce();
+      expect(connect).not.toHaveBeenCalled();
+      expect(useAppStore.getState().hosts[0]?.status).toBe('offline');
+      await actions.startDesktopLocalHost({ port: 7788 });
+      expect(connect).not.toHaveBeenCalled();
+      await actions.startDesktopLocalHost({ port: 8912 });
+      expect(connect).toHaveBeenCalledWith(expect.objectContaining({
+        relayUrl: route, hostId: saved.hostId, expectedHostSignPub: saved.hostSignPub
+      }));
+      active.mockReturnValue(route);
+      await actions.stopDesktopLocalHost();
+      expect(disconnect).toHaveBeenCalledOnce();
+      active.mockReturnValue('https://relay.example');
+      await actions.startDesktopLocalHost({ port: 8912 });
+      await actions.stopDesktopLocalHost();
+      expect(connect).toHaveBeenCalledOnce();
+      expect(disconnect).toHaveBeenCalledOnce();
+    } finally {
+      useAppStore.setState(initial, true);
+    }
   });
 
   it('ignores an outdated environment probe that finishes after startup', async () => {
