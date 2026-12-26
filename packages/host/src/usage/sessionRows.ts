@@ -2,7 +2,7 @@ import { type Stats } from 'node:fs';
 import { open, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { setImmediate as yieldToHost } from 'node:timers/promises';
-import { readPiUsage, type RecordedUsage } from '@pi-go/protocol';
+import { readPiUsage, type UsageBreakdown } from '@pi-go/protocol';
 
 // A large inline image can span many chunks. Do not load the session or
 // retain any prompt, tool output or response text in the usage cache.
@@ -10,13 +10,20 @@ const MAX_RECORD_BYTES = 20 * 1024 * 1024;
 const MAX_CACHED_FILES = 8192;
 const MAX_CACHED_ROWS = 150_000;
 
+// Pi rewrites parentId when forking a conversation. The timestamp, role and
+// entry ID identify a copied row without retaining message text.
 export interface UsageRow {
-  id: string;
-  time: number;
-  // An absent usage marks a user turn, not a model call.
-  usage?: RecordedUsage;
-  provider?: string;
-  model?: string;
+  unique?: string;
+  day?: number;
+  hour: number;
+  // An absent usage marks a user turn.
+  usage?: UsageBreakdown;
+  modelKey?: string;
+}
+
+// The ordinal avoids losing a day at a daylight saving transition.
+export function localDay(date: Date) {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
 }
 
 interface SessionRows {
@@ -78,8 +85,12 @@ function parseRow(data: Buffer, session: SessionRows, last: { provider: string; 
   if (entry.type !== 'message' || !message || (message.role !== 'user' && message.role !== 'assistant')) return;
   const time = timestamp(entry.timestamp) || timestamp(message.timestamp);
   const id = label(entry.id, 128);
+  const date = new Date(time);
+  const day = time ? localDay(date) : undefined;
+  const hour = date.getHours();
+  const unique = id && time ? time + (message.role === 'user' ? ':u:' : ':a:') + id : undefined;
   if (message.role === 'user') {
-    session.rows.push({ time, id });
+    session.rows.push({ day, hour, unique });
     return;
   }
   const usage = readPiUsage(message.usage);
@@ -87,9 +98,15 @@ function parseRow(data: Buffer, session: SessionRows, last: { provider: string; 
     session.missingUsage++;
     return;
   }
+  const provider = label(message.provider) || last.provider || '未知供应商';
+  const model = label(message.model) || last.model || '未知模型';
   session.rows.push({
-    id, time, usage, provider: label(message.provider) || last.provider || '未知供应商',
-    model: label(message.model) || last.model || '未知模型'
+    unique, day, hour, modelKey: JSON.stringify([provider, model]),
+    usage: {
+      provider, model, input: usage.input, output: usage.output,
+      cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, totalTokens: usage.totalTokens,
+      requests: 1, totalCost: usage.cost ?? 0, pricedRequests: usage.cost === undefined ? 0 : 1
+    }
   });
 }
 
@@ -157,8 +174,12 @@ async function readRows(file: string, stat: Stats): Promise<SessionRows> {
 export class SessionUsageReader {
   private readonly files = new Map<string, SessionRows>();
   private rows = 0;
+  private zone?: string;
 
-  constructor(private readonly root: string) {}
+  constructor(
+    private readonly root: string,
+    private readonly limits = { files: MAX_CACHED_FILES, rows: MAX_CACHED_ROWS }
+  ) {}
 
   private drop(file: string) {
     const old = this.files.get(file);
@@ -174,10 +195,10 @@ export class SessionUsageReader {
     if (cached?.signature === signature(stat)) return cached;
     this.drop(file);
     const next = await readRows(file, stat);
-    if (next.rows.length <= MAX_CACHED_ROWS) {
-      while (this.files.size >= MAX_CACHED_FILES || this.rows + next.rows.length > MAX_CACHED_ROWS) {
-        this.drop(this.files.keys().next().value!);
-      }
+    // Scans walk every file in directory order. Evicting the oldest entry
+    // here would evict the very next file on every subsequent scan. Keep
+    // unchanged entries and refill slots freed by edits or deletion.
+    if (this.files.size < this.limits.files && this.rows + next.rows.length <= this.limits.rows) {
       this.files.set(file, next);
       this.rows += next.rows.length;
     }
@@ -187,6 +208,14 @@ export class SessionUsageReader {
   /** Include archived sessions and subagents. Ignore symlinks and directories
    * outside the same depth as ReadOnlySessionIndexer. */
   async scan(accept: (session: SessionRows) => Promise<void>) {
+    // Calendar fields are cached with each row, so discard them if the
+    // Host changes time zone without restarting.
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (this.zone !== zone) {
+      this.zone = zone;
+      this.files.clear();
+      this.rows = 0;
+    }
     const live = new Set<string>();
     let unreadable = 0;
     const visit = async (dir: string, depth: number) => {

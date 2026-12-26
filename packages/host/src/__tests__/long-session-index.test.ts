@@ -134,6 +134,55 @@ describe('Long session resource bounds', () => {
     expect(indexer.readSessionPage('s', { ...opts, compactToolResults: false }).entries).toHaveLength(7);
   });
 
+  function pauseDuringListScan(signal?: AbortSignal) {
+    fs.writeFileSync(file, [header, ...Array.from({ length: 256 }, (_, i) => user('u' + i)), ''].join('\n'));
+    let tick = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (tick += 3));
+    const reads = vi.spyOn(fs, 'readSync');
+    const scan = indexer.prepareSessionList(signal);
+    expect(indexer.prepareSessionList()).toBe(scan);
+    expect(reads).toHaveBeenCalled();
+    clock.mockRestore();
+    return { scan, reads };
+  }
+
+  it('closes the open history and discards partial offsets when shutting down', async () => {
+    const controller = new AbortController();
+    const closed = vi.spyOn(fs, 'closeSync');
+    const { scan } = pauseDuringListScan(controller.signal);
+    closed.mockClear();
+    controller.abort();
+    await scan;
+    expect(closed).toHaveBeenCalled();
+    await indexer.prepareSessionList();
+    expect(indexer.readSessionPage('s', { rangesOnly: true }).totalTurns).toBe(256);
+  });
+
+  it('shares a cold sidebar scan and never overwrites a newer foreground title or turn index', async () => {
+    const { scan, reads } = pauseDuringListScan();
+    indexer.appendSessionName('s', 'updated while scanning', dir);
+    fs.appendFileSync(file, user('new') + '\n');
+    expect(indexer.readSessionPage('s', { tailTurns: 1 }).totalTurns).toBe(257);
+    await scan;
+    reads.mockClear();
+    expect(indexer.listSessions([], new Set())).toMatchObject([
+      { id: 's', title: 'updated while scanning', messageCount: 257, preview: 'new' }
+    ]);
+    const result = indexer.readSessionPage('s', { tailTurns: 1, rangesOnly: true });
+    expect(result.turnRanges?.[0]?.userEntryId).toBe('new');
+    expect(reads).not.toHaveBeenCalled();
+  });
+
+  it('leaves deleted sessions out of the list even if they had an open scan', async () => {
+    const { scan } = pauseDuringListScan();
+    fs.unlinkSync(file);
+    await scan;
+    expect(indexer.listSessions([], new Set())).toEqual([]);
+    fs.writeFileSync(file, [header, user('replacement')].join('\n'));
+    await indexer.prepareSessionList();
+    expect(indexer.listSessions([], new Set())).toMatchObject([{ id: 's', messageCount: 1, preview: 'replacement' }]);
+  });
+
   it('serves persisted turn ids and cursors without loading message bodies from a warm index', () => {
     const content = 'x'.repeat(1024 * 1024);
     const large = JSON.stringify({ type: 'message', message: { role: 'assistant', content } });

@@ -13,6 +13,7 @@
     "test": "pnpm -r --workspace-concurrency=1 test",
     "typecheck": "pnpm -r typecheck",
     "check:attachments": "node scripts/check-chat-attachments.mjs",
+    "check:large-history": "node scripts/check-large-history.mjs",
     "check:live-chat": "node scripts/check-web.mjs --live-pi",
     "check:pi-install": "node scripts/check-pi-install.mjs",
     "check:web": "node scripts/check-web.mjs",

@@ -2,16 +2,11 @@ import { setImmediate as yieldToHost } from 'node:timers/promises';
 import type {
   HostUsageReport, UsageActivity, UsageBreakdown, UsageBucket, UsageRange, UsageTotals
 } from '@pi-go/protocol';
-import type { SessionUsageReader, UsageRow } from './sessionRows.js';
+import { localDay, type SessionUsageReader, type UsageRow } from './sessionRows.js';
 
 const DAY_MS = 86_400_000;
 const MAX_GROUPS = 80;
 
-// Use Host-local calendar days. Doing arithmetic on an ordinal instead of a
-// local timestamp avoids losing or repeating a day at a DST transition.
-export function localDay(date: Date) {
-  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS;
-}
 const iso = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10);
 
 function empty(): UsageTotals {
@@ -37,23 +32,15 @@ class Group {
 
   include(session: number, row: UsageRow) {
     this.sessions.add(session);
-    const { usage, provider, model } = row;
-    if (!usage || !provider || !model) {
+    const { usage, modelKey } = row;
+    if (!usage || !modelKey) {
       this.turns++;
       return;
     }
-    const key = JSON.stringify([provider, model]);
-    let item = this.models.get(key);
-    if (!item) {
-      item = { ...empty(), provider, model };
-      this.models.set(key, item);
-    }
-    const volume = {
-      input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
-      totalTokens: usage.totalTokens, requests: 1, totalCost: usage.cost ?? 0, pricedRequests: usage.cost === undefined ? 0 : 1
-    };
-    add(item, volume);
-    add(this.totals, volume);
+    const item = this.models.get(modelKey);
+    if (item) add(item, usage);
+    else this.models.set(modelKey, { ...usage });
+    add(this.totals, usage);
   }
 
   merge(other: Group) {
@@ -98,25 +85,21 @@ export async function scanUsage(reader: SessionUsageReader, now: Date) {
     let processed = 0;
     for (const row of file.rows) {
       if (++processed % 2048 === 0) await yieldToHost();
-      // Pi copies these entries verbatim on fork, but rewrites parentId.
-      // Do not deduplicate by text, price or token count.
-      if (row.id && row.time) {
-        const key = row.time + (row.usage ? ':a:' : ':u:') + row.id;
-        if (seen.has(key)) {
+      const { unique, day } = row;
+      if (unique) {
+        if (seen.has(unique)) {
           diagnostics.duplicates++;
           continue;
         }
-        seen.add(key);
+        seen.add(unique);
       }
-      const date = new Date(row.time);
-      const day = localDay(date);
-      if (!row.time || day > today) {
+      if (day === undefined || day > today) {
         diagnostics.missingDates++;
         undated.include(session, row);
         continue;
       }
       groupAt(days, day).include(session, row);
-      if (day === today) groupAt(hours, date.getHours()).include(session, row);
+      if (day === today) groupAt(hours, row.hour).include(session, row);
     }
   });
   return { today, days, hours, undated, diagnostics, generatedAt: now.toISOString(), timeZone };

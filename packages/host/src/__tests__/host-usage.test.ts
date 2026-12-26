@@ -115,6 +115,29 @@ describe('usage of current Host', () => {
     expect((await index.report('all', true)).totals.requests).toBe(0);
   });
 
+  it.each([{ files: 2, rows: 10 }, { files: 8, rows: 4 }])(
+    'keeps unchanged files cached when a scan exceeds the budget %j', async limits => {
+      const reader = new SessionUsageReader(root, limits);
+      const files = ['a', 'b', 'c'].map(name => write(name, user(name), response(name)));
+      const scan = async () => {
+        const parsed = new Set<object>();
+        await reader.scan(async session => { parsed.add(session); });
+        return parsed;
+      };
+      const first = await scan();
+      const next = await scan();
+      expect(first.size).toBe(3);
+      expect(next.size).toBe(3);
+      expect([...next].filter(item => first.has(item))).toHaveLength(2);
+      fs.unlinkSync(files[0]!);
+      await scan();
+      const stable = await scan();
+      const last = await scan();
+      expect(last.size).toBe(2);
+      expect([...last].every(item => stable.has(item))).toBe(true);
+    }
+  );
+
   it('retires an in-flight snapshot after changes and shares the next scan between devices', async () => {
     const file = write('changing', response('first'));
     const original = SessionUsageReader.prototype.scan;

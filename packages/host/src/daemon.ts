@@ -1,4 +1,4 @@
-import { HostUsageIndex } from './usage/index.js';
+import { createUsageService, type UsageReader } from './usage/service.js';
 import { AttachmentStore, attachmentTargetKey } from './attachments.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
@@ -122,7 +122,7 @@ export class PiGoHostDaemon {
   readonly indexer: ReadOnlySessionIndexer;
   readonly piRuntime: PiRuntimeManager;
   private readonly attachments: AttachmentStore;
-  private readonly usageIndex: HostUsageIndex;
+  private readonly usageIndex: UsageReader;
   readonly pool: SessionPool;
   readonly updater: HostUpdater;
   config: HostConfig;
@@ -137,6 +137,7 @@ export class PiGoHostDaemon {
   private relayFailures = 0;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
+  private shutdown = new AbortController();
   private readonly startedAt = new Date().toISOString();
   private cachedPiInfo: PiRuntimeInfo | null = null;
   private piUpdating = false;
@@ -166,7 +167,7 @@ export class PiGoHostDaemon {
     this.attachments = new AttachmentStore(this.store.configDir);
     this.piConfig = opts.piConfig ?? new PiConfigManager();
     this.indexer = opts.indexer ?? new ReadOnlySessionIndexer();
-    this.usageIndex = new HostUsageIndex(this.indexer.sessionsRoot);
+    this.usageIndex = createUsageService(this.indexer.sessionsRoot);
     this.requireSasConfirm = opts.requireSasConfirm ?? false;
     this.onPairRequest = opts.onPairRequest;
     this.extraUpdatePublicKeys = opts.updatePublicKeys ?? [];
@@ -274,6 +275,7 @@ export class PiGoHostDaemon {
 
   async start(): Promise<{ listenPort: number; listenHost: string; hostId: string }> {
     this.stopping = false;
+    if (this.shutdown.signal.aborted) this.shutdown = new AbortController();
     const resolvedPi = this.piRuntime.resolveExecutable(this.config.piCommand);
     await preloadPiBuiltinCatalog({ piExecutablePath: resolvedPi?.path });
     await new Promise<void>((resolve, reject) => {
@@ -303,6 +305,7 @@ export class PiGoHostDaemon {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.shutdown.abort();
     this.activePairCode = null;
     this.desktopPairCode = null;
     this.attachments.stop();
@@ -318,7 +321,10 @@ export class PiGoHostDaemon {
     this.peers.clear();
     for (const id of this.pendingPairs.keys()) this.forgetPendingPair(id);
     this.pool.stopAll();
-    await closeSocketServer(this.httpServer, sockets);
+    await Promise.all([
+      closeSocketServer(this.httpServer, sockets),
+      this.usageIndex.close?.()
+    ]);
   }
 
   startPairWindow(ttlSec = 60): { code: string; expiresAt: number; pairLink: string } {
@@ -1404,6 +1410,9 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.list': {
+        const signal = this.shutdown.signal;
+        await this.indexer.prepareSessionList(signal);
+        signal.throwIfAborted();
         const metaMap = this.store.getSessionMetaMap();
         const workspaces = this.store.listWorkspaces();
         const diskSessions = this.indexer.listSessions(workspaces, this.pool.getRunningSessionIds());

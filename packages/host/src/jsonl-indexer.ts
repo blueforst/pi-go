@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
+import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { extractLatestCtxStatusEntry } from './magic-context.js';
 import path from 'node:path';
 import { attachmentSummary, readPiUsage, type SessionSummary, type WorkspaceRecord } from '@pi-go/protocol';
@@ -646,6 +647,7 @@ export class ReadOnlySessionIndexer {
   private readonly headerCache = new Map<string, CachedHeaderInfo>();
   private readonly summaryCache = new Map<string, CachedSummaryInfo>();
   private indexedTurns = 0;
+  private preparingList?: Promise<void>;
   private readonly treeCache = new Map<string, CachedTreeState>();
 
   constructor(sessionsRoot?: string) {
@@ -708,6 +710,15 @@ export class ReadOnlySessionIndexer {
   // One pass shared by the sidebar, pagination and Magic Context polling.
   // Keep only offsets and summaries, never parsed histories or tool results.
   private metadata(file: string, stat: fs.Stats, needOffsets = false): CachedSummaryInfo {
+    const scan = this.scanMetadata(file, stat, needOffsets);
+    let step = scan.next();
+    while (!step.done) step = scan.next();
+    return step.value;
+  }
+
+  private *scanMetadata(
+    file: string, stat: fs.Stats, needOffsets: boolean, pause?: () => boolean
+  ): Generator<void, CachedSummaryInfo> {
     const sig = statSignature(stat);
     const inode = `${stat.dev}:${stat.ino}`;
     const cached = this.summaryCache.get(file);
@@ -725,8 +736,13 @@ export class ReadOnlySessionIndexer {
     // Drop the old cache entry before extending its offsets in place. Failed
     // reads must never expose a partly updated index to subsequent requests.
     this.dropSummary(file);
+    let paused = false;
     for (const { offset, line } of jsonlLines(file, prev?.sizeBytes ?? 0, stat.size)) {
       const entryIndex = result.totalEntries++;
+      if (pause && (entryIndex % 64 === 0 || line.length > 128 * 1024) && pause()) {
+        paused = true;
+        yield;
+      }
       const entry = parseEntry(line);
       if (!entry) continue;
       result.validEntries++;
@@ -774,6 +790,9 @@ export class ReadOnlySessionIndexer {
         }
       }
     }
+    // Only the background list preparation yields. A foreground page read,
+    // append or rewind may have obtained newer metadata in the meantime.
+    if (paused && (this.summaryCache.has(file) || statSignature(fs.lstatSync(file)) !== sig)) return result;
     result.boundary = readBoundary(file, stat.size);
     if (this.summaryCache.size >= MAX_SUMMARY_CACHE) {
       this.dropSummary(this.summaryCache.keys().next().value!);
@@ -808,6 +827,40 @@ export class ReadOnlySessionIndexer {
     return { count: info.validEntries, entry: info.latestStatus };
   }
 
+  /** Warm the shared index in short slices before taking a fresh sidebar
+   * snapshot. Concurrent reconnects share the work. All mutations and final
+   * stat checks remain synchronous so an old list cannot resurrect a deletion. */
+  prepareSessionList(signal?: AbortSignal): Promise<void> {
+    return this.preparingList ??= this.warmListings(signal).finally(() => { this.preparingList = undefined; });
+  }
+
+  private async warmListings(signal?: AbortSignal) {
+    const files: string[] = [];
+    this.collectJsonlFiles(path.resolve(this.sessionsRoot), files, []);
+    let until = performance.now() + 8;
+    const pause = () => performance.now() >= until;
+    for (const file of files) {
+      if (pause()) {
+        await yieldToHost();
+        until = performance.now() + 8;
+      }
+      if (signal?.aborted) return;
+      const header = this.headerCache.get(file);
+      if (!header && this.headerCache.size >= MAX_HEADER_CACHE) continue;
+      try {
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile() || (header?.listing && header.sig === statSignature(stat))) continue;
+        for (const _ of this.scanMetadata(file, stat, false, pause)) {
+          await yieldToHost();
+          if (signal?.aborted) return;
+          until = performance.now() + 8;
+        }
+      } catch {
+        // A changed or unreadable file gets a fresh check in listSessions.
+      }
+    }
+  }
+
   listSessions(workspaces: WorkspaceRecord[], runningSessionIds: Set<string>): SessionSummary[] {
     const files: string[] = [];
     const unreadable: Array<{ path: string; error: string }> = [];
@@ -821,7 +874,8 @@ export class ReadOnlySessionIndexer {
     }
     for (const absPath of files) {
       try {
-        const stat = fs.statSync(absPath);
+        const stat = fs.lstatSync(absPath);
+        if (!stat.isFile()) continue;
         const header = this.headerCache.get(absPath);
         const cached = header?.listing && header.sig === statSignature(stat)
           ? header.listing
