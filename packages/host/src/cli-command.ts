@@ -65,3 +65,29 @@ export function cliCommand(file: string, args: string[], platform = process.plat
   }
   throw new Error('无法定位 ' + shim + ' 的 Node.js 入口，请重新安装或直接指定 .exe / .js 文件');
 }
+
+// Pi added agent_settled in 0.80.4, after the willRetry field already existed.
+// Inspect the actual entry point (including npm shims) without starting another Pi.
+export function supportsAgentSettled(command: ReturnType<typeof cliCommand>): boolean {
+  const entry = command.file === process.execPath ? command.args[0] : command.file;
+  if (!entry) return false;
+  try {
+    let dir = path.dirname(fs.realpathSync(entry));
+    for (let depth = 0; depth < 4; depth++) {
+      const manifest = path.join(dir, 'package.json');
+      if (fs.existsSync(manifest)) {
+        const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+        if (pkg.name === '@earendil-works/pi-coding-agent' || pkg.name === '@mariozechner/pi-coding-agent') {
+          const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(pkg.version));
+          if (!match) return false;
+          const minor = Number(match[2]);
+          return Number(match[1]) > 0 || minor > 80 || (minor === 80 && Number(match[3]) >= 4);
+        }
+      }
+      dir = path.dirname(dir);
+    }
+  } catch {
+    // Standalone binaries and custom wrappers can still signal support at runtime.
+  }
+  return false;
+}

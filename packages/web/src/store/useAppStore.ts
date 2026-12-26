@@ -10,6 +10,7 @@ import {
   bytesToUtf8,
   clampThinkingLevel,
   normalizeShortCode,
+  isTerminalSessionEvent,
   DEFAULT_REASONING_THINKING_LEVELS,
   type DiscoveredRelayHost,
   type HostDiskUsageResult,
@@ -90,6 +91,9 @@ export interface ChatTurn {
   userText: string;
   thinking?: string;
   thinkingDuration?: string;
+  // Offsets into this turn before the current assistant message began.
+  streamingStart?: { reply: number; thinking: number };
+  pendingModelError?: string;
   steps: ChatStep[];
   reply: string;
   stats: string;
@@ -224,11 +228,6 @@ const pendingCreateControls = new Map<string, PendingCreateControl>();
 
 function isPendingChatId(id?: string | null): boolean {
   return Boolean(id && id.startsWith('pending-'));
-}
-
-function isTerminalSessionEvent(ev: Record<string, unknown>): boolean {
-  const t = String(ev.type || '');
-  return t === 'agent_end' || t === 'agent_settled' || t === 'agent_error';
 }
 
 function evaluateStreamSeq(
@@ -678,6 +677,14 @@ function parseSessionEntries(
     return fallback;
   };
 
+  // Pi retains failed attempts in the raw JSONL and records their omission
+  // with a later context_edit. Preserve real final errors and the raw offsets.
+  const omitted = new Set<string>();
+  for (const e of entries) {
+    if (e.type !== 'context_edit' || typeof e.targetId !== 'string') continue;
+    if (e.replacement === null) omitted.add(e.targetId);
+    else omitted.delete(e.targetId);
+  }
   for (const e of entries) {
     if (e.type === 'compaction') {
       compactionCount += 1;
@@ -687,6 +694,7 @@ function parseSessionEntries(
     const msg = e.message as Record<string, unknown> | undefined;
     if (!msg) continue;
     const role = String(msg.role || '');
+    if (role === 'assistant' && msg.stopReason === 'error' && typeof e.id === 'string' && omitted.has(e.id)) continue;
     const entryTs = parseEntryTs(e.timestamp) ?? parseEntryTs(msg.timestamp);
     const { text, thinking } = extractTextContent(msg.content);
     if (role === 'user') {
@@ -5019,7 +5027,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             // When lower turns are reclaimed while reading history, c.turns.at(-1) is an
             // older historical turn — keep status/compaction/seq accurate without mutating it.
             if (c.awaitingRemoteTurn || c.hasNewerTurns || !c.turns.length) {
-              if (evType === 'agent_error' || evType === 'agent_end' || evType === 'agent_settled') {
+              if (isTerminalSessionEvent(ev)) {
                 return { ...c, ...nextSeqPatch, id: sessionId, status: 'idle', queuedMsg: null };
               }
               if (evType === 'auto_compaction_end' && !ev.aborted) {
@@ -5030,6 +5038,15 @@ export const useAppStore = create<AppState>((set, get) => ({
             const turns = c.turns.length > 0 ? [...c.turns] : [];
             const last = turns[turns.length - 1];
             if (!last) return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
+
+            if (msg?.role === 'assistant' && c.status === 'running') {
+              turns[turns.length - 1] = {
+                ...last,
+                streamingStart: { reply: last.reply.length, thinking: last.thinking?.length ?? 0 },
+                pendingModelError: undefined
+              };
+              return { ...c, ...nextSeqPatch, turns };
+            }
 
             if (deltaKind === 'reply') {
               const hasRunningStep = last.steps.some((st) => st.running);
@@ -5134,11 +5151,30 @@ export const useAppStore = create<AppState>((set, get) => ({
               return { ...c, ...nextSeqPatch, id: sessionId, status: 'idle', queuedMsg: null, turns };
             }
 
-            if (evType === 'agent_end' || evType === 'agent_settled') {
+            if ((evType === 'agent_end' || evType === 'auto_compaction_end') && ev.willRetry === true && !ev.aborted) {
+              // Discard only the interrupted assistant message. Earlier text
+              // and completed tools in this turn belong to the successful run.
+              const start = last.streamingStart;
+              turns[turns.length - 1] = {
+                ...last, streamingStart: undefined, pendingModelError: undefined,
+                ...(start ? {
+                  reply: last.reply.slice(0, start.reply),
+                  thinking: last.thinking?.slice(0, start.thinking) || undefined
+                } : {})
+              };
+              return {
+                ...c, ...nextSeqPatch, status: 'running', turns,
+                ...(evType === 'auto_compaction_end' ? { compactionCount: (c.compactionCount ?? 0) + 1 } : {})
+              };
+            }
+            if (evType === 'agent_end' || isTerminalSessionEvent(ev)) {
               const msgs = Array.isArray(ev.messages) ? (ev.messages as Array<Record<string, unknown>>) : [];
-              const lastAsst = [...msgs].reverse().find((m) => m.role === 'assistant');
-              const stopReason = typeof lastAsst?.stopReason === 'string' ? lastAsst.stopReason : '';
-              const errMsg = typeof lastAsst?.errorMessage === 'string' ? lastAsst.errorMessage : '';
+              const settled = isTerminalSessionEvent(ev);
+              const lastAsst = [...msgs].reverse().find((m) => m?.role === 'assistant');
+              const errMsg = lastAsst?.stopReason === 'error' && typeof lastAsst.errorMessage === 'string'
+                ? lastAsst.errorMessage
+                : evType === 'auto_retry_end' && typeof ev.finalError === 'string' ? ev.finalError
+                : evType === 'agent_settled' && !ev.aborted ? last.pendingModelError : undefined;
               const parsedUsage = parseRawUsage(lastAsst?.usage);
               const originTs = last.firstTokenAt ?? last.startedAt;
               const durationMs = originTs ? Math.max(100, Date.now() - originTs) : undefined;
@@ -5150,7 +5186,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               let reply = last.reply;
               let stats = last.stats;
 
-              if (stopReason === 'error' && errMsg) {
+              if (errMsg && settled && last.stats !== '调用失败') {
                 reply = reply ? `${reply}\n\n> **模型调用失败**：\`${errMsg}\`` : `> **模型调用失败**\n>\n> \`${errMsg}\``;
                 stats = '调用失败';
               } else if (parsedUsage) {
@@ -5159,6 +5195,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
               turns[turns.length - 1] = {
                 ...last,
+                streamingStart: settled ? undefined : last.streamingStart,
+                pendingModelError: settled ? undefined : errMsg,
                 steps: last.steps.map((st) => ({ ...st, running: false })),
                 reply,
                 stats,
@@ -5166,7 +5204,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                 ...(durationMs ? { durationMs } : {}),
                 ...(tps ? { tps } : {})
               };
-              return { ...c, ...nextSeqPatch, id: sessionId, status: 'idle', queuedMsg: null, turns };
+              return {
+                ...c, ...nextSeqPatch, turns,
+                ...(settled ? { status: 'idle' as const, queuedMsg: null } : {})
+              };
             }
 
             if (evType === 'auto_compaction_end' && !ev.aborted) {
@@ -5178,7 +5219,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       })
     }));
-    if ((evType === 'agent_end' || evType === 'agent_settled') && !ev.aborted) {
+    if (isTerminalSessionEvent(ev) && evType !== 'agent_error' && !ev.aborted) {
       void trimSettledHistory(connectedId, sessionId);
     }
   }

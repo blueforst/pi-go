@@ -18,6 +18,40 @@ describe('R09: SessionPool enforces maxWorkers concurrency limit and treats pend
     }
   });
 
+  it('reserves the worker across retries and automatic compaction until Pi settles', () => {
+    const root = makeTempDir('pigo-settle-');
+    const indexer = new ReadOnlySessionIndexer(root);
+    const pool = new SessionPool({ indexer, maxWorkers: 1, forceMock: true, onEvent() {} });
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }), () => pool.stopAll());
+    const worker = pool.ensureWorker('first', root, { create: true });
+    const feed = (event: Record<string, unknown>) => pool['handleWorkerLine'](worker, JSON.stringify(event));
+
+    // Legacy agents finish on agent_end, unless an automatic retry follows.
+    feed({ type: 'agent_start' });
+    feed({ type: 'agent_end', willRetry: true });
+    expect(pool.busyWorkerCount).toBe(1);
+    feed({ type: 'auto_retry_end', success: false, finalError: 'cancelled' });
+    expect(pool.busyWorkerCount).toBe(0);
+    feed({ type: 'agent_start' });
+    feed({ type: 'agent_end', willRetry: false });
+    expect(pool.busyWorkerCount).toBe(0);
+
+    // A standalone CLI can also advertise settlement by emitting the event.
+    feed({ type: 'agent_settled' });
+    feed({ type: 'agent_start' });
+    feed({ type: 'agent_end', willRetry: false });
+    feed({ type: 'auto_compaction_start' });
+    expect(pool.getRunningSessionIds().has('first')).toBe(true);
+    expect(pool.recycleIdleWorkers()).toEqual({ recycled: 0, activeRunning: 1 });
+    expect(() => pool.ensureWorker('second', root, { create: true })).toThrow('WORKER_POOL_BUSY');
+    const replay = pool.replay('first', 6);
+    expect(replay.mode === 'delta' && replay.events[1]?.event).toMatchObject({ type: 'agent_end', awaitingSettlement: true });
+    feed({ type: 'auto_compaction_end', willRetry: false });
+    feed({ type: 'agent_settled' });
+    expect(pool.busyWorkerCount).toBe(0);
+    expect(pool.ensureWorker('second', root, { create: true }).sessionId).toBe('second');
+  });
+
   it('rejects new session without creating files when maxWorkers=1 and existing worker is running or has pending RPC', () => {
     const root = makeTempDir('pigo-r09-busy-');
     const ws = makeTempDir('pigo-r09-ws-');

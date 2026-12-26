@@ -1,10 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { cliCommand, findExecutable } from './cli-command.js';
+import { cliCommand, findExecutable, supportsAgentSettled } from './cli-command.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CtxStatusResult, SessionSummary, SlashCommandInfo, WorkspaceRecord } from '@pi-go/protocol';
+import { isTerminalSessionEvent, type CtxStatusResult, type SessionSummary, type SlashCommandInfo, type WorkspaceRecord } from '@pi-go/protocol';
 import {
   compactMessagePayload,
   compactToolArgValue,
@@ -48,6 +48,7 @@ interface WorkerEntry {
   sessionFile: string;
   sessionFileSize: number;
   hasResponded: boolean;
+  expectsSettlement: boolean;
   parentSessionFile?: string;
   unmaterializedFork?: boolean;
   title?: string;
@@ -548,6 +549,7 @@ export class SessionPool {
       sessionFile,
       sessionFileSize,
       hasResponded: false,
+      expectsSettlement: command ? supportsAgentSettled(command) : false,
       createdAt: new Date().toISOString(),
       proc: null,
       mockMode: this.forceMock,
@@ -774,11 +776,16 @@ export class SessionPool {
       return;
     }
 
-    if (parsed.type === 'agent_start') {
+    if (parsed.type === 'agent_settled') worker.expectsSettlement = true;
+    if (worker.expectsSettlement && worker.running &&
+        (parsed.type === 'agent_end' || parsed.type === 'auto_retry_end')) {
+      parsed.awaitingSettlement = true;
+    }
+    if (parsed.type === 'agent_start' || parsed.type === 'auto_retry_start') {
       worker.running = true;
       this.watchWorker(worker);
     }
-    if (parsed.type === 'agent_end' || parsed.type === 'agent_settled') {
+    if (isTerminalSessionEvent(parsed)) {
       worker.running = false;
       if (worker.unmaterializedFork && worker.sessionFile && fs.existsSync(worker.sessionFile)) {
         worker.unmaterializedFork = false;
@@ -836,7 +843,7 @@ export class SessionPool {
     // before buffering and E2EE broadcasting, while keeping deltas, tool IDs,
     // final assistant messages, and usage metadata intact.
     const compacted = this.compactLiveEvent(parsed);
-    this.emitEvent(worker, parsed, compacted ? undefined : { bytes: Buffer.byteLength(line) });
+    this.emitEvent(worker, parsed, compacted || parsed.awaitingSettlement ? undefined : { bytes: Buffer.byteLength(line) });
   }
 
   /**

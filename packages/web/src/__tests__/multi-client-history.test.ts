@@ -41,6 +41,80 @@ describe('two clients on the same session', () => {
     vi.restoreAllMocks();
   });
 
+  it('removes only the failed streaming attempt, keeping work before the retry', () => {
+    emit(1, 'agent_start');
+    user(2, 'second');
+    emit(3, 'message_start', { message: { role: 'assistant' } });
+    emit(4, 'message_delta', { delta: 'before tool ' });
+    emit(5, 'tool_execution_start', { toolName: 'read', toolCallId: 'read-1' });
+    emit(6, 'tool_execution_end', { toolName: 'read', toolCallId: 'read-1', result: 'ok' });
+    emit(7, 'message_start', { message: { role: 'assistant' } });
+    emit(8, 'message_delta', { delta: 'interrupted' });
+    emit(9, 'agent_end', { willRetry: true });
+    emit(10, 'agent_start');
+    emit(11, 'message_start', { message: { role: 'assistant' } });
+    emit(12, 'message_delta', { delta: 'recovered' });
+    emit(13, 'agent_settled');
+    expect(current().turns.at(-1)).toMatchObject({ reply: 'before tool recovered', steps: [{ toolCallId: 'read-1' }] });
+  });
+
+  it('does not restore an omitted retry failure from disk, but still shows a final failure', async () => {
+    setup({ loaded: false, turns: [] });
+    const entries = [
+      snapshot.entries[0],
+      { type: 'message', id: 'failed', message: { role: 'assistant', content: 'partial', stopReason: 'error', errorMessage: '503' } },
+      { type: 'context_edit', targetId: 'failed', replacement: null },
+      snapshot.entries[1], snapshot.entries[2],
+      { type: 'message', id: 'final', message: { role: 'assistant', stopReason: 'error', errorMessage: 'failed again' } }
+    ];
+    vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ ...snapshot, entries, endEntryIndex: entries.length });
+    state().selectChat('a');
+    await Promise.resolve();
+    expect(current().turns[0]?.reply).toBe('saved');
+    expect(current().turns[1]?.reply).toContain('failed again');
+  });
+
+  it('shows a terminal error once, after the final retry fails', () => {
+    emit(1, 'agent_start');
+    user(2, 'second');
+    emit(3, 'agent_end', {
+      awaitingSettlement: true, willRetry: false,
+      messages: [{ role: 'assistant', stopReason: 'error', errorMessage: 'exhausted' }]
+    });
+    expect(current().status).toBe('running');
+    expect(current().turns.at(-1)?.reply).toBe('');
+    emit(4, 'auto_retry_end', { success: false, finalError: 'exhausted', awaitingSettlement: true });
+    emit(5, 'agent_settled');
+    expect(current().status).toBe('idle');
+    expect(current().turns.at(-1)?.reply.match(/exhausted/g)).toHaveLength(1);
+  });
+
+  it('keeps the queue and the same turn across a transient error, retry and compaction', () => {
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue(snapshot);
+    setup({ queuedMsg: 'later' });
+    emit(1, 'agent_start');
+    user(2, 'second');
+    emit(3, 'agent_end', {
+      willRetry: true,
+      messages: [{ role: 'assistant', stopReason: 'error', errorMessage: 'try again' }]
+    });
+    expect(current()).toMatchObject({ status: 'running', queuedMsg: 'later' });
+    emit(4, 'auto_retry_start', { attempt: 1 });
+    emit(5, 'agent_start');
+    emit(6, 'message_delta', { delta: 'recovered' });
+    emit(7, 'agent_end', {
+      awaitingSettlement: true, willRetry: false,
+      messages: [{ role: 'assistant', usage: { input: 10, output: 20 } }]
+    });
+    expect(current()).toMatchObject({ status: 'running', queuedMsg: 'later' });
+    expect(current().turns.at(-1)?.reply).toBe('recovered');
+    emit(8, 'auto_compaction_end');
+    emit(9, 'agent_settled');
+    expect(current()).toMatchObject({ status: 'idle', queuedMsg: null, compactionCount: 1 });
+    expect(current().turns.at(-1)?.usage).toMatchObject({ input: 10, output: 20 });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
   it('streams a remote prompt into a new turn, including when the prompt text is repeated', () => {
     const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue(snapshot);
     const saved = current().turns[0];
