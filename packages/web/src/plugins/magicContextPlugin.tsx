@@ -1,3 +1,4 @@
+import { useCopyFeedback } from '../components/useCopyFeedback';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowsClockwise,
@@ -347,7 +348,8 @@ function MagicContextOverviewCard({ ctx }: { ctx: OverviewWidgetContext }) {
 function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
   const signalKey = `${ctx.chatStatus ?? ''}:${ctx.turnCount ?? 0}`;
   const { data, loading, error, refresh } = useCtxStatus(ctx.sessionId, ctx.workspaceId ?? null, signalKey);
-  const [copied, setCopied] = useState(false);
+  const { copiedKey, copyText } = useCopyFeedback();
+  const copied = copiedKey === 'raw';
 
   const details = data?.details;
   const fields = data?.fields;
@@ -371,10 +373,7 @@ function MagicContextDetailTab({ ctx }: { ctx: RightPanelTabRenderContext }) {
 
   const copyRaw = () => {
     if (!data?.rawText) return;
-    void navigator.clipboard?.writeText(data.rawText).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    });
+    void copyText('raw', data.rawText);
   };
 
   if (!liveTransport.isConnected) {

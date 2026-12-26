@@ -1,3 +1,4 @@
+import { useCopyFeedback } from './useCopyFeedback';
 import { AttachmentPicker, AttachmentTray, DropHint, UserMessage } from './composer/Attachments';
 import { useAttachmentComposer } from './composer/useAttachmentComposer';
 import { useHostInfo } from '../store/useAppFields';
@@ -86,7 +87,8 @@ function greeting(): string {
 }
 
 function CopyableCommand({ command }: { command: string }) {
-  const [copied, setCopied] = useState(false);
+  const { copiedKey, copyText } = useCopyFeedback();
+  const copied = copiedKey === 'command';
   return (
     <div
       className="rounded-[10px] pl-2.5 pr-1 py-1 flex items-start gap-1.5"
@@ -98,11 +100,7 @@ function CopyableCommand({ command }: { command: string }) {
       </code>
       <button
         type="button"
-        onClick={() => {
-          void navigator.clipboard?.writeText(command).catch(() => {});
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1400);
-        }}
+        onClick={() => void copyText('command', command)}
         className="dsh-code-btn shrink-0"
         style={{ color: copied ? 'var(--dsh-ok)' : undefined }}
         title="复制命令"
@@ -127,7 +125,6 @@ interface ChatTurnRowProps {
   onRecallTurn: (turn: ChatTurn) => void;
   onRegenerateTurn: (turn: ChatTurn) => void;
   onForkTurn: (turn: ChatTurn) => void;
-  onShowToast: (msg: string) => void;
 }
 
 const ChatTurnRow = memo(function ChatTurnRow({
@@ -142,8 +139,7 @@ const ChatTurnRow = memo(function ChatTurnRow({
   onOpenUsage,
   onRecallTurn,
   onRegenerateTurn,
-  onForkTurn,
-  onShowToast
+  onForkTurn
 }: ChatTurnRowProps) {
   const row = useRef<HTMLDivElement>(null);
   const [hiddenHeight, setHiddenHeight] = useState<number | null>(null);
@@ -162,8 +158,9 @@ const ChatTurnRow = memo(function ChatTurnRow({
   const [stepWindow, setStepWindow] = useState(INITIAL_STEP_WINDOW);
   const [openSteps, setOpenSteps] = useState<Record<number, boolean>>({});
   const [mountedSteps, setMountedSteps] = useState<Record<number, boolean>>({});
-  const [copied, setCopied] = useState(false);
-  const [userCopied, setUserCopied] = useState(false);
+  const { copiedKey, copyText } = useCopyFeedback();
+  const copied = copiedKey === 'assistant';
+  const userCopied = copiedKey === 'user';
   const [moreOpen, setMoreOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
@@ -221,11 +218,7 @@ const ChatTurnRow = memo(function ChatTurnRow({
           <div className="flex items-center gap-0.5 mr-0.5 opacity-75 sm:opacity-0 sm:group-hover/user:opacity-100 focus-within:opacity-100 transition-opacity">
             <button
               type="button"
-              onClick={() => {
-                void navigator.clipboard?.writeText(attachmentSummary(turn.userText)).catch(() => {});
-                setUserCopied(true);
-                window.setTimeout(() => setUserCopied(false), 1400);
-              }}
+              onClick={() => void copyText('user', attachmentSummary(turn.userText))}
               className="dsh-act-btn"
               style={{ color: userCopied ? 'var(--dsh-ok)' : undefined }}
               title="复制消息"
@@ -453,11 +446,7 @@ const ChatTurnRow = memo(function ChatTurnRow({
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(turn.reply).catch(() => {});
-                  setCopied(true);
-                  window.setTimeout(() => setCopied(false), 1400);
-                }}
+                onClick={() => void copyText('assistant', turn.reply)}
                 className="dsh-act-btn"
                 style={{ color: copied ? 'var(--dsh-ok)' : undefined }}
                 title="复制回答"
@@ -541,8 +530,7 @@ const ChatTurnRow = memo(function ChatTurnRow({
                         const full = turn.userText
                           ? `User:\n${attachmentSummary(turn.userText)}\n\nAssistant:\n${turn.reply}`
                           : turn.reply;
-                        void navigator.clipboard?.writeText(full).catch(() => {});
-                        onShowToast('已复制本轮问答');
+                        void copyText('turn', full, '已复制本轮问答');
                       }}
                       className="w-full px-2.5 py-1.5 rounded-[9px] text-xs text-left flex items-center gap-2 hover:bg-[var(--dsh-pill-bg)] transition-colors"
                     >
@@ -555,8 +543,7 @@ const ChatTurnRow = memo(function ChatTurnRow({
                         role="menuitem"
                         onClick={() => {
                           setMoreOpen(false);
-                          void navigator.clipboard?.writeText(turn.thinking || '').catch(() => {});
-                          onShowToast('已复制思考过程');
+                          void copyText('thinking', turn.thinking || '', '已复制思考过程');
                         }}
                         className="w-full px-2.5 py-1.5 rounded-[9px] text-xs text-left flex items-center gap-2 hover:bg-[var(--dsh-pill-bg)] transition-colors"
                       >
@@ -1314,8 +1301,7 @@ export function ChatPane({
       onOpenUsage: openUsageTab,
       onRecallTurn: handleRecallTurn,
       onRegenerateTurn: handleRegenerateTurn,
-      onForkTurn: handleForkTurn,
-      onShowToast: showToast
+      onForkTurn: handleForkTurn
     }),
     [
       observe,
@@ -1327,8 +1313,7 @@ export function ChatPane({
       openUsageTab,
       handleRecallTurn,
       handleRegenerateTurn,
-      handleForkTurn,
-      showToast
+      handleForkTurn
     ]
   );
 

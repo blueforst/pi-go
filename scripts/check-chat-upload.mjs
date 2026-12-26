@@ -1,3 +1,4 @@
+import { checkClipboard } from './check-clipboard.mjs';
 // Chromium to a real Host through its Relay. The receiver reads bytes from
 // disk and checks Pi's stdin payload; no model or external API is called.
 import assert from 'node:assert/strict';
@@ -167,6 +168,7 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     assert.equal(first.images[0].data, png);
     assert.deepEqual(readdirSync(project), []);
     await button('浏览会话工作区文件').waitFor();
+    await checkClipboard(page, parsed.text);
     await paste();
     await tray.waitFor();
     rejectPrompt = true;

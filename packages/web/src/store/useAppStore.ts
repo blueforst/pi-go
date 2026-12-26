@@ -103,6 +103,7 @@ interface PendingStreamDelta {
   streamId?: string;
 }
 
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingCreateSeq = 0;
 let liveTurnSeq = 0;
 const MAX_EARLY_EVENT_SESSIONS = 32;
@@ -939,8 +940,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   showToast(msg) {
+    clearTimeout(toastTimer);
     set({ toastText: msg });
-    setTimeout(() => {
+    toastTimer = setTimeout(() => {
+      toastTimer = undefined;
       if (get().toastText === msg) set({ toastText: null });
     }, 2600);
   },

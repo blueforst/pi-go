@@ -568,6 +568,14 @@ html, body, #root {
 
 /* Smooth floating toast (opacity & transform locked to --dsh-dur-base) */
 .dsh-toast {
+  width: max-content;
+  max-width: calc(100% - 24px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translate(-50%, -10px) scale(0.95);

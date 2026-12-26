@@ -31,7 +31,6 @@ export function App() {
     willCollapse,
     settingsOpen,
     enabledPlugins,
-    toastText,
     setLeftPref,
     setLeftOpenOverlay,
     setRightOpen,
@@ -59,7 +58,6 @@ export function App() {
       willCollapse: s.willCollapse,
       settingsOpen: s.settingsOpen,
       enabledPlugins: s.enabledPlugins,
-      toastText: s.toastText,
       setLeftPref: s.setLeftPref,
       setLeftOpenOverlay: s.setLeftOpenOverlay,
       setRightOpen: s.setRightOpen,
@@ -239,11 +237,6 @@ export function App() {
     target.addEventListener('pointercancel', onUp);
   };
 
-  const [displayToast, setDisplayToast] = useState<string | null>(null);
-  useEffect(() => {
-    if (toastText) setDisplayToast(toastText);
-  }, [toastText]);
-
   const leftDockedVisible = plan.leftMode === 'sidebar';
   const rightDockedVisible = plan.rightIsDocked && plan.effectiveRightOpen;
   const showScrim =
@@ -311,14 +304,17 @@ export function App() {
       <RightPanel plan={plan} />
       <Sheets />
 
-      <div
-        role="status"
-        aria-live="polite"
-        data-open={toastText ? 'true' : 'false'}
-        className="dsh-toast absolute top-16 left-1/2 z-50 dsh-glass-pill rounded-full px-4 py-2 text-xs font-medium shadow-lg whitespace-nowrap"
-      >
-        {displayToast}
-      </div>
+      <Toast />
+    </div>
+  );
+}
+
+function Toast() {
+  const text = useAppStore(s => s.toastText);
+  return (
+    <div role="status" aria-live="polite" aria-atomic="true" data-open={Boolean(text)}
+      className="dsh-toast absolute top-16 left-1/2 z-50 dsh-glass-pill rounded-[16px] px-4 py-2 text-xs font-medium shadow-lg">
+      {text}
     </div>
   );
 }

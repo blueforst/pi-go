@@ -1,3 +1,4 @@
+import { useCopyFeedback } from './useCopyFeedback';
 import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowsOutSimple, Check, Copy, TextAlignLeft } from '@phosphor-icons/react';
 import {
@@ -47,17 +48,17 @@ function renderInline(text: string): React.ReactNode[] {
 
 const CodeBlockView = memo(function CodeBlockView({ lang, content, incomplete }: { lang: string; content: string; incomplete: boolean }) {
   const [wrap, setWrap] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copiedKey, copyText } = useCopyFeedback();
+  const copied = copiedKey === 'source';
   // Do not re-tokenize an unfinished fence for every incoming token. A
   // single very large paste can otherwise create tens of thousands of spans.
-  const tokens = useMemo(() => incomplete || content.length > 32_768 ? null : tokenizeCode(content, lang),
-    [content, lang, incomplete]);
+  const tokens = useMemo(() => {
+    if (incomplete || content.length > 32_768) return null;
+    const result = tokenizeCode(content, lang);
+    return result.length <= 2000 ? result : null;
+  }, [content, lang, incomplete]);
 
-  const onCopy = () => {
-    void navigator.clipboard?.writeText(content).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
-  };
+  const onCopy = () => void copyText('source', content);
 
   const lineCount = useMemo(() => (content ? content.replace(/\n$/, '').split('\n').length : 0), [content]);
 
@@ -113,7 +114,8 @@ const MermaidBlockView = memo(function MermaidBlockView({ content, unclosed }: {
   const [mode, setMode] = useState<'preview' | 'source'>(unclosed ? 'source' : 'preview');
   const [svg, setSvg] = useState<string>('');
   const [error, setError] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copiedKey, copyText } = useCopyFeedback();
+  const copied = copiedKey === 'source';
   const svgHostRef = useRef<HTMLDivElement>(null);
 
   // Wide diagrams would otherwise shrink to unreadable text: never scale below
@@ -188,11 +190,7 @@ const MermaidBlockView = memo(function MermaidBlockView({ content, unclosed }: {
     };
   }, [content, unclosed, themePref, uid]);
 
-  const onCopy = () => {
-    void navigator.clipboard?.writeText(content).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
-  };
+  const onCopy = () => void copyText('source', content);
 
   return (
     <div className="dsh-code-block">
