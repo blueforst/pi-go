@@ -148,6 +148,20 @@ describe('composer drafts and asynchronous controls', () => {
     setComposerDraft('h', temp, '');
   });
 
+  it('rolls back a rejected optimistic turn and keeps typed text when the Host never accepted it', async () => {
+    const host = app.getState().hosts[0]!;
+    app.setState({ hosts: [{ ...host, chats: [{ ...current(), status: 'idle', totalTurns: 1 }] }] });
+    vi.spyOn(liveTransport, 'rpc').mockRejectedValue(new Error('rejected'));
+    expect(app.getState().sendMessageOrCommand('correct me')).toBe(true);
+    expect(current().totalTurns).toBe(2);
+    setComposerDraft('h', 'a', 'additional');
+    await new Promise(r => setTimeout(r, 0));
+    expect(current().turns).toHaveLength(1);
+    expect(current().totalTurns).toBe(1);
+    expect(current().status).toBe('idle');
+    expect(getComposerDraft('h', 'a')).toBe('correct me\n\nadditional');
+  });
+
   it('returns failed queued input only to the source and does not overwrite a later draft', async () => {
     const rpc = vi.spyOn(liveTransport, 'rpc').mockRejectedValue(new Error('lost'));
     expect(app.getState().sendMessageOrCommand('queued')).toBe(true);

@@ -18,9 +18,21 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
   const replies = [];
   const sent = [];
   const original = host.runRpc;
+  const originalDispatch = host.dispatchRpc;
   const originalSend = host.pool.sendRpc;
   let gate;
   let rejectPrompt = false;
+  let loseReply = false;
+  const lookups = [];
+  host.dispatchRpc = async function(req, device) {
+    const res = await originalDispatch.call(this, req, device);
+    if (req.method === 'sessions.operation') lookups.push(res.state);
+    if (loseReply && req.method === 'sessions.prompt') {
+      loseReply = false;
+      [...relay.clients][0].ws.terminate();
+    }
+    return res;
+  };
   host.runRpc = async function(req, device) {
     if (req.method.startsWith('attachments.')) calls.push(req.method);
     if (rejectPrompt && req.method === 'sessions.prompt') {
@@ -214,12 +226,46 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       assert(readFileSync(batch.files[1].path).equals(archive));
       console.log('PASS 20 MiB and ZIP bytes, larger file rejected in browser.', Date.now() - start, 'ms');
     }
+    if (width > 800) {
+      for (const reselect of [false, true]) {
+        const text = reselect ? '重选同一张图片' : '丢失消息回执';
+        await editor.fill(text);
+        await paste();
+        await tray.waitFor();
+        const count = sent.length;
+        const previous = [...relay.clients][0].ws;
+        const before = lookups.length;
+        loseReply = true;
+        await button('发送').click();
+        await until(() => sent.length === count + 1 && !loseReply, 'accepted prompt before disconnect');
+        await until(() => relay.clients.size === 1 && [...relay.clients][0].ws !== previous && host.peers.size === 1, 'prompt reconnect');
+        await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+        await tray.waitFor();
+        assert.equal(await editor.inputValue(), text);
+        const start = calls.length;
+        if (reselect) {
+          await button('移除附件 粘贴图片.png').click();
+          await tray.waitFor({ state: 'hidden' });
+          await paste();
+          await tray.waitFor();
+        }
+        await button('发送').click();
+        await until(() => lookups.length > before || sent.length > count + 1, 'lookup after lost prompt receipt');
+        assert.equal(lookups.at(-1), 'accepted');
+        assert.equal(sent.length, count + 1, 'Pi was asked to execute the same task twice');
+        if (!reselect) assert(!calls.slice(start).includes('attachments.begin'), 'the same draft uploaded twice');
+        await tray.waitFor({ state: 'hidden' });
+        await page.getByText(text, { exact: true }).first().waitFor();
+      }
+      console.log('PASS lost prompt receipt: same draft and reselected image recover once');
+    }
     assert.deepEqual(errors, []);
     console.log('PASS', width + 'px', 'picker, paste, drop, private drafts, upload, byte equality, retry, regenerate and edit');
   } finally {
     free();
     await context.close();
     host.runRpc = original;
+    host.dispatchRpc = originalDispatch;
     host.pool.sendRpc = originalSend;
   }
 }

@@ -1,4 +1,6 @@
-import { bytesToBase64Url, operationFingerprint, randomBytes, type OperationStatus } from '@pi-go/protocol';
+import {
+  bytesToBase64Url, operationFingerprint, randomBytes, type AttachmentStart, type AttachmentTarget, type OperationStatus
+} from '@pi-go/protocol';
 
 // Losing a response does not prove that the Host rejected a write.
 export class DeliveryUnknownError extends Error {}
@@ -13,6 +15,25 @@ interface PendingWrite {
 /** Keep only fingerprints in this tab. Never queue prompts for automatic delivery. */
 export class SessionDelivery {
   private pending: PendingWrite[] = [];
+  private readonly uploads = new Map<string, string>();
+
+  // A retry may get new upload IDs, or be queued behind the first attempt.
+  // Match the same content, text and destination even across reconnects.
+  rememberUpload(hostId: string, id: string, { name, size, sha256 }: AttachmentStart) {
+    const key = JSON.stringify([hostId, id]);
+    if (this.uploads.size >= 256) this.uploads.delete(this.uploads.keys().next().value!);
+    this.uploads.set(key, operationFingerprint([name, size, sha256]));
+  }
+
+  attachmentScope(hostId: string, target: AttachmentTarget, text: string, ids: string[]) {
+    return [hostId, target.sessionId ? 'prompt' : 'create', target.sessionId || target.workspaceId, text,
+      ids.map(id => this.uploads.get(JSON.stringify([hostId, id])) ?? id)];
+  }
+
+  unconfirmed(scope: unknown) {
+    const key = operationFingerprint(scope);
+    return this.pending.some(p => p.key === key && p.expires > Date.now());
+  }
 
   constructor() {
     try {

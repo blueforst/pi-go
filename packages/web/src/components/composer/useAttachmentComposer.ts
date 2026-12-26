@@ -84,7 +84,7 @@ export function useAttachmentComposer(scope: AttachmentScope, createFailed: bool
     setError('');
     try {
       const receipts = await uploadAttachments({
-        files, target, hostId, transport: liveTransport, signal: attempt.signal, onProgress: setProgress
+        files, target, hostId, text: original, transport: liveTransport, signal: attempt.signal, onProgress: setProgress
       });
       if (attempt.signal.aborted || active.current !== attempt) return;
       if (files !== getAttachmentDraft(key) || getComposerDraft(hostId, chatId).trim() !== original) {

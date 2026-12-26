@@ -4,7 +4,8 @@ import {
 } from '@pi-go/protocol';
 import type { PiGoTransport } from './transport';
 
-type Transport = Pick<PiGoTransport, 'rpc' | 'isConnected' | 'targetHostId'>;
+type Transport = Pick<PiGoTransport, 'rpc' | 'isConnected' | 'targetHostId'> &
+  Partial<Pick<PiGoTransport, 'hasUnconfirmedUpload'>>;
 
 export interface LocalAttachment {
   readonly key: number;
@@ -21,11 +22,13 @@ export interface UploadProgress {
 // Transfer handles stay in memory for manual retry. Removing a draft releases
 // its handle, and a File selected again is always a separate upload.
 const handles = new WeakMap<LocalAttachment, string>();
+const completedFiles = new WeakMap<LocalAttachment, AttachmentReceipt>();
 
 export function discardUploads(transport: Transport, hostId: string, files: readonly LocalAttachment[]) {
   for (const item of files) {
     const uploadId = 'uploadId' in item.file ? item.file.uploadId : handles.get(item);
     handles.delete(item);
+    completedFiles.delete(item);
     if (!uploadId || !transport.isConnected || transport.targetHostId !== hostId) continue;
     void transport.rpc({ method: 'attachments.cancel', params: { uploadId } }, { timeoutMs: 5000 }).catch(() => {});
   }
@@ -35,6 +38,7 @@ interface TransferOptions {
   transport: Transport;
   hostId: string;
   target: AttachmentTarget;
+  text?: string;
   files: readonly LocalAttachment[];
   signal: AbortSignal;
   onProgress: (progress: UploadProgress) => void;
@@ -69,6 +73,13 @@ export async function uploadAttachments(options: TransferOptions): Promise<Attac
     if (!transport.isConnected || hostId !== transport.targetHostId) throw new Error('连接已断开，请重连后继续上传');
   }
 
+  check();
+  const cached = files.map(item => 'uploadId' in item.file ? item.file : completedFiles.get(item));
+  if (cached.every((r): r is AttachmentReceipt => !!r) &&
+      transport.hasUnconfirmedUpload?.(target, options.text ?? '', cached.map(r => r.uploadId))) {
+    // The delivery layer will check the operation before allowing a write.
+    return cached;
+  }
   const total = files.reduce((n, item) => n + item.file.size, 0);
   const result: AttachmentReceipt[] = [];
   let completed = 0;
@@ -100,6 +111,7 @@ export async function uploadAttachments(options: TransferOptions): Promise<Attac
       throw new Error('上传已取消');
     }
     handles.set(item, uploadId);
+    completedFiles.delete(item);
     check();
     report(offset);
     while (offset < size) {
@@ -118,6 +130,7 @@ export async function uploadAttachments(options: TransferOptions): Promise<Attac
     if (receipt.uploadId !== uploadId || receipt.name !== name || receipt.size !== size || !receipt.path) {
       throw new Error('附件与宿主机接收结果不匹配');
     }
+    completedFiles.set(item, receipt);
     return receipt;
   }
   for (const [index, item] of files.entries()) {

@@ -12,6 +12,8 @@ import {
   unwrapRelayBinary,
   utf8ToBytes,
   wrapRelayBinary,
+  type AttachmentProgress,
+  type AttachmentTarget,
   type ClientRpcRequest,
   type DiscoveredRelayHost,
   type HandshakeInitMessage,
@@ -817,6 +819,10 @@ export class PiGoTransport {
     };
   }
 
+  hasUnconfirmedUpload(target: AttachmentTarget, text: string, ids: string[]) {
+    return !!this.channel && this.delivery.unconfirmed(this.delivery.attachmentScope(this.channel.hostId, target, text, ids));
+  }
+
   async rpc<T = unknown>(
     req: RpcRequest,
     opts?: { timeoutMs?: number }
@@ -824,16 +830,35 @@ export class PiGoTransport {
     if (!this.isConnected || !this.ws || !this.channel) {
       throw new Error('Not connected to a host');
     }
+    if (req.method === 'attachments.begin') {
+      const host = this.channel.hostId;
+      const progress = await this.request<AttachmentProgress>(req, opts);
+      if (progress?.uploadId) this.delivery.rememberUpload(host, progress.uploadId, req.params);
+      return progress as T;
+    }
     if ((req.method === 'sessions.create' || req.method === 'sessions.prompt') && !req.operationId) {
       const channel = this.channel;
-      return this.delivery.send<T>(
-        [channel.hostId, req.method, req.params],
+      const ids = req.params.attachmentIds;
+      const scope = !ids?.length ? [channel.hostId, req.method, req.params] :
+        req.method === 'sessions.create'
+          ? this.delivery.attachmentScope(channel.hostId, { workspaceId: req.params.workspaceId }, req.params.prompt, ids)
+          : this.delivery.attachmentScope(channel.hostId, { sessionId: req.params.sessionId }, req.params.text, ids);
+      const result = await this.delivery.send<T>(
+        scope,
         operationId => this.request<T>({ ...req, operationId }, opts),
         async operationId => {
           if (this.channel !== channel) throw new DeliveryUnknownError('连接已切换');
           return this.request({ method: 'sessions.operation', params: { operationId } }, { timeoutMs: 4000 });
         }
       );
+      if (ids?.length && (result as { retried?: boolean } | null)?.retried && this.channel === channel) {
+        // Re-selecting the same files may have staged a second copy. The
+        // original is already committed and cancellation cannot remove it.
+        for (const uploadId of ids) {
+          void this.request({ method: 'attachments.cancel', params: { uploadId } }, { timeoutMs: 5000 }).catch(() => {});
+        }
+      }
+      return result;
     }
     return this.request<T>(req, opts);
   }
