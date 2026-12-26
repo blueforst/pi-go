@@ -98,5 +98,6 @@ pnpm hub hub-rollback --ssh ubuntu@your-relay-server --target host
 - **任意已连接宿主机「设置 → 关于与更新 → 宿主机 Pi 内核更新」**：
   - 通过 E2EE RPC（`host.piInfo` / `host.updatePi`）查询宿主机当前 `pi` 版本与 npm 最新版，一键安装/更新到 `<configDir>/pi-runtime`（Docker 部署下位于持久化卷 `pi_go_host_config`，重启容器不丢失，且新会话立即使用新内核，不打断进行中的任务）。
   - Host 会先在临时目录验证新命令能否启动，并核对实际运行版本、已下载的包名和包版本。使用 `latest` 等标签时同样检查，指定具体版本时还会核对版本号。校验失败会保留现有安装。
+  - 共用同一本地配置目录的 Host 会检查是否已有进程在安装 Pi。安装意外中断后，下次启动会恢复已移走的旧版本，或保留已经就位的新版。Host 只处理带有自身安装标记的临时目录。若旧版备份、待安装文件和当前版本同时存在，会保留三者供人工核对。
 
 

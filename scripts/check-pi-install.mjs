@@ -1,10 +1,11 @@
 // Real npm, synthetic Pi packages and a loopback-only registry. All installation
 // paths, npm configs and caches are disposable, including when run on Windows.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,7 +59,8 @@ try {
     npm_config_update_notifier: 'false', npm_config_ignore_scripts: 'true',
     npm_config_registry: registry, NO_PROXY: '127.0.0.1,localhost'
   });
-  const manager = new PiRuntimeManager({ configDir: root, desktopRuntimeDir: join(root, 'empty') });
+  const start = () => new PiRuntimeManager({ configDir: root, desktopRuntimeDir: join(root, 'empty') });
+  let manager = start();
   const install = version => manager.installOrUpdate('pi', { packageSpec: name + '@' + version });
   const checkActive = async version => {
     const bin = manager.resolveExecutable()?.path;
@@ -79,10 +81,33 @@ try {
   const missing = await install('1.9.0');
   assert(!missing.ok);
   await checkActive('1.1.0');
+  for (const [phase, expected] of [['prepare', '1.1.0'], ['backup', '1.1.0'], ['publish', '1.3.0']]) {
+    const child = fork(new URL('./fixtures/interrupt-pi-install.mjs', import.meta.url), [root, phase], { timeout: 45_000 });
+    const exited = once(child, 'exit');
+    if (phase === 'prepare') {
+      try {
+        const [stage] = await once(child, 'message', { signal: AbortSignal.timeout(10_000) });
+        const other = await start().installOrUpdate();
+        assert(!other.ok && other.error.includes('正在安装'), other.error);
+        assert.equal(readFileSync(join(stage, 'partial'), 'utf8'), 'incomplete');
+      } finally {
+        child.kill('SIGKILL');
+        await exited;
+      }
+    } else {
+      const [exit] = await exited;
+      assert.equal(exit, 41, 'installer must exit at the ' + phase + ' boundary');
+    }
+    manager = start();
+    await checkActive(expected);
+    const staged = () => readdirSync(root).some(name => name.startsWith('.pi-runtime-update-'));
+    for (let i = 0; i < 60 && staged(); i++) await delay(50);
+    assert(!staged(), 'cleanup after ' + phase);
+  }
   const last = await install('latest');
   assert(last.ok, last.error);
   await checkActive('1.3.0');
-  console.log('PASS', process.platform, 'real npm with local fixtures, broken/missing versions, mismatched tag, rollback, activation');
+  console.log('PASS', process.platform, 'real npm with local fixtures, broken/missing versions, mismatched tag, rollback, interrupted backup & publish, activation');
 } finally {
   server.close();
   server.closeAllConnections();

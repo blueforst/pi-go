@@ -158,6 +158,31 @@ describe('managed Pi activation', () => {
     expect(fs.readFileSync(old, 'utf8')).toBe('v1.12.0');
   });
 
+  it('does not run a second installer in the same Host profile', async () => {
+    let started!: () => void;
+    const preparing = new Promise<void>(resolve => { started = resolve; });
+    let resume!: () => void;
+    const wait = new Promise<void>(resolve => { resume = resolve; });
+    const { manager, root, execRunner } = fixture(async where => {
+      writePi(where, '1.12.0');
+      started();
+      await wait;
+    });
+    const other = () => new PiRuntimeManager({ configDir: root, execRunner });
+    writePi(manager.managedDir, '1.11.0');
+    const first = manager.installOrUpdate();
+    await preparing;
+    try {
+      expect((await other().inspect()).currentVersion).toBe('1.11.0');
+      expect(await other().installOrUpdate()).toMatchObject({ ok: false, error: expect.stringContaining('正在安装') });
+    } finally {
+      resume();
+      await first;
+    }
+    expect((await other().inspect()).currentVersion).toBe('1.12.0');
+    expect(execRunner.mock.calls.filter(([, args]) => args[0] === 'install')).toHaveLength(1);
+  });
+
   it('preserves the backup path if the original name cannot be restored', async () => {
     const { manager, root } = fixture(where => { writePi(where, '1.12.0'); });
     writePi(manager.managedDir, '1.11.0');
@@ -170,6 +195,39 @@ describe('managed Pi activation', () => {
     expect(result.ok).toBe(false);
     expect(result.error).toContain(backup);
     expect(fs.readFileSync(path.join(backup, 'node_modules', '.bin', binName), 'utf8')).toBe('1.11.0');
+    vi.restoreAllMocks();
+    const restarted = new PiRuntimeManager({ configDir: root });
+    expect(restarted.resolveExecutable()?.source).toBe('host');
+    await vi.waitFor(() => expect(fs.existsSync(path.join(root, temp))).toBe(false));
+  });
+
+  it('recovers a previous process with the same PID without touching other directories', async () => {
+    const { root, execRunner } = fixture(() => {});
+    const stage = (id?: string) => {
+      const dir = fs.mkdtempSync(path.join(root, '.pi-runtime-update-'));
+      if (id) fs.writeFileSync(path.join(dir, '.pi-go-host-install-v1'), id);
+      writePi(path.join(dir, 'previous'), '1.11.0');
+      writePi(path.join(dir, 'next'), '1.12.0');
+      return dir;
+    };
+    const unrelated = [stage(), stage('pi'), stage('1'.repeat(100)), stage('0-extra')];
+    const stale = stage(process.pid + '-1000000000000');
+    const manager = new PiRuntimeManager({ configDir: root, execRunner });
+    expect(await manager.inspect()).toMatchObject({ source: 'host', currentVersion: '1.11.0' });
+    await vi.waitFor(() => expect(fs.existsSync(stale)).toBe(false));
+    const ambiguous = stage('0');
+    const restart = new PiRuntimeManager({ configDir: root, execRunner });
+    expect((await restart.inspect()).currentVersion).toBe('1.11.0');
+    for (const dir of [...unrelated, ambiguous]) {
+      expect(fs.readdirSync(dir)).toEqual(expect.arrayContaining(['previous', 'next']));
+    }
+  });
+
+  it('leaves unexpected files at the managed path intact', async () => {
+    const { manager } = fixture(where => { writePi(where, '1.12.0'); });
+    fs.writeFileSync(manager.managedDir, 'keep');
+    expect(await manager.installOrUpdate()).toMatchObject({ ok: false });
+    expect(fs.readFileSync(manager.managedDir, 'utf8')).toBe('keep');
   });
 
   it('rechecks busy sessions just before changing the installed directory', async () => {

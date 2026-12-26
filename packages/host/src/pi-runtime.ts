@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { cliCommand, findBinInDir, findExecutable, isExecutableFile, piCommandPackage } from './cli-command.js';
-import { installRuntime } from './runtime-install.js';
+import { installRuntime, recoverRuntime } from './runtime-install.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,6 +91,7 @@ export class PiRuntimeManager {
 
   constructor(opts: PiRuntimeManagerOptions) {
     this.managedDir = path.join(opts.configDir, 'pi-runtime');
+    recoverRuntime(this.managedDir);
     this.desktopPiDir = opts.desktopRuntimeDir ?? path.join(os.homedir(), '.pi-go', 'runtime', 'pi');
     this.exec = opts.execRunner ?? defaultExecRunner;
     this.canActivate = opts.canActivate ?? (() => true);
