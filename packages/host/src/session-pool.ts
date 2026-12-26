@@ -192,6 +192,7 @@ export class SessionPool {
   setWorkerTitle(sessionId: string, title: string): void {
     const w = this.workers.get(sessionId);
     if (w && title.trim()) {
+      this.indexer.noteSessionWrite(w.sessionFile);
       w.title = title.trim();
       w.explicitTitle = true;
       w.lastActiveAt = Date.now();
@@ -666,6 +667,7 @@ export class SessionPool {
     if (!opts?.allowTerminated && (worker.terminated || this.workers.get(worker.sessionId) !== worker)) {
       return;
     }
+    if (event.type !== 'message_update') this.indexer.noteSessionWrite(worker.sessionFile);
     const buffered = worker.ring.push(event, opts?.bytes);
     this.recordSessionSeq(worker.sessionId, buffered.seq);
     worker.lastActiveAt = Date.now();

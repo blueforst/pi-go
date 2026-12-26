@@ -19,6 +19,50 @@ describe('Host session library and incremental titles', () => {
   const header = (id: string) => JSON.stringify({ type: 'session', version: 3, id, cwd: dir });
   const prompt = (text: string) => JSON.stringify({ type: 'message', message: { role: 'user', content: text } });
 
+  it('shares one disk pass and applies current workspace and worker state independently', async () => {
+    for (let i = 0; i < 130; i++) {
+      fs.writeFileSync(path.join(dir, i + '.jsonl'), [header('s' + i), prompt('hello'), ''].join('\n'));
+    }
+    fs.writeFileSync(path.join(dir, 'hidden.jsonl'), '{"type":"session","id":"hidden","isSubagent":true}\n');
+    const readdir = vi.spyOn(fs, 'readdirSync');
+    const [a, b] = await Promise.all([indexer.prepareSessionList(), indexer.prepareSessionList()]);
+    expect(readdir).toHaveBeenCalledTimes(1);
+    expect(a).toBe(b);
+    for (const item of a) {
+      expect(item).not.toHaveProperty('turnStarts');
+      expect(item).not.toHaveProperty('boundary');
+      expect(item).not.toHaveProperty('latestStatus');
+    }
+    const ws = [{ id: 'w', name: 'updated workspace', path: dir, createdAt: '2026' }];
+    const one = indexer.sessionSummaries(a, ws, new Set(['s1']));
+    const two = indexer.sessionSummaries(b, [], new Set());
+    expect(one).toHaveLength(130);
+    expect(one.find(s => s.id === 's1')).toMatchObject({ workspaceId: 'w', running: true });
+    expect(two.find(s => s.id === 's1')).toMatchObject({ workspaceId: 'unassigned', running: false });
+    expect(readdir).toHaveBeenCalledTimes(1);
+
+    fs.unlinkSync(path.join(dir, '0.jsonl'));
+    fs.appendFileSync(path.join(dir, '1.jsonl'), prompt('new message') + '\n');
+    const open = vi.spyOn(fs, 'openSync');
+    const current = indexer.sessionSummaries(await indexer.prepareSessionList(), ws, new Set());
+    expect(current).toHaveLength(129);
+    expect(current.find(s => s.id === 's1')).toMatchObject({ preview: 'new message', messageCount: 2 });
+    expect(new Set(open.mock.calls.map(call => call[0]))).toEqual(new Set([path.join(dir, '1.jsonl')]));
+    expect(readdir).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks writes to previously visited files before returning the shared list', async () => {
+    const file = path.join(dir, 's.jsonl');
+    fs.writeFileSync(file, header('s') + '\n');
+    const scanned = indexer.prepareSessionList();
+    fs.appendFileSync(file, prompt('written by Pi') + '\n');
+    indexer.noteSessionWrite(file);
+    expect(await scanned).toMatchObject([{ id: 's', preview: 'written by Pi' }]);
+    const pending = indexer.prepareSessionList();
+    expect(indexer.deleteSessionFileDetailed('s').status).toBe('deleted');
+    expect(await pending).toEqual([]);
+  });
+
   it('does not reopen unchanged JSONL files when the library exceeds the 2048 detailed indexes', () => {
     for (let i = 0; i < 2100; i++) {
       fs.writeFileSync(path.join(dir, 'dated-' + i + '.jsonl'), [header('s' + i), prompt('question ' + i), ''].join('\n'));

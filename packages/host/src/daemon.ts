@@ -1458,11 +1458,11 @@ export class PiGoHostDaemon {
 
       case 'sessions.list': {
         const signal = this.shutdown.signal;
-        await this.indexer.prepareSessionList(signal);
+        const listings = await this.indexer.prepareSessionList(signal);
         signal.throwIfAborted();
         const metaMap = this.store.getSessionMetaMap();
         const workspaces = this.store.listWorkspaces();
-        const diskSessions = this.indexer.listSessions(workspaces, this.pool.getRunningSessionIds());
+        const diskSessions = this.indexer.sessionSummaries(listings, workspaces, this.pool.getRunningSessionIds());
         const byId = new Map(diskSessions.map((s) => [s.id, s]));
         for (const live of this.pool.listLiveWorkerSessions(workspaces)) {
           if (!byId.has(live.id)) {

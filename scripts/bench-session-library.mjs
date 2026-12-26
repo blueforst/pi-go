@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { ReadOnlySessionIndexer } from '../packages/host/dist/jsonl-indexer.js';
 
 const count = Number(process.argv[2] ?? 3000);
@@ -25,6 +26,26 @@ function measure(name, fn) {
   } finally {
     stats[name] = { ms: Number((performance.now() - start).toFixed(2)), bytes };
     fs.readSync = read;
+  }
+}
+
+async function measureAsync(name, fn) {
+  await setImmediate();
+  const start = performance.now();
+  let previous = start;
+  let maxGapMs = 0;
+  const tick = () => {
+    const now = performance.now();
+    maxGapMs = Math.max(maxGapMs, now - previous);
+    previous = now;
+  };
+  const timer = setInterval(tick, 5);
+  try {
+    return await fn();
+  } finally {
+    tick();
+    clearInterval(timer);
+    stats[name] = { ms: Number((previous - start).toFixed(2)), maxGapMs: Number(maxGapMs.toFixed(2)) };
   }
 }
 
@@ -52,6 +73,18 @@ try {
   const cold = measure('coldList', list);
   assert.equal(cold.length, count);
   assert.deepEqual(measure('warmList', list), cold);
+  const background = new ReadOnlySessionIndexer(root);
+  const refresh = async () => {
+    const listings = await background.prepareSessionList();
+    const running = new Set([id(target)]);
+    return listings
+      ? background.sessionSummaries(listings, workspaces, running)
+      : background.listSessions(workspaces, running);
+  };
+  assert.deepEqual(await measureAsync('coldRefresh', refresh), cold);
+  assert.deepEqual(await measureAsync('warmRefresh', refresh), cold);
+  const clients = await measureAsync('fourClients', () => Promise.all(Array.from({ length: 4 }, refresh)));
+  for (const sessions of clients) assert.deepEqual(sessions, cold);
   const page = () => indexer.readSessionPage(id(target), { tailTurns: 1, compactToolResults: true });
   assert.equal(measure('firstPage', page).entries.at(-1).id, 'a1');
   measure('fiveLookups', () => {
@@ -62,6 +95,7 @@ try {
   assert.equal(changed.workspaceId, workspaces[target % workspaceCount].id);
   assert.equal(changed.running, true);
   assert.equal(changed.messageCount, 4);
+  assert.deepEqual((await measureAsync('appendRefresh', refresh)).find(s => s.id === id(target)), changed);
   assert.equal(measure('appendPage', page).entries.at(-1).id, 'u2');
   fs.copyFileSync(file(target), path.join(root, 'duplicate.jsonl'));
   assert.equal(indexer.resolveSessionFile(id(target)).status, 'conflict');

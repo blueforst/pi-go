@@ -152,7 +152,7 @@ describe('Long session resource bounds', () => {
     const { scan } = pauseDuringListScan(controller.signal);
     closed.mockClear();
     controller.abort();
-    await scan;
+    expect(await scan).toEqual([]);
     expect(closed).toHaveBeenCalled();
     await indexer.prepareSessionList();
     expect(indexer.readSessionPage('s', { rangesOnly: true }).totalTurns).toBe(256);
@@ -163,7 +163,9 @@ describe('Long session resource bounds', () => {
     indexer.appendSessionName('s', 'updated while scanning', dir);
     fs.appendFileSync(file, user('new') + '\n');
     expect(indexer.readSessionPage('s', { tailTurns: 1 }).totalTurns).toBe(257);
-    await scan;
+    expect(await scan).toMatchObject([
+      { id: 's', title: 'updated while scanning', messageCount: 257, preview: 'new' }
+    ]);
     reads.mockClear();
     expect(indexer.listSessions([], new Set())).toMatchObject([
       { id: 's', title: 'updated while scanning', messageCount: 257, preview: 'new' }
@@ -176,11 +178,22 @@ describe('Long session resource bounds', () => {
   it('leaves deleted sessions out of the list even if they had an open scan', async () => {
     const { scan } = pauseDuringListScan();
     fs.unlinkSync(file);
-    await scan;
+    expect(await scan).toEqual([]);
     expect(indexer.listSessions([], new Set())).toEqual([]);
     fs.writeFileSync(file, [header, user('replacement')].join('\n'));
     await indexer.prepareSessionList();
     expect(indexer.listSessions([], new Set())).toMatchObject([{ id: 's', messageCount: 1, preview: 'replacement' }]);
+  });
+
+  it('returns a coherent snapshot on an external append and a concurrent Host create', async () => {
+    const { scan } = pauseDuringListScan();
+    fs.appendFileSync(file, user('external') + '\n');
+    const created = indexer.createSessionFile('created', dir);
+    fs.appendFileSync(created, user('new chat') + '\n');
+    const listings = await scan;
+    expect(listings).toHaveLength(2);
+    expect(listings).toContainEqual(expect.objectContaining({ id: 's', messageCount: 257, preview: 'external' }));
+    expect(listings).toContainEqual(expect.objectContaining({ id: 'created', messageCount: 1, preview: 'new chat' }));
   });
 
   it('serves persisted turn ids and cursors without loading message bodies from a warm index', () => {

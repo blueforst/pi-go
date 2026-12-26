@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { piSessionStorage } from './pi-directories.js';
 import { workspaceLookup } from './workspace/paths.js';
-import { setImmediate as yieldToHost } from 'node:timers/promises';
+import { regularFiles, scanFiles } from './file-scan.js';
 import { extractLatestCtxStatusEntry } from './magic-context.js';
 import path from 'node:path';
 import { attachmentSummary, readPiUsage, type SessionSummary, type WorkspaceRecord } from '@pi-go/protocol';
@@ -347,6 +347,12 @@ interface CachedSummaryInfo extends SessionListing {
   sig: string;
 }
 
+// Sidebar snapshots never retain offsets, boundary buffers or tool results.
+function sessionListing(result: CachedSummaryInfo): SessionListing {
+  const { id, cwd, totalEntries, title, preview, messageCount, model, thinkingLevel, isSubagent, updatedAt, sizeBytes } = result;
+  return { id, cwd, totalEntries, title, preview, messageCount, model, thinkingLevel, isSubagent, updatedAt, sizeBytes };
+}
+
 interface RawTreeNode {
   id: string;
   parentId?: string;
@@ -649,7 +655,8 @@ export class ReadOnlySessionIndexer {
   private readonly headerCache = new Map<string, CachedHeaderInfo>();
   private readonly summaryCache = new Map<string, CachedSummaryInfo>();
   private indexedTurns = 0;
-  private preparingList?: Promise<void>;
+  private preparingList?: Promise<SessionListing[]>;
+  private scanningList?: { seen: Set<string>; changed: Set<string> };
   private readonly treeCache = new Map<string, CachedTreeState>();
 
   constructor(sessionsRoot?: string, agentDir?: string) {
@@ -660,37 +667,25 @@ export class ReadOnlySessionIndexer {
 
   private invalidateFileCache(absPath: string): void {
     const resolved = path.resolve(absPath);
+    this.noteSessionWrite(resolved);
     this.headerCache.delete(resolved);
     this.dropSummary(resolved);
     this.treeCache.delete(resolved);
   }
 
-  private collectJsonlFiles(
-    dir: string,
-    out: string[],
-    unreadable: Array<{ path: string; error: string }>,
-    depth = 0
-  ): void {
-    if (depth > 3) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT') return;
-      unreadable.push({
-        path: path.resolve(dir),
-        error: err instanceof Error ? err.message : String(err)
-      });
-      return;
-    }
-    for (const ent of entries) {
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        this.collectJsonlFiles(full, out, unreadable, depth + 1);
-      } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
-        out.push(full);
+  private *sessionFiles(unreadable?: Array<{ path: string; error: string }>, seen?: Set<string>) {
+    const files = regularFiles(path.resolve(this.sessionsRoot), {
+      maxDepth: 3,
+      suffix: '.jsonl',
+      onError: (dir, error) => {
+        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+          unreadable?.push({ path: dir, error: error instanceof Error ? error.message : String(error) });
+        }
       }
+    });
+    for (const file of files) {
+      seen?.add(file);
+      yield file;
     }
   }
 
@@ -793,7 +788,10 @@ export class ReadOnlySessionIndexer {
     }
     // Only the background list preparation yields. A foreground page read,
     // append or rewind may have obtained newer metadata in the meantime.
-    if (paused && (this.summaryCache.has(file) || statSignature(fs.lstatSync(file)) !== sig)) return result;
+    if (paused && (this.summaryCache.has(file) || statSignature(fs.lstatSync(file)) !== sig)) {
+      this.noteSessionWrite(file);
+      return result;
+    }
     result.boundary = readBoundary(file, stat.size);
     if (this.summaryCache.size >= MAX_SUMMARY_CACHE) {
       this.dropSummary(this.summaryCache.keys().next().value!);
@@ -810,13 +808,10 @@ export class ReadOnlySessionIndexer {
     this.summaryCache.set(file, result);
     if (turnStarts.length <= MAX_INDEXED_TURNS) this.indexedTurns += turnStarts.length;
     else this.summaryCache.set(file, { ...result, turnStarts: undefined });
-    // Never retain the detailed index, file boundary or Magic Context data
-    // through a sidebar row after the smaller summary cache evicts it.
-    const { id, cwd, totalEntries, title, preview, messageCount, model, thinkingLevel, isSubagent, updatedAt, sizeBytes } = result;
     this.rememberHeader(file, {
-      sig, headerId: id !== path.basename(file, '.jsonl') ? id : undefined,
-      headerCwd: cwd || undefined, isSubagent,
-      listing: { id, cwd, totalEntries, title, preview, messageCount, model, thinkingLevel, isSubagent, updatedAt, sizeBytes }
+      sig, headerId: result.id !== path.basename(file, '.jsonl') ? result.id : undefined,
+      headerCwd: result.cwd || undefined, isSubagent: result.isSubagent,
+      listing: sessionListing(result)
     });
     return result;
   }
@@ -845,80 +840,108 @@ export class ReadOnlySessionIndexer {
     };
   }
 
-  /** Warm the shared index in short slices before taking a fresh sidebar
-   * snapshot. Concurrent reconnects share the work. All mutations and final
-   * stat checks remain synchronous so an old list cannot resurrect a deletion. */
-  prepareSessionList(signal?: AbortSignal): Promise<void> {
-    return this.preparingList ??= this.warmListings(signal).finally(() => { this.preparingList = undefined; });
+  /** Mark writes that overlap a shared list scan. Only paths already seen
+   * under sessionsRoot may be re-opened through worker notifications. */
+  noteSessionWrite(file: string) {
+    if (this.scanningList?.seen.has(file)) this.scanningList.changed.add(file);
   }
 
-  private async warmListings(signal?: AbortSignal) {
-    const files: string[] = [];
-    this.collectJsonlFiles(path.resolve(this.sessionsRoot), files, []);
-    let until = performance.now() + 8;
-    const pause = () => performance.now() >= until;
-    for (const file of files) {
-      if (pause()) {
-        await yieldToHost();
-        until = performance.now() + 8;
-      }
-      if (signal?.aborted) return;
-      const header = this.headerCache.get(file);
-      if (!header && this.headerCache.size >= MAX_HEADER_CACHE) continue;
-      try {
-        const stat = fs.lstatSync(file);
-        if (!stat.isFile() || (header?.listing && header.sig === statSignature(stat))) continue;
-        for (const _ of this.scanMetadata(file, stat, false, pause)) {
-          await yieldToHost();
-          if (signal?.aborted) return;
-          until = performance.now() + 8;
+  /** One scan per concurrent group of clients. Client-specific workspace,
+   * running and archive state is applied only after this promise resolves. */
+  prepareSessionList(signal?: AbortSignal): Promise<SessionListing[]> {
+    if (this.preparingList) return this.preparingList;
+    const scan = { seen: new Set<string>(), changed: new Set<string>() };
+    this.scanningList = scan;
+    const listings = new Map<string, SessionListing>();
+    this.preparingList = scanFiles(
+      this.sessionFiles(undefined, scan.seen),
+      (file, stat, pause) => {
+        const header = this.headerCache.get(file);
+        if (header?.listing && header.sig === statSignature(stat)) {
+          listings.set(file, header.listing);
+        } else {
+          return this.scanListing(file, stat, pause, listings);
         }
-      } catch {
-        // A changed or unreadable file gets a fresh check in listSessions.
+      },
+      signal
+    ).then(() => {
+      if (signal?.aborted) return [];
+      for (const file of scan.changed) {
+        const listing = this.readListing(file);
+        if (listing) listings.set(file, listing);
+        else listings.delete(file);
       }
+      this.pruneCaches(scan.seen);
+      return [...listings.values()];
+    }).finally(() => {
+      this.preparingList = undefined;
+      this.scanningList = undefined;
+    });
+    return this.preparingList;
+  }
+
+  private *scanListing(
+    file: string, stat: fs.Stats, pause: () => boolean, listings: Map<string, SessionListing>
+  ): Generator<void> {
+    const result = yield* this.scanMetadata(file, stat, false, pause);
+    const cached = this.headerCache.get(file);
+    // A foreground read or write can supersede a paused scan. Re-read
+    // that file before delivering this snapshot to any waiting clients.
+    if (cached && cached.sig !== result.sig) this.noteSessionWrite(file);
+    else listings.set(file, cached?.listing ?? sessionListing(result));
+  }
+
+  private readListing(file: string): SessionListing | undefined {
+    try {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile()) return;
+      const header = this.headerCache.get(file);
+      return header?.listing && header.sig === statSignature(stat)
+        ? header.listing
+        : sessionListing(this.metadata(file, stat));
+    } catch {
+      // Ignore unreadable or half-written session files in the sidebar.
+      return undefined;
     }
   }
 
   listSessions(workspaces: WorkspaceRecord[], runningSessionIds: Set<string>): SessionSummary[] {
-    const files: string[] = [];
-    const unreadable: Array<{ path: string; error: string }> = [];
-    this.collectJsonlFiles(path.resolve(this.sessionsRoot), files, unreadable);
-    const livePaths = new Set(files);
+    const livePaths = new Set(this.sessionFiles());
+    const listings: SessionListing[] = [];
+    for (const file of livePaths) {
+      const listing = this.readListing(file);
+      if (listing) listings.push(listing);
+    }
+    this.pruneCaches(livePaths);
+    return this.sessionSummaries(listings, workspaces, runningSessionIds);
+  }
+
+  sessionSummaries(
+    listings: readonly SessionListing[], workspaces: WorkspaceRecord[], runningSessionIds: Set<string>
+  ): SessionSummary[] {
     const summaries: SessionSummary[] = [];
     const findWorkspace = workspaceLookup(workspaces);
-    for (const absPath of files) {
-      try {
-        const stat = fs.lstatSync(absPath);
-        if (!stat.isFile()) continue;
-        const header = this.headerCache.get(absPath);
-        const cached = header?.listing && header.sig === statSignature(stat)
-          ? header.listing
-          : this.metadata(absPath, stat);
-        if (!cached.totalEntries) continue;
-
-        // Hide internal subagent sessions from user sidebar
-        if (cached.isSubagent) continue;
-
-        const workspaceId = findWorkspace(cached.cwd)?.id;
-        summaries.push({
-          id: cached.id,
-          workspaceId: workspaceId ?? 'unassigned',
-          workspacePath: cached.cwd,
-          title: cached.title || '未命名对话',
-          updatedAt: cached.updatedAt,
-          messageCount: cached.messageCount,
-          running: runningSessionIds.has(cached.id),
-          model: cached.model,
-          ...(cached.thinkingLevel ? { thinkingLevel: cached.thinkingLevel } : {}),
-          preview: cached.preview,
-          sizeBytes: cached.sizeBytes
-        });
-      } catch {
-        // Ignore unreadable or half-written session files
-      }
+    for (const cached of listings) {
+      if (!cached.totalEntries || cached.isSubagent) continue;
+      summaries.push({
+        id: cached.id,
+        workspaceId: findWorkspace(cached.cwd)?.id ?? 'unassigned',
+        workspacePath: cached.cwd,
+        title: cached.title || '未命名对话',
+        updatedAt: cached.updatedAt,
+        messageCount: cached.messageCount,
+        running: runningSessionIds.has(cached.id),
+        model: cached.model,
+        ...(cached.thinkingLevel ? { thinkingLevel: cached.thinkingLevel } : {}),
+        preview: cached.preview,
+        sizeBytes: cached.sizeBytes
+      });
     }
+    summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return summaries;
+  }
 
-    // Prune deleted files from caches
+  private pruneCaches(livePaths: Set<string>) {
     for (const key of this.summaryCache.keys()) {
       if (!livePaths.has(key)) this.dropSummary(key);
     }
@@ -928,22 +951,13 @@ export class ReadOnlySessionIndexer {
     for (const key of this.treeCache.keys()) {
       if (!livePaths.has(key)) this.treeCache.delete(key);
     }
-
-    summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return summaries;
   }
 
   resolveSessionFile(sessionId: string): SessionFileLookupResult {
-    const files: string[] = [];
     const unreadable: Array<{ path: string; error: string }> = [];
-    this.collectJsonlFiles(path.resolve(this.sessionsRoot), files, unreadable);
-    const seen = new Set<string>();
     const matches: ResolvedSessionFile[] = [];
 
-    for (const absPath of files) {
-      if (seen.has(absPath)) continue;
-      seen.add(absPath);
-
+    for (const absPath of this.sessionFiles(unreadable)) {
       const base = path.basename(absPath, '.jsonl');
       let headerId: string | undefined;
       let headerCwd: string | undefined;
@@ -1111,6 +1125,7 @@ export class ReadOnlySessionIndexer {
       } finally {
         fs.closeSync(fd);
       }
+      this.noteSessionWrite(match);
       // statSignature notices the growth. Keep the old prefix so the tree
       // and offset indexes can extend it incrementally.
       return true;
@@ -1796,6 +1811,7 @@ export class ReadOnlySessionIndexer {
       cwd: resolvedCwd
     });
     fs.writeFileSync(filePath, header + '\n', 'utf8');
+    this.scanningList?.seen.add(filePath);
     this.invalidateFileCache(filePath);
     return filePath;
   }
