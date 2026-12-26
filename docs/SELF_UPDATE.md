@@ -97,5 +97,6 @@ pnpm hub hub-rollback --ssh ubuntu@your-relay-server --target host
   - 点击「启动本机 Host」运行 Supervisor，再点「直连本机」完成回环配对。已配置的 Host 仍会按原配置连接 Relay，下载新版和切换运行版本由 Supervisor 的更新策略管理。
 - **任意已连接宿主机「设置 → 关于与更新 → 宿主机 Pi 内核更新」**：
   - 通过 E2EE RPC（`host.piInfo` / `host.updatePi`）查询宿主机当前 `pi` 版本与 npm 最新版，一键安装/更新到 `<configDir>/pi-runtime`（Docker 部署下位于持久化卷 `pi_go_host_config`，重启容器不丢失，且新会话立即使用新内核，不打断进行中的任务）。
+  - Host 会先在临时目录验证新命令能否启动，并核对实际运行版本、已下载的包名和包版本。使用 `latest` 等标签时同样检查，指定具体版本时还会核对版本号。校验失败会保留现有安装。
 
 

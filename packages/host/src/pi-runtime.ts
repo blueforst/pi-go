@@ -64,6 +64,24 @@ function extractSemverToken(raw: string): string | undefined {
   return match?.[1];
 }
 
+function verifyInstalledPackage(stage: string, packageSpec: string, actual: string) {
+  // A dist-tag (e.g. "latest") is resolved by npm. Verify it against the
+  // package installed in this staging directory before swapping runtimes.
+  const name = extractPiPackageName(packageSpec);
+  let manifest: { name?: unknown; version?: unknown } | null;
+  try {
+    manifest = JSON.parse(fs.readFileSync(path.join(stage, 'node_modules', name, 'package.json'), 'utf8'));
+  } catch {
+    throw new Error('无法读取已下载的 Pi 包信息');
+  }
+  if (manifest?.name !== name || typeof manifest.version !== 'string') {
+    throw new Error(`Pi 包信息不符合预期，需安装 ${name}`);
+  }
+  if (manifest.version !== actual) {
+    throw new Error(`Pi 包信息 v${manifest.version.slice(0, 80)} 与实际运行版本 v${actual} 不一致`);
+  }
+}
+
 export class PiRuntimeManager {
   readonly managedDir: string;
   readonly desktopPiDir: string;
@@ -219,7 +237,7 @@ export class PiRuntimeManager {
         fs.writeFileSync(path.join(stage, 'package.json'), '{"name":"pi-go-managed-pi","private":true}\n');
         const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
         const res = await this.exec(
-          npm, ['install', '--no-audit', '--no-fund', '--prefix', stage, packageSpec],
+          npm, ['install', '--no-audit', '--no-fund', '--no-update-notifier', '--prefix', stage, packageSpec],
           { timeoutMs: 180_000, cwd: stage }
         );
         output = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n').slice(-4000);
@@ -232,6 +250,7 @@ export class PiRuntimeManager {
         if (!currentVersion) throw new Error('新安装的 Pi 无法启动或读取版本，请检查 Node.js 环境');
         const expected = packageSpec.match(/@v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1];
         if (expected && expected !== currentVersion) throw new Error(`期望 Pi v${expected}，实际为 v${currentVersion}`);
+        verifyInstalledPackage(stage, packageSpec, currentVersion);
         if (!this.canActivate()) throw new Error('有会话开始运行，未切换 Pi，请在会话结束后重试');
         return { currentVersion, binaryPath: path.join(this.managedDir, path.relative(stage, bin)) };
       });

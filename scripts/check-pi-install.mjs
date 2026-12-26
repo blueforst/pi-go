@@ -20,7 +20,7 @@ const server = createServer((req, res) => {
   const path = decodeURIComponent(req.url);
   if (req.method === 'GET' && path === '/' + name) {
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ name, versions, 'dist-tags': { latest: '1.3.0' } }));
+    res.end(JSON.stringify({ name, versions, 'dist-tags': { latest: '1.3.0', next: '1.2.1' } }));
   } else if (req.method === 'GET' && archives.has(path)) {
     res.setHeader('content-type', 'application/octet-stream');
     res.end(archives.get(path));
@@ -33,9 +33,10 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const registry = 'http://127.0.0.1:' + server.address().port + '/';
-  for (const version of ['1.1.0', '1.2.0', '1.3.0']) {
+  for (const version of ['1.1.0', '1.2.0', '1.2.1', '1.3.0']) {
     const manifest = { name, version, bin: { pi: './cli.js' } };
-    const body = version === '1.2.0' ? 'process.exitCode = 1;' : 'console.log(' + JSON.stringify(version) + ');';
+    const reported = version === '1.2.1' ? '1.1.0' : version;
+    const body = version === '1.2.0' ? 'process.exitCode = 1;' : 'console.log(' + JSON.stringify(reported) + ');';
     const bytes = packTarGz([
       { path: 'package/package.json', content: Buffer.from(JSON.stringify(manifest)) },
       { path: 'package/cli.js', mode: 0o755, content: Buffer.from('#!/usr/bin/env node\n' + body + '\n') }
@@ -72,13 +73,16 @@ try {
   const broken = await install('1.2.0');
   assert(!broken.ok && broken.error.includes('无法启动'), broken.error);
   await checkActive('1.1.0');
+  const mismatch = await install('next');
+  assert(!mismatch.ok && mismatch.error.includes('1.2.1') && mismatch.error.includes('1.1.0'), mismatch.error);
+  await checkActive('1.1.0');
   const missing = await install('1.9.0');
   assert(!missing.ok);
   await checkActive('1.1.0');
   const last = await install('latest');
   assert(last.ok, last.error);
   await checkActive('1.3.0');
-  console.log('PASS', process.platform, 'real npm with local fixtures, broken/missing versions, rollback, activation');
+  console.log('PASS', process.platform, 'real npm with local fixtures, broken/missing versions, mismatched tag, rollback, activation');
 } finally {
   server.close();
   server.closeAllConnections();

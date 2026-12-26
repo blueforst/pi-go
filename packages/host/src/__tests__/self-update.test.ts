@@ -12,6 +12,7 @@ import { PiGoRelayServer } from '@pi-go/relay';
 import { extractTarGzSafely, packTarGz } from '../tarball.js';
 import { runHostSupervisor, type SupervisorEvent } from '../supervisor.js';
 import { HOST_UPDATE_EXIT_CODE, HostUpdater, ReleaseStateManager } from '../updater.js';
+import { writeInstalledPi } from './helpers/pi-install.js';
 
 describe('Host self-update: tarball security, signed Relay auto-update, idle wait, and supervisor rollback', () => {
   const tempDirs: string[] = [];
@@ -284,10 +285,7 @@ process.exit(1);
         }
         if (args[0] === 'install') {
           const stage = args[args.indexOf('--prefix') + 1]!;
-          const binDir = path.join(stage, 'node_modules', '.bin');
-          fs.mkdirSync(binDir, { recursive: true });
-          const binPath = path.join(binDir, process.platform === 'win32' ? 'pi.cmd' : 'pi');
-          fs.writeFileSync(binPath, '#!/bin/sh\necho 1.12.0\n', { mode: 0o755 });
+          writeInstalledPi(stage, '1.12.0', '#!/bin/sh\necho 1.12.0\n');
           fs.writeFileSync(
             path.join(stage, 'package.json'),
             JSON.stringify({ dependencies: { '@earendil-works/pi-coding-agent': '^1.12.0' } })
@@ -365,13 +363,7 @@ process.exit(1);
         if (args[0] === '--version') return { stdout: `pi ${piVer}\n`, stderr: '' };
         if (args[0] === 'view') return { stdout: '1.12.0\n', stderr: '' };
         if (args[0] === 'install') {
-          const binDir = path.join(args[args.indexOf('--prefix') + 1]!, 'node_modules', '.bin');
-          fs.mkdirSync(binDir, { recursive: true });
-          fs.writeFileSync(
-            path.join(binDir, process.platform === 'win32' ? 'pi.cmd' : 'pi'),
-            '#!/bin/sh\necho 1.12.0\n',
-            { mode: 0o755 }
-          );
+          writeInstalledPi(args[args.indexOf('--prefix') + 1]!, '1.12.0', '#!/bin/sh\necho 1.12.0\n');
           piVer = '1.12.0';
           return { stdout: 'added 10 packages', stderr: '' };
         }

@@ -8,16 +8,14 @@ import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { PiConfigManager } from '../pi-config.js';
 import { HostStore } from '../store.js';
 import { PiRuntimeManager, type ExecRunner } from '../pi-runtime.js';
+import { writeInstalledPi } from './helpers/pi-install.js';
 
 const roots: string[] = [];
 const binName = process.platform === 'win32' ? 'pi.cmd' : 'pi';
 const spec = DEFAULT_PI_PACKAGE + '@1.12.0';
 
 function writePi(root: string, version: string) {
-  const file = path.join(root, 'node_modules', '.bin', binName);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, version, { mode: 0o755 });
-  return file;
+  return writeInstalledPi(root, version.replace(/^v/, ''), version);
 }
 
 function fixture(install: (where: string) => void | Promise<void>, latest = '1.12.0', canActivate?: () => boolean) {
@@ -57,6 +55,30 @@ describe('managed Pi activation', () => {
       expect(fs.readdirSync(root).sort()).toEqual(['desktop', 'pi-runtime']);
     }
   );
+
+  it.each(['version', 'name', 'missing', 'malformed'])('keeps the installed Pi when staged package metadata is wrong (%s)', async fault => {
+    const { manager } = fixture(where => {
+      writePi(where, '1.12.0');
+      const file = path.join(where, 'node_modules', DEFAULT_PI_PACKAGE, 'package.json');
+      if (fault === 'missing') fs.unlinkSync(file);
+      else fs.writeFileSync(file, fault === 'malformed' ? '{' : JSON.stringify({
+        name: fault === 'name' ? 'other-pi' : DEFAULT_PI_PACKAGE,
+        version: fault === 'version' ? '1.13.0' : '1.12.0'
+      }));
+    });
+    const old = writePi(manager.managedDir, '1.11.0');
+    const result = await manager.installOrUpdate();
+    expect(result).toMatchObject({ ok: false, previousVersion: '1.11.0', error: expect.stringContaining('包信息') });
+    expect(fs.readFileSync(old, 'utf8')).toBe('1.11.0');
+  });
+
+  it('checks the staged package for a prerelease tag and ignores unrelated diagnostics', async () => {
+    const { manager } = fixture(where => {
+      writeInstalledPi(where, '1.13.0-beta.2', 'npm notice 11.3.0\nPi version: v1.13.0-beta.2 (dev)');
+    });
+    expect(await manager.installOrUpdate('pi', { packageSpec: DEFAULT_PI_PACKAGE + '@beta' }))
+      .toMatchObject({ ok: true, currentVersion: '1.13.0-beta.2' });
+  });
 
   it('does not count an old desktop installation as a successful new install', async () => {
     const { manager, desktopPi } = fixture(() => {});
