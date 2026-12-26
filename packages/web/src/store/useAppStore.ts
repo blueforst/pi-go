@@ -1,3 +1,4 @@
+import { restoreAttachmentDraft, type PreparedAttachments } from './attachmentDrafts';
 import { parsePairingLink } from '../lib/pairingLink';
 import type { ProviderSnapshot } from './providerActions';
 import { isPendingChatId, selectWorkspace } from './sessionSelectors';
@@ -6,13 +7,14 @@ import { createHostActions } from './hostActions';
 import { idleHostRequests, initialHostState } from './hostState';
 import { createDesktopActions } from './desktopActions';
 import { createConnections } from './connectionActions';
-import { rebindComposerDraft, restoreComposerDraft, setComposerDraft } from './composerDrafts';
+import { rebindComposerDraft, restoreComposerDraft, removeComposerDraft } from './composerDrafts';
 import { liveTailSize, mergeHistoryPage, trimInactiveHistories, type HistorySnapshot, type HistoryDelta } from './sessionHistory';
 export {
   MAX_LOADED_TURNS_IN_MEMORY, MAX_LOADED_STEPS_IN_MEMORY, MAX_INACTIVE_CHAT_TURNS, MAX_INACTIVE_CHAT_STEPS,
   countTurnSteps, turnStepWeight
 } from './sessionHistory';
 import {
+  attachmentPrompt,
   clampThinkingLevel,
   isTerminalSessionEvent,
   type HostUpdateStatus,
@@ -575,13 +577,19 @@ function finishHandledPrompt(chat: ChatItem, turnId: string): ChatItem {
   };
 }
 
-async function sendFollowUp(hostId: string, sessionId: string, text: string, streamingBehavior: 'steer' | 'followUp') {
+function promptParams(text: string, batch?: PreparedAttachments) {
+  return batch ? { text: batch.original, attachmentIds: batch.receipts.map(file => file.uploadId) } : { text };
+}
+
+async function sendFollowUp(
+  hostId: string, sessionId: string, text: string, streamingBehavior: 'steer' | 'followUp', batch?: PreparedAttachments
+) {
   const { getState, setState } = useAppStore;
   const generation = hydrationSeq;
   if (!currentHostConnection(hostId, generation)) return;
   try {
     const result = await liveTransport.rpc<{ ok?: boolean; disposition?: string }>({
-      method: 'sessions.prompt', params: { sessionId, text, streamingBehavior }
+      method: 'sessions.prompt', params: { sessionId, ...promptParams(text, batch), streamingBehavior }
     });
     if (result?.ok === false) throw new Error('宿主机未确认发送');
     if (result?.disposition === 'handled') {
@@ -606,7 +614,8 @@ async function sendFollowUp(hostId: string, sessionId: string, text: string, str
         ...h, chats: h.chats.map(c => c !== chat ? c : { ...c, queuedMsg: null })
       }) });
     }
-    restoreComposerDraft(hostId, sessionId, text, true);
+    if (batch) restoreAttachmentDraft(batch, sessionId);
+    restoreComposerDraft(hostId, sessionId, batch?.original ?? text, true);
     if (state.activeHostId === hostId) {
       state.showToast(err instanceof DeliveryUnknownError ? err.message :
         `发送失败，消息已放回原对话输入框：${err instanceof Error ? err.message : String(err)}`);
@@ -1149,8 +1158,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   clearPairingHint: () => set({ pairingHint: null }),
 
-  sendMessageOrCommand: (rawText) => {
-    const text = rawText.trim();
+  sendMessageOrCommand: (rawText, batch) => {
+    const text = batch ? attachmentPrompt(batch.original, batch.receipts) : rawText.trim();
     if (!text) return false;
     const s = get();
 
@@ -1164,6 +1173,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (s.activeChatId && pendingRewinds.has(sessionOperationKey(s.activeHostId, s.activeChatId))) {
       s.showToast('对话正在撤回，请稍后再发');
       return false;
+    }
+
+    if (batch) {
+      const active = s.hosts.find(h => h.id === s.activeHostId);
+      const chat = active?.chats.find(c => c.id === s.activeChatId);
+      const workspace = selectWorkspace(active, chat?.wsId ?? s.blankWsId);
+      if (!s.fileUploadsSupported || batch.hostId !== s.activeHostId || batch.chatId !== s.activeChatId ||
+          batch.workspaceId !== workspace?.id || (s.activeChatId && !chat) || !batch.receipts.length) {
+        s.showToast('附件的会话或工作区已切换，请回到原对话重试');
+        return false;
+      }
+      if (isPendingChatId(chat?.id) && !chat?.createFailed) {
+        s.showToast('新对话正在创建，完成后即可发送附件');
+        return false;
+      }
+      if (text.startsWith('/')) {
+        s.showToast('斜杠指令不能同时发送附件');
+        return false;
+      }
     }
 
     // 3-way slash dispatch (§5.5)
@@ -1277,7 +1305,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         id: tempId,
         wsId,
         group: '今天',
-        title: text.slice(0, 28),
+        title: (batch ? batch.original || batch.receipts.map(f => f.name).join('、') : text).slice(0, 28),
         status: 'running',
         unread: false,
         model: modelLabel,
@@ -1314,7 +1342,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           method: 'sessions.create',
           params: {
             workspaceId: wsId,
-            prompt: text,
+            prompt: batch?.original ?? text,
+            ...(batch ? { attachmentIds: batch.receipts.map(file => file.uploadId) } : {}),
             ...(s.activeModelKey ? { model: s.activeModelKey } : {}),
             ...(effectiveThinking ? { thinkingLevel: effectiveThinking } : {})
           }
@@ -1608,9 +1637,13 @@ export const useAppStore = create<AppState>((set, get) => ({
           pendingCreateControls.delete(tempId);
           const uncertain = err instanceof DeliveryUnknownError;
           const msg = err instanceof Error ? err.message : String(err);
-          const input = [text, ...control.queuedPrompts.map(p => p.text)].join('\n\n');
+          const input = [batch?.original ?? text, ...control.queuedPrompts.map(p => p.text)].filter(Boolean).join('\n\n');
           if (get().hosts.find(h => h.id === host.id)?.chats.some(c => c.id === tempId)) {
+            if (batch) restoreAttachmentDraft(batch, tempId);
             restoreComposerDraft(host.id, tempId, input, true);
+          } else if (batch) {
+            restoreAttachmentDraft(batch, null);
+            restoreComposerDraft(host.id, null, input, true);
           }
           set((cur) => ({
             ...(cur.activeHostId === host.id && cur.activeChatId === tempId
@@ -1682,7 +1715,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           )
         });
       }
-      void sendFollowUp(host.id, curChat.id, text, s.steerMode === 'queue' ? 'followUp' : 'steer');
+      void sendFollowUp(host.id, curChat.id, text, s.steerMode === 'queue' ? 'followUp' : 'steer', batch);
       if (curChat.hasNewerTurns) {
         void get().jumpToLatestTurns(curChat.id);
       }
@@ -1787,7 +1820,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     void liveTransport
-      .rpc<{ retried?: boolean; disposition?: string }>({ method: 'sessions.prompt', params: { sessionId: curChat.id, text } })
+      .rpc<{ retried?: boolean; disposition?: string }>({ method: 'sessions.prompt', params: { sessionId: curChat.id, ...promptParams(text, batch) } })
       .then((result) => {
         if (!currentHostConnection(host.id, generation)) return;
         if (result?.disposition === 'handled') {
@@ -1811,6 +1844,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
         const uncertain = err instanceof DeliveryUnknownError;
+        if (batch && get().hosts.find(h => h.id === host.id)?.chats.some(c => c.id === curChat.id)) {
+          restoreAttachmentDraft(batch, curChat.id);
+          restoreComposerDraft(host.id, curChat.id, batch.original, true);
+        }
         set((cur) => ({
           hosts: cur.hosts.map((h) =>
             h.id !== host.id
@@ -2063,7 +2100,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const isDraft = isPendingChatId(chatId);
 
     const removeLocalChat = () => {
-      setComposerDraft(hostId, chatId, '');
+      removeComposerDraft(hostId, chatId);
       if (get().activeHostId === hostId && generation === hydrationSeq) {
         pendingCreateControls.delete(chatId);
         earlySessionEvents.delete(chatId);
@@ -2170,7 +2207,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (persistedIds.length > 0 && !currentHostConnection(hostId, generation)) {
       if (draftIds.length > 0) {
-        for (const id of draftIds) setComposerDraft(hostId, id, '');
+        for (const id of draftIds) removeComposerDraft(hostId, id);
         set((cur) => ({
           activeChatId: cur.activeHostId === hostId && cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
           hosts: cur.hosts.map((h) =>
@@ -2217,7 +2254,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (removedIds.size > 0) {
-      for (const id of removedIds) setComposerDraft(hostId, id, '');
+      for (const id of removedIds) removeComposerDraft(hostId, id);
       if (get().activeHostId === hostId && generation === hydrationSeq) {
         for (const id of removedIds) {
           pendingCreateControls.delete(id);
@@ -2355,6 +2392,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           platform: string;
           relayUrl?: string;
           titleSummaryModel?: string;
+          attachmentsVersion?: number;
           version?: string;
           buildId?: string;
           autoUpdate?: boolean;
@@ -2590,6 +2628,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return {
           ...(s.activeHostId !== liveHost.id ? initialHostState() : {}),
           connectedHostId: liveHost.id,
+          fileUploadsSupported: info.attachmentsVersion === 1,
           activeHostId: liveHost.id,
           activeChatId: resumedChatId,
           pendingUiRequests: restoredUiRequests,
@@ -2796,7 +2835,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (evType === 'session_deleted') {
-      setComposerDraft(connectedId, sessionId, '');
+      removeComposerDraft(connectedId, sessionId);
       earlySessionEvents.delete(sessionId);
       resyncingSessions.delete(sessionId);
       clearPendingStreamDeltas(sessionId);

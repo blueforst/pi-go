@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { checkChatUpload } from './check-chat-upload.mjs';
 import { checkWorkspaceViews } from './check-workspace-views.mjs';
 import { checkLocalPairing } from './check-local-pairing.mjs';
 
@@ -324,15 +325,18 @@ try {
       });
       const { listenPort } = await host.start();
       await until(() => relay.getHubSnapshot().hosts.length === 1, 'Host registration');
-      if (width === 1380) {
+      const onlyUploads = process.argv.includes('--attachments');
+      if (!onlyUploads && width === 1380) {
         await checkLocalPairing(browser, 'http://127.0.0.1:' + port, listenPort);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'desktop disconnect');
-      }
-      if (width === 1380) {
         await checkWorkspaceViews(browser, host, root, until);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'workspace disconnect');
       }
-      await checkViewport(browser, relay, host, config, width);
+      if (!onlyUploads) {
+        await checkViewport(browser, relay, host, config, width);
+        await until(() => host.peers.size === 0 && relay.clients.size === 0, 'viewport disconnect');
+      }
+      await checkChatUpload(browser, relay, host, root, width, until);
     } finally {
       await host?.stop();
       await relay.stop();

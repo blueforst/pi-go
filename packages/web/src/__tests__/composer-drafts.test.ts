@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  attachmentKey, getAttachmentDraft, newAttachment, setAttachmentDraft, type PreparedAttachments
+} from '../store/attachmentDrafts';
 import { getComposerDraft, rebindComposerDraft, restoreComposerDraft, setComposerDraft } from '../store/composerDrafts';
 import { liveTransport, useAppStore as app, type ChatItem } from '../store/useAppStore';
 
@@ -13,7 +16,7 @@ describe('composer drafts and asynchronous controls', () => {
   beforeEach(() => {
     vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
     app.setState({
-      activeHostId: 'h', activeChatId: 'a', connectedHostId: 'h', steerMode: 'queue',
+      activeHostId: 'h', activeChatId: 'a', connectedHostId: 'h', steerMode: 'queue', fileUploadsSupported: true,
       hosts: [{ id: 'h', name: 'test', shortStatus: '', status: 'online', detail: '',
         workspaces: [{ id: 'w', path: '/repo', name: 'repo', files: [], branch: 'main' }],
         chats: [item('a'), item('b')] }],
@@ -22,7 +25,10 @@ describe('composer drafts and asynchronous controls', () => {
   });
   afterEach(() => {
     for (const host of ['h', 'other']) {
-      for (const id of ['pending-local', 'a', 'b', null]) setComposerDraft(host, id, '');
+      for (const id of ['pending-local', 'a', 'b', null]) {
+        setComposerDraft(host, id, '');
+        setAttachmentDraft(attachmentKey({ hostId: host, chatId: id, workspaceId: 'w' }), []);
+      }
     }
     vi.restoreAllMocks();
   });
@@ -37,6 +43,55 @@ describe('composer drafts and asynchronous controls', () => {
     expect(getComposerDraft('h', 'b')).toBe('');
     expect(getComposerDraft('other', 'a')).toBe('other host');
     expect(getComposerDraft('h', null)).toBe('blank');
+  });
+
+  function prepare(chatId: string | null): PreparedAttachments {
+    return {
+      hostId: 'h', workspaceId: 'w', chatId, original: '',
+      files: [newAttachment(new File(['hello'], 'hello.txt'))],
+      receipts: [{ uploadId: 'file-handle', name: 'hello.txt', path: '/private/hello.txt', size: 5 }]
+    };
+  }
+
+  it('preserves files during pending-to-real transitions, even without text, and releases them on deletion', async () => {
+    const batch = prepare('pending-local');
+    const next = prepare('a');
+    setAttachmentDraft(attachmentKey(batch), batch.files);
+    setAttachmentDraft(attachmentKey(next), next.files);
+    rebindComposerDraft('h', 'pending-local', 'a');
+    expect(getAttachmentDraft(attachmentKey(batch))).toEqual([]);
+    expect(getAttachmentDraft(attachmentKey(next))).toEqual([...batch.files, ...next.files]);
+    vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ ok: true, deleted: true });
+    expect(await app.getState().deleteChat('a')).toBe(true);
+    expect(getAttachmentDraft(attachmentKey(next))).toEqual([]);
+  });
+
+  it('never submits files from another workspace, session, Host, or to an older Host', () => {
+    const batch = prepare('a');
+    const rpc = vi.spyOn(liveTransport, 'rpc');
+    const send = app.getState().sendMessageOrCommand;
+    expect(send('', { ...batch, hostId: 'other' })).toBe(false);
+    expect(send('', { ...batch, workspaceId: 'other' })).toBe(false);
+    expect(send('', { ...batch, chatId: 'b' })).toBe(false);
+    app.setState({ fileUploadsSupported: false });
+    expect(send('', batch)).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('queues only receipt IDs and restores files to their original draft on rejection', async () => {
+    const batch = prepare('a');
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockRejectedValue(new Error('rejected'));
+    expect(app.getState().sendMessageOrCommand('', batch)).toBe(true);
+    const later = prepare('a').files;
+    setAttachmentDraft(attachmentKey(batch), later);
+    app.getState().selectChat('b');
+    await new Promise(r => setTimeout(r, 0));
+    expect(rpc).toHaveBeenCalledWith({
+      method: 'sessions.prompt', params: { sessionId: 'a', text: '', streamingBehavior: 'followUp', attachmentIds: ['file-handle'] }
+    });
+    expect(getAttachmentDraft(attachmentKey(batch))).toEqual([...batch.files, ...later]);
+    expect(getAttachmentDraft(attachmentKey(prepare('b')))).toEqual([]);
+    expect(getComposerDraft('h', 'a')).toBe('');
   });
 
   it('preserves text typed during recall and drops drafts on confirmed deletion', async () => {

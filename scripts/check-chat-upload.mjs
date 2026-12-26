@@ -1,0 +1,205 @@
+// Chromium to a real Host through its Relay. The receiver reads bytes from
+// disk and checks Pi's stdin payload; no model or external API is called.
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_FILE_BYTES, splitAttachmentPrompt } from '../packages/protocol/dist/index.js';
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+export async function checkChatUpload(browser, relay, host, root, width, until) {
+  const context = await browser.newContext({ viewport: { width, height: 850 }, locale: 'zh-CN', reducedMotion: 'reduce' });
+  const project = join(root, '上传目录-' + width);
+  mkdirSync(project);
+  const workspace = host.store.addWorkspace(project, '附件测试');
+  const other = host.store.listWorkspaces().find(ws => ws.id !== workspace.id);
+  const calls = [];
+  const replies = [];
+  const sent = [];
+  const original = host.runRpc;
+  const originalSend = host.pool.sendRpc;
+  let gate;
+  let rejectPrompt = false;
+  host.runRpc = async function(req, device) {
+    if (req.method.startsWith('attachments.')) calls.push(req.method);
+    if (rejectPrompt && req.method === 'sessions.prompt') {
+      rejectPrompt = false;
+      throw new Error('模拟拒绝消息');
+    }
+    const result = await original.call(this, req, device);
+    if (req.method === 'attachments.begin') replies.push(result);
+    if (gate && req.method === 'attachments.write') {
+      gate.ready = true;
+      await gate.wait;
+    }
+    return result;
+  };
+  host.pool.sendRpc = async function(sid, cwd, payload, ...rest) {
+    if (payload.type === 'prompt') sent.push({ sid, cwd, ...payload });
+    return originalSend.call(this, sid, cwd, payload, ...rest);
+  };
+  const hold = () => {
+    let release;
+    const wait = new Promise(resolve => { release = resolve; });
+    gate = { release, wait, ready: false };
+  };
+  const free = () => { gate?.release(); gate = null; };
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    const { pairLink } = host.startPairWindow(90);
+    await context.route('**/*', route => new URL(route.request().url()).origin === new URL(pairLink).origin ? route.continue() : route.abort());
+    const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+    const selectWorkspace = async ws => {
+      await button('选择工作区目录').click();
+      const picker = page.getByRole('dialog');
+      await picker.getByTitle(ws.path, { exact: true }).click();
+      await picker.waitFor({ state: 'hidden' });
+    };
+    const choose = async files => {
+      const chooser = page.waitForEvent('filechooser');
+      await button('添加附件').click();
+      await (await chooser).setFiles(files);
+    };
+    const editor = page.locator('textarea.dsh-composer-input');
+    const paste = () => editor.evaluate((input, encoded) => {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], '粘贴图片.png', { type: 'image/png' }));
+      input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, png);
+    const drop = () => editor.evaluate(input => {
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([0, 1, 3, 0, 255])], '无扩展名'));
+      for (const type of ['dragover', 'drop']) {
+        input.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+      }
+    });
+    await page.goto(pairLink);
+    await button('连接并绑定宿主机').click();
+    await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+    await selectWorkspace(workspace);
+    const file = { name: '随机 & 100%.bin', mimeType: 'application/octet-stream', buffer: randomBytes(401_235) };
+    await choose([file, { name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) }]);
+    await button('移除附件 empty.txt').click();
+    await drop();
+    await paste();
+    const tray = page.getByRole('region', { name: '待发送附件' });
+    await tray.locator('img').waitFor();
+    assert.equal(await tray.getByRole('button').count(), 3);
+    assert.equal(calls.length, 0, 'draft files were sent before the user submitted');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await selectWorkspace(other);
+    assert(!await tray.isVisible(), 'files followed a workspace switch');
+    await selectWorkspace(workspace);
+    await tray.waitFor();
+    await editor.fill('核对附件');
+    if (process.env.PI_GO_SCREENSHOTS) {
+      mkdirSync(process.env.PI_GO_SCREENSHOTS, { recursive: true });
+      await page.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'draft-' + width + '.png') });
+    }
+    if (width > 800) {
+      hold();
+      await button('发送').click();
+      await until(() => gate.ready, 'hold chunk for cancellation');
+      await button('取消上传').click();
+      await until(() => calls.includes('attachments.cancel'), 'cancel propagation');
+      free();
+      assert.equal(sent.length, 0);
+      assert.equal(await editor.inputValue(), '核对附件');
+      const directory = join(host.store.configDir, 'attachments');
+      await until(() => !existsSync(directory) || readdirSync(directory).length === 0, 'temporary file cleanup');
+
+      hold();
+      await button('发送').click();
+      await until(() => gate.ready, 'hold chunk during workspace switch');
+      await selectWorkspace(other);
+      assert(!await tray.isVisible());
+      const switchedAt = calls.length;
+      free();
+      await selectWorkspace(workspace);
+      await tray.waitFor();
+      assert.equal(await editor.inputValue(), '核对附件');
+      assert.equal(sent.length, 0, 'old draft submitted after navigation');
+      assert.equal(calls.length, switchedAt, 'previous upload continued after navigation');
+
+      hold();
+      await button('发送').click();
+      await until(() => gate.ready, 'hold receipt during reconnect');
+      const previous = [...relay.clients][0].ws;
+      previous.terminate();
+      await until(() => relay.clients.size === 1 && [...relay.clients][0].ws !== previous && host.peers.size === 1, 'file reconnect');
+      free();
+      await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+      assert.equal(sent.length, 0);
+      assert.equal(await editor.inputValue(), '核对附件');
+    }
+    await button('发送').click();
+    await until(() => sent.length === 1, 'new chat with attachments');
+    await button('复制附件路径 粘贴图片.png').waitFor();
+    await tray.waitFor({ state: 'hidden' });
+    if (width > 800) {
+      assert.deepEqual(replies.slice(0, 4).map(r => r.offset), [
+        0, 0, ATTACHMENT_CHUNK_BYTES, 2 * ATTACHMENT_CHUNK_BYTES
+      ], 'retry did not resume after navigation and reconnect');
+    }
+    const first = sent[0];
+    assert.equal(first.cwd, workspace.path);
+    const parsed = splitAttachmentPrompt(first.message);
+    assert.equal(parsed.text, '核对附件');
+    assert.deepEqual(parsed.files.map(f => f.name), [file.name, '无扩展名', '粘贴图片.png']);
+    assert(readFileSync(parsed.files[0].path).equals(file.buffer));
+    assert.deepEqual([...readFileSync(parsed.files[1].path)], [0, 1, 3, 0, 255]);
+    assert.equal(first.images[0].data, png);
+    assert.deepEqual(readdirSync(project), []);
+    await button('浏览会话工作区文件').waitFor();
+    await paste();
+    await tray.waitFor();
+    rejectPrompt = true;
+    await button('发送').click();
+    await page.getByText(/发送失败.*模拟拒绝消息/).first().waitFor();
+    await tray.waitFor();
+    assert.equal(sent.length, 1);
+    await button('发送').click();
+    await until(() => sent.length === 2, 'retry image-only follow-up');
+    await tray.waitFor({ state: 'hidden' });
+    assert.equal(sent[1].sid, first.sid);
+    assert.equal(sent[1].images[0].data, png);
+    assert.equal(splitAttachmentPrompt(sent[1].message).text, '');
+    assert(!await page.evaluate(secret => JSON.stringify(localStorage).includes(secret), png));
+    if (width > 800 && process.argv.includes('--large')) {
+      const path = join(root, '上限测试.iso');
+      const content = randomBytes(ATTACHMENT_FILE_BYTES);
+      writeFileSync(path, content);
+      truncateSync(path, content.length + 1);
+      const previous = calls.length;
+      await choose(path);
+      await page.getByText(/单个附件不能超过/).first().waitFor();
+      assert(!await tray.isVisible());
+      assert.equal(calls.length, previous);
+      truncateSync(path, content.length);
+      const zip = join(root, '压缩包.zip');
+      const archive = Buffer.concat([Buffer.from('504b0506', 'hex'), Buffer.alloc(18)]);
+      writeFileSync(zip, archive);
+      await choose([path, zip]);
+      await tray.waitFor();
+      const start = Date.now();
+      await button('发送').click();
+      await until(() => sent.length === 3, '20 MiB file');
+      const batch = splitAttachmentPrompt(sent[2].message);
+      assert.equal(batch.files.length, 2);
+      assert(readFileSync(batch.files[0].path).equals(content));
+      assert(readFileSync(batch.files[1].path).equals(archive));
+      console.log('PASS 20 MiB and ZIP bytes, larger file rejected in browser.', Date.now() - start, 'ms');
+    }
+    assert.deepEqual(errors, []);
+    console.log('PASS', width + 'px', 'picker, paste, drop, private drafts, upload, byte equality and image-only retry');
+  } finally {
+    free();
+    await context.close();
+    host.runRpc = original;
+    host.pool.sendRpc = originalSend;
+  }
+}

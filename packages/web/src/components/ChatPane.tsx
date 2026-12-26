@@ -1,3 +1,5 @@
+import { AttachmentPicker, AttachmentTray, DropHint, UserMessage } from './composer/Attachments';
+import { useAttachmentComposer } from './composer/useAttachmentComposer';
 import { useHostInfo } from '../store/useAppFields';
 import { Collapse } from './ui/Collapse';
 import { restoreComposerDraft, useComposerDraft } from '../store/composerDrafts';
@@ -27,7 +29,6 @@ import {
   GitFork,
   Lightbulb,
   List,
-  Paperclip,
   PencilSimple,
   SidebarSimple,
   Sparkle,
@@ -215,7 +216,7 @@ const ChatTurnRow = memo(function ChatTurnRow({
       {turn.userText && (
         <div className="group/user flex flex-col items-end gap-1">
           <div className="dsh-user-bubble rounded-[16px] rounded-br-[5px] px-3 py-1.5 text-[14px] max-w-[85%] sm:max-w-[78%] leading-[1.55] whitespace-pre-wrap break-words select-text">
-            {turn.userText}
+            <UserMessage message={turn.userText} />
           </div>
           <div className="flex items-center gap-0.5 mr-0.5 opacity-75 sm:opacity-0 sm:group-hover/user:opacity-100 focus-within:opacity-100 transition-opacity">
             <button
@@ -718,6 +719,12 @@ export function ChatPane({
   const ws = selectWorkspace(host, chat?.wsId ?? blankWsId);
 
   const [inputText, setInputText] = useComposerDraft(host?.id ?? '', chat?.id ?? null);
+  const attachments = useAttachmentComposer({
+    hostId: host?.id ?? '', chatId: chat?.id ?? null, workspaceId: ws?.id ?? ''
+  }, Boolean(chat?.createFailed));
+  const hasAttachments = attachments.files.length > 0;
+  const uploading = Boolean(attachments.progress);
+  const composerRef = useRef<HTMLDivElement>(null);
   const [modelPopOpen, setModelPopOpen] = useState(false);
   const [wsPopOpen, setWsPopOpen] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
@@ -864,7 +871,7 @@ export function ChatPane({
   }, [hostCommands]);
 
   const slashQuery =
-    inputText.startsWith('/') && !inputText.includes(' ') && !inputText.includes('\n')
+    !hasAttachments && inputText.startsWith('/') && !inputText.includes(' ') && !inputText.includes('\n')
       ? inputText.toLowerCase()
       : null;
   const slashMatches = useMemo(() => {
@@ -902,7 +909,7 @@ export function ChatPane({
   }, [slashIdx, slashMatches.length]);
 
   const isRunning = chat?.status === 'running';
-  const showStop = Boolean(isRunning && !inputText.trim());
+  const showStop = Boolean(isRunning && !inputText.trim() && !hasAttachments);
   const replyFontClass =
     chatFontSize === 'compact' ? 'text-[13.5px]' : chatFontSize === 'large' ? 'text-[16.5px]' : 'text-[15px]';
 
@@ -919,6 +926,23 @@ export function ChatPane({
     el.style.height = `${next}px`;
     el.style.overflowY = el.scrollHeight > 160 ? 'auto' : 'hidden';
   }, [inputText]);
+
+  // Keep the latest reply above the floating composer as attachments or
+  // multiline text change its height, without moving a reader up the history.
+  useLayoutEffect(() => {
+    const bar = composerRef.current;
+    const scroller = scrollRef.current;
+    if (!bar || !scroller || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      scroller.style.paddingBottom = `${Math.max(112, bar.offsetHeight + 36)}px`;
+      if (pinnedToBottomRef.current && !chat?.hasNewerTurns && chat) {
+        scroller.scrollTop = scroller.scrollHeight;
+        lastScrollTopRef.current = scroller.scrollTop;
+      }
+    });
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [chat?.id, chat?.hasNewerTurns]);
 
   const allTurns = chat?.turns ?? [];
   const hasNewerTurns = Boolean(chat?.hasNewerTurns);
@@ -1128,8 +1152,8 @@ export function ChatPane({
       return;
     }
     const text = inputText.trim();
-    if (!text) return;
-    if (text === '/model') {
+    if (uploading || (!text && !hasAttachments)) return;
+    if (!hasAttachments && text === '/model') {
       setInputText('');
       setModelPopOpen(true);
       return;
@@ -1139,6 +1163,10 @@ export function ChatPane({
     jumpToBottomPendingRef.current = Boolean(chat?.hasNewerTurns);
     if (renderWindow > INITIAL_RENDER_WINDOW) {
       setRenderWindow(INITIAL_RENDER_WINDOW);
+    }
+    if (hasAttachments) {
+      void attachments.submit(text);
+      return;
     }
     const accepted = sendMessageOrCommand(text);
     if (accepted !== false) {
@@ -1307,7 +1335,8 @@ export function ChatPane({
   const isMultiLine = inputText.includes('\n') || inputText.length > 48;
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 relative h-full overflow-hidden">
+    <div className="flex-1 flex flex-col min-w-0 relative h-full overflow-hidden" {...attachments.dropHandlers}>
+      {attachments.dragging && <DropHint />}
       {/* TopFade + Floating Glass Header */}
       <div className="absolute inset-x-0 top-0 h-16 dsh-top-fade z-10" />
       <header className="absolute inset-x-0 top-0 z-20 px-2.5 sm:px-3.5 pt-2 flex items-center justify-between gap-1.5 pointer-events-none">
@@ -1826,7 +1855,7 @@ export function ChatPane({
               <div className="pt-1 space-y-1">
                 <div className="flex justify-end">
                   <div className="dsh-user-bubble rounded-[16px] rounded-br-[5px] px-3 py-1.5 text-[14px] max-w-[85%] sm:max-w-[78%] whitespace-pre-wrap break-words opacity-85">
-                    {chat.queuedMsg}
+                    <UserMessage message={chat.queuedMsg} />
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-2.5 text-[11.5px] px-1">
@@ -1843,7 +1872,7 @@ export function ChatPane({
 
       {/* Bottom Fade + Floating Composer */}
       <div className="absolute inset-x-0 bottom-0 h-20 dsh-bottom-fade z-10" />
-      <div className="absolute inset-x-0 bottom-0 z-20 px-2.5 sm:px-4 dsh-safe-bottom pt-1 pointer-events-none">
+      <div ref={composerRef} className="absolute inset-x-0 bottom-0 z-20 px-2.5 sm:px-4 dsh-safe-bottom pt-1 pointer-events-none">
         <div className="max-w-[740px] mx-auto relative pointer-events-auto">
           {showScrollBottom && (
             <button
@@ -1899,6 +1928,7 @@ export function ChatPane({
             ))}
           </div>
 
+          <AttachmentTray composer={attachments} />
           <div
             className={`dsh-composer px-2 py-1.5 flex gap-1.5 ${
               isMultiLine ? 'rounded-[16px] items-end' : 'rounded-[22px] items-center'
@@ -1930,13 +1960,16 @@ export function ChatPane({
               }
               aria-label={chat ? '浏览会话工作区文件' : '选择工作区目录'}
             >
-              {chat ? <FolderSimple size={16} /> : <Paperclip size={16} />}
+              <FolderSimple size={16} />
             </button>
+            <AttachmentPicker composer={attachments} />
 
             <textarea
               ref={inputRef}
               rows={1}
               value={inputText}
+              onPaste={attachments.onPaste}
+              readOnly={uploading}
               onChange={(e) => {
                 setInputText(e.target.value);
                 setSlashIdx(0);
@@ -1957,7 +1990,7 @@ export function ChatPane({
             <button
               type="button"
               onClick={handleSubmit}
-              disabled={!showStop && !inputText.trim()}
+              disabled={uploading || (!showStop && !inputText.trim() && !hasAttachments)}
               className={`w-8 h-8 rounded-full dsh-accent-btn flex items-center justify-center shrink-0 ${showStop ? 'dsh-running-ring' : ''}`}
               title={showStop ? '停止生成' : '发送'}
               aria-label={showStop ? '停止生成' : '发送'}

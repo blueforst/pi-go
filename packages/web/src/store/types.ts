@@ -1,3 +1,4 @@
+import type { PreparedAttachments } from './attachmentDrafts';
 import type { PairingHint } from '../lib/pairingLink';
 import type {
   HostDiskUsageResult,
@@ -211,6 +212,7 @@ export interface AppState {
   // Live Hosts & Conversations (zero demo data)
   hosts: HostItem[];
   connectedHostId: string | null;
+  fileUploadsSupported: boolean;
   activeHostId: string;
   activeChatId: string | null;
   blankWsId: string;
@@ -356,7 +358,7 @@ export interface AppState {
   // Chat interactions
   pendingDraftRestore: { hostId: string; chatId: string; text: string; seq: number; force?: boolean; focus?: boolean } | null;
   clearPendingDraftRestore: () => void;
-  sendMessageOrCommand: (text: string) => boolean;
+  sendMessageOrCommand: (text: string, attachments?: PreparedAttachments) => boolean;
   abortActiveChat: () => void;
   rewindTurn: (turnId: string, opts?: { resendText?: string }) => Promise<{ ok: boolean; text?: string }>;
   forkFromTurn: (turnId: string) => Promise<boolean>;

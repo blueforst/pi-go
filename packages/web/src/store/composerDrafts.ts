@@ -1,3 +1,4 @@
+import { clearSessionAttachments, rebindAttachmentDraft } from './attachmentDrafts';
 import { useCallback } from 'react';
 import { create } from 'zustand';
 
@@ -20,7 +21,8 @@ export function setComposerDraft(hostId: string, chatId: string | null, text: st
   useDrafts.setState(next, true);
 }
 
-export function restoreComposerDraft(hostId: string, chatId: string, text: string, force = false): void {
+export function restoreComposerDraft(hostId: string, chatId: string | null, text: string, force = false): void {
+  if (!text) return;
   const current = getComposerDraft(hostId, chatId);
   if (current === text) return;
   if (!current.trim()) setComposerDraft(hostId, chatId, text);
@@ -30,8 +32,14 @@ export function restoreComposerDraft(hostId: string, chatId: string, text: strin
   }
 }
 
+export function removeComposerDraft(hostId: string, chatId: string) {
+  clearSessionAttachments(hostId, chatId);
+  setComposerDraft(hostId, chatId, '');
+}
+
 export function rebindComposerDraft(hostId: string, fromId: string, toId: string): void {
   if (fromId === toId) return;
+  rebindAttachmentDraft(hostId, fromId, toId);
   const text = getComposerDraft(hostId, fromId);
   if (!text) return;
   restoreComposerDraft(hostId, toId, text, true);
