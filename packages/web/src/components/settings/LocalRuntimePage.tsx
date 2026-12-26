@@ -2,6 +2,7 @@ import { useAppFields, useHostInfo } from '../../store/useAppFields';
 import { usePairingAttempt } from '../usePairingAttempt';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { RuntimeDependencies } from './RuntimeDependencies';
+import { LocalPiSource } from './PiRuntimeSource';
 import { useEffect, useState } from 'react';
 import {
   ArrowCircleUp,
@@ -310,7 +311,7 @@ export function LocalRuntimePage() {
                 <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
                   {desktopEnv?.piPath
                     ? `${desktopEnv.piManaged ? '托管目录 · ' : '系统 PATH · '}${desktopEnv.piPath}`
-                    : '默认安装在当前用户的托管目录，启动本机 Host 时自动加载。'}
+                    : '默认安装在当前用户的桌面托管目录。'}
                 </div>
               </div>
               <button
@@ -324,6 +325,7 @@ export function LocalRuntimePage() {
               </button>
             </div>
 
+            {desktopEnv && <LocalPiSource env={desktopEnv} />}
             {(installingPi || !desktopEnv?.piInstalled || desktopEnv.piUpdateAvailable) && (
               <div className="flex items-center gap-2 flex-wrap">
                 <button

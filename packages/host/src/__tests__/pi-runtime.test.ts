@@ -36,11 +36,44 @@ function fixture(install: (where: string) => void | Promise<void>, latest = '1.1
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
 describe('managed Pi activation', () => {
+  it('reports the exact source of the next Pi command without changing its precedence', async () => {
+    const { manager, desktopPi, root } = fixture(() => {});
+    const custom = writePi(path.join(root, 'override'), '1.9.0');
+    vi.stubEnv('PI_BIN', custom);
+    expect(await manager.inspect()).toMatchObject({
+      source: 'desktop', binaryPath: desktopPi, managed: true, currentVersion: '1.10.0'
+    });
+    const local = writePi(manager.managedDir, '1.12.0');
+    expect(await manager.inspect()).toMatchObject({
+      source: 'host', binaryPath: local, managed: true, currentVersion: '1.12.0'
+    });
+    expect(await manager.inspect(custom)).toMatchObject({ source: 'custom', binaryPath: custom, managed: false });
+    fs.unlinkSync(local);
+    fs.unlinkSync(desktopPi);
+    expect(manager.resolveExecutable()).toMatchObject({ source: 'env', path: custom, managed: false });
+    vi.stubEnv('PI_BIN', '');
+    vi.stubEnv('PATH', path.dirname(custom));
+    expect(manager.resolveExecutable()).toMatchObject({ source: 'path', path: custom, managed: false });
+  });
+
+  it('identifies the selected Pi package even when an unrelated Host manifest remains', async () => {
+    const { manager, root } = fixture(() => {});
+    const name = '@mariozechner/pi-coding-agent';
+    const file = path.join(root, 'separate', 'dist', 'cli.js');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '0.73.1', { mode: 0o755 });
+    fs.writeFileSync(path.join(root, 'separate', 'package.json'), JSON.stringify({ name, version: '0.73.1' }));
+    fs.mkdirSync(manager.managedDir);
+    fs.writeFileSync(path.join(manager.managedDir, 'package.json'), JSON.stringify({ dependencies: { [DEFAULT_PI_PACKAGE]: '*' } }));
+    expect(await manager.inspect(file)).toMatchObject({ source: 'custom', packageName: name, currentVersion: '0.73.1' });
+  });
+
   it.each(['failed install', 'missing binary', 'broken version', 'wrong version'])(
     'keeps the live runtime intact after %s', async fault => {
       const { manager, root } = fixture(where => {

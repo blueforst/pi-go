@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { ALLOWED_PI_PACKAGES } from '@pi-go/protocol';
 
 export function isExecutableFile(filePath: string): boolean {
   try {
@@ -49,7 +50,7 @@ export function cliCommand(file: string, args: string[], platform = process.plat
   const modules = path.basename(dir).toLowerCase() === '.bin' ? path.dirname(dir) : path.join(dir, 'node_modules');
   const name = path.parse(shim).name.toLowerCase();
   const packages = name === 'npm' ? ['npm']
-    : name === 'pi' ? ['@earendil-works/pi-coding-agent', '@mariozechner/pi-coding-agent']
+    : name === 'pi' ? ALLOWED_PI_PACKAGES
     : [];
   for (const pkg of packages) {
     const root = path.join(modules, pkg);
@@ -66,28 +67,29 @@ export function cliCommand(file: string, args: string[], platform = process.plat
   throw new Error('无法定位 ' + shim + ' 的 Node.js 入口，请重新安装或直接指定 .exe / .js 文件');
 }
 
-// Pi added agent_settled in 0.80.4, after the willRetry field already existed.
 // Inspect the actual entry point (including npm shims) without starting another Pi.
-export function supportsAgentSettled(command: ReturnType<typeof cliCommand>): boolean {
+export function piCommandPackage(command: ReturnType<typeof cliCommand>): { name: string; version?: string } | undefined {
   const entry = command.file === process.execPath ? command.args[0] : command.file;
-  if (!entry) return false;
+  if (!entry) return;
   try {
     let dir = path.dirname(fs.realpathSync(entry));
     for (let depth = 0; depth < 4; depth++) {
       const manifest = path.join(dir, 'package.json');
       if (fs.existsSync(manifest)) {
         const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-        if (pkg.name === '@earendil-works/pi-coding-agent' || pkg.name === '@mariozechner/pi-coding-agent') {
-          const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(pkg.version));
-          if (!match) return false;
-          const minor = Number(match[2]);
-          return Number(match[1]) > 0 || minor > 80 || (minor === 80 && Number(match[3]) >= 4);
-        }
+        if (ALLOWED_PI_PACKAGES.includes(pkg.name)) return { name: pkg.name, version: pkg.version };
       }
       dir = path.dirname(dir);
     }
   } catch {
     // Standalone binaries and custom wrappers can still signal support at runtime.
   }
-  return false;
+}
+
+// Pi added agent_settled in 0.80.4, after the willRetry field already existed.
+export function supportsAgentSettled(command: ReturnType<typeof cliCommand>): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(piCommandPackage(command)?.version ?? '');
+  if (!match) return false;
+  const minor = Number(match[2]);
+  return Number(match[1]) > 0 || minor > 80 || (minor === 80 && Number(match[3]) >= 4);
 }

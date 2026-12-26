@@ -215,6 +215,8 @@ export const PI_INSPECT_TIMEOUT_MS = 30_000;
 
 export interface PiRuntimeInfo {
   installed: boolean;
+  /** How the Host resolves Pi for a new worker. Absent on older Hosts. */
+  source?: 'host' | 'desktop' | 'env' | 'path' | 'custom';
   packageName: string;
   currentVersion?: string;
   latestVersion?: string;

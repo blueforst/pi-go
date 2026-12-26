@@ -126,11 +126,21 @@ async function checkRuntimeSetup(browser, origin) {
   }
 }
 
-export async function checkLocalPairing(browser, origin, listenPort) {
+export async function checkLocalPairing(browser, origin, listenPort, host) {
   await checkRuntimeSetup(browser, origin);
   const context = await browser.newContext({ viewport: { width: 1160, height: 830 }, locale: 'zh-CN' });
   const directUrl = 'ws://127.0.0.1:' + listenPort + '/ws/direct';
   const base = 'http://127.0.0.1:' + listenPort;
+  const original = host.runRpc;
+  const checks = [];
+  host.runRpc = async function (req, device) {
+    if (req.method !== 'host.piInfo') return original.call(this, req, device);
+    checks.push(req.params?.checkLatest);
+    return {
+      installed: true, source: 'host', managed: true, currentVersion: '0.73.1',
+      binaryPath: 'C:\\host\\pi-runtime\\node_modules\\.bin\\pi.cmd', checkedAt: new Date().toISOString()
+    };
+  };
   try {
     const page = await context.newPage();
     page.setDefaultTimeout(12_000);
@@ -160,7 +170,7 @@ export async function checkLocalPairing(browser, origin, listenPort) {
           }
           if (command === 'desktop_env_status') return {
             runtimeDir: 'C:\\Local Host', nodeInstalled: true, nodeVersion: '24.0.0', npmInstalled: true,
-            hostInstalled: true, hostManaged: true, hostRunning: true, hostDirectUrl: base,
+            hostInstalled: true, hostManaged: true, hostRunning: true, hostDirectUrl: window.otherPort || base,
             hostVersion: '0.1.0', hostBuildId: 'previous-local', bundledHostBuildId: 'new-desktop',
             piInstalled: true, piManaged: true, piPackage: '@earendil-works/pi-coding-agent', piVersion: '1.11.0',
             piUpdateAvailable: false, checkedAt: new Date().toISOString()
@@ -209,9 +219,25 @@ export async function checkLocalPairing(browser, origin, listenPort) {
     assert.deepEqual(sockets, [directUrl]);
     const storedRoute = await page.evaluate(() => JSON.parse(localStorage.getItem('pigo_paired_hosts_v1'))[0].relayUrl);
     assert.equal(storedRoute, directUrl);
+    assert.deepEqual(checks, [], 'probing Pi without an open local settings page');
     if (!await button('设置').isVisible()) await page.getByTitle('展开侧边栏').first().click();
     await button('设置').click();
     await runtime.click();
+    const selected = page.getByText('本机 Host 的新会话使用 Pi v0.73.1', { exact: true });
+    await selected.waitFor();
+    assert(checks.length && checks.every(flag => flag === false), 'loading local Pi should not request npm');
+    await page.evaluate(() => { window.otherPort = 'http://127.0.0.1:1'; });
+    await button('检查').click();
+    await selected.waitFor({ state: 'hidden' });
+    await page.evaluate(() => { window.otherPort = undefined; });
+    await button('检查').click();
+    await selected.waitFor();
+    await button('管理宿主机 Pi 内核').click();
+    await page.getByText('Pi v0.73.1', { exact: true }).waitFor();
+    await page.getByText(/Host 托管.*pi-runtime/).waitFor();
+    await button('返回上一页').click();
+    await runtime.click();
+    await selected.waitFor();
     await button('停止 Host').click();
     await page.waitForFunction(() => !!window.finishStop);
     assert(await button('直连本机').isDisabled());
@@ -219,10 +245,12 @@ export async function checkLocalPairing(browser, origin, listenPort) {
     assert.equal(await button('停止 Host').getAttribute('aria-busy'), 'true');
     await page.evaluate(() => window.finishStop());
     await button('启动本机 Host').waitFor();
+    assert(!await selected.isVisible(), 'stopped Host reported stale runtime');
     assert(await button('启动本机 Host').isEnabled(), 'a failed probe blocked restart');
     assert.deepEqual(errors, []);
     console.log('PASS cancelled local pairing, native settings direct Host channel and stop with a failed environment probe');
   } finally {
+    host.runRpc = original;
     await context.close();
   }
 }

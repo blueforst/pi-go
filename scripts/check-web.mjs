@@ -420,7 +420,7 @@ try {
       }
       if (onlyUsage) continue;
       if (!onlyUploads && width === 1380) {
-        await checkLocalPairing(browser, 'http://127.0.0.1:' + port, listenPort);
+        await checkLocalPairing(browser, 'http://127.0.0.1:' + port, listenPort, host);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'desktop disconnect');
         await checkWorkspaceViews(browser, host, root, until);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'workspace disconnect');

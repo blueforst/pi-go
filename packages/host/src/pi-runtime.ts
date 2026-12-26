@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { cliCommand, findBinInDir, findExecutable, isExecutableFile } from './cli-command.js';
+import { cliCommand, findBinInDir, findExecutable, isExecutableFile, piCommandPackage } from './cli-command.js';
 import { installRuntime } from './runtime-install.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -102,51 +102,33 @@ export class PiRuntimeManager {
    * When `configuredCommand` is bare `pi`, prefers Host-managed `<configDir>/pi-runtime` and
    * Desktop-managed `~/.pi-go/runtime/pi` before `PI_BIN` and global `PATH`.
    */
-  resolveExecutable(configuredCommand = 'pi'): { path: string; managed: boolean } | null {
+  resolveExecutable(configuredCommand = 'pi'): { path: string; managed: boolean; source: NonNullable<PiRuntimeInfo['source']> } | null {
     const cmd = configuredCommand.trim() || 'pi';
     if (cmd === 'pi') {
       const hostManaged = findBinInDir(path.join(this.managedDir, 'node_modules', '.bin'), 'pi');
-      if (hostManaged) return { path: hostManaged, managed: true };
+      if (hostManaged) return { path: hostManaged, managed: true, source: 'host' };
 
       const desktopManaged = findBinInDir(path.join(this.desktopPiDir, 'node_modules', '.bin'), 'pi');
-      if (desktopManaged) return { path: desktopManaged, managed: true };
+      if (desktopManaged) return { path: desktopManaged, managed: true, source: 'desktop' };
 
       const envPi = (process.env.PI_BIN || '').trim();
       if (envPi && isExecutableFile(envPi)) {
-        return { path: envPi, managed: false };
+        return { path: envPi, managed: false, source: 'env' };
       }
     }
 
     const fromPath = findExecutable(cmd);
-    return fromPath ? { path: fromPath, managed: false } : null;
+    return fromPath ? { path: fromPath, managed: false, source: cmd === 'pi' ? 'path' : 'custom' } : null;
   }
 
   detectPackageName(resolvedPath?: string): string {
-    const pkgJsonCandidates = [
-      path.join(this.managedDir, 'package.json'),
-      path.join(this.desktopPiDir, 'package.json')
-    ];
-    for (const file of pkgJsonCandidates) {
-      try {
-        if (!fs.existsSync(file)) continue;
-        const pkg = JSON.parse(fs.readFileSync(file, 'utf8')) as { dependencies?: Record<string, string> };
-        const deps = Object.keys(pkg.dependencies ?? {});
-        if (deps.includes('@earendil-works/pi-coding-agent')) return '@earendil-works/pi-coding-agent';
-        if (deps.includes('@mariozechner/pi-coding-agent')) return '@mariozechner/pi-coding-agent';
-      } catch {
-        // ignore
-      }
+    if (!resolvedPath) return DEFAULT_PI_PACKAGE;
+    try {
+      return piCommandPackage(cliCommand(resolvedPath, []))?.name ?? DEFAULT_PI_PACKAGE;
+    } catch {
+      // readVersion will report an unusable shim to the caller.
+      return DEFAULT_PI_PACKAGE;
     }
-    if (resolvedPath) {
-      try {
-        const real = fs.realpathSync(resolvedPath);
-        if (real.includes('@mariozechner')) return '@mariozechner/pi-coding-agent';
-        if (real.includes('@earendil-works')) return '@earendil-works/pi-coding-agent';
-      } catch {
-        // ignore
-      }
-    }
-    return DEFAULT_PI_PACKAGE;
   }
 
   async readVersion(binaryPath: string): Promise<string | undefined> {
@@ -194,7 +176,7 @@ export class PiRuntimeManager {
       ...(currentVersion ? { currentVersion } : {}),
       ...(latestVersion ? { latestVersion } : {}),
       ...(latestVersion && !error ? { updateAvailable } : {}),
-      ...(resolved ? { binaryPath: resolved.path } : {}),
+      ...(resolved ? { binaryPath: resolved.path, source: resolved.source } : {}),
       managed: Boolean(resolved?.managed),
       managedDir: this.managedDir,
       checkedAt,

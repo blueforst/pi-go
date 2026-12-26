@@ -12,6 +12,7 @@ import {
 } from '@phosphor-icons/react';
 import { DEFAULT_PI_PACKAGE } from '@pi-go/protocol';
 import { PiGoLogo } from '../PiGoLogo';
+import { piLocation } from './PiRuntimeSource';
 
 export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void }) {
   const {
@@ -379,7 +380,7 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
                   </div>
                   <div className="text-[11.5px] dsh-text-ter mt-0.5 break-all font-mono">
                     {hostPiInfo?.binaryPath
-                      ? `${hostPiInfo.managed ? '宿主机持久化托管 · ' : '系统路径 · '}${hostPiInfo.binaryPath}`
+                      ? piLocation(hostPiInfo)
                       : `包源：${hostPiInfo?.packageName || DEFAULT_PI_PACKAGE}`}
                   </div>
                 </div>
