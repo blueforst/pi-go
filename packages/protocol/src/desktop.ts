@@ -57,6 +57,8 @@ export interface DesktopInstallResult {
 }
 
 export type InstallProgress = (message: string) => void;
+export type DesktopEnvProbe = (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
+export type DesktopPiVersionCheck = (piPackage: string) => Promise<string | null>;
 export type LocalHostInstaller = (
   opts?: { relayUrl?: string; packageSpec?: string }, onProgress?: InstallProgress
 ) => Promise<DesktopInstallResult>;

@@ -145,6 +145,76 @@ describe('Desktop routing', () => {
     }
   });
 
+  it('shows local tools before npm responds and discards a registry result after Host startup', async () => {
+    const { useAppStore } = await import('../store/useAppStore');
+    const initial = useAppStore.getState();
+    const local = {
+      hostInstalled: true, hostRunning: false, piInstalled: true, piPackage: '@earendil-works/pi-coding-agent',
+      piVersion: '1.12.0', npmInstalled: true, piUpdateAvailable: false
+    };
+    let finish!: (version: string) => void;
+    const registry = new Promise<string>(resolve => { finish = resolve; });
+    const bridge = {
+      kind: 'desktop-tauri',
+      getDesktopEnvStatus: vi.fn().mockResolvedValueOnce(local).mockResolvedValue({ ...local, hostRunning: true }),
+      getDesktopPiLatestVersion: vi.fn(() => registry),
+      startLocalHost: vi.fn().mockResolvedValue({ running: true })
+    };
+    vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: bridge });
+    useAppStore.setState({ desktopEnv: null, showToast: vi.fn() });
+    const actions = useAppStore.getState();
+    const startup = actions.fetchDesktopEnvStatus({ silent: true });
+    const settings = actions.fetchDesktopEnvStatus({ silent: true, checkLatest: true });
+    try {
+      await vi.waitFor(() => expect(bridge.getDesktopPiLatestVersion).toHaveBeenCalledWith(local.piPackage));
+      expect(bridge.getDesktopEnvStatus).toHaveBeenCalledOnce();
+      expect(bridge.getDesktopEnvStatus).toHaveBeenCalledWith(expect.objectContaining({ checkLatest: false }));
+      expect(useAppStore.getState().desktopEnv).toEqual(local);
+      expect(useAppStore.getState().desktopEnvLoading).toBe(true);
+      await actions.startDesktopLocalHost();
+      finish('1.13.0');
+      expect(await settings).toBeNull();
+      expect(useAppStore.getState().desktopEnv).toEqual({ ...local, hostRunning: true });
+      expect(useAppStore.getState().desktopEnvLoading).toBe(false);
+    } finally {
+      finish('1.13.0');
+      await Promise.allSettled([startup, settings]);
+      useAppStore.setState(initial, true);
+    }
+  });
+
+  it('does not require the registry to finish a Pi install or inspect a new account', async () => {
+    const { useAppStore } = await import('../store/useAppStore');
+    const initial = useAppStore.getState();
+    const local = {
+      piInstalled: true, piPackage: '@earendil-works/pi-coding-agent',
+      piVersion: '1.12.0', npmInstalled: true, piUpdateAvailable: false
+    };
+    const bridge = {
+      kind: 'desktop-tauri',
+      getDesktopEnvStatus: vi.fn().mockResolvedValueOnce({ npmInstalled: true, piInstalled: false }).mockResolvedValue(local),
+      getDesktopPiLatestVersion: vi.fn().mockResolvedValueOnce('1.13.0').mockRejectedValue(new Error('offline')),
+      installOrUpdateLocalPi: vi.fn().mockResolvedValue({ ok: true, output: 'ok' })
+    };
+    vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: bridge });
+    useAppStore.setState({ desktopEnv: null, showToast: vi.fn() });
+    const actions = useAppStore.getState();
+    try {
+      await actions.fetchDesktopEnvStatus({ silent: true, checkLatest: true });
+      await actions.installOrUpdateDesktopPi();
+      expect(bridge.getDesktopPiLatestVersion).not.toHaveBeenCalled();
+      expect(bridge.getDesktopEnvStatus.mock.calls.every(([options]) => !options.checkLatest)).toBe(true);
+      expect(useAppStore.getState().desktopEnv).toEqual(local);
+      expect(await actions.fetchDesktopEnvStatus({ checkLatest: true })).toMatchObject({
+        piLatestVersion: '1.13.0', piUpdateAvailable: true
+      });
+      expect(await actions.fetchDesktopEnvStatus({ checkLatest: true })).toMatchObject(local);
+      expect(useAppStore.getState().desktopEnvLoading).toBe(false);
+    } finally {
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('refreshes installed prerequisites after a failed Pi install and ignores late progress', async () => {
     const { useAppStore } = await import('../store/useAppStore');
     const initial = useAppStore.getState();

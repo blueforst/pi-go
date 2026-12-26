@@ -92,6 +92,7 @@ export async function checkLocalPairing(browser, origin, listenPort) {
     await page.addInitScript(({ base, pairing }) => {
       let first = true;
       let stopped = false;
+      let registryChecked = false;
       window.__TAURI_INTERNALS__ = {
         async invoke(command) {
           if (command === 'stop_local_host') {
@@ -100,6 +101,10 @@ export async function checkLocalPairing(browser, origin, listenPort) {
             return { running: false };
           }
           if (stopped && command === 'desktop_env_status') throw new Error('probe unavailable');
+          if (command === 'desktop_pi_latest_version' && !registryChecked) {
+            registryChecked = true;
+            return new Promise(resolve => { window.finishVersionCheck = resolve; });
+          }
           if (command === 'desktop_env_status') return {
             runtimeDir: 'C:\\Local Host', nodeInstalled: true, nodeVersion: '24.0.0', npmInstalled: true,
             hostInstalled: true, hostManaged: true, hostRunning: true, hostDirectUrl: base,
@@ -128,6 +133,12 @@ export async function checkLocalPairing(browser, origin, listenPort) {
     await page.getByText('previous-local', { exact: true }).waitFor();
     await page.getByText('new-desktop', { exact: true }).waitFor();
     await page.getByText(/本机 Host 与内置包的构建不同/).waitFor();
+    await page.waitForFunction(() => !!window.finishVersionCheck);
+    assert(await button('直连本机').isEnabled(), 'npm metadata blocked local connection');
+    assert(await button('检查').isDisabled());
+    await page.evaluate(() => window.finishVersionCheck('1.12.0'));
+    await page.getByText('v1.11.0 → 可更新至 v1.12.0').waitFor();
+    console.log('PASS local desktop controls are usable while the npm registry is still pending');
     assert(await button('重新安装内置 Host').isDisabled());
     await button('直连本机').click();
     await page.waitForFunction(() => !!window.releaseLocalPair);

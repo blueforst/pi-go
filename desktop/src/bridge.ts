@@ -5,8 +5,10 @@ import {
   resolveRelayUpdateUrl,
   validateRelayTrustedManifest,
   verifyUpdateManifest,
+  type DesktopEnvProbe,
   type DesktopEnvStatus,
   type DesktopInstallResult,
+  type DesktopPiVersionCheck,
   type LocalHostInstaller,
   type LocalHostStatus,
   type LocalPairing,
@@ -59,7 +61,8 @@ export interface DesktopNativeBridge {
   pairLocalHost: () => Promise<LocalPairing>;
   stopLocalHost: () => Promise<LocalHostStatus>;
   localHostStatus: () => Promise<LocalHostStatus>;
-  getDesktopEnvStatus: (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
+  getDesktopEnvStatus: DesktopEnvProbe;
+  getDesktopPiLatestVersion: DesktopPiVersionCheck;
   installLocalHost: LocalHostInstaller;
   installOrUpdateLocalPi: LocalPiInstaller;
   checkAppUpdate: (relayUrl: string) => Promise<DesktopUpdateInfo | null>;
@@ -110,12 +113,13 @@ export function createDesktopBridge(
     async localHostStatus(): Promise<LocalHostStatus> {
       return invoke<LocalHostStatus>('local_host_status');
     },
-    async getDesktopEnvStatus(params?: { checkLatest?: boolean; piPackage?: string }): Promise<DesktopEnvStatus> {
+    async getDesktopEnvStatus(params) {
       return invoke<DesktopEnvStatus>('desktop_env_status', {
         checkLatest: Boolean(params?.checkLatest),
         ...(params?.piPackage ? { piPackage: params.piPackage } : {})
       });
     },
+    getDesktopPiLatestVersion: piPackage => invoke<string | null>('desktop_pi_latest_version', { piPackage }),
     async installLocalHost(params, onProgress) {
       return invoke<DesktopInstallResult>('install_local_host', {
         ...(onProgress ? { progress: new Channel<string>(onProgress) } : {}),

@@ -5,8 +5,10 @@ import {
   isNewerVersion,
   resolveRelayUpdateUrl,
   validateRelayTrustedManifest,
+  type DesktopEnvProbe,
   type DesktopEnvStatus,
   type DesktopInstallResult,
+  type DesktopPiVersionCheck,
   type InstallProgress,
   type LocalHostInstaller,
   type LocalHostStatus,
@@ -54,7 +56,8 @@ export interface PlatformBridge {
   pairLocalHost?: () => Promise<LocalPairing>;
   stopLocalHost?: () => Promise<LocalHostStatus>;
   localHostStatus?: () => Promise<LocalHostStatus>;
-  getDesktopEnvStatus?: (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
+  getDesktopEnvStatus?: DesktopEnvProbe;
+  getDesktopPiLatestVersion?: DesktopPiVersionCheck;
   installLocalHost?: LocalHostInstaller;
   installOrUpdateLocalPi?: LocalPiInstaller;
   checkAppUpdate?: (relayUrl: string) => Promise<NativeAppUpdateInfo | null>;
@@ -137,11 +140,12 @@ export function initNativeBridge(): void {
       pairLocalHost: () => tauriInvoke<LocalPairing>('pair_local_host'),
       stopLocalHost: () => tauriInvoke<LocalHostStatus>('stop_local_host'),
       localHostStatus: () => tauriInvoke<LocalHostStatus>('local_host_status'),
-      getDesktopEnvStatus: (opts?: { checkLatest?: boolean; piPackage?: string }) =>
+      getDesktopEnvStatus: opts =>
         tauriInvoke<DesktopEnvStatus>('desktop_env_status', {
           checkLatest: Boolean(opts?.checkLatest),
           ...(opts?.piPackage ? { piPackage: opts.piPackage } : {})
         }),
+      getDesktopPiLatestVersion: piPackage => tauriInvoke<string | null>('desktop_pi_latest_version', { piPackage }),
       installLocalHost: async (opts, onProgress) =>
         tauriInvoke<DesktopInstallResult>('install_local_host', {
           ...await progressArgs(onProgress),
@@ -354,10 +358,12 @@ export function detectPlatformBridge(): PlatformBridge {
       return resolveNative()?.localHostStatus;
     },
 
-    get getDesktopEnvStatus():
-      | ((opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>)
-      | undefined {
+    get getDesktopEnvStatus(): DesktopEnvProbe | undefined {
       return resolveNative()?.getDesktopEnvStatus;
+    },
+
+    get getDesktopPiLatestVersion(): DesktopPiVersionCheck | undefined {
+      return resolveNative()?.getDesktopPiLatestVersion;
     },
 
     get installLocalHost(): LocalHostInstaller | undefined {

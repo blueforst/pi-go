@@ -68,6 +68,10 @@ export function LocalRuntimePage() {
   const [hostDownloadRelay, setHostDownloadRelay] = useState('');
   const nodeTooOld = Boolean(desktopEnv?.nodeVersion && compareSemver(desktopEnv.nodeVersion, '22.0.0') < 0);
   const automatic = desktopEnv?.dependenciesReady !== undefined;
+  const missingStatus = desktopEnv ? '未安装' : desktopEnvLoading ? '检测中' : '未检测';
+  const recheck = () => void fetchDesktopEnvStatus({
+    checkLatest: true, piPackage: desktopPiSpecDraft.trim() || undefined
+  });
 
   useEffect(() => {
     if (desktopEnv?.hostRunning) {
@@ -119,12 +123,7 @@ export function LocalRuntimePage() {
           </div>
           <button
             type="button"
-            onClick={() =>
-              void fetchDesktopEnvStatus({
-                checkLatest: true,
-                piPackage: desktopPiSpecDraft.trim() || undefined
-              })
-            }
+            onClick={recheck}
             disabled={desktopEnvLoading || runtimeBusy}
             className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
           >
@@ -138,7 +137,10 @@ export function LocalRuntimePage() {
             当前运行在 {platformBridge.kind} 环境下，本机 Host 与 Pi 一键安装仅在桌面端（Tauri v2）可用；若需更新已连接远程宿主机的 Pi 内核，请前往「关于与更新」。
           </div>
         ) : (
-          <RuntimeDependencies env={desktopEnv} progress={desktopInstallProgress} />
+          <RuntimeDependencies
+            env={desktopEnv}
+            progress={desktopInstallProgress || (desktopEnvLoading && !desktopEnv ? '正在检测本机环境…' : '')}
+          />
         )}
       </div>
 
@@ -170,7 +172,7 @@ export function LocalRuntimePage() {
                       ? `运行中${desktopEnv.hostPid ? ` · PID ${desktopEnv.hostPid}` : ''}`
                       : desktopEnv?.hostInstalled
                         ? `已安装${desktopEnv.hostVersion ? ` v${desktopEnv.hostVersion}` : ''}`
-                        : '未安装'}
+                        : missingStatus}
                   </span>
                 </div>
                 <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
@@ -291,7 +293,7 @@ export function LocalRuntimePage() {
                         : desktopEnv.piLatestVersion
                           ? `v${desktopEnv.piVersion || '?'} · 已是最新`
                           : `已安装 v${desktopEnv.piVersion || '?'}`
-                      : desktopEnv?.piPath ? '无法启动，请检查 Node.js 或重新安装' : '未安装'}
+                      : desktopEnv?.piPath ? '无法启动，请检查 Node.js 或重新安装' : missingStatus}
                   </span>
                 </div>
                 <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
@@ -303,12 +305,7 @@ export function LocalRuntimePage() {
               <button
                 type="button"
                 disabled={desktopEnvLoading || runtimeBusy}
-                onClick={() =>
-                  void fetchDesktopEnvStatus({
-                    checkLatest: true,
-                    piPackage: desktopPiSpecDraft.trim() || undefined
-                  })
-                }
+                onClick={recheck}
                 className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
               >
                 <ArrowClockwise size={13} className={desktopEnvLoading ? 'animate-spin' : ''} />

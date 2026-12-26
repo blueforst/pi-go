@@ -91,6 +91,7 @@ describe('@pi-go/desktop bridge', () => {
 
   it('forwards local environment probe, Host install, and Pi kernel install/update commands to Tauri IPC', async () => {
     const invoke = vi.fn(async (cmd: string) => {
+      if (cmd === 'desktop_pi_latest_version') return '1.12.0';
       if (cmd === 'desktop_env_status') {
         return {
           runtimeDir: '/Users/dev/.pi-go/runtime',
@@ -123,6 +124,8 @@ describe('@pi-go/desktop bridge', () => {
     const env = await bridge.getDesktopEnvStatus({ checkLatest: true });
     expect(env.piUpdateAvailable).toBe(true);
     expect(invoke).toHaveBeenCalledWith('desktop_env_status', { checkLatest: true });
+    expect(await bridge.getDesktopPiLatestVersion('@earendil-works/pi-coding-agent')).toBe('1.12.0');
+    expect(invoke).toHaveBeenCalledWith('desktop_pi_latest_version', { piPackage: '@earendil-works/pi-coding-agent' });
 
     const hostRes = await bridge.installLocalHost({ relayUrl: 'https://43.133.239.138/pi-go' });
     expect(hostRes.ok).toBe(true);

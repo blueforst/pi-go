@@ -1,5 +1,5 @@
 import { localHostPort, relayAddress } from '../lib/connectionAddress';
-import type { InstallProgress } from '@pi-go/protocol';
+import { compareSemver, type DesktopEnvStatus, type InstallProgress } from '@pi-go/protocol';
 import type { DesktopInstallResult, LocalHostStatus, PlatformBridge } from '../lib/platform';
 import type { PiGoTransport } from '../lib/transport';
 import type { HostActionContext } from './actionContext';
@@ -9,7 +9,7 @@ type Actions = Pick<AppState, 'fetchDesktopEnvStatus' | 'installDesktopLocalHost
   'installOrUpdateDesktopPi' | 'startDesktopLocalHost' | 'stopDesktopLocalHost'>;
 
 interface DesktopContext extends Pick<HostActionContext, 'get' | 'set'> {
-  bridge: Pick<PlatformBridge, 'getDesktopEnvStatus' | 'installLocalHost' | 'installOrUpdateLocalPi' |
+  bridge: Pick<PlatformBridge, 'getDesktopEnvStatus' | 'getDesktopPiLatestVersion' | 'installLocalHost' | 'installOrUpdateLocalPi' |
     'startLocalHost' | 'stopLocalHost'>;
   transport: Pick<PiGoTransport, 'activeRelayUrl' | 'state' | 'disconnect'>;
 }
@@ -23,17 +23,40 @@ function optionalRelay(raw?: string) {
 
 export function createDesktopActions({ get, set, bridge, transport }: DesktopContext): Actions {
   let probeId = 0;
+  let localProbe: { piPackage?: string; result: Promise<DesktopEnvStatus> } | undefined;
 
   const fetchDesktopEnvStatus: Actions['fetchDesktopEnvStatus'] = async opts => {
-    if (!bridge.getDesktopEnvStatus) return null;
+    const inspect = bridge.getDesktopEnvStatus;
+    if (!inspect) return null;
+    const checkVersion = bridge.getDesktopPiLatestVersion;
+    const piPackage = opts?.piPackage;
     const seq = ++probeId;
     set({ desktopEnvLoading: true });
     try {
-      const status = await bridge.getDesktopEnvStatus({
-        checkLatest: Boolean(opts?.checkLatest),
-        piPackage: opts?.piPackage
-      });
+      // Opening settings during startup can share the local probe. Manual
+      // refreshes and older shells still run their own native check.
+      const reuse = checkVersion && opts?.silent && localProbe && localProbe.piPackage === piPackage;
+      const result = reuse && localProbe ? localProbe.result
+        : inspect({ checkLatest: Boolean(opts?.checkLatest && !checkVersion), piPackage });
+      if (checkVersion) localProbe = { piPackage, result };
+      let status: DesktopEnvStatus;
+      try {
+        status = await result;
+      } finally {
+        if (localProbe?.result === result) localProbe = undefined;
+      }
       if (seq !== probeId) return null;
+      if (opts?.checkLatest && checkVersion && status.npmInstalled && (status.piInstalled || !opts.silent)) {
+        // A slow or unreachable registry must not hide local controls. A
+        // later start/stop/install supersedes both halves of this request.
+        set({ desktopEnv: status });
+        const latest = await checkVersion(status.piPackage).catch(() => null);
+        if (seq !== probeId) return null;
+        if (latest) status = {
+          ...status, piLatestVersion: latest,
+          piUpdateAvailable: !status.piVersion || compareSemver(latest, status.piVersion) > 0
+        };
+      }
       set({ desktopEnv: status, desktopEnvLoading: false });
       if (!opts?.silent && opts?.checkLatest) {
         if (status.piUpdateAvailable && status.piLatestVersion) {
@@ -62,6 +85,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
   async function run<T>(target: 'host' | 'pi', work: () => Promise<T>): Promise<T | null> {
     if (busy()) return null;
     ++probeId;
+    localProbe = undefined;
     set({ desktopEnvLoading: false, desktopHostBusy: target === 'host', desktopPiBusy: target === 'pi' });
     try {
       return await work();
@@ -98,7 +122,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         // Dependency setup may succeed even if the subsequent npm install fails.
         if (result.ok || automatic) {
           set({ desktopInstallProgress: '正在核对本机环境…' });
-          await fetchDesktopEnvStatus({ checkLatest: result.ok && target === 'pi', piPackage, silent: true });
+          await fetchDesktopEnvStatus({ piPackage, silent: true });
         }
         return result;
       } catch (err) {

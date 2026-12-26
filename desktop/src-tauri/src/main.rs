@@ -2,6 +2,7 @@
 
 mod command_capture;
 mod dependencies;
+mod desktop_env;
 mod host_bundle;
 mod local_host;
 mod runtime_install;
@@ -43,31 +44,6 @@ struct StagedDesktopUpdate {
 
 struct DesktopUpdateState {
     staged: Mutex<Option<StagedDesktopUpdate>>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DesktopEnvStatus {
-    runtime_dir: String,
-    #[serde(flatten)]
-    dependencies: dependencies::Status,
-    host_installed: bool,
-    host_managed: bool,
-    host_version: Option<String>,
-    host_build_id: Option<String>,
-    bundled_host_build_id: Option<&'static str>,
-    host_path: Option<String>,
-    host_running: bool,
-    host_pid: Option<u32>,
-    host_direct_url: Option<String>,
-    pi_installed: bool,
-    pi_managed: bool,
-    pi_package: String,
-    pi_version: Option<String>,
-    pi_latest_version: Option<String>,
-    pi_update_available: bool,
-    pi_path: Option<String>,
-    checked_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -356,25 +332,6 @@ fn is_valid_npm_host_spec(spec: &str) -> bool {
     }
 }
 
-fn extract_pi_package_name(spec: Option<&str>) -> String {
-    if let Some(raw) = spec {
-        let t = raw.trim();
-        if t.starts_with("@mariozechner/pi-coding-agent") {
-            return "@mariozechner/pi-coding-agent".to_string();
-        }
-        if t.starts_with("@earendil-works/pi-coding-agent") {
-            return "@earendil-works/pi-coding-agent".to_string();
-        }
-    }
-    let pkg_json = managed_pi_dir().join("package.json");
-    if let Ok(text) = std::fs::read_to_string(&pkg_json) {
-        if text.contains("@mariozechner/pi-coding-agent") {
-            return "@mariozechner/pi-coding-agent".to_string();
-        }
-    }
-    DEFAULT_PI_PACKAGE.to_string()
-}
-
 fn normalize_relay_http_base(relay_url: &str) -> String {
     let mut s = relay_url.trim().to_string();
     if let Some(rest) = s.strip_prefix("wss://") {
@@ -516,118 +473,6 @@ fn compute_file_sha256(path: &Path) -> Result<String, String> {
         write!(&mut hex, "{byte:02x}").unwrap();
     }
     Ok(hex)
-}
-
-#[tauri::command(async)]
-fn desktop_env_status(
-    state: State<'_, LocalHostState>,
-    check_latest: Option<bool>,
-    pi_package: Option<String>,
-) -> DesktopEnvStatus {
-    let path_env = build_effective_path();
-    let dependencies = dependencies::inspect(&desktop_runtime_root(), &path_env);
-    let npm_bin = find_command_in_path("npm", &path_env);
-    let host_found = resolve_local_host_binary(&path_env);
-    let (host_installed, host_managed, host_version, host_build_id, host_path) = match host_found {
-        Some(LocalHostBinary {
-            bin,
-            pre_args,
-            managed,
-            version,
-            build_id,
-        }) => {
-            let display_path = pre_args
-                .first()
-                .cloned()
-                .unwrap_or_else(|| bin.to_string_lossy().to_string());
-            let ver = version.or_else(|| {
-                let mut args: Vec<&str> = pre_args.iter().map(|s| s.as_str()).collect();
-                args.push("status");
-                run_command_capture(&bin, &args, &path_env)
-                    .ok()
-                    .and_then(|s| extract_semver(&s))
-            });
-            (true, managed, ver, build_id, Some(display_path))
-        }
-        None => (false, false, None, None, None),
-    };
-
-    let pi_pkg = extract_pi_package_name(pi_package.as_deref());
-    let pi_found = resolve_local_pi_binary(&path_env);
-    let (pi_installed, pi_managed, pi_version, pi_path) = match pi_found {
-        Some((bin, managed)) => {
-            let ver = run_command_capture(&bin, &["--version"], &path_env)
-                .ok()
-                .and_then(|s| extract_semver(&s));
-            (
-                ver.is_some(),
-                managed,
-                ver,
-                Some(bin.to_string_lossy().to_string()),
-            )
-        }
-        None => (false, false, None, None),
-    };
-
-    let pi_latest_version = if check_latest.unwrap_or(false) {
-        npm_bin
-            .as_ref()
-            .and_then(|npm| {
-                run_command_capture(
-                    npm,
-                    &[
-                        "view",
-                        &pi_pkg,
-                        "version",
-                        "--fetch-retries=0",
-                        "--fetch-timeout=10000",
-                    ],
-                    &path_env,
-                )
-                .ok()
-            })
-            .and_then(|s| extract_semver(&s))
-    } else {
-        None
-    };
-
-    let pi_update_available = match (&pi_version, &pi_latest_version) {
-        (Some(cur), Some(lat)) => match (parse_semver_tuple(lat), parse_semver_tuple(cur)) {
-            (Some(l), Some(c)) => l > c,
-            _ => lat != cur,
-        },
-        (None, Some(_)) => true,
-        _ => false,
-    };
-
-    let host_live = state.status();
-    DesktopEnvStatus {
-        runtime_dir: desktop_runtime_root().to_string_lossy().to_string(),
-        dependencies,
-        host_installed,
-        host_managed,
-        host_version,
-        host_build_id,
-        bundled_host_build_id: host_bundle::bundled_build_id(),
-        host_path,
-        host_running: host_live.running,
-        host_pid: host_live.pid,
-        host_direct_url: host_live.direct_url,
-        pi_installed,
-        pi_managed,
-        pi_package: pi_pkg,
-        pi_version,
-        pi_latest_version,
-        pi_update_available,
-        pi_path,
-        checked_at: format!(
-            "{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
-        ),
-    }
 }
 
 type InstallProgress = tauri::ipc::Channel<String>;
@@ -1019,7 +864,8 @@ fn main() {
             desktop_update_target,
             download_app_update,
             install_app_update_and_restart,
-            desktop_env_status,
+            desktop_env::desktop_env_status,
+            desktop_env::desktop_pi_latest_version,
             install_local_host,
             install_or_update_local_pi
         ])
