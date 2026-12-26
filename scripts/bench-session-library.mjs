@@ -85,6 +85,18 @@ try {
   assert.deepEqual(await measureAsync('warmRefresh', refresh), cold);
   const clients = await measureAsync('fourClients', () => Promise.all(Array.from({ length: 4 }, refresh)));
   for (const sessions of clients) assert.deepEqual(sessions, cold);
+  const open = n => {
+    const opts = { tailTurns: 1, compactToolResults: true };
+    return background.readSessionPageAsync
+      ? [background.readSessionPageAsync(id(n), opts), background.buildSessionTreeAsync(id(n))]
+      : [background.readSessionPage(id(n), opts), background.buildSessionTree(id(n))];
+  };
+  const [one, firstTree, two, secondTree] = await measureAsync('openTwo', () =>
+    Promise.all([...open(target), ...open(0)]));
+  assert.equal(one.entries.at(-1).id, 'a1');
+  assert.equal(two.entries.at(-1).id, 'a1');
+  assert.equal(firstTree.sessionId, id(target));
+  assert.equal(secondTree.sessionId, id(0));
   const page = () => indexer.readSessionPage(id(target), { tailTurns: 1, compactToolResults: true });
   assert.equal(measure('firstPage', page).entries.at(-1).id, 'a1');
   measure('fiveLookups', () => {

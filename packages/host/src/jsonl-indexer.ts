@@ -2,10 +2,16 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { piSessionStorage } from './pi-directories.js';
 import { workspaceLookup } from './workspace/paths.js';
-import { regularFiles, scanFiles } from './file-scan.js';
+import { scanFiles } from './file-scan.js';
+import { SessionLookup, type SessionFileLookupResult } from './session-lookup.js';
 import { extractLatestCtxStatusEntry } from './magic-context.js';
 import path from 'node:path';
-import { attachmentSummary, readPiUsage, type SessionSummary, type WorkspaceRecord } from '@pi-go/protocol';
+import {
+  attachmentSummary, readPiUsage, type ClientRpcRequest, type SessionSummary,
+  type SessionTreeResult, type WorkspaceRecord
+} from '@pi-go/protocol';
+
+export type { ResolvedSessionFile, SessionFileLookupResult } from './session-lookup.js';
 
 /**
  * Strict byte-0x0A JSONL line splitter (Magic Context guardrail §4.4).
@@ -123,18 +129,7 @@ function parseEntry(line: string): ParsedSessionEntry | undefined {
   }
 }
 
-export interface ResolvedSessionFile {
-  filePath: string;
-  id: string;
-  cwd?: string;
-  hasHeaderId: boolean;
-}
-
-export type SessionFileLookupResult =
-  | { status: 'found'; match: ResolvedSessionFile }
-  | { status: 'not_found' }
-  | { status: 'conflict'; matches: ResolvedSessionFile[] }
-  | { status: 'unreadable'; unreadablePaths: string[]; matches: ResolvedSessionFile[]; error: string };
+type PageOptions = Omit<Extract<ClientRpcRequest, { method: 'sessions.get' }>['params'], 'sessionId' | 'streamId' | 'lastSeq'>;
 
 export type DeleteSessionFileResult =
   | { status: 'deleted'; filePath: string }
@@ -392,7 +387,7 @@ interface CachedTreeState {
   depthById: Map<string, number>;
   /** Tracks parentId -> child count (capped at 2) to detect forks and leaf status incrementally. */
   childrenMap: Map<string, number>;
-  result: ReturnType<ReadOnlySessionIndexer['buildSessionTree']>;
+  result: SessionTreeResult;
 }
 
 const MAX_HEADER_CACHE = 16_384;
@@ -652,6 +647,7 @@ function compactSessionEntry(entry: ParsedSessionEntry): ParsedSessionEntry {
 export class ReadOnlySessionIndexer {
   readonly sessionsRoot: string;
   private readonly flatStorage: boolean;
+  private readonly lookup: SessionLookup;
   private readonly headerCache = new Map<string, CachedHeaderInfo>();
   private readonly summaryCache = new Map<string, CachedSummaryInfo>();
   private indexedTurns = 0;
@@ -663,28 +659,21 @@ export class ReadOnlySessionIndexer {
     const storage = piSessionStorage(sessionsRoot, agentDir);
     this.sessionsRoot = storage.directory;
     this.flatStorage = storage.flat;
+    this.lookup = new SessionLookup(path.resolve(this.sessionsRoot), (file, stat) => this.readHeader(file, stat));
   }
 
   private invalidateFileCache(absPath: string): void {
     const resolved = path.resolve(absPath);
+    this.lookup.invalidate();
     this.noteSessionWrite(resolved);
     this.headerCache.delete(resolved);
     this.dropSummary(resolved);
     this.treeCache.delete(resolved);
   }
 
-  private *sessionFiles(unreadable?: Array<{ path: string; error: string }>, seen?: Set<string>) {
-    const files = regularFiles(path.resolve(this.sessionsRoot), {
-      maxDepth: 3,
-      suffix: '.jsonl',
-      onError: (dir, error) => {
-        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-          unreadable?.push({ path: dir, error: error instanceof Error ? error.message : String(error) });
-        }
-      }
-    });
-    for (const file of files) {
-      seen?.add(file);
+  private *sessionFiles(seen: Set<string>) {
+    for (const file of this.lookup.files()) {
+      seen.add(file);
       yield file;
     }
   }
@@ -854,7 +843,7 @@ export class ReadOnlySessionIndexer {
     this.scanningList = scan;
     const listings = new Map<string, SessionListing>();
     this.preparingList = scanFiles(
-      this.sessionFiles(undefined, scan.seen),
+      this.sessionFiles(scan.seen),
       (file, stat, pause) => {
         const header = this.headerCache.get(file);
         if (header?.listing && header.sig === statSignature(stat)) {
@@ -906,7 +895,7 @@ export class ReadOnlySessionIndexer {
   }
 
   listSessions(workspaces: WorkspaceRecord[], runningSessionIds: Set<string>): SessionSummary[] {
-    const livePaths = new Set(this.sessionFiles());
+    const livePaths = new Set(this.lookup.files());
     const listings: SessionListing[] = [];
     for (const file of livePaths) {
       const listing = this.readListing(file);
@@ -953,84 +942,36 @@ export class ReadOnlySessionIndexer {
     }
   }
 
+  private readHeader(file: string, stat: fs.Stats): CachedHeaderInfo {
+    const sig = statSignature(stat);
+    const cached = this.headerCache.get(file);
+    if (cached?.sig === sig) return cached;
+
+    // Stop at the first header instead of waiting for eight potentially huge tool lines.
+    const header: CachedHeaderInfo = { sig, isSubagent: false };
+    let inspected = 0;
+    for (const { line } of jsonlLines(file, 0, 256 * 1024, 8192)) {
+      if (inspected++ >= 8) break;
+      const entry = parseEntry(line);
+      if (entry?.type !== 'session') continue;
+      if (typeof entry.id === 'string' && entry.id) header.headerId = entry.id;
+      if (typeof entry.cwd === 'string' && entry.cwd) header.headerCwd = entry.cwd;
+      header.isSubagent = Boolean(entry.isSubagent);
+      break;
+    }
+    this.rememberHeader(file, header);
+    return header;
+  }
+
   resolveSessionFile(sessionId: string): SessionFileLookupResult {
-    const unreadable: Array<{ path: string; error: string }> = [];
-    const matches: ResolvedSessionFile[] = [];
-
-    for (const absPath of this.sessionFiles(unreadable)) {
-      const base = path.basename(absPath, '.jsonl');
-      let headerId: string | undefined;
-      let headerCwd: string | undefined;
-      let isSubagent = false;
-
-      try {
-        const stat = fs.statSync(absPath);
-        const sig = statSignature(stat);
-        const cached = this.headerCache.get(absPath);
-        if (cached && cached.sig === sig) {
-          headerId = cached.headerId;
-          headerCwd = cached.headerCwd;
-          isSubagent = cached.isSubagent;
-        } else {
-          // The header normally fits in the first block. Stop at the first
-          // match rather than waiting for eight potentially huge tool lines.
-          let inspected = 0;
-          for (const { line } of jsonlLines(absPath, 0, 256 * 1024, 8192)) {
-            if (inspected++ >= 8) break;
-            const entry = parseEntry(line);
-            if (entry?.type === 'session') {
-              if (typeof entry.id === 'string' && entry.id) headerId = entry.id;
-              if (typeof entry.cwd === 'string' && entry.cwd) headerCwd = entry.cwd;
-              if (entry.isSubagent) isSubagent = true;
-              break;
-            }
-          }
-          this.rememberHeader(absPath, { sig, headerId, headerCwd, isSubagent });
-        }
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        if (code === 'ENOENT') {
-          this.invalidateFileCache(absPath);
-          continue;
-        }
-        unreadable.push({
-          path: absPath,
-          error: err instanceof Error ? err.message : String(err)
-        });
-        continue;
-      }
-
-      if (isSubagent) continue;
-      const isMatch = headerId ? headerId === sessionId : base === sessionId;
-      if (isMatch) {
-        matches.push({
-          filePath: absPath,
-          id: headerId || base,
-          cwd: headerCwd,
-          hasHeaderId: Boolean(headerId)
-        });
-      }
-    }
-
-    if (matches.length > 1) {
-      matches.sort((a, b) => a.filePath.localeCompare(b.filePath));
-      return { status: 'conflict', matches };
-    }
-    if (unreadable.length > 0) {
-      const unreadablePaths = [...new Set(unreadable.map((u) => u.path))].sort();
-      return {
-        status: 'unreadable',
-        unreadablePaths,
-        matches,
-        error: unreadable[0]!.error
-      };
-    }
-    if (matches.length === 0) return { status: 'not_found' };
-    return { status: 'found', match: matches[0]! };
+    return this.lookup.resolve(sessionId);
   }
 
   findSessionFile(sessionId: string): string | null {
-    const res = this.resolveSessionFile(sessionId);
+    return this.checkedFile(sessionId, this.resolveSessionFile(sessionId));
+  }
+
+  private checkedFile(sessionId: string, res: SessionFileLookupResult): string | null {
     if (res.status === 'conflict') {
       throw new SessionConflictError(
         sessionId,
@@ -1289,18 +1230,16 @@ export class ReadOnlySessionIndexer {
     return entries;
   }
 
-  readSessionPage(
-    sessionId: string,
-    opts?: {
-      tailTurns?: number;
-      maxEntries?: number;
-      beforeEntryIndex?: number;
-      afterEntryIndex?: number;
-      compactToolResults?: boolean;
-      rangesOnly?: boolean;
-    }
-  ): SessionEntriesPage {
-    const match = this.findSessionFile(sessionId);
+  readSessionPage(sessionId: string, opts?: PageOptions): SessionEntriesPage {
+    return this.pageFromFile(this.findSessionFile(sessionId), opts);
+  }
+
+  async readSessionPageAsync(sessionId: string, opts?: PageOptions, signal?: AbortSignal) {
+    const lookup = await this.lookup.forRead(sessionId, signal);
+    return this.pageFromFile(this.checkedFile(sessionId, lookup), opts);
+  }
+
+  private pageFromFile(match: string | null, opts?: PageOptions): SessionEntriesPage {
     if (!match) {
       return {
         entries: [],
@@ -1496,41 +1435,16 @@ export class ReadOnlySessionIndexer {
     };
   }
 
-  buildSessionTree(sessionId: string): {
-    sessionId: string;
-    nodes: Array<{
-      id: string;
-      parentId?: string;
-      type: string;
-      role?: string;
-      preview: string;
-      timestamp?: string;
-      model?: string;
-      depth: number;
-      isLeaf?: boolean;
-      usage?: {
-        input: number;
-        output: number;
-        cacheRead?: number;
-        cacheWrite?: number;
-        totalTokens?: number;
-        cost?: number;
-      };
-    }>;
-    usage: {
-      totalInput: number;
-      totalOutput: number;
-      cacheRead: number;
-      cacheWrite: number;
-      totalTokens: number;
-      totalCost: number;
-      latestInput: number;
-      turnCount: number;
-    };
-    totalNodes?: number;
-    truncated?: boolean;
-  } {
-    const match = this.findSessionFile(sessionId);
+  buildSessionTree(sessionId: string): SessionTreeResult {
+    return this.treeFromFile(sessionId, this.findSessionFile(sessionId));
+  }
+
+  async buildSessionTreeAsync(sessionId: string, signal?: AbortSignal) {
+    const lookup = await this.lookup.forRead(sessionId, signal);
+    return this.treeFromFile(sessionId, this.checkedFile(sessionId, lookup));
+  }
+
+  private treeFromFile(sessionId: string, match: string | null): SessionTreeResult {
     if (!match) {
       return {
         sessionId,
@@ -1696,7 +1610,7 @@ export class ReadOnlySessionIndexer {
       tailNodes.splice(0, tailNodes.length - MAX_TREE_NODES);
     }
 
-    const nodes: ReturnType<ReadOnlySessionIndexer['buildSessionTree']>['nodes'] = new Array(tailNodes.length);
+    const nodes: SessionTreeResult['nodes'] = new Array(tailNodes.length);
     for (let idx = 0; idx < tailNodes.length; idx++) {
       const n = tailNodes[idx]!;
       let depth = depthById.get(n.id) ?? 0;

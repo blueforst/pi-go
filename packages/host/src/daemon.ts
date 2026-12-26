@@ -1483,57 +1483,34 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.get': {
-        const running = this.pool.getRunningSessionIds().has(req.params.sessionId);
-        const activeInfo = this.pool.getActiveWorkerInfo(req.params.sessionId);
-        const isPageBackfill =
-          typeof req.params.beforeEntryIndex === 'number' || typeof req.params.afterEntryIndex === 'number';
-        const replay =
-          !isPageBackfill && typeof req.params.lastSeq === 'number'
-            ? this.pool.replay(req.params.sessionId, req.params.lastSeq, req.params.streamId)
-            : {
-                mode: 'snapshot' as const,
-                minSeq: 1,
-                maxSeq: activeInfo ? this.pool.replay(req.params.sessionId, Number.MAX_SAFE_INTEGER).maxSeq : 0,
-                ...(activeInfo?.streamId ? { streamId: activeInfo.streamId } : {})
-              };
-        if (replay.mode === 'delta') {
-          return {
-            mode: 'delta',
-            events: replay.events,
-            maxSeq: replay.maxSeq,
-            ...(replay.streamId ? { streamId: replay.streamId } : {}),
-            running
-          };
+        const { sessionId, lastSeq, streamId, beforeEntryIndex, afterEntryIndex } = req.params;
+        const backfill = typeof beforeEntryIndex === 'number' || typeof afterEntryIndex === 'number';
+        const resume = !backfill && typeof lastSeq === 'number';
+        if (resume) {
+          const replay = this.pool.replay(sessionId, lastSeq, streamId);
+          if (replay.mode === 'delta') {
+            return {
+              mode: 'delta', events: replay.events, maxSeq: replay.maxSeq,
+              ...(replay.streamId ? { streamId: replay.streamId } : {}),
+              running: this.pool.getRunningSessionIds().has(sessionId)
+            };
+          }
         }
-        const page = this.indexer.readSessionPage(req.params.sessionId, {
-          tailTurns: req.params.tailTurns,
-          maxEntries: req.params.maxEntries,
-          beforeEntryIndex: req.params.beforeEntryIndex,
-          afterEntryIndex: req.params.afterEntryIndex,
-          rangesOnly: req.params.rangesOnly,
-          compactToolResults: req.params.compactToolResults
-        });
+
+        const page = await this.indexer.readSessionPageAsync(sessionId, req.params, this.shutdown.signal);
+        // A worker may finish or restart during the directory scan. Pair the
+        // resulting snapshot with its current stream, not the previous one.
+        const active = this.pool.getActiveWorkerInfo(sessionId);
+        const cursor = active || resume ? this.pool.replay(sessionId, Number.MAX_SAFE_INTEGER) : undefined;
         return {
-          mode: 'snapshot',
-          entries: page.entries,
-          totalEntries: page.totalEntries,
-          startEntryIndex: page.startEntryIndex,
-          endEntryIndex: page.endEntryIndex,
-          hasMore: page.hasMore,
-          hasNewer: page.hasNewer,
-          turnRanges: page.turnRanges,
-          totalTurns: page.totalTurns,
-          totalCompactions: page.totalCompactions,
-          ...(page.model ? { model: page.model } : {}),
-          ...(page.thinkingLevel ? { thinkingLevel: page.thinkingLevel } : {}),
-          maxSeq: replay.maxSeq,
-          ...(replay.streamId ? { streamId: replay.streamId } : {}),
-          running
+          mode: 'snapshot', ...page, maxSeq: cursor?.maxSeq ?? 0,
+          ...(cursor?.streamId ? { streamId: cursor.streamId } : {}),
+          running: active?.running ?? false
         };
       }
 
       case 'sessions.tree':
-        return this.indexer.buildSessionTree(req.params.sessionId);
+        return this.indexer.buildSessionTreeAsync(req.params.sessionId, this.shutdown.signal);
 
       case 'sessions.ctxStatus': {
         const sid = req.params?.sessionId;
