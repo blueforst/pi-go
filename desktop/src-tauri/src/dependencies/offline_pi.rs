@@ -1,6 +1,6 @@
 //! Optional installation media consists only of the original npm archives.
 //! The package list, versions and integrity values come from this build.
-use super::Sources;
+use super::{first_verified, Sources};
 use crate::{run_cancellable, CancelToken, DEFAULT_PI_PACKAGE};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
@@ -13,24 +13,30 @@ const LOCK: &str = include_str!("pi-npm.lock.json");
 const VERSION: &str = "1.12.0";
 const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
 
-fn folder(root: &Path) -> Option<PathBuf> {
+fn folders(root: &Path) -> Vec<PathBuf> {
     Sources {
         downloads: &root.join("downloads"),
         offline_only: true,
     }
     .local(&format!("pi-{VERSION}"))
-    .find(|p| p.is_dir())
+    .filter(|p| p.is_dir())
+    .collect()
 }
 
 pub(crate) fn available(root: &Path) -> Option<&'static str> {
-    folder(root).map(|_| VERSION)
+    (!folders(root).is_empty()).then_some(VERSION)
 }
 
 pub(crate) fn matches(spec: &str) -> bool {
     spec == format!("{DEFAULT_PI_PACKAGE}@{VERSION}")
 }
 
-fn copy_package(package: &mut Value, src: &Path, dest: &Path) -> Result<(), String> {
+fn copy_package(
+    package: &mut Value,
+    src: &[PathBuf],
+    dest: &Path,
+    cancel: &CancelToken,
+) -> Result<(), String> {
     let digest = package["integrity"]
         .as_str()
         .and_then(|s| s.strip_prefix("sha512-"))
@@ -39,16 +45,18 @@ fn copy_package(package: &mut Value, src: &Path, dest: &Path) -> Result<(), Stri
         .ok_or("Pi 离线依赖清单无效")?;
     let id: String = digest[..16].iter().map(|n| format!("{n:02x}")).collect();
     let name = format!("{id}.tgz");
-    let file = src.join(&name);
-    let mut data = Vec::new();
-    fs::File::open(&file)
-        .and_then(|input| input.take(MAX_ARCHIVE + 1).read_to_end(&mut data))
-        .map_err(|e| format!("无法读取 Pi 离线包 {} ({e})", file.display()))?;
-    if data.len() as u64 > MAX_ARCHIVE || Sha512::digest(&data).as_slice() != digest {
-        return Err(format!(
-            "Pi 离线包 {name} 的 SHA-512 校验失败，请重新复制离线文件"
-        ));
-    }
+    let data = first_verified(src, cancel, |dir| {
+        let mut data = Vec::new();
+        fs::File::open(dir.join(&name))
+            .and_then(|input| input.take(MAX_ARCHIVE + 1).read_to_end(&mut data))
+            .map_err(|e| format!("无法读取 Pi 离线包 {name} ({e})"))?;
+        if data.len() as u64 > MAX_ARCHIVE || Sha512::digest(&data).as_slice() != digest {
+            return Err(format!(
+                "Pi 离线包 {name} 的 SHA-512 校验失败，请重新复制离线文件"
+            ));
+        }
+        Ok(data)
+    })?;
     // Only verified bytes are made available to npm, even if the source
     // folder is removed or changed after this check.
     fs::write(dest.join(&name), data).map_err(|e| e.to_string())?;
@@ -57,7 +65,10 @@ fn copy_package(package: &mut Value, src: &Path, dest: &Path) -> Result<(), Stri
 }
 
 fn prepare(root: &Path, temp: &Path, stage: &Path, cancel: &CancelToken) -> Result<(), String> {
-    let src = folder(root).ok_or("找不到 Pi 离线包，请重新检测本机环境")?;
+    let src = folders(root);
+    if src.is_empty() {
+        return Err("找不到 Pi 离线包，请重新检测本机环境".into());
+    }
     let dest = temp.join("offline");
     fs::create_dir(&dest).map_err(|e| e.to_string())?;
     let mut lock: Value = serde_json::from_str(LOCK).map_err(|e| e.to_string())?;
@@ -67,7 +78,7 @@ fn prepare(root: &Path, temp: &Path, stage: &Path, cancel: &CancelToken) -> Resu
     for (name, package) in packages {
         cancel.check()?;
         if !name.is_empty() {
-            copy_package(package, &src, &dest)?;
+            copy_package(package, &src, &dest, cancel)?;
         }
     }
     let mut manifest = lock["packages"][""].clone();
@@ -140,6 +151,33 @@ mod tests {
         assert!(!matches(&format!(
             "@mariozechner/pi-coding-agent@{VERSION}"
         )));
+    }
+
+    #[test]
+    fn each_package_can_use_either_verified_local_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dirs = [root.join("partial"), root.join("bundle")];
+        let dest = root.join("checked");
+        for dir in [&dirs[0], &dirs[1], &dest] {
+            fs::create_dir(dir).unwrap();
+        }
+        for i in 0..2 {
+            let body = format!("original-{i}");
+            let digest = Sha512::digest(body.as_bytes());
+            let id: String = digest[..16].iter().map(|n| format!("{n:02x}")).collect();
+            let file = format!("{id}.tgz");
+            let mut package = json!({"integrity":format!("sha512-{}", STANDARD.encode(digest))});
+            let cancel = CancelToken::default();
+            fs::write(dirs[1 - i].join(&file), b"truncated").unwrap();
+            let err = copy_package(&mut package, &dirs, &dest, &cancel).unwrap_err();
+            assert!(err.contains("SHA-512") && err.contains("partial") && err.contains("bundle"));
+            assert!(!dest.join(&file).exists());
+            fs::write(dirs[i].join(&file), &body).unwrap();
+            copy_package(&mut package, &dirs, &dest, &cancel).unwrap();
+            assert_eq!(fs::read_to_string(dest.join(&file)).unwrap(), body);
+            assert_eq!(package["resolved"], format!("file:../offline/{file}"));
+        }
     }
 
     #[test]

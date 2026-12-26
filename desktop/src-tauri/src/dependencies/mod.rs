@@ -33,6 +33,26 @@ impl Sources<'_> {
     }
 }
 
+// A partial copy left in runtime/downloads must not mask intact media
+// beside the executable. The caller verifies every candidate against this
+// build's catalog. A bad local copy never triggers a network request.
+fn first_verified<T>(
+    candidates: &[PathBuf],
+    cancel: &CancelToken,
+    read: impl Fn(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut errors = Vec::new();
+    for path in candidates {
+        cancel.check()?;
+        match read(path) {
+            Ok(value) => return Ok(value),
+            Err(err) => errors.push(format!("{} ({err})", path.display())),
+        }
+    }
+    cancel.check()?;
+    Err(errors.join("\n"))
+}
+
 #[cfg(test)]
 fn offline(downloads: &Path) -> Sources<'_> {
     Sources {

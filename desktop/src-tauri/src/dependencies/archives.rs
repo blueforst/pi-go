@@ -1,7 +1,8 @@
-use super::Sources;
+use super::{first_verified, Sources};
 use crate::{compute_file_sha256, download::Download, CancelToken};
 use serde::Deserialize;
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 // Only the compiled catalog can select a URL or checksum. Offline packages
@@ -41,6 +42,20 @@ fn download(url: &str, dest: &Path, cancel: &CancelToken) -> Result<(), String> 
     Ok(())
 }
 
+fn copy_local(path: &Path, dest: &Path) -> Result<(), String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_DOWNLOAD {
+        return Err("离线依赖包体积异常".into());
+    }
+    let mut input = file.take(MAX_DOWNLOAD + 1);
+    let mut output = File::create(dest).map_err(|e| e.to_string())?;
+    let copied = std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+    if copied > MAX_DOWNLOAD {
+        return Err("离线依赖包体积异常".into());
+    }
+    Ok(())
+}
+
 fn acquire(
     source: &Package,
     name: &str,
@@ -50,12 +65,25 @@ fn acquire(
     cancel: &CancelToken,
 ) -> Result<PathBuf, String> {
     let dest = temp.join("archive");
-    if let Some(path) = sources.local(name).find(|f| f.is_file()) {
-        progress(&format!("正在读取离线依赖包 {name}"));
-        if path.metadata().map_err(|e| e.to_string())?.len() > MAX_DOWNLOAD {
-            return Err(format!("离线依赖包体积异常 ({})", path.display()));
+    let verify = || {
+        cancel.check()?;
+        progress(&format!("正在校验 {name}"));
+        if fs::metadata(&dest).map_err(|e| e.to_string())?.len() > MAX_DOWNLOAD
+            || compute_file_sha256(&dest)? != source.sha256
+        {
+            return Err(format!(
+                "{name} 的 SHA-256 校验失败，请重新下载并替换离线包"
+            ));
         }
-        fs::copy(path, &dest).map_err(|e| e.to_string())?;
+        Ok(())
+    };
+    let candidates: Vec<_> = sources.local(name).filter(|f| f.is_file()).collect();
+    if !candidates.is_empty() {
+        first_verified(&candidates, cancel, |path| {
+            progress(&format!("正在读取离线依赖包 {name}"));
+            copy_local(path, &dest)?;
+            verify()
+        })?;
     } else if sources.offline_only {
         return Err(format!("离线安装缺少 {name}，请补齐依赖包"));
     } else {
@@ -67,15 +95,7 @@ fn acquire(
                 sources.downloads.display()
             )
         })?;
-    }
-    cancel.check()?;
-    progress(&format!("正在校验 {name}"));
-    if fs::metadata(&dest).map_err(|e| e.to_string())?.len() > MAX_DOWNLOAD
-        || compute_file_sha256(&dest)? != source.sha256
-    {
-        return Err(format!(
-            "{name} 的 SHA-256 校验失败，请重新下载并替换离线包"
-        ));
+        verify()?;
     }
     Ok(dest)
 }
@@ -120,7 +140,6 @@ fn check_size(index: usize, remaining: &mut u64, size: u64) -> Result<(), String
 
 #[cfg(windows)]
 fn extract(reader: File, dir: &Path, cancel: &CancelToken) -> Result<(), String> {
-    use std::io::Read;
     let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
     let mut remaining = MAX_UNPACKED;
     for i in 0..archive.len() {
@@ -238,6 +257,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_shorter_valid_copy_replaces_only_the_staged_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let files = [root.join("download"), root.join("bundle")];
+        let staged = root.join("archive");
+        fs::write(&files[0], b"stale download").unwrap();
+        fs::write(&files[1], b"intact").unwrap();
+        let expected = compute_file_sha256(&files[1]).unwrap();
+        let cancel = CancelToken::default();
+        let read = |path: &Path| {
+            copy_local(path, &staged)?;
+            if compute_file_sha256(&staged)? != expected {
+                return Err("wrong hash".into());
+            }
+            Ok(())
+        };
+        first_verified(&files, &cancel, read).unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"intact");
+        assert_eq!(fs::read(&files[0]).unwrap(), b"stale download");
+        cancel.cancel();
+        assert!(first_verified(&files, &cancel, read)
+            .unwrap_err()
+            .contains("取消"));
+        assert_eq!(fs::read(staged).unwrap(), b"intact");
     }
 
     #[test]
