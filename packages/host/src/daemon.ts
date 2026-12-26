@@ -31,8 +31,10 @@ import {
   type PiRuntimeProfile,
   type PiSettingsApplyResult,
   type PiSettingsState,
+  type RelayFleetTrustedDevicesEnvelope,
   type RelayHubCommand,
-  type RelayServerToHostMessage
+  type RelayServerToHostMessage,
+  type TrustedDeviceSummary
 } from '@pi-go/protocol';
 import {
   ReadOnlySessionIndexer,
@@ -118,6 +120,7 @@ export class PiGoHostDaemon {
   private readonly directWss: WebSocketServer;
   private relayWs: WebSocket | null = null;
   private relayRegistered = false;
+  private relayFleetSyncEnabled = true;
   private relayFailures = 0;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
@@ -326,7 +329,7 @@ export class PiGoHostDaemon {
     if (!req) return false;
 
     if (approve) {
-      this.store.addOrUpdateDevice({
+      const addedDevice = this.store.addOrUpdateDevice({
         id: req.deviceId,
         name: req.deviceName,
         platform: req.platform,
@@ -348,7 +351,10 @@ export class PiGoHostDaemon {
         this.syncWhitelistToRelay();
       } else if (req.via === 'direct' && req.directWs?.readyState === WebSocket.OPEN) {
         req.directWs.send(JSON.stringify({ type: 'pair_approved' }));
+        this.syncWhitelistToRelay();
       }
+      this.pushTrustedDeviceToRelay(addedDevice);
+      this.broadcastDevicesUpdated();
       return true;
     }
 
@@ -385,6 +391,78 @@ export class PiGoHostDaemon {
     const allowedClientPubKeys = this.relayWhitelist(this.relayWs);
     if (!allowedClientPubKeys) return;
     this.relayWs.send(JSON.stringify({ type: 'host_whitelist_sync', allowedClientPubKeys }));
+  }
+
+  private isFleetDeviceSyncEnabled(): boolean {
+    return this.config.fleetDeviceSync !== false;
+  }
+
+  private evictPeersByPublicKey(publicKey: string): void {
+    for (const [connId, peer] of [...this.peers.entries()]) {
+      if (peer.clientPubKey !== publicKey) continue;
+      this.peers.delete(connId);
+      if (peer.via === 'direct' && peer.directWs) {
+        try {
+          peer.directWs.close(4003, 'Revoked');
+        } catch {
+          // ignore already closed socket
+        }
+      }
+    }
+  }
+
+  private pushTrustedDeviceToRelay(device: TrustedDeviceSummary): void {
+    if (!this.isFleetDeviceSyncEnabled() || !this.relayFleetSyncEnabled) return;
+    if (!this.relayWs || this.relayWs.readyState !== WebSocket.OPEN) return;
+    this.relayWs.send(
+      JSON.stringify({
+        type: 'host_trusted_devices_push',
+        op: 'upsert',
+        device
+      })
+    );
+  }
+
+  private pushRevokedDeviceToRelay(publicKey: string, deviceId?: string): void {
+    if (!this.isFleetDeviceSyncEnabled() || !this.relayFleetSyncEnabled) return;
+    if (!this.relayWs || this.relayWs.readyState !== WebSocket.OPEN) return;
+    this.relayWs.send(
+      JSON.stringify({
+        type: 'host_trusted_devices_push',
+        op: 'revoke',
+        publicKey,
+        ...(deviceId ? { deviceId } : {})
+      })
+    );
+  }
+
+  private broadcastDevicesUpdated(): void {
+    try {
+      this.broadcastToPeers({
+        type: 'devices_updated',
+        devices: this.store.listDevices(),
+        fleetDeviceSync: this.isFleetDeviceSyncEnabled(),
+        relayFleetSyncEnabled: this.relayFleetSyncEnabled
+      });
+    } catch {
+      // ignore transient device store read failure
+    }
+  }
+
+  private handleHubTrustedDevices(fleet: RelayFleetTrustedDevicesEnvelope): void {
+    if (!this.isFleetDeviceSyncEnabled()) return;
+    try {
+      const merged = this.store.mergeFleetTrustedDevices(fleet);
+      for (const pk of merged.revokedPubKeys) {
+        this.evictPeersByPublicKey(pk);
+      }
+      if (merged.changed) {
+        this.syncWhitelistToRelay();
+        this.broadcastDevicesUpdated();
+      }
+    } catch (err) {
+      console.error('[pi-go] Failed to merge Relay fleet trusted devices', err);
+    }
   }
 
   private getBoundPort(): number {
@@ -583,6 +661,15 @@ export class PiGoHostDaemon {
       if (this.relayWs !== ws) return ws.terminate();
       const allowedClientPubKeys = this.relayWhitelist(ws);
       if (!allowedClientPubKeys) return;
+      const fleetDeviceSync = this.isFleetDeviceSyncEnabled();
+      let trustedDevices: TrustedDeviceSummary[] | undefined;
+      if (fleetDeviceSync) {
+        try {
+          trustedDevices = this.store.listDevices();
+        } catch {
+          trustedDevices = undefined;
+        }
+      }
       ws.send(
         JSON.stringify({
           type: 'host_register',
@@ -591,6 +678,8 @@ export class PiGoHostDaemon {
           hostSignPub: this.config.identity.publicKey,
           relaySecret: this.config.relaySecret,
           allowedClientPubKeys,
+          fleetDeviceSync,
+          ...(trustedDevices ? { trustedDevices } : {}),
           telemetry: this.buildHubTelemetry()
         })
       );
@@ -634,8 +723,15 @@ export class PiGoHostDaemon {
         });
       } else if (msg.type === 'hub_policy') {
         this.updater.setRelayPolicy(msg.policy);
+        const nextRelayFleetSync = msg.policy.fleetDeviceSync !== false;
+        if (nextRelayFleetSync !== this.relayFleetSyncEnabled) {
+          this.relayFleetSyncEnabled = nextRelayFleetSync;
+          this.broadcastDevicesUpdated();
+        }
       } else if (msg.type === 'hub_pi_defaults') {
         this.handleHubPiDefaults(msg.defaults);
+      } else if (msg.type === 'hub_trusted_devices') {
+        this.handleHubTrustedDevices(msg.fleet);
       } else if (msg.type === 'hub_command') {
         void this.handleRelayHubCommand(msg.commandId, msg.command, ws);
       } else if (msg.type === 'update_available' && msg.target === 'host') {
@@ -871,8 +967,9 @@ export class PiGoHostDaemon {
     }
 
     if (autoApprovePair) {
+      let addedDevice: TrustedDeviceSummary;
       try {
-        this.store.addOrUpdateDevice({
+        addedDevice = this.store.addOrUpdateDevice({
           id: params.hello.deviceId,
           name: params.hello.deviceName || '新设备',
           platform: params.hello.platform || 'web',
@@ -899,7 +996,10 @@ export class PiGoHostDaemon {
         this.syncWhitelistToRelay();
       } else if (params.directWs?.readyState === WebSocket.OPEN) {
         params.directWs.send(JSON.stringify(ack));
+        this.syncWhitelistToRelay();
       }
+      this.pushTrustedDeviceToRelay(addedDevice);
+      this.broadcastDevicesUpdated();
       console.log(
         `[pi-go] Paired & trusted "${params.hello.deviceName || '新设备'}" (${params.hello.platform || 'web'}, IP ${params.clientIp}) via one-time code`
       );
@@ -1675,12 +1775,55 @@ export class PiGoHostDaemon {
         return this.piConfig.listProviders();
 
       case 'devices.list':
-        return { devices: this.store.listDevices() };
+        return {
+          devices: this.store.listDevices(),
+          fleetDeviceSync: this.isFleetDeviceSyncEnabled(),
+          relayFleetSyncEnabled: this.relayFleetSyncEnabled,
+          relayConnected: Boolean(this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN)
+        };
 
       case 'devices.revoke': {
+        const target = this.store.getDevice(req.params.deviceId);
         const revoked = this.store.revokeDevice(req.params.deviceId);
-        if (revoked) this.syncWhitelistToRelay();
-        return { revoked, devices: this.store.listDevices() };
+        if (revoked) {
+          if (target?.publicKey) {
+            this.evictPeersByPublicKey(target.publicKey);
+          }
+          this.syncWhitelistToRelay();
+          if (target?.publicKey) {
+            this.pushRevokedDeviceToRelay(target.publicKey, target.id);
+          }
+          this.broadcastDevicesUpdated();
+        }
+        return {
+          revoked,
+          devices: this.store.listDevices(),
+          fleetDeviceSync: this.isFleetDeviceSyncEnabled(),
+          relayFleetSyncEnabled: this.relayFleetSyncEnabled,
+          relayConnected: Boolean(this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN)
+        };
+      }
+
+      case 'devices.setFleetSync': {
+        const enabled = Boolean(req.params.enabled);
+        this.config = { ...this.config, fleetDeviceSync: enabled };
+        this.store.saveConfig(this.config);
+        if (this.relayWs?.readyState === WebSocket.OPEN) {
+          this.relayWs.send(
+            JSON.stringify({
+              type: 'host_fleet_sync_mode',
+              fleetDeviceSync: enabled,
+              ...(enabled ? { trustedDevices: this.store.listDevices() } : {})
+            })
+          );
+        }
+        this.broadcastDevicesUpdated();
+        return {
+          devices: this.store.listDevices(),
+          fleetDeviceSync: enabled,
+          relayFleetSyncEnabled: this.relayFleetSyncEnabled,
+          relayConnected: Boolean(this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN)
+        };
       }
 
       case 'pair.startWindow':

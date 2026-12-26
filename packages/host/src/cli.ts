@@ -172,11 +172,19 @@ WantedBy=default.target
   }
 
   if (cmd === 'daemon' || cmd === 'pair') {
+    const rawFleetSync = process.env.PI_GO_FLEET_DEVICE_SYNC?.trim().toLowerCase();
+    const fleetDeviceSync =
+      rawFleetSync === 'false' || rawFleetSync === '0'
+        ? false
+        : rawFleetSync === 'true' || rawFleetSync === '1'
+          ? true
+          : undefined;
     const cfg = store.loadOrCreateConfig({
       ...(process.env.PI_GO_HOST_NAME ? { hostName: process.env.PI_GO_HOST_NAME } : {}),
       ...(process.env.PI_GO_RELAY_URL ? { relayUrl: process.env.PI_GO_RELAY_URL } : {}),
       ...(process.env.RELAY_SECRET ? { relaySecret: process.env.RELAY_SECRET } : {}),
-      ...(process.env.PI_GO_LISTEN_PORT ? { listenPort: Number(process.env.PI_GO_LISTEN_PORT) } : {})
+      ...(process.env.PI_GO_LISTEN_PORT ? { listenPort: Number(process.env.PI_GO_LISTEN_PORT) } : {}),
+      ...(fleetDeviceSync !== undefined ? { fleetDeviceSync } : {})
     });
 
     if (process.env.PI_GO_WORKSPACES) {

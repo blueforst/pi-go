@@ -26,6 +26,28 @@ export interface PairingLinkPayload {
 // ============================================================================
 // 2. Relay Control Protocol (E2EE Blind Forwarding + Host Control Hub)
 // ============================================================================
+export interface DiscoveredRelayHost {
+  hostId: string;
+  hostName: string;
+  hostSignPub: string;
+  platform?: string;
+}
+
+export interface RevokedDeviceTombstone {
+  publicKey: string;
+  revokedAt: string;
+  revokedByHostId?: string;
+}
+
+export interface RelayFleetTrustedDevicesEnvelope {
+  devices: TrustedDeviceSummary[];
+  revoked: RevokedDeviceTombstone[];
+  revision: number;
+  updatedAt: string;
+  updatedByHostId?: string;
+  updatedByHostName?: string;
+}
+
 export type RelayHostToServerMessage =
   | {
       type: 'host_register';
@@ -34,6 +56,8 @@ export type RelayHostToServerMessage =
       hostSignPub: string;
       relaySecret: string;
       allowedClientPubKeys: string[];
+      fleetDeviceSync?: boolean;
+      trustedDevices?: TrustedDeviceSummary[];
       telemetry?: HostHubTelemetry;
     }
   | {
@@ -44,6 +68,22 @@ export type RelayHostToServerMessage =
       type: 'host_pi_defaults_update';
       profile: PiRuntimeProfile;
       baseRevision?: number;
+    }
+  | {
+      type: 'host_trusted_devices_push';
+      op: 'upsert';
+      device: TrustedDeviceSummary;
+    }
+  | {
+      type: 'host_trusted_devices_push';
+      op: 'revoke';
+      publicKey: string;
+      deviceId?: string;
+    }
+  | {
+      type: 'host_fleet_sync_mode';
+      fleetDeviceSync: boolean;
+      trustedDevices?: TrustedDeviceSummary[];
     }
   | {
       type: 'hub_command_result';
@@ -76,6 +116,8 @@ export type RelayClientToServerMessage =
       type: 'client_presence_init';
       clientPubKey: string;
       hostIds: string[];
+      /** When true, Relay returns all online hosts on this Relay that trust clientPubKey (zero leak for untrusted keys). */
+      discover?: boolean;
     }
   | {
       type: 'client_presence_auth';
@@ -102,12 +144,13 @@ export type RelayServerToHostMessage =
   | { type: 'update_available'; target: 'host'; version: string; buildId: string }
   | { type: 'hub_policy'; policy: RelayHubPolicy }
   | { type: 'hub_pi_defaults'; defaults: PiProfileEnvelope }
+  | { type: 'hub_trusted_devices'; fleet: RelayFleetTrustedDevicesEnvelope }
   | { type: 'hub_command'; commandId: string; command: RelayHubCommand };
 
 export type RelayServerToClientMessage =
   | { type: 'presence_challenge'; nonce: string }
-  | { type: 'presence_snapshot'; onlineHostIds: string[] }
-  | { type: 'host_presence'; hostId: string; online: boolean }
+  | { type: 'presence_snapshot'; onlineHostIds: string[]; hosts?: DiscoveredRelayHost[] }
+  | { type: 'host_presence'; hostId: string; online: boolean; host?: DiscoveredRelayHost }
   | { type: 'relay_signal'; connId: string; payload: HandshakeAckMessage | { type: 'pair_approved' } | { type: 'pair_rejected'; reason?: string } }
   | { type: 'relay_error'; connId?: string; code: string; message: string }
   | { type: 'peer_disconnected'; connId: string; reason?: 'host_offline' | 'revoked' | 'host_replaced' }
@@ -521,6 +564,7 @@ export type ClientRpcRequest =
   | { id: string; method: 'models.setEnabled'; params: { enabledModels: string[]; defaultModel?: string } }
   | { id: string; method: 'devices.list' }
   | { id: string; method: 'devices.revoke'; params: { deviceId: string } }
+  | { id: string; method: 'devices.setFleetSync'; params: { enabled: boolean } }
   | { id: string; method: 'pair.startWindow'; params?: { ttlSec?: number } }
   | { id: string; method: 'pair.decide'; params: { pendingId: string; approve: boolean } }
   | { id: string; method: 'piSettings.get' }
@@ -546,4 +590,10 @@ export type HostRpcMessage =
   | { type: 'pair_request_incoming'; pendingId: string; deviceName: string; platform: string; clientIp: string; sasCode: string }
   | { type: 'endpoints_updated'; relayUrl?: string; lanUrls?: string[] }
   | { type: 'host_update_status'; status: HostUpdateStatus }
-  | { type: 'pi_settings_updated'; state: PiSettingsState };
+  | { type: 'pi_settings_updated'; state: PiSettingsState }
+  | {
+      type: 'devices_updated';
+      devices: TrustedDeviceSummary[];
+      fleetDeviceSync: boolean;
+      relayFleetSyncEnabled: boolean;
+    };

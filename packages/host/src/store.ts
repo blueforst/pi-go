@@ -10,6 +10,7 @@ import {
   type IdentityKeyPair,
   type PiProfileEnvelope,
   type PiRuntimeProfile,
+  type RelayFleetTrustedDevicesEnvelope,
   type TrustedDeviceSummary,
   type WorkspaceRecord
 } from '@pi-go/protocol';
@@ -26,6 +27,7 @@ export interface HostConfig {
   piCommand: string;
   titleSummaryModel?: string;
   autoUpdate?: boolean;
+  fleetDeviceSync?: boolean;
   updatePublicKeys?: string[];
 }
 
@@ -124,7 +126,14 @@ export class HostStore {
     overrides?: Partial<
       Pick<
         HostConfig,
-        'hostName' | 'relayUrl' | 'relaySecret' | 'listenPort' | 'listenHost' | 'piCommand' | 'maxConcurrentWorkers'
+        | 'hostName'
+        | 'relayUrl'
+        | 'relaySecret'
+        | 'listenPort'
+        | 'listenHost'
+        | 'piCommand'
+        | 'maxConcurrentWorkers'
+        | 'fleetDeviceSync'
       >
     >
   ): HostConfig {
@@ -146,7 +155,8 @@ export class HostStore {
       listenPort: overrides?.listenPort ?? 7788,
       ipcSecret: bytesToBase64Url(randomBytes(24)),
       maxConcurrentWorkers: overrides?.maxConcurrentWorkers ?? 4,
-      piCommand: overrides?.piCommand || 'pi'
+      piCommand: overrides?.piCommand || 'pi',
+      ...(overrides?.fleetDeviceSync !== undefined ? { fleetDeviceSync: overrides.fleetDeviceSync } : {})
     };
     // Publish the complete file only if another CLI/daemon did not win first.
     ensureDir(this.configDir);
@@ -177,6 +187,10 @@ export class HostStore {
     return readRegistry<TrustedDeviceSummary[]>(this.devicesPath, [], devices =>
       Array.isArray(devices) && devices.every(d => nonEmpty(d?.id) && nonEmpty(d?.publicKey))
     );
+  }
+
+  getDevice(deviceIdOrPubKey: string): TrustedDeviceSummary | undefined {
+    return this.listDevices().find((d) => d.id === deviceIdOrPubKey || d.publicKey === deviceIdOrPubKey);
   }
 
   isDeviceTrusted(publicKey: string): boolean {
@@ -210,6 +224,74 @@ export class HostStore {
     if (next.length === list.length) return false;
     writeJsonAtomic(this.devicesPath, next, 0o600);
     return true;
+  }
+
+  mergeFleetTrustedDevices(fleet: RelayFleetTrustedDevicesEnvelope): {
+    changed: boolean;
+    addedPubKeys: string[];
+    revokedPubKeys: string[];
+  } {
+    const list = this.listDevices();
+    const parseMs = (iso?: string): number => {
+      if (!iso) return 0;
+      const ms = Date.parse(iso);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+
+    const revokedMap = new Map<string, number>();
+    for (const r of fleet.revoked ?? []) {
+      if (!nonEmpty(r?.publicKey)) continue;
+      revokedMap.set(r.publicKey.trim(), parseMs(r.revokedAt));
+    }
+
+    const next: TrustedDeviceSummary[] = [];
+    const revokedPubKeys: string[] = [];
+    const addedPubKeys: string[] = [];
+    let changed = false;
+
+    for (const d of list) {
+      const revAt = revokedMap.get(d.publicKey);
+      if (revAt !== undefined && parseMs(d.addedAt) <= revAt) {
+        revokedPubKeys.push(d.publicKey);
+        changed = true;
+        continue;
+      }
+      next.push(d);
+    }
+
+    for (const raw of fleet.devices ?? []) {
+      if (!nonEmpty(raw?.id) || !nonEmpty(raw?.publicKey)) continue;
+      const pk = raw.publicKey.trim();
+      const idx = next.findIndex((d) => d.publicKey === pk);
+      if (idx < 0) {
+        next.push({
+          id: raw.id.trim(),
+          name: raw.name?.trim() || 'Pi-Go Client',
+          platform: raw.platform?.trim() || 'web',
+          publicKey: pk,
+          addedAt: raw.addedAt || new Date().toISOString(),
+          ...(raw.lastSeenAt ? { lastSeenAt: raw.lastSeenAt } : {})
+        });
+        addedPubKeys.push(pk);
+        changed = true;
+      } else {
+        const cur = next[idx]!;
+        if (parseMs(raw.lastSeenAt) > parseMs(cur.lastSeenAt)) {
+          next[idx] = {
+            ...cur,
+            name: raw.name?.trim() || cur.name,
+            platform: raw.platform?.trim() || cur.platform,
+            lastSeenAt: raw.lastSeenAt
+          };
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      writeJsonAtomic(this.devicesPath, next, 0o600);
+    }
+    return { changed, addedPubKeys, revokedPubKeys };
   }
 
   private canonicalDirPath(dirPath: string): string {

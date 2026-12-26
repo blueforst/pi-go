@@ -11,6 +11,7 @@ import {
   utf8ToBytes,
   wrapRelayBinary,
   type ClientRpcRequest,
+  type DiscoveredRelayHost,
   type HandshakeInitMessage,
   type HostRpcMessage,
   type IdentityKeyPair,
@@ -28,8 +29,8 @@ export interface PiGoTransportOptions {
 }
 
 export interface TransportCallbacks {
-  onPresence?: (onlineHostIds: string[]) => void;
-  onHostPresence?: (hostId: string, online: boolean) => void;
+  onPresence?: (onlineHostIds: string[], discoveredHosts?: DiscoveredRelayHost[]) => void;
+  onHostPresence?: (hostId: string, online: boolean, discoveredHost?: DiscoveredRelayHost) => void;
   onRelayUpdate?: (evt: { target: UpdateTarget; version: string; buildId: string }) => void;
   onSasReady?: (sasCode: string, hostId: string) => void;
   onConnected?: (hostId: string, hostSignPub?: string) => void;
@@ -408,7 +409,8 @@ export class PiGoTransport {
             JSON.stringify({
               type: 'client_presence_init',
               clientPubKey: params.identity.publicKey,
-              hostIds: [...watchSet]
+              hostIds: [...watchSet],
+              discover: true
             })
           );
         } catch {
@@ -456,7 +458,7 @@ export class PiGoTransport {
       }
 
       if (msg.type === 'presence_snapshot') {
-        params.callbacks.onPresence?.(msg.onlineHostIds);
+        params.callbacks.onPresence?.(msg.onlineHostIds, msg.hosts);
         if (pairedHostId && msg.onlineHostIds.includes(pairedHostId)) {
           startTrustedReconnectHandshake();
         }
@@ -464,7 +466,7 @@ export class PiGoTransport {
       }
 
       if (msg.type === 'host_presence') {
-        params.callbacks.onHostPresence?.(msg.hostId, msg.online);
+        params.callbacks.onHostPresence?.(msg.hostId, msg.online, msg.host);
         if (pairedHostId && msg.hostId === pairedHostId) {
           if (msg.online) {
             startTrustedReconnectHandshake();
@@ -687,7 +689,8 @@ export class PiGoTransport {
         JSON.stringify({
           type: 'client_presence_init',
           clientPubKey: params.identity.publicKey,
-          hostIds: params.watchedHostIds
+          hostIds: params.watchedHostIds,
+          discover: true
         })
       );
     };
@@ -713,12 +716,12 @@ export class PiGoTransport {
       } else if (msg.type === 'presence_snapshot') {
         if (!this.handshakeInFlight) this.clearHandshakeTimer();
         if (!this.channel) this.watchConnection();
-        params.callbacks.onPresence?.(msg.onlineHostIds);
+        params.callbacks.onPresence?.(msg.onlineHostIds, msg.hosts);
         if (msg.onlineHostIds.includes(params.hostId)) {
           startHostHandshake();
         }
       } else if (msg.type === 'host_presence') {
-        params.callbacks.onHostPresence?.(msg.hostId, msg.online);
+        params.callbacks.onHostPresence?.(msg.hostId, msg.online, msg.host);
         if (msg.hostId === params.hostId) {
           if (msg.online) {
             startHostHandshake();

@@ -101,6 +101,8 @@ export interface RelayHubPolicy {
   pausedReason?: string;
   piTargetSpec?: string;
   piAutoUpdate: boolean;
+  /** When not false, hosts connected to this private Relay sync trusted client devices across the fleet. */
+  fleetDeviceSync?: boolean;
   updatedAt: string;
 }
 

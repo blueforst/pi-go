@@ -13,6 +13,7 @@ import {
   utf8ToBytes,
   verifyB64,
   wrapRelayBinary,
+  type DiscoveredRelayHost,
   type HostHubTelemetry,
   type RelayClientToServerMessage,
   type RelayHostToServerMessage,
@@ -44,6 +45,7 @@ interface HostSession {
   hostSignPub: string;
   ws: WebSocket;
   allowedClientPubKeys: Set<string>;
+  fleetDeviceSync: boolean;
   connectedAt: string;
   lastSeenAt: string;
   telemetry?: HostHubTelemetry;
@@ -54,8 +56,11 @@ interface ClientSession {
   ip: string;
   clientPubKey?: string;
   authenticated: boolean;
+  discover: boolean;
   challengeNonce?: string;
   watchedHostIds: Set<string>;
+  /** Host IDs currently reported as online to this authenticated client */
+  knownOnlineHostIds: Set<string>;
   /** Active E2EE connection IDs owned by this client WS -> target hostId */
   conns: Map<string, string>;
 }
@@ -271,6 +276,17 @@ export class PiGoRelayServer {
     }
   }
 
+  private broadcastFleetTrustedDevices(excludeHostId?: string): void {
+    if (this.hub.getPolicy().fleetDeviceSync === false) return;
+    if (!this.hub.hasFleetTrustedData()) return;
+    const fleet = this.hub.getFleetTrustedDevices();
+    for (const host of this.hosts.values()) {
+      if (excludeHostId && host.hostId === excludeHostId) continue;
+      if (!host.fleetDeviceSync) continue;
+      sendJson(host.ws, { type: 'hub_trusted_devices', fleet });
+    }
+  }
+
   private dispatchHubIntents(intents: HubDispatchIntent[]): string[] {
     const dispatched: string[] = [];
     for (const intent of intents) {
@@ -404,8 +420,12 @@ export class PiGoRelayServer {
       if (pathname === '/api/hub/policy' && (method === 'PATCH' || method === 'PUT')) {
         const raw = await readRequestBody(req, MAX_HUB_JSON_BYTES);
         const body = raw.byteLength > 0 ? (JSON.parse(raw.toString('utf8')) as RelayHubPolicyPatch) : {};
+        const prevFleetSync = this.hub.getPolicy().fleetDeviceSync !== false;
         const policy = this.hub.updatePolicy(body);
         this.broadcastHubPolicy();
+        if (!prevFleetSync && policy.fleetDeviceSync !== false) {
+          this.broadcastFleetTrustedDevices();
+        }
         this.scheduleHubActions();
         writeHubJson(res, 200, { ok: true, policy, snapshot: this.getHubSnapshot() });
         return;
@@ -661,16 +681,35 @@ export class PiGoRelayServer {
           hostSignPub: msg.hostSignPub,
           ws,
           allowedClientPubKeys: new Set(msg.allowedClientPubKeys),
+          fleetDeviceSync: msg.fleetDeviceSync !== false,
           connectedAt: nowIso,
           lastSeenAt: nowIso,
           ...(msg.telemetry ? { telemetry: msg.telemetry } : {})
         };
         this.hosts.set(msg.hostId, session);
         sendJson(ws, { type: 'host_registered', hostId: msg.hostId });
-        sendJson(ws, { type: 'hub_policy', policy: this.hub.getPolicy() });
+        const hubPolicy = this.hub.getPolicy();
+        sendJson(ws, { type: 'hub_policy', policy: hubPolicy });
         const piDefaults = this.hub.getPiDefaults();
         if (piDefaults) {
           sendJson(ws, { type: 'hub_pi_defaults', defaults: piDefaults });
+        }
+        if (hubPolicy.fleetDeviceSync !== false && session.fleetDeviceSync) {
+          let mergedChanged = false;
+          if (Array.isArray(msg.trustedDevices) && msg.trustedDevices.length > 0) {
+            const merged = this.hub.mergeHostTrustedDevices({
+              devices: msg.trustedDevices,
+              hostId: session.hostId,
+              hostName: session.hostName
+            });
+            mergedChanged = merged.changed;
+          }
+          if (this.hub.hasFleetTrustedData()) {
+            sendJson(ws, { type: 'hub_trusted_devices', fleet: this.hub.getFleetTrustedDevices() });
+            if (mergedChanged) {
+              this.broadcastFleetTrustedDevices(session.hostId);
+            }
+          }
         }
         const hostUpdate = this.updates.getTargetSummary('host');
         if (hostUpdate) {
@@ -714,6 +753,57 @@ export class PiGoRelayServer {
             type: 'host_error',
             error: err instanceof Error ? err.message : 'Failed to update global Pi defaults'
           });
+        }
+        return;
+      }
+
+      if (msg.type === 'host_trusted_devices_push') {
+        if (this.hub.getPolicy().fleetDeviceSync === false || !session.fleetDeviceSync) {
+          return;
+        }
+        try {
+          if (msg.op === 'upsert') {
+            this.hub.upsertFleetTrustedDevice({
+              device: msg.device,
+              hostId: session.hostId,
+              hostName: session.hostName
+            });
+            this.broadcastFleetTrustedDevices(session.hostId);
+          } else if (msg.op === 'revoke') {
+            this.hub.revokeFleetTrustedDevice({
+              publicKey: msg.publicKey,
+              hostId: session.hostId,
+              hostName: session.hostName
+            });
+            this.broadcastFleetTrustedDevices(session.hostId);
+          }
+        } catch (err) {
+          sendJson(ws, {
+            type: 'host_error',
+            error: err instanceof Error ? err.message : 'Failed to sync fleet trusted devices'
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'host_fleet_sync_mode') {
+        session.fleetDeviceSync = Boolean(msg.fleetDeviceSync);
+        if (session.fleetDeviceSync && this.hub.getPolicy().fleetDeviceSync !== false) {
+          let mergedChanged = false;
+          if (Array.isArray(msg.trustedDevices) && msg.trustedDevices.length > 0) {
+            const merged = this.hub.mergeHostTrustedDevices({
+              devices: msg.trustedDevices,
+              hostId: session.hostId,
+              hostName: session.hostName
+            });
+            mergedChanged = merged.changed;
+          }
+          if (this.hub.hasFleetTrustedData()) {
+            sendJson(ws, { type: 'hub_trusted_devices', fleet: this.hub.getFleetTrustedDevices() });
+            if (mergedChanged) {
+              this.broadcastFleetTrustedDevices(session.hostId);
+            }
+          }
         }
         return;
       }
@@ -801,7 +891,9 @@ export class PiGoRelayServer {
       ws,
       ip,
       authenticated: false,
+      discover: false,
       watchedHostIds: new Set(),
+      knownOnlineHostIds: new Set(),
       conns: new Map()
     };
     this.clients.add(client);
@@ -822,6 +914,8 @@ export class PiGoRelayServer {
       if (msg.type === 'client_presence_init') {
         client.clientPubKey = msg.clientPubKey;
         client.watchedHostIds = new Set(msg.hostIds);
+        client.knownOnlineHostIds = new Set();
+        client.discover = Boolean(msg.discover);
         client.authenticated = false;
         client.challengeNonce = bytesToBase64Url(randomBytes(32));
         sendJson(ws, { type: 'presence_challenge', nonce: client.challengeNonce });
@@ -841,6 +935,20 @@ export class PiGoRelayServer {
         }
         client.authenticated = true;
         client.challengeNonce = undefined;
+        if (client.discover) {
+          const onlineHostIds: string[] = [];
+          const hosts: DiscoveredRelayHost[] = [];
+          for (const host of this.hosts.values()) {
+            if (host.allowedClientPubKeys.has(client.clientPubKey)) {
+              onlineHostIds.push(host.hostId);
+              client.watchedHostIds.add(host.hostId);
+              hosts.push(this.toDiscoveredHost(host));
+            }
+          }
+          client.knownOnlineHostIds = new Set(onlineHostIds);
+          sendJson(ws, { type: 'presence_snapshot', onlineHostIds, hosts });
+          return;
+        }
         const onlineHostIds: string[] = [];
         for (const hostId of client.watchedHostIds) {
           const host = this.hosts.get(hostId);
@@ -848,6 +956,7 @@ export class PiGoRelayServer {
             onlineHostIds.push(hostId);
           }
         }
+        client.knownOnlineHostIds = new Set(onlineHostIds);
         sendJson(ws, { type: 'presence_snapshot', onlineHostIds });
         return;
       }
@@ -966,13 +1075,45 @@ export class PiGoRelayServer {
     route.client.ws.send(wrapRelayBinary(connId, e2eeFrame), { binary: true });
   }
 
+  private toDiscoveredHost(host: HostSession): DiscoveredRelayHost {
+    return {
+      hostId: host.hostId,
+      hostName: host.hostName,
+      hostSignPub: host.hostSignPub,
+      ...(host.telemetry?.platform ? { platform: host.telemetry.platform } : {})
+    };
+  }
+
   private broadcastHostPresence(hostId: string, online: boolean): void {
     const host = this.hosts.get(hostId);
     for (const client of this.clients) {
       if (!client.authenticated || !client.clientPubKey) continue;
-      if (!client.watchedHostIds.has(hostId)) continue;
-      const visibleOnline = online && Boolean(host && host.allowedClientPubKeys.has(client.clientPubKey));
-      sendJson(client.ws, { type: 'host_presence', hostId, online: visibleOnline });
+      const trustedOnline = online && Boolean(host && host.allowedClientPubKeys.has(client.clientPubKey));
+      const wasKnownOnline = client.knownOnlineHostIds.has(hostId);
+      if (trustedOnline) {
+        if (client.discover && host) {
+          client.watchedHostIds.add(hostId);
+          if (!wasKnownOnline) {
+            client.knownOnlineHostIds.add(hostId);
+            sendJson(client.ws, {
+              type: 'host_presence',
+              hostId,
+              online: true,
+              host: this.toDiscoveredHost(host)
+            });
+          }
+          continue;
+        }
+        if (!client.watchedHostIds.has(hostId)) continue;
+        if (!wasKnownOnline) {
+          client.knownOnlineHostIds.add(hostId);
+          sendJson(client.ws, { type: 'host_presence', hostId, online: true });
+        }
+        continue;
+      }
+      if (!wasKnownOnline) continue;
+      client.knownOnlineHostIds.delete(hostId);
+      sendJson(client.ws, { type: 'host_presence', hostId, online: false });
     }
   }
 }

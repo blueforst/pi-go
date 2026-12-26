@@ -11,18 +11,22 @@ import {
   type HostHubTelemetry,
   type PiProfileEnvelope,
   type PiRuntimeProfile,
+  type RelayFleetTrustedDevicesEnvelope,
   type RelayHostUpdateMode,
   type RelayHubCommand,
   type RelayHubCommandResult,
   type RelayHubHostInfo,
   type RelayHubPolicy,
   type RelayHubRolloutStatus,
-  type RelayRolloutStrategy
+  type RelayRolloutStrategy,
+  type RevokedDeviceTombstone,
+  type TrustedDeviceSummary
 } from '@pi-go/protocol';
 import type { UpdateSummaryEntry } from './updates.js';
 
 const IN_FLIGHT_TIMEOUT_MS = 5 * 60 * 1000;
 const PI_AUTO_SYNC_COOLDOWN_MS = 10 * 60 * 1000;
+const MAX_REVOKED_TOMBSTONES = 500;
 
 export interface RelayHubPolicyPatch {
   hostUpdateMode?: RelayHostUpdateMode;
@@ -30,6 +34,7 @@ export interface RelayHubPolicyPatch {
   pauseOnRollback?: boolean;
   piTargetSpec?: string | null;
   piAutoUpdate?: boolean;
+  fleetDeviceSync?: boolean;
   clearCircuitBreaker?: boolean;
 }
 
@@ -90,7 +95,47 @@ function defaultPolicy(): RelayHubPolicy {
     rolloutStrategy: 'rolling',
     pauseOnRollback: true,
     piAutoUpdate: false,
+    fleetDeviceSync: true,
     updatedAt: new Date().toISOString()
+  };
+}
+
+function parseIsoMs(iso?: string): number {
+  if (!iso || typeof iso !== 'string') return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function sanitizeTrustedDevice(raw: unknown): TrustedDeviceSummary | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<TrustedDeviceSummary>;
+  const id = typeof r.id === 'string' ? r.id.trim() : '';
+  const publicKey = typeof r.publicKey === 'string' ? r.publicKey.trim() : '';
+  if (!id || !publicKey) return null;
+  const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, 120) : 'Pi-Go Client';
+  const platform = typeof r.platform === 'string' && r.platform.trim() ? r.platform.trim().slice(0, 48) : 'web';
+  const addedAt =
+    typeof r.addedAt === 'string' && Number.isFinite(Date.parse(r.addedAt))
+      ? r.addedAt
+      : new Date().toISOString();
+  const lastSeenAt =
+    typeof r.lastSeenAt === 'string' && Number.isFinite(Date.parse(r.lastSeenAt)) ? r.lastSeenAt : undefined;
+  return {
+    id,
+    name,
+    platform,
+    publicKey,
+    addedAt,
+    ...(lastSeenAt ? { lastSeenAt } : {})
+  };
+}
+
+function emptyFleetTrustedDevices(): RelayFleetTrustedDevicesEnvelope {
+  return {
+    devices: [],
+    revoked: [],
+    revision: 0,
+    updatedAt: ''
   };
 }
 
@@ -122,10 +167,13 @@ function extractPinnedPiVersion(spec: string): string | null {
 export class RelayHostHub {
   readonly policyPath?: string;
   readonly piDefaultsPath?: string;
+  readonly trustedDevicesPath?: string;
   private policy: RelayHubPolicy;
   private policyLoadFailed = false;
   private piDefaults: PiProfileEnvelope | null = null;
   private piDefaultsLoadFailed = false;
+  private fleetDevices: RelayFleetTrustedDevicesEnvelope;
+  private fleetDevicesLoadFailed = false;
   private rollout: InternalRollout | null = null;
   private readonly pendingCommands = new Map<string, PendingHubCommand>();
   private readonly piSyncAttemptedAt = new Map<string, number>();
@@ -138,8 +186,192 @@ export class RelayHostHub {
         : undefined;
     this.policyPath = baseDir ? path.join(baseDir, 'policy.json') : undefined;
     this.piDefaultsPath = baseDir ? path.join(baseDir, 'pi-defaults.json') : undefined;
+    this.trustedDevicesPath = baseDir ? path.join(baseDir, 'trusted-devices.json') : undefined;
     this.policy = this.loadPolicy();
     this.piDefaults = this.loadPiDefaults();
+    this.fleetDevices = this.loadFleetTrustedDevices();
+  }
+
+  private loadFleetTrustedDevices(): RelayFleetTrustedDevicesEnvelope {
+    if (!this.trustedDevicesPath) return emptyFleetTrustedDevices();
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.trustedDevicesPath, 'utf8')) as Partial<RelayFleetTrustedDevicesEnvelope>;
+      if (!raw || typeof raw !== 'object' || !Array.isArray(raw.devices) || !Array.isArray(raw.revoked)) {
+        throw new Error('Invalid persisted trusted-devices.json');
+      }
+      const devices: TrustedDeviceSummary[] = [];
+      const seenPub = new Set<string>();
+      for (const item of raw.devices) {
+        const clean = sanitizeTrustedDevice(item);
+        if (!clean || seenPub.has(clean.publicKey)) continue;
+        seenPub.add(clean.publicKey);
+        devices.push(clean);
+      }
+      const revoked: RevokedDeviceTombstone[] = [];
+      const seenRevoked = new Set<string>();
+      for (const item of raw.revoked) {
+        if (!item || typeof item !== 'object') continue;
+        const pk = typeof item.publicKey === 'string' ? item.publicKey.trim() : '';
+        const at = typeof item.revokedAt === 'string' && Number.isFinite(Date.parse(item.revokedAt)) ? item.revokedAt : '';
+        if (!pk || !at || seenRevoked.has(pk) || seenPub.has(pk)) continue;
+        seenRevoked.add(pk);
+        revoked.push({
+          publicKey: pk,
+          revokedAt: at,
+          ...(typeof item.revokedByHostId === 'string' && item.revokedByHostId.trim()
+            ? { revokedByHostId: item.revokedByHostId.trim() }
+            : {})
+        });
+      }
+      return {
+        devices,
+        revoked: revoked.slice(-MAX_REVOKED_TOMBSTONES),
+        revision: typeof raw.revision === 'number' && Number.isFinite(raw.revision) && raw.revision >= 0 ? Math.floor(raw.revision) : 0,
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+        ...(typeof raw.updatedByHostId === 'string' && raw.updatedByHostId.trim()
+          ? { updatedByHostId: raw.updatedByHostId.trim() }
+          : {}),
+        ...(typeof raw.updatedByHostName === 'string' && raw.updatedByHostName.trim()
+          ? { updatedByHostName: raw.updatedByHostName.trim() }
+          : {})
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return emptyFleetTrustedDevices();
+      this.fleetDevicesLoadFailed = true;
+      console.error(`[pi-go-relay] HUB_TRUSTED_DEVICES_UNAVAILABLE: ${this.trustedDevicesPath}`, err);
+      return emptyFleetTrustedDevices();
+    }
+  }
+
+  getFleetTrustedDevices(): RelayFleetTrustedDevicesEnvelope {
+    return {
+      ...this.fleetDevices,
+      devices: this.fleetDevices.devices.map((d) => ({ ...d })),
+      revoked: this.fleetDevices.revoked.map((r) => ({ ...r }))
+    };
+  }
+
+  hasFleetTrustedData(): boolean {
+    return this.fleetDevices.devices.length > 0 || this.fleetDevices.revoked.length > 0;
+  }
+
+  mergeHostTrustedDevices(input: {
+    devices: TrustedDeviceSummary[];
+    hostId?: string;
+    hostName?: string;
+  }): { fleet: RelayFleetTrustedDevicesEnvelope; changed: boolean } {
+    if (this.fleetDevicesLoadFailed || !Array.isArray(input.devices) || input.devices.length === 0) {
+      return { fleet: this.getFleetTrustedDevices(), changed: false };
+    }
+    const nextDevices = this.fleetDevices.devices.map((d) => ({ ...d }));
+    const nextRevoked = this.fleetDevices.revoked.map((r) => ({ ...r }));
+    let changed = false;
+
+    for (const rawItem of input.devices) {
+      const dev = sanitizeTrustedDevice(rawItem);
+      if (!dev) continue;
+      const revIdx = nextRevoked.findIndex((r) => r.publicKey === dev.publicKey);
+      if (revIdx >= 0) {
+        // Offline host must not resurrect a revoked device unless explicitly re-paired strictly after revocation.
+        if (parseIsoMs(dev.addedAt) <= parseIsoMs(nextRevoked[revIdx]!.revokedAt)) {
+          continue;
+        }
+        nextRevoked.splice(revIdx, 1);
+        changed = true;
+      }
+      const existingIdx = nextDevices.findIndex((d) => d.publicKey === dev.publicKey);
+      if (existingIdx < 0) {
+        nextDevices.push(dev);
+        changed = true;
+      } else {
+        const cur = nextDevices[existingIdx]!;
+        if (parseIsoMs(dev.lastSeenAt) > parseIsoMs(cur.lastSeenAt)) {
+          nextDevices[existingIdx] = {
+            ...cur,
+            name: dev.name || cur.name,
+            platform: dev.platform || cur.platform,
+            lastSeenAt: dev.lastSeenAt
+          };
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      const next: RelayFleetTrustedDevicesEnvelope = {
+        devices: nextDevices,
+        revoked: nextRevoked.slice(-MAX_REVOKED_TOMBSTONES),
+        revision: this.fleetDevices.revision + 1,
+        updatedAt: new Date().toISOString(),
+        ...(input.hostId?.trim() ? { updatedByHostId: input.hostId.trim() } : {}),
+        ...(input.hostName?.trim() ? { updatedByHostName: input.hostName.trim() } : {})
+      };
+      if (this.trustedDevicesPath) writeJsonAtomic(this.trustedDevicesPath, next);
+      this.fleetDevices = next;
+    }
+
+    return { fleet: this.getFleetTrustedDevices(), changed };
+  }
+
+  upsertFleetTrustedDevice(input: {
+    device: TrustedDeviceSummary;
+    hostId?: string;
+    hostName?: string;
+  }): RelayFleetTrustedDevicesEnvelope {
+    if (this.fleetDevicesLoadFailed) {
+      throw new Error('HUB_TRUSTED_DEVICES_UNAVAILABLE: 请检查或恢复 trusted-devices.json 后重启 Relay');
+    }
+    const clean = sanitizeTrustedDevice(input.device);
+    if (!clean) {
+      throw new Error('Invalid trusted device payload');
+    }
+    const nextDevices = this.fleetDevices.devices.filter((d) => d.publicKey !== clean.publicKey);
+    nextDevices.push(clean);
+    const nextRevoked = this.fleetDevices.revoked.filter((r) => r.publicKey !== clean.publicKey);
+    const next: RelayFleetTrustedDevicesEnvelope = {
+      devices: nextDevices,
+      revoked: nextRevoked,
+      revision: this.fleetDevices.revision + 1,
+      updatedAt: new Date().toISOString(),
+      ...(input.hostId?.trim() ? { updatedByHostId: input.hostId.trim() } : {}),
+      ...(input.hostName?.trim() ? { updatedByHostName: input.hostName.trim() } : {})
+    };
+    if (this.trustedDevicesPath) writeJsonAtomic(this.trustedDevicesPath, next);
+    this.fleetDevices = next;
+    return this.getFleetTrustedDevices();
+  }
+
+  revokeFleetTrustedDevice(input: {
+    publicKey: string;
+    hostId?: string;
+    hostName?: string;
+  }): RelayFleetTrustedDevicesEnvelope {
+    if (this.fleetDevicesLoadFailed) {
+      throw new Error('HUB_TRUSTED_DEVICES_UNAVAILABLE: 请检查或恢复 trusted-devices.json 后重启 Relay');
+    }
+    const pk = typeof input.publicKey === 'string' ? input.publicKey.trim() : '';
+    if (!pk) {
+      throw new Error('Missing device publicKey to revoke');
+    }
+    const now = new Date().toISOString();
+    const nextDevices = this.fleetDevices.devices.filter((d) => d.publicKey !== pk);
+    const nextRevoked = this.fleetDevices.revoked.filter((r) => r.publicKey !== pk);
+    nextRevoked.push({
+      publicKey: pk,
+      revokedAt: now,
+      ...(input.hostId?.trim() ? { revokedByHostId: input.hostId.trim() } : {})
+    });
+    const next: RelayFleetTrustedDevicesEnvelope = {
+      devices: nextDevices,
+      revoked: nextRevoked.slice(-MAX_REVOKED_TOMBSTONES),
+      revision: this.fleetDevices.revision + 1,
+      updatedAt: now,
+      ...(input.hostId?.trim() ? { updatedByHostId: input.hostId.trim() } : {}),
+      ...(input.hostName?.trim() ? { updatedByHostName: input.hostName.trim() } : {})
+    };
+    if (this.trustedDevicesPath) writeJsonAtomic(this.trustedDevicesPath, next);
+    this.fleetDevices = next;
+    return this.getFleetTrustedDevices();
   }
 
   private loadPiDefaults(): PiProfileEnvelope | null {
@@ -206,6 +438,7 @@ export class RelayHostHub {
           ? { piTargetSpec: raw.piTargetSpec.trim() }
           : {}),
         piAutoUpdate: typeof raw.piAutoUpdate === 'boolean' ? raw.piAutoUpdate : base.piAutoUpdate,
+        fleetDeviceSync: typeof raw.fleetDeviceSync === 'boolean' ? raw.fleetDeviceSync : base.fleetDeviceSync,
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt
       };
     } catch (err) {
@@ -235,7 +468,7 @@ export class RelayHostHub {
       throw new Error('HUB_POLICY_UNAVAILABLE: 请检查或恢复 policy.json 后重启 Relay');
     }
     const next: RelayHubPolicy = { ...this.policy };
-    for (const key of ['pauseOnRollback', 'piAutoUpdate', 'clearCircuitBreaker'] as const) {
+    for (const key of ['pauseOnRollback', 'piAutoUpdate', 'fleetDeviceSync', 'clearCircuitBreaker'] as const) {
       if (patch[key] !== undefined && typeof patch[key] !== 'boolean') {
         throw new Error(`${key} must be a boolean`);
       }
@@ -273,6 +506,10 @@ export class RelayHostHub {
 
     if (patch.piAutoUpdate !== undefined) {
       next.piAutoUpdate = Boolean(patch.piAutoUpdate);
+    }
+
+    if (patch.fleetDeviceSync !== undefined) {
+      next.fleetDeviceSync = Boolean(patch.fleetDeviceSync);
     }
 
     if (patch.clearCircuitBreaker) {

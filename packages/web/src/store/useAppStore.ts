@@ -10,6 +10,7 @@ import {
   bytesToUtf8,
   clampThinkingLevel,
   DEFAULT_REASONING_THINKING_LEVELS,
+  type DiscoveredRelayHost,
   type HostDiskUsageResult,
   type HostRpcMessage,
   type HostUpdateStatus,
@@ -890,6 +891,9 @@ export interface AppState {
   relayUrl: string;
   prefillPairCode: string;
   trustedDevices: TrustedDeviceSummary[];
+  hostFleetDeviceSync: boolean;
+  relayFleetSyncEnabled: boolean;
+  hostFleetSyncSaving: boolean;
   enabledPlugins: Record<string, boolean>;
   magicContextConfig: MagicContextConfigResult | null;
   piSettings: PiSettingsState | null;
@@ -1065,6 +1069,7 @@ export interface AppState {
   ) => void;
   deleteCustomModel: (providerId: string, modelId: string) => void;
   revokeDevice: (deviceId: string) => void;
+  setHostFleetDeviceSync: (enabled: boolean) => Promise<boolean>;
   togglePlugin: (key: string) => void;
   fetchMagicContextConfig: () => Promise<MagicContextConfigResult | null>;
   updateMagicContextConfig: (patch: MagicContextConfigUpdateParams) => Promise<MagicContextConfigResult | null>;
@@ -1457,6 +1462,67 @@ async function saveSessionEdit(
   }
 }
 
+function applyDiscoveredHosts(
+  curHosts: HostItem[],
+  relayUrl: string,
+  discovered: DiscoveredRelayHost[] | undefined,
+  opts?: { activeTargetHostId?: string | null; connectedHostId?: string | null }
+): { hosts: HostItem[]; newlyDiscovered: DiscoveredRelayHost[] } {
+  if (!discovered || discovered.length === 0) {
+    return { hosts: curHosts, newlyDiscovered: [] };
+  }
+  const cleanRelay = relayUrl.trim().replace(/\/+$/, '');
+  const byId = new Map(curHosts.map((h) => [h.id, h]));
+  const nextHosts = [...curHosts];
+  const newlyDiscovered: DiscoveredRelayHost[] = [];
+
+  for (const d of discovered) {
+    if (!d?.hostId || !d?.hostSignPub) continue;
+    const existing = byId.get(d.hostId);
+    if (!existing) {
+      const item: HostItem = {
+        id: d.hostId,
+        name: d.hostName || d.hostId,
+        hostSignPub: d.hostSignPub,
+        relayUrl: cleanRelay,
+        status: 'online',
+        shortStatus: '同 Relay 自动发现 · 在线',
+        detail: `${d.platform ? `${d.platform} · ` : ''}同 Relay 自动发现`,
+        workspaces: [],
+        chats: []
+      };
+      nextHosts.push(item);
+      byId.set(d.hostId, item);
+      newlyDiscovered.push(d);
+      savePairedHost({
+        hostId: d.hostId,
+        hostName: item.name,
+        hostSignPub: d.hostSignPub,
+        relayUrl: cleanRelay
+      });
+    } else {
+      const idx = nextHosts.findIndex((h) => h.id === d.hostId);
+      if (idx >= 0) {
+        const isConnectingTarget =
+          opts?.activeTargetHostId === d.hostId && opts?.connectedHostId !== d.hostId;
+        nextHosts[idx] = {
+          ...existing,
+          name: d.hostName || existing.name,
+          hostSignPub: d.hostSignPub || existing.hostSignPub,
+          relayUrl: existing.relayUrl || cleanRelay,
+          status: isConnectingTarget ? 'connecting' : 'online',
+          shortStatus: isConnectingTarget
+            ? '在线 · 握手中…'
+            : existing.id === opts?.connectedHostId
+              ? existing.shortStatus
+              : '在线'
+        };
+      }
+    }
+  }
+  return { hosts: nextHosts, newlyDiscovered };
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   themePref: 'light',
   accentSource: 'preset',
@@ -1507,6 +1573,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   relayUrl: platformBridge.defaultRelayUrl(),
   prefillPairCode: '',
   trustedDevices: [],
+  hostFleetDeviceSync: true,
+  relayFleetSyncEnabled: true,
+  hostFleetSyncSaving: false,
   enabledPlugins: loadEnabledPlugins(),
   magicContextConfig: null,
   piSettings: null,
@@ -1955,34 +2024,63 @@ export const useAppStore = create<AppState>((set, get) => ({
       identity,
       watchedHostIds: savedList.filter(h => h.hostId === hostId || h.relayUrl === relay).map(h => h.hostId),
       callbacks: {
-        onPresence: (onlineHostIds) => {
+        onPresence: (onlineHostIds, discoveredHosts) => {
           if (attemptId !== connectAttemptSeq) return;
-          set((s) => ({
-            hosts: s.hosts.map((h) => {
-              if (h.relayUrl && h.relayUrl !== liveTransport.activeRelayUrl && h.id !== hostId) return h;
+          const activeRelay = (liveTransport.activeRelayUrl || relay).trim().replace(/\/+$/, '');
+          let newlyDiscovered: DiscoveredRelayHost[] = [];
+          set((s) => {
+            const mapped = s.hosts.map((h) => {
+              if (h.relayUrl && h.relayUrl !== activeRelay && h.id !== hostId) return h;
               if (!onlineHostIds.includes(h.id)) {
-                return { ...h, status: 'offline', shortStatus: '宿主机当前离线' };
+                return { ...h, status: 'offline' as const, shortStatus: '宿主机当前离线' };
               }
               return h.id === hostId
-                ? { ...h, status: 'connecting', shortStatus: '在线 · 握手中…' }
-                : { ...h, status: 'online', shortStatus: '在线' };
-            })
-          }));
+                ? { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' }
+                : { ...h, status: 'online' as const, shortStatus: '在线' };
+            });
+            const merged = applyDiscoveredHosts(mapped, activeRelay, discoveredHosts, {
+              activeTargetHostId: hostId,
+              connectedHostId: s.connectedHostId
+            });
+            newlyDiscovered = merged.newlyDiscovered;
+            return { hosts: merged.hosts };
+          });
+          if (newlyDiscovered.length === 1) {
+            get().showToast(`已自动发现同 Relay 主机「${newlyDiscovered[0]!.hostName}」`);
+          } else if (newlyDiscovered.length > 1) {
+            get().showToast(`已自动发现 ${newlyDiscovered.length} 台同 Relay 主机`);
+          }
         },
-        onHostPresence: (hid, online) => {
+        onHostPresence: (hid, online, discoveredHost) => {
           if (attemptId !== connectAttemptSeq) return;
-          set((s) => ({
-            connectedHostId: !online && s.connectedHostId === hid ? null : s.connectedHostId,
-            ...(!online && s.connectedHostId === hid ? { pendingUiRequests: [] } : {}),
-            hosts: s.hosts.map((h) => {
+          const activeRelay = (liveTransport.activeRelayUrl || relay).trim().replace(/\/+$/, '');
+          let newlyDiscovered: DiscoveredRelayHost[] = [];
+          set((s) => {
+            const baseHosts = s.hosts.map((h) => {
               if (h.id !== hid) return h;
-              if (!online) return { ...h, status: 'offline', shortStatus: '已离线' };
+              if (!online) return { ...h, status: 'offline' as const, shortStatus: '已离线' };
               if (hid === hostId && s.connectedHostId !== hid) {
-                return { ...h, status: 'connecting', shortStatus: '在线 · 握手中…' };
+                return { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' };
               }
-              return { ...h, status: 'online', shortStatus: '在线' };
-            })
-          }));
+              return { ...h, status: 'online' as const, shortStatus: '在线' };
+            });
+            const merged =
+              online && discoveredHost
+                ? applyDiscoveredHosts(baseHosts, activeRelay, [discoveredHost], {
+                    activeTargetHostId: hostId,
+                    connectedHostId: s.connectedHostId
+                  })
+                : { hosts: baseHosts, newlyDiscovered: [] };
+            newlyDiscovered = merged.newlyDiscovered;
+            return {
+              connectedHostId: !online && s.connectedHostId === hid ? null : s.connectedHostId,
+              ...(!online && s.connectedHostId === hid ? { pendingUiRequests: [] } : {}),
+              hosts: merged.hosts
+            };
+          });
+          if (newlyDiscovered.length > 0) {
+            get().showToast(`已自动发现同 Relay 主机「${newlyDiscovered[0]!.hostName}」`);
+          }
         },
         onRelayUpdate: (evt) => {
           if (attemptId !== connectAttemptSeq) return;
@@ -2044,37 +2142,64 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (attemptId !== connectAttemptSeq) return;
           params.onSasReady?.(sas, hid);
         },
-        onPresence: (onlineHostIds) => {
+        onPresence: (onlineHostIds, discoveredHosts) => {
           if (attemptId !== connectAttemptSeq) return;
           const targetId = pairedHostId;
-          set((s) => ({
-            hosts: s.hosts.map((h) => {
+          let newlyDiscovered: DiscoveredRelayHost[] = [];
+          set((s) => {
+            const mapped = s.hosts.map((h) => {
               if (h.relayUrl && h.relayUrl !== usedRelayUrl && h.id !== targetId) return h;
               if (!onlineHostIds.includes(h.id)) {
-                return { ...h, status: 'offline', shortStatus: '宿主机当前离线' };
+                return { ...h, status: 'offline' as const, shortStatus: '宿主机当前离线' };
               }
               if (targetId && h.id === targetId && s.connectedHostId !== targetId) {
-                return { ...h, status: 'connecting', shortStatus: '在线 · 握手中…' };
+                return { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' };
               }
-              return { ...h, status: 'online', shortStatus: '在线' };
-            })
-          }));
+              return { ...h, status: 'online' as const, shortStatus: '在线' };
+            });
+            const merged = applyDiscoveredHosts(mapped, usedRelayUrl, discoveredHosts, {
+              activeTargetHostId: targetId,
+              connectedHostId: s.connectedHostId
+            });
+            newlyDiscovered = merged.newlyDiscovered.filter((d) => d.hostId !== targetId);
+            return { hosts: merged.hosts };
+          });
+          if (newlyDiscovered.length === 1) {
+            get().showToast(`已自动发现同 Relay 主机「${newlyDiscovered[0]!.hostName}」`);
+          } else if (newlyDiscovered.length > 1) {
+            get().showToast(`已自动发现 ${newlyDiscovered.length} 台同 Relay 主机`);
+          }
         },
-        onHostPresence: (hid, online) => {
+        onHostPresence: (hid, online, discoveredHost) => {
           if (attemptId !== connectAttemptSeq) return;
           const targetId = pairedHostId;
-          set((s) => ({
-            connectedHostId: !online && s.connectedHostId === hid ? null : s.connectedHostId,
-            ...(!online && s.connectedHostId === hid ? { pendingUiRequests: [] } : {}),
-            hosts: s.hosts.map((h) => {
+          let newlyDiscovered: DiscoveredRelayHost[] = [];
+          set((s) => {
+            const baseHosts = s.hosts.map((h) => {
               if (h.id !== hid) return h;
-              if (!online) return { ...h, status: 'offline', shortStatus: '已离线' };
+              if (!online) return { ...h, status: 'offline' as const, shortStatus: '已离线' };
               if (targetId && hid === targetId && s.connectedHostId !== hid) {
-                return { ...h, status: 'connecting', shortStatus: '在线 · 握手中…' };
+                return { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' };
               }
-              return { ...h, status: 'online', shortStatus: '在线' };
-            })
-          }));
+              return { ...h, status: 'online' as const, shortStatus: '在线' };
+            });
+            const merged =
+              online && discoveredHost
+                ? applyDiscoveredHosts(baseHosts, usedRelayUrl, [discoveredHost], {
+                    activeTargetHostId: targetId,
+                    connectedHostId: s.connectedHostId
+                  })
+                : { hosts: baseHosts, newlyDiscovered: [] };
+            newlyDiscovered = merged.newlyDiscovered.filter((d) => d.hostId !== targetId);
+            return {
+              connectedHostId: !online && s.connectedHostId === hid ? null : s.connectedHostId,
+              ...(!online && s.connectedHostId === hid ? { pendingUiRequests: [] } : {}),
+              hosts: merged.hosts
+            };
+          });
+          if (newlyDiscovered.length > 0) {
+            get().showToast(`已自动发现同 Relay 主机「${newlyDiscovered[0]!.hostName}」`);
+          }
         },
         onRelayUpdate: (evt) => {
           if (attemptId !== connectAttemptSeq) return;
@@ -3916,11 +4041,52 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   revokeDevice: (deviceId) => {
+    const syncActive = get().hostFleetDeviceSync && get().relayFleetSyncEnabled;
     set((s) => ({ trustedDevices: s.trustedDevices.filter((d) => d.id !== deviceId) }));
     if (liveTransport.isConnected) {
       void liveTransport.rpc({ method: 'devices.revoke', params: { deviceId } }).catch(() => {});
     }
-    get().showToast('已吊销该设备，Relay 已实时断开连接');
+    get().showToast(
+      syncActive
+        ? '已吊销该设备并同步至同 Relay 其他宿主机'
+        : '已吊销该设备，Relay 已实时断开连接'
+    );
+  },
+
+  setHostFleetDeviceSync: async (enabled) => {
+    if (!liveTransport.isConnected) {
+      get().showToast('请先连接宿主机');
+      return false;
+    }
+    set({ hostFleetSyncSaving: true });
+    try {
+      const res = await liveTransport.rpc<{
+        devices?: TrustedDeviceSummary[];
+        fleetDeviceSync?: boolean;
+        relayFleetSyncEnabled?: boolean;
+      }>({
+        method: 'devices.setFleetSync',
+        params: { enabled }
+      });
+      set({
+        ...(Array.isArray(res?.devices) ? { trustedDevices: res.devices } : {}),
+        hostFleetDeviceSync: res?.fleetDeviceSync !== undefined ? Boolean(res.fleetDeviceSync) : enabled,
+        ...(res?.relayFleetSyncEnabled !== undefined
+          ? { relayFleetSyncEnabled: Boolean(res.relayFleetSyncEnabled) }
+          : {}),
+        hostFleetSyncSaving: false
+      });
+      get().showToast(
+        enabled
+          ? '已开启同 Relay 信任设备自动同步，其他主机将自动互通'
+          : '已关闭本机自动同步，仅信任单独配对的设备'
+      );
+      return true;
+    } catch (err) {
+      set({ hostFleetSyncSaving: false });
+      get().showToast(`更新同步设置失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
   },
 
   togglePlugin: (key) =>
@@ -4207,7 +4373,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         }>({
           method: 'providers.list'
         }),
-        liveTransport.rpc<{ devices: TrustedDeviceSummary[] }>({ method: 'devices.list' }),
+        liveTransport.rpc<{
+          devices: TrustedDeviceSummary[];
+          fleetDeviceSync?: boolean;
+          relayFleetSyncEnabled?: boolean;
+        }>({ method: 'devices.list' }),
         liveTransport.rpc<{
           sessions: Array<{
             id: string;
@@ -4437,6 +4607,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           activeThinking: nextActiveThinking,
           titleSummaryModel: info.titleSummaryModel || '',
           trustedDevices: devRes.devices || [],
+          hostFleetDeviceSync: devRes.fleetDeviceSync !== false,
+          relayFleetSyncEnabled: devRes.relayFleetSyncEnabled !== false,
           hostCommands: cmdRes.commands || [],
           enabledPlugins: nextEnabledPlugins,
           magicContextConfig: mcCfg,
@@ -4488,6 +4660,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (msg.type === 'pi_settings_updated') {
       set({ piSettings: msg.state });
+      return;
+    }
+    if (msg.type === 'devices_updated') {
+      set({
+        trustedDevices: msg.devices || [],
+        hostFleetDeviceSync: msg.fleetDeviceSync !== false,
+        relayFleetSyncEnabled: msg.relayFleetSyncEnabled !== false
+      });
       return;
     }
     if (msg.type === 'extension_ui_request') {
