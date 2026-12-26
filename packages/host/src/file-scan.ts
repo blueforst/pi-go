@@ -35,7 +35,7 @@ export function* regularFiles(dir: string, options: WalkOptions, depth = 0): Gen
 const BATCH_SIZE = 64;
 const SLICE_MS = 6;
 
-function* batches(files: Iterable<string>) {
+export function* fileBatches(files: Iterable<string>) {
   let batch: string[] = [];
   for (const file of files) {
     batch.push(file);
@@ -45,6 +45,10 @@ function* batches(files: Iterable<string>) {
     }
   }
   if (batch.length) yield batch;
+}
+
+export function statBatch(files: string[]) {
+  return Promise.allSettled(files.map(file => fs.promises.lstat(file)));
 }
 
 /** Keep callbacks in directory order. On Windows overlap slow stat calls
@@ -59,9 +63,9 @@ export async function scanFiles(
   if (signal?.aborted) return;
   let until = performance.now() + SLICE_MS;
   const pause = () => performance.now() >= until;
-  for (const batch of batches(files)) {
+  for (const batch of fileBatches(files)) {
     const results = process.platform === 'win32' && batch.length > 8
-      ? await Promise.allSettled(batch.map(file => fs.promises.lstat(file)))
+      ? await statBatch(batch)
       : undefined;
     for (const [i, file] of batch.entries()) {
       if (pause()) {

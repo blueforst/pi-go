@@ -200,6 +200,42 @@ describe('usage of current Host', () => {
     expect(scan.mock.calls.slice(-2).map(([, live]) => live)).toEqual([true, false]);
   });
 
+  it('bounds parallel reads, isolates large sessions and publishes rows in file order despite errors', async () => {
+    const reader = new SessionUsageReader(root);
+    const paths = Array.from({ length: 139 }, (_, i) => write('session-' + i, user(String(i))));
+    const large = paths[4]!;
+    fs.appendFileSync(large, JSON.stringify({ type: 'tool', data: 'a'.repeat(150_000) }) + '\n');
+    const unavailable = paths[77]!;
+    const order = fs.readdirSync(root).map(name => path.join(root, name)).filter(file => file !== unavailable);
+    const load = reader['load'].bind(reader);
+    const running = new Set<string>();
+    let peak = 0;
+    let overlap = false;
+    reader['load'] = async (file, stat, live) => {
+      running.add(file);
+      peak = Math.max(peak, running.size);
+      if (running.has(large) && running.size > 1) overlap = true;
+      try {
+        if (file === unavailable) throw new Error('unreadable');
+        if (file === order[0]) await new Promise(resolve => setTimeout(resolve, 10));
+        return await load(file, stat, live);
+      } finally {
+        running.delete(file);
+      }
+    };
+    const observed: string[] = [];
+    const unreadable = await reader.scan(async session => {
+      const id = Number(session.rows[0]!.unique!.split(':').pop());
+      observed.push(paths[id]!);
+    });
+    expect(unreadable).toBe(1);
+    expect(observed).toEqual(order);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(overlap).toBe(false);
+    expect(running.size).toBe(0);
+  });
+
   it.each([{ files: 2, rows: 10 }, { files: 8, rows: 4 }])(
     'keeps unchanged files cached when a scan exceeds the budget %j', async limits => {
       const reader = new SessionUsageReader(root, limits);

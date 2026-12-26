@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { ReadOnlySessionIndexer } from '../packages/host/dist/jsonl-indexer.js';
+import { HostUsageIndex } from '../packages/host/dist/usage/index.js';
 
 const count = Number(process.argv[2] ?? 3000);
 const workspaceCount = Number(process.argv[3] ?? 80);
@@ -59,12 +60,16 @@ try {
   const file = n => path.join(workspaces[n % workspaceCount].path, 'timestamped-' + n + '.jsonl');
   const id = n => 'sess-' + n;
   const dump = 'x'.repeat(16384);
+  const startTime = Date.now() - count;
   for (let n = 0; n < count; n++) {
+    const timestamp = new Date(startTime + n).toISOString();
     const lines = [
       { type: 'session', id: id(n), cwd: workspaces[n % workspaceCount].path, version: 3 },
-      { type: 'message', id: 'u1', message: { role: 'user', content: 'prompt ' + n } },
+      { type: 'message', id: 'u1', timestamp, message: { role: 'user', content: 'prompt ' + n } },
       { type: 'message', id: 't1', message: { role: 'toolResult', content: [{ type: 'text', text: dump }] } },
-      { type: 'message', id: 'a1', message: { role: 'assistant', content: 'answer ' + n } }
+      { type: 'message', id: 'a1', timestamp, message: {
+        role: 'assistant', content: 'answer ' + n, usage: { input: 10, output: 20, cacheRead: 8 }
+      } }
     ];
     fs.writeFileSync(file(n), lines.map(line => JSON.stringify(line)).join('\n') + '\n');
   }
@@ -83,6 +88,13 @@ try {
   };
   assert.deepEqual(await measureAsync('coldRefresh', refresh), cold);
   assert.deepEqual(await measureAsync('warmRefresh', refresh), cold);
+  const usage = new HostUsageIndex(root);
+  for (const step of ['coldUsage', 'warmUsage']) {
+    const report = await measureAsync(step, () => usage.report('all', true));
+    assert.equal(report.totals.totalTokens, count * 38);
+    assert.equal(report.sessions, count);
+    assert.equal(report.turns, count);
+  }
   const clients = await measureAsync('fourClients', () => Promise.all(Array.from({ length: 4 }, refresh)));
   for (const sessions of clients) assert.deepEqual(sessions, cold);
   const open = n => {
@@ -102,13 +114,17 @@ try {
   measure('fiveLookups', () => {
     for (let i = 0; i < 5; i++) assert.equal(indexer.findSessionFile(id(target)), file(target));
   });
-  fs.appendFileSync(file(target), JSON.stringify({ type: 'message', id: 'u2', message: { role: 'user', content: 'new' } }) + '\n');
+  fs.appendFileSync(file(target), JSON.stringify({ type: 'message', id: 'u2', timestamp: new Date().toISOString(), message: { role: 'user', content: 'new' } }) + '\n');
   const changed = measure('appendList', list).find(s => s.id === id(target));
   assert.equal(changed.workspaceId, workspaces[target % workspaceCount].id);
   assert.equal(changed.running, true);
   assert.equal(changed.messageCount, 4);
   assert.deepEqual((await measureAsync('appendRefresh', refresh)).find(s => s.id === id(target)), changed);
   assert.equal(measure('appendPage', page).entries.at(-1).id, 'u2');
+  usage.invalidate();
+  const updated = await measureAsync('appendUsage', () => usage.report('all'));
+  assert.equal(updated.turns, count + 1);
+  assert.equal(updated.totals.totalTokens, count * 38);
   fs.copyFileSync(file(target), path.join(root, 'duplicate.jsonl'));
   assert.equal(indexer.resolveSessionFile(id(target)).status, 'conflict');
   console.log(JSON.stringify({ count, workspaceCount, stats, peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024) }));

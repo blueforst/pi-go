@@ -1,15 +1,16 @@
 import { type Stats } from 'node:fs';
-import { open, readdir, lstat, type FileHandle } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import path from 'node:path';
-import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { readPiUsage, type UsageBreakdown } from '@pi-go/protocol';
+import { fileBatches, regularFiles, statBatch } from '../file-scan.js';
 
 // A large inline image can span many chunks. Do not load the session or
 // retain any prompt, tool output or response text in the usage cache.
 const MAX_RECORD_BYTES = 20 * 1024 * 1024;
 const MAX_CACHED_FILES = 8192;
 const MAX_CACHED_ROWS = 150_000;
+const SMALL_FILE_BYTES = 128 * 1024;
+const PARALLEL_READS = 8;
 
 // Pi rewrites parentId when forking a conversation. The timestamp, role and
 // entry ID identify a copied row without retaining message text.
@@ -240,13 +241,15 @@ export class SessionUsageReader {
     this.files.delete(file);
   }
 
-  private async load(file: string, allowResume: boolean) {
-    const stat = await lstat(file);
-    if (!stat.isFile()) throw new Error('Not a session file');
+  private async load(file: string, stat: Stats, allowResume: boolean) {
     const cached = this.files.get(file);
     if (cached?.signature === signature(stat) && (allowResume || !cached.resumed)) return cached;
     this.drop(file);
-    const next = await readRows(file, stat, allowResume ? cached : undefined);
+    return readRows(file, stat, allowResume ? cached : undefined);
+  }
+
+  private remember(file: string, next: SessionRows) {
+    if (this.files.has(file)) return;
     // Scans walk every file in directory order. Evicting the oldest entry
     // here would evict the very next file on every subsequent scan. Keep
     // unchanged entries and refill slots freed by edits or deletion.
@@ -254,7 +257,6 @@ export class SessionUsageReader {
       this.files.set(file, next);
       this.rows += next.rows.length;
     }
-    return next;
   }
 
   /** Include archived sessions and subagents. Ignore symlinks and directories
@@ -270,33 +272,44 @@ export class SessionUsageReader {
     }
     const live = new Set<string>();
     let unreadable = 0;
-    const visit = async (dir: string, depth: number) => {
-      let entries;
-      try {
-        entries = await readdir(dir, { withFileTypes: true });
-      } catch (err) {
+    const files = regularFiles(this.root, {
+      maxDepth: 3, suffix: '.jsonl',
+      onError: (_, err) => {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable++;
-        return;
       }
-      for (const entry of entries) {
-        const file = path.join(dir, entry.name);
-        if (entry.isDirectory() && depth < 3) {
-          await visit(file, depth + 1);
-        } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-          live.add(file);
-          let session;
-          try {
-            session = await this.load(file, allowResume);
-          } catch {
-            unreadable++;
-            continue;
-          }
-          await accept(session);
-          if (live.size % 128 === 0) await yieldToHost();
+    });
+    // Keep large JSONL records isolated. Small files can overlap their
+    // open/read/close calls, but fork de-duplication and cache admission
+    // must still follow directory order.
+    const pending: { file: string; stat: Stats }[] = [];
+    const flush = async () => {
+      const results = await Promise.allSettled(pending.map(({ file, stat }) => this.load(file, stat, allowResume)));
+      for (const [i, result] of results.entries()) {
+        if (result.status === 'rejected') {
+          unreadable++;
+          continue;
         }
+        this.remember(pending[i]!.file, result.value);
+        await accept(result.value);
       }
+      pending.length = 0;
     };
-    await visit(this.root, 0);
+    for (const batch of fileBatches(files)) {
+      const stats = await statBatch(batch);
+      for (const [i, file] of batch.entries()) {
+        live.add(file);
+        const stat = stats[i]!;
+        if (stat.status === 'rejected' || !stat.value.isFile()) {
+          unreadable++;
+          continue;
+        }
+        const large = stat.value.size > SMALL_FILE_BYTES;
+        if (large && pending.length) await flush();
+        pending.push({ file, stat: stat.value });
+        if (large || pending.length === PARALLEL_READS) await flush();
+      }
+      if (pending.length) await flush();
+    }
     for (const file of this.files.keys()) if (!live.has(file)) this.drop(file);
     return unreadable;
   }
