@@ -56,6 +56,8 @@ export function LocalRuntimePage() {
   const isDesktop = platformBridge.kind === 'desktop-tauri';
   const [desktopPiSpecDraft, setDesktopPiSpecDraft] = useState(`${DEFAULT_PI_PACKAGE}@latest`);
   const [desktopPiGlobal, setDesktopPiGlobal] = useState(false);
+  const piSpec = desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`;
+  const installPi = () => void installOrUpdateDesktopPi({ packageSpec: piSpec, globalInstall: desktopPiGlobal });
   const [desktopHostSpecDraft, setDesktopHostSpecDraft] = useState('');
   const [desktopHostPortDraft, setDesktopHostPortDraft] = useState('');
   const [desktopHostRelayDraft, setDesktopHostRelayDraft] = useState('');
@@ -327,12 +329,7 @@ export function LocalRuntimePage() {
                 <button
                   type="button"
                   disabled={runtimeBusy || (!automatic && !desktopEnv?.npmInstalled)}
-                  onClick={() =>
-                    void installOrUpdateDesktopPi({
-                      packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
-                      globalInstall: desktopPiGlobal
-                    })
-                  }
+                  onClick={installPi}
                   className="flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
                   style={{ background: 'var(--dsh-accent)' }}
                 >
@@ -342,13 +339,12 @@ export function LocalRuntimePage() {
                     <DownloadSimple size={14} className={installingPi ? 'animate-pulse' : ''} />
                   )}
                   <span>
-                    {installingPi
-                      ? '正在安装/更新 Pi 内核…'
-                      : desktopEnv?.piInstalled && desktopEnv.piLatestVersion
-                        ? `更新 Pi 内核至 v${desktopEnv.piLatestVersion}`
-                        : desktopEnv?.piInstalled
-                          ? '更新 Pi 内核'
-                          : '一键安装 Pi 内核'}
+                    {installingPi ? '正在安装/更新 Pi 内核…'
+                      : desktopPiGlobal ? '全局安装 Pi 内核'
+                      : piSpec !== `${DEFAULT_PI_PACKAGE}@latest` ? '按指定版本安装 Pi 内核'
+                      : !desktopEnv?.piInstalled ? '一键安装 Pi 内核'
+                      : desktopEnv.piLatestVersion ? `更新 Pi 内核至 v${desktopEnv.piLatestVersion}`
+                      : '更新 Pi 内核'}
                   </span>
                 </button>
               </div>
@@ -372,6 +368,7 @@ export function LocalRuntimePage() {
                     <input
                       type="text"
                       value={desktopPiSpecDraft}
+                      disabled={runtimeBusy}
                       onChange={(e) => setDesktopPiSpecDraft(e.target.value)}
                       placeholder={`${DEFAULT_PI_PACKAGE}@latest`}
                       className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
@@ -380,20 +377,16 @@ export function LocalRuntimePage() {
                     <button
                       type="button"
                       disabled={runtimeBusy || (!automatic && !desktopEnv?.npmInstalled)}
-                      onClick={() =>
-                        void installOrUpdateDesktopPi({
-                          packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
-                          globalInstall: desktopPiGlobal
-                        })
-                      }
+                      onClick={installPi}
                       className="dsh-key-btn h-8 px-2.5 text-xs font-medium shrink-0 disabled:opacity-50"
                     >
-                      安装指定版本
+                      {desktopPiGlobal ? '全局安装指定版本' : '安装指定版本'}
                     </button>
                   </div>
                 </div>
                 <button
                   aria-pressed={desktopPiGlobal}
+                  disabled={runtimeBusy}
                   type="button"
                   onClick={() => setDesktopPiGlobal((v) => !v)}
                   className="w-full flex items-center justify-between gap-2 py-1 text-left"
@@ -401,6 +394,12 @@ export function LocalRuntimePage() {
                   <span className="dsh-text-sec">使用 npm 全局安装（-g，默认仅安装到托管目录）</span>
                   <ToggleSwitch on={desktopPiGlobal} />
                 </button>
+                {desktopPiGlobal && (
+                  <p className="text-xs leading-relaxed dsh-text-sec">
+                    全局安装会直接修改 npm 全局目录，无法取消或自动回退。
+                    {desktopEnv?.piManaged && '桌面端仍会优先使用已有的托管版。'}
+                  </p>
+                )}
                 <button aria-pressed={hostFromRelay} type="button" onClick={() => setHostFromRelay(v => !v)}
                   className="w-full flex items-center justify-between gap-2 py-1 text-left">
                   <span className="dsh-text-sec">从自托管 Relay 安装 Host（未发布时使用内置包）</span>

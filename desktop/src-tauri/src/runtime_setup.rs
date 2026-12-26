@@ -182,7 +182,8 @@ fn setup(
         Err(e) => return DesktopInstallResult::failure("dependencies", e),
     };
     match task {
-        Task::Pi { .. } => announce("正在安装 Pi 内核"),
+        Task::Pi { global: true, .. } => announce("正在全局安装 Pi 内核"),
+        Task::Pi { global: false, .. } => announce("正在安装 Pi 内核"),
         Task::Host { .. } | Task::NpmHost(_) => announce("正在安装本机 Host"),
         Task::Dependencies => {}
     }
@@ -197,7 +198,7 @@ fn setup(
             result = DesktopInstallResult::failure(source, warning);
         } else {
             log.push(warning.clone());
-            result.warning = Some(warning);
+            result.warning.get_or_insert(warning);
         }
     }
     if let Some(error) = &result.error {

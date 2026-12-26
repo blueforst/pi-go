@@ -3,7 +3,7 @@ use super::{
     run_cancellable, run_command_capture, versions, CancelToken, DesktopInstallResult,
 };
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // A failed download, npm install or unpack must leave the previous installation usable.
 // Swapping a clean directory also prevents an old bundle from shadowing npm's bin.
@@ -105,7 +105,7 @@ pub(super) fn install_npm(
         let version = if matches!(runtime, Runtime::Pi) {
             let out = run_cancellable(&bin, &["--version"], path_env, cancel)
                 .map_err(|e| format!("Pi 启动验证失败，已保留原安装 ({e})"))?;
-            Some(versions::verify_pi(stage, spec, &out)?)
+            Some(versions::verify_pi(stage, spec, &out).map_err(|e| format!("{e}，已保留原安装"))?)
         } else {
             None
         };
@@ -126,6 +126,33 @@ pub(super) fn install_npm(
     })
 }
 
+// npm's global bin directory may be absent from PATH, or shadowed by the
+// desktop installation. Verify the exact prefix npm wrote to in either case.
+fn global_pi_paths(prefix_output: &str) -> Result<(PathBuf, PathBuf), String> {
+    let prefix = prefix_output
+        .lines()
+        .map(str::trim)
+        .map(Path::new)
+        .find(|p| p.is_absolute())
+        .ok_or("无法识别 npm 全局目录")?;
+    let (bin_dir, root) = if cfg!(windows) {
+        (prefix.to_owned(), prefix.to_owned())
+    } else {
+        (prefix.join("bin"), prefix.join("lib"))
+    };
+    let bin = find_bin_in_dir(&bin_dir, "pi")
+        .ok_or_else(|| format!("{} 中没有 pi 命令", bin_dir.display()))?;
+    Ok((bin, root))
+}
+
+fn verify_global_pi(npm: &Path, spec: &str, path: &str) -> Result<(PathBuf, String), String> {
+    let prefix = run_command_capture(npm, &["prefix", "-g", "--no-update-notifier"], path)?;
+    let (bin, root) = global_pi_paths(&prefix)?;
+    let out = run_command_capture(&bin, &["--version"], path)?;
+    let version = versions::verify_pi(&root, spec, &out)?;
+    Ok((bin, version))
+}
+
 pub(super) fn install_global_pi(
     npm: &Path,
     path: &str,
@@ -144,25 +171,72 @@ pub(super) fn install_global_pi(
         path,
     )?;
     let next_path = build_effective_path();
-    let bin = resolve_local_pi_binary(&next_path).map(|(bin, _)| bin);
-    let version = bin
-        .as_ref()
-        .and_then(|b| run_command_capture(b, &["--version"], &next_path).ok())
-        .and_then(|s| versions::pi(&s));
+    let (bin, version) = verify_global_pi(npm, spec, &next_path)
+        .map_err(|e| format!("npm 已完成全局安装，但验证 Pi 失败。{e}"))?;
+    let warning = match resolve_local_pi_binary(&next_path) {
+        Some((_, true)) => Some(format!("已全局安装 Pi v{version}，桌面端仍优先使用托管版")),
+        Some((active, false))
+            if active == bin
+                || fs::canonicalize(&active)
+                    .is_ok_and(|p| fs::canonicalize(&bin).is_ok_and(|b| b == p)) =>
+        {
+            None
+        }
+        Some(_) => Some(format!(
+            "已全局安装 Pi v{version}，系统 PATH 中的其他 Pi 仍排在前面"
+        )),
+        None => Some(format!(
+            "已全局安装 Pi v{version}，请将全局命令目录加入 PATH 或使用托管安装"
+        )),
+    };
+    let mut output = format!("{output}\n全局 Pi v{version} · {}", bin.display());
+    if let Some(note) = &warning {
+        output.push('\n');
+        output.push_str(note);
+    }
     Ok(DesktopInstallResult {
         ok: true,
         source: "npm-global".to_string(),
-        version,
-        path: bin.map(|p| p.to_string_lossy().into_owned()),
+        version: Some(version),
+        path: Some(bin.to_string_lossy().into_owned()),
         output,
         error: None,
-        warning: None,
+        warning,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_install_checks_only_the_returned_prefix() {
+        let temp = tempfile::Builder::new()
+            .prefix("Pi 全局 & ")
+            .tempdir()
+            .unwrap();
+        let prefix = temp.path();
+        let reported = format!("{}\r\nnpm warn: check settings", prefix.display());
+        assert!(global_pi_paths(&reported).is_err());
+        let bin = if cfg!(windows) {
+            prefix.join("pi.cmd")
+        } else {
+            prefix.join("bin/pi")
+        };
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, b"pi").unwrap();
+        let (command, root) = global_pi_paths(&reported).unwrap();
+        assert_eq!(command, bin);
+        assert_eq!(
+            root,
+            if cfg!(windows) {
+                prefix.to_owned()
+            } else {
+                prefix.join("lib")
+            }
+        );
+        assert!(global_pi_paths("relative/path").is_err());
+    }
 
     #[test]
     fn cancellation_after_preparation_preserves_the_live_install() {

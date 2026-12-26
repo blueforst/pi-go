@@ -136,9 +136,13 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         acceptingProgress = false;
         set({ desktopInstallCancel: null, desktopInstallLog: result.output || result.error || '' });
         if (result.ok) {
-          get().showToast(result.warning
-            ? '安装已完成，部分依赖尚未配置，请查看安装输出'
-            : success + (result.version ? ` (v${result.version})` : ''));
+          const warning = result.warning?.trim();
+          const message = result.source === 'npm-global' ? 'Pi 内核已全局安装' : success;
+          if (warning) {
+            get().showToast(warning.length > 90 || warning.includes('\n') ? '安装已完成，请查看安装输出中的提示' : warning);
+          } else {
+            get().showToast(message + (result.version ? ` (v${result.version})` : ''));
+          }
         } else {
           showFailure(result.error);
         }

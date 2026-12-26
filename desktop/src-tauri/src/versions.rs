@@ -31,30 +31,26 @@ pub(super) fn pi(output: &str) -> Option<String> {
     })
 }
 
-pub(super) fn verify_pi(stage: &Path, spec: &str, output: &str) -> Result<String, String> {
-    let actual = pi(output).ok_or("未能识别 Pi 版本，已保留原安装")?;
+pub(super) fn verify_pi(root: &Path, spec: &str, output: &str) -> Result<String, String> {
+    let actual = pi(output).ok_or("未能识别 Pi 版本")?;
     let (name, tag) = spec
         .rsplit_once('@')
         .filter(|(name, _)| !name.is_empty())
         .unwrap_or((spec, ""));
     if let Some(expected) = parse(tag) {
         if expected.to_string() != actual {
-            return Err(format!(
-                "指定安装 Pi v{expected}，实际运行 v{actual}，已保留原安装"
-            ));
+            return Err(format!("指定安装 Pi v{expected}，实际运行 v{actual}"));
         }
     }
     // For npm tags such as "latest", the resolved version is known only
     // after installation. Check the package actually providing the binary.
-    let manifest = stage.join("node_modules").join(name).join("package.json");
+    let manifest = root.join("node_modules").join(name).join("package.json");
     let pkg: serde_json::Value = std::fs::read(manifest)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .ok_or("无法读取已下载的 Pi 包信息，已保留原安装")?;
+        .ok_or("无法读取已下载的 Pi 包信息")?;
     if pkg["name"] != name || pkg["version"] != actual {
-        return Err(format!(
-            "Pi 包信息与运行结果 v{actual} 不一致，已保留原安装"
-        ));
+        return Err(format!("Pi 包信息与运行结果 v{actual} 不一致"));
     }
     Ok(actual)
 }

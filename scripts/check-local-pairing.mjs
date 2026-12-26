@@ -57,6 +57,16 @@ async function checkRuntimeSetup(browser, origin) {
             });
             return { ok: true, source: 'dependencies', output: '已自动配置 Git 和 Bash' };
           }
+          if (command === 'install_or_update_local_pi' && args.globalInstall) {
+            const progress = callbacks.get(args.progress.id);
+            progress({ index: 0, message: '正在全局安装 Pi 内核' });
+            await new Promise(resolve => { window.finishGlobal = resolve; });
+            progress({ index: 1, end: true });
+            return {
+              ok: true, source: 'npm-global', version: '1.4.0', output: '全局 Pi v1.4.0 · C:\\npm\\pi.cmd',
+              warning: '已全局安装 Pi v1.4.0，请将全局命令目录加入 PATH 或使用托管安装'
+            };
+          }
           return null;
         }
       };
@@ -98,6 +108,16 @@ async function checkRuntimeSetup(browser, origin) {
     assert.equal(await button('补齐依赖').count(), 0);
     assert(await button('启动本机 Host').isEnabled());
     assert(await button('一键安装 Pi 内核').isEnabled());
+    await page.getByText(/高级安装与启动选项/).first().click();
+    await page.getByText(/使用 npm 全局安装/).first().click();
+    await button('全局安装指定版本').click();
+    await page.getByText('正在全局安装 Pi 内核', { exact: true }).waitFor();
+    assert.equal(await button('取消安装').count(), 0);
+    assert(await button('全局安装指定版本').isDisabled());
+    await page.evaluate(() => window.finishGlobal());
+    await page.getByText(/请将全局命令目录加入 PATH/).first().waitFor();
+    await page.getByText(/全局 Pi v1\.4\.0 ·/).first().waitFor();
+    assert(await button('全局安装 Pi 内核').isEnabled());
     assert.equal(await page.evaluate(() => window.callbackCount()), 0);
     assert.deepEqual(errors, []);
     console.log('PASS desktop prerequisites, progress across navigation, cancellation, retry and managed tool versions');
