@@ -1,4 +1,5 @@
 import { ToggleSwitch } from './ui/ToggleSwitch';
+import { newSearchBinaries } from '../lib/localSearch';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
   ArrowClockwise,
@@ -135,6 +136,7 @@ function sameProfile(a: ReturnType<typeof formFor>, b: ReturnType<typeof formFor
 }
 
 export interface PiSettingsSubpageProps {
+  localSearch?: { status: React.ReactNode };
   hostName: string;
   connected: boolean;
   piSettings: PiSettingsState | null;
@@ -148,6 +150,7 @@ export interface PiSettingsSubpageProps {
 }
 
 export function PiSettingsSubpage({
+  localSearch,
   hostName,
   connected,
   piSettings,
@@ -266,6 +269,8 @@ export function PiSettingsSubpage({
   const visibleTools = TOOL_ITEMS.filter(
     (t) => !t.windowsOnly || piSettings.platform === 'win32' || draft.enabledTools.includes(t.id)
   );
+  const searchSetup = localSearch && (isHostScope || !piSettings.overrideEnabled) && !isHostInheriting
+    ? newSearchBinaries(piSettings.effective, draft) : null;
 
   const handleToggleHostOverride = async () => {
     if (saving) return;
@@ -454,6 +459,7 @@ export function PiSettingsSubpage({
         </div>
       )}
 
+      {(isHostInheriting || !draft.toolsEnabled) && localSearch?.status}
       {/* Main Controls (dimmed read-only when viewing Current Host while inheriting global defaults) */}
       <div className={isHostInheriting ? 'space-y-3.5 opacity-60 pointer-events-none select-none' : 'space-y-3.5'}>
         {/* 1. Pi Tools Master Switch & Individual Built-in Tools */}
@@ -526,6 +532,7 @@ export function PiSettingsSubpage({
 
                 {visibleTools.map((tool) => {
                   const enabled = draft.enabledTools.includes(tool.id);
+                  const binary = tool.id === 'grep' || tool.id === 'find' ? searchSetup?.[tool.id] : null;
                   return (
                     <React.Fragment key={tool.id}>
                       <div className="dsh-settings-divider" />
@@ -562,9 +569,19 @@ export function PiSettingsSubpage({
                             )}
                           </div>
                           <div className="text-[11px] dsh-text-ter mt-0.5 truncate">{tool.desc}</div>
+                          {binary && (
+                            <div className="text-[11px] dsh-text-sec mt-0.5">
+                              保存后为本机配置 {binary}，{draft.offline ? '仅使用本机命令或离线包' : '缺少本机命令和离线包时自动下载'}。
+                            </div>
+                          )}
                         </div>
                         <ToggleSwitch on={enabled} />
                       </button>
+                      {tool.id === 'find' && localSearch?.status && (
+                        <div className="px-3.5 py-2 bg-[var(--dsh-pill-bg)]">
+                          {localSearch.status}
+                        </div>
+                      )}
                     </React.Fragment>
                   );
                 })}

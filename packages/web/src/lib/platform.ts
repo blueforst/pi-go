@@ -151,8 +151,10 @@ export function initNativeBridge(): void {
           ...(opts?.piPackage ? { piPackage: opts.piPackage } : {})
         }),
       getDesktopPiLatestVersion: piPackage => tauriInvoke<string | null>('desktop_pi_latest_version', { piPackage }),
-      repairLocalDependencies: async onProgress =>
-        tauriInvoke<DesktopInstallResult>('repair_local_dependencies', await progressArgs(onProgress)),
+      repairLocalDependencies: async (onProgress, search) =>
+        tauriInvoke<DesktopInstallResult>('repair_local_dependencies', {
+          ...await progressArgs(onProgress), searchForPort: search?.port, offline: search?.offline
+        }),
       installLocalHost: async (opts, onProgress) =>
         tauriInvoke<DesktopInstallResult>('install_local_host', {
           ...await progressArgs(onProgress),

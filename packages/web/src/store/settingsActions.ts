@@ -1,4 +1,5 @@
-import type { MagicContextConfigResult, PiSettingsApplyResult, PiSettingsState } from '@pi-go/protocol';
+import { arePiRuntimeProfilesEqual, type MagicContextConfigResult, type PiSettingsApplyResult, type PiSettingsState } from '@pi-go/protocol';
+import { newSearchBinaries } from '../lib/localSearch';
 import type { HostActionContext, HostRequest } from './actionContext';
 import type { AppState } from './types';
 
@@ -44,6 +45,15 @@ export function createSettingsActions({ set, get, transport, captureConnection }
       // A newer push may already include another client's subsequent edit.
       if (get().piSettings === baseline) set({ piSettings: result.state });
       get().showToast(savedMessage(req, result));
+      // Only react to an explicit local save. A relay push, a stale response
+      // or a change shadowed by a host override must not start a download.
+      const latest = get().piSettings;
+      if (baseline?.effective && latest?.effective && result.state.effective && baseline.hostId === result.state.hostId &&
+          !(req.method === 'piSettings.updateGlobal' && result.state.overrideEnabled) &&
+          Object.values(newSearchBinaries(baseline.effective, result.state.effective)).some(Boolean) &&
+          arePiRuntimeProfilesEqual(result.state.effective, latest.effective)) {
+        void get().repairDesktopDependencies('search');
+      }
       return result;
     } catch (error) {
       if (current()) {

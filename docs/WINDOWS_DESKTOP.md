@@ -52,7 +52,11 @@ Host 和 Pi 可以按任意顺序安装。安装器会检查 Node.js 22.19.0 及
 | 已启用 Pi 的 `grep` 工具 | [ripgrep-16.0.0-x86_64-pc-windows-msvc.zip](https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip) |
 | 已启用 Pi 的 `find` 工具 | [fd-v10.5.2-x86_64-pc-windows-msvc.zip](https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip) |
 
-内容搜索 `grep` 和文件搜索 `find` 默认关闭。安装器根据当前 Pi 用户目录中 `settings.json` 的 `defaultTools` 判断是否需要 `rg` 或 `fd`。安装后才启用这些工具时，在「本机 Host 与 Pi 内核」点击「重新检测」，再点「补齐依赖」。如果 Pi 用户目录的 `bin` 中已有同名程序，Pi 会优先使用它。无法启动时请检查提示中的路径，桌面端会保留该文件。
+内容搜索 `grep` 和文件搜索 `find` 默认关闭。安装器根据当前 Pi 用户目录中 `settings.json` 的 `defaultTools` 判断是否需要 `rg` 或 `fd`。如果 Pi 用户目录的 `bin` 中已有同名程序，Pi 会优先使用它。无法启动时请检查提示中的路径，桌面端会保留该文件。
+
+如果安装后才需要搜索，请直连此桌面端启动的本机 Host，在「Pi 配置」开启对应工具并保存。桌面端会自动补齐所需的搜索程序，不重启 Host。启用「离线启动模式」后，这一步只使用本机命令或离线包。缺少文件时，补回文件后可在原页点击「补齐搜索工具」。
+
+远程 Host 的保存操作和其他设备推送的配置不会触发本机下载。若直接编辑了 Pi 设置文件，可在「本机 Host 与 Pi 内核」依次点击「重新检测」和「补齐依赖」。
 
 无论来源，安装器都会核对 SHA-256 并在临时目录验证工具能否启动，成功后才替换对应工具。失败时可在「最近一次安装/更新输出」查看原因，修复网络或替换损坏的离线包后重试。已就绪的工具会继续复用。
 

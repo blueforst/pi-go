@@ -22,6 +22,24 @@ function Tool({ name, version, path, managed, minimum, automatic, agentOverride 
   );
 }
 
+export function InstallationProgress({ progress, onCancel }: {
+  progress: string; onCancel: (() => void) | null;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <p role="status" className="text-xs dsh-text-sec flex items-center gap-2 break-all">
+        <span aria-hidden="true" className="quiet-arc shrink-0" style={{ width: 12, height: 12 }} />
+        {progress}
+      </p>
+      {onCancel && (
+        <button type="button" onClick={onCancel} className="dsh-key-btn h-8 px-2.5 text-xs font-semibold shrink-0">
+          取消安装
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function RuntimeDependencies({ env, progress, busy, onRepair, onCancel }: {
   env: DesktopEnvStatus | null; progress: string; busy: boolean; onRepair: () => void;
   onCancel: (() => void) | null;
@@ -49,17 +67,7 @@ export function RuntimeDependencies({ env, progress, busy, onRepair, onCancel }:
         </div>
       )}
       {progress ? (
-        <div className="flex items-center justify-between gap-3">
-          <p role="status" className="text-xs dsh-text-sec flex items-center gap-2 break-all">
-            <span aria-hidden="true" className="quiet-arc shrink-0" style={{ width: 12, height: 12 }} />
-            {progress}
-          </p>
-          {onCancel && (
-            <button type="button" onClick={onCancel} className="dsh-key-btn h-8 px-2.5 text-xs font-semibold shrink-0">
-              取消安装
-            </button>
-          )}
-        </div>
+        <InstallationProgress progress={progress} onCancel={onCancel} />
       ) : canRepair && !env?.dependenciesReady ? (
         <div className="flex items-center justify-between gap-3">
           <p className="text-xs leading-relaxed dsh-text-sec">

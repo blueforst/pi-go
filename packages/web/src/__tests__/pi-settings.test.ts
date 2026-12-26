@@ -101,6 +101,63 @@ describe('Web Store: Pi runtime settings fetch, global sync, per-host override, 
     connectedSpy = null;
   });
 
+  it('provisions search tools only on an explicit save for the running desktop Host', async () => {
+    const initial = useAppStore.getState();
+    const previous = makeState();
+    const enabled = makeState({ effective: { ...DEFAULT_PI_RUNTIME_PROFILE, enabledTools: ['read', 'grep'] } });
+    const env = {
+      canRepairDependencies: true, canSetupSearchTools: true, dependenciesReady: true,
+      hostRunning: true, hostDirectUrl: 'http://127.0.0.1:17835'
+    };
+    const repair = vi.fn().mockResolvedValue({ ok: true, output: 'configured' });
+    const route = vi.spyOn(liveTransport, 'activeRelayUrl', 'get');
+    vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: {
+      kind: 'desktop-tauri', repairLocalDependencies: repair, getDesktopEnvStatus: async () => env
+    } });
+    const result = (state: PiSettingsState) => ({
+      state, syncedToRelay: false, activeRunningWorkers: 0, recycledIdleWorkers: 0
+    });
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue(result(enabled));
+    rpcSpy = rpc;
+    const save = async () => {
+      useAppStore.setState({ piSettings: previous });
+      await initial.updateGlobalPiSettings(enabled.effective);
+    };
+    try {
+      await initial.fetchDesktopEnvStatus();
+      for (const url of ['https://relay.test', 'http://127.0.0.1:17835', 'ws://127.0.0.1:7788/ws/direct']) {
+        route.mockReturnValue(url);
+        await save();
+      }
+      route.mockReturnValue('ws://127.0.0.1:17835/ws/direct');
+      useAppStore.setState({ piSettings: previous });
+      initial.handleLiveHostEvent({ type: 'pi_settings_updated', state: enabled });
+      await initial.updateGlobalPiSettings(enabled.effective);
+      rpc.mockResolvedValueOnce(result({ ...enabled, overrideEnabled: true }));
+      await save();
+      rpc.mockImplementationOnce(async () => {
+        initial.handleLiveHostEvent({ type: 'pi_settings_updated', state: makeState() });
+        return result(enabled);
+      });
+      await save();
+      expect(repair).not.toHaveBeenCalled();
+      await save();
+      expect(repair).toHaveBeenCalledTimes(1);
+      expect(repair).toHaveBeenCalledWith(expect.any(Function), { port: 17835, offline: false });
+      await vi.waitFor(() => expect(useAppStore.getState().desktopRuntimeTask).toBeNull());
+      const offline = { ...enabled.effective, offline: true };
+      rpc.mockResolvedValueOnce(result(makeState({ effective: offline, overrideEnabled: true })));
+      useAppStore.setState({ piSettings: previous });
+      await initial.updateHostPiOverride(true, offline);
+      expect(repair).toHaveBeenLastCalledWith(expect.any(Function), { port: 17835, offline: true });
+      await vi.waitFor(() => expect(useAppStore.getState().desktopRuntimeTask).toBeNull());
+    } finally {
+      route.mockRestore();
+      vi.unstubAllGlobals();
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('fetches, updates global defaults, toggles host override, and applies pi_settings_updated events', async () => {
     const toasts: string[] = [];
     useAppStore.setState({ showToast: (m: string) => toasts.push(m) });

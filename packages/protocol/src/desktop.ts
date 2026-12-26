@@ -37,6 +37,8 @@ export interface DesktopEnvStatus {
   dependenciesReady?: boolean;
   /** Desktop can retry dependency setup without replacing Host or Pi. */
   canRepairDependencies?: boolean;
+  /** Desktop can provision configured search tools for its own running Host. */
+  canSetupSearchTools?: boolean;
   /** Cancellation is scoped to a managed install's progress channel. */
   canCancelInstall?: boolean;
   hostInstalled: boolean;
@@ -71,7 +73,9 @@ export interface DesktopInstallResult {
 }
 
 export type InstallProgress = (message: string, cancel?: () => Promise<boolean>) => void;
-export type LocalDependencyInstaller = (onProgress?: InstallProgress) => Promise<DesktopInstallResult>;
+export type LocalDependencyInstaller = (
+  onProgress?: InstallProgress, search?: { port: number; offline: boolean }
+) => Promise<DesktopInstallResult>;
 export type DesktopEnvProbe = (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
 export type DesktopPiVersionCheck = (piPackage: string) => Promise<string | null>;
 export type LocalHostInstaller = (

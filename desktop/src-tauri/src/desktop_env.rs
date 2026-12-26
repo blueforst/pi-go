@@ -13,6 +13,7 @@ pub(super) struct DesktopEnvStatus {
     #[serde(flatten)]
     dependencies: dependencies::Status,
     can_repair_dependencies: bool,
+    can_setup_search_tools: bool,
     can_cancel_install: bool,
     host_installed: bool,
     host_managed: bool,
@@ -156,6 +157,7 @@ pub(super) fn desktop_env_status(
         runtime_dir: root.to_string_lossy().into_owned(),
         dependencies,
         can_repair_dependencies: true,
+        can_setup_search_tools: true,
         can_cancel_install: true,
         host_installed,
         host_managed,

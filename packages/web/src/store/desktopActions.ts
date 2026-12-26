@@ -1,4 +1,5 @@
 import { localHostPort, relayAddress } from '../lib/connectionAddress';
+import { desktopSearchPort } from '../lib/localSearch';
 import { compareSemver, type DesktopEnvStatus, type InstallProgress } from '@pi-go/protocol';
 import type { DesktopInstallResult, LocalHostStatus, PlatformBridge } from '../lib/platform';
 import type { PiGoTransport } from '../lib/transport';
@@ -12,7 +13,8 @@ type RuntimeTask = NonNullable<AppState['desktopRuntimeTask']>;
 const installMessages = {
   host: { success: '本机 Host 安装成功', failure: '安装本机 Host 失败' },
   pi: { success: 'Pi 内核已就绪', failure: '安装/更新 Pi 内核失败' },
-  dependencies: { success: '本机依赖已就绪', failure: '补齐本机依赖失败' }
+  dependencies: { success: '本机依赖已就绪', failure: '补齐本机依赖失败' },
+  search: { success: '本机搜索工具已就绪', failure: '配置本机搜索工具失败' }
 };
 
 interface DesktopContext extends Pick<HostActionContext, 'get' | 'set'> {
@@ -175,9 +177,15 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
   return {
     fetchDesktopEnvStatus: opts => busy() ? Promise.resolve(null) : fetchDesktopEnvStatus(opts),
 
-    repairDesktopDependencies: async () => {
+    repairDesktopDependencies: async mode => {
       const repair = bridge.repairLocalDependencies;
       if (!repair || !get().desktopEnv?.canRepairDependencies) return null;
+      if (mode === 'search') {
+        const port = desktopSearchPort(get().desktopEnv, transport.activeRelayUrl);
+        if (!port || !get().connectedHostId || get().connectedHostId !== get().activeHostId) return null;
+        const offline = !!get().piSettings?.effective.offline;
+        return install('search', progress => repair(progress, { port, offline }));
+      }
       return install('dependencies', repair);
     },
 

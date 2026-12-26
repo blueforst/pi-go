@@ -263,7 +263,7 @@ export interface AppState {
   // Desktop local environment (Host + Pi install/update) & connected Host Pi kernel updater
   desktopEnv: DesktopEnvStatus | null;
   desktopEnvLoading: boolean;
-  desktopRuntimeTask: 'host' | 'pi' | 'dependencies' | 'start' | 'stop' | null;
+  desktopRuntimeTask: 'host' | 'pi' | 'dependencies' | 'search' | 'start' | 'stop' | null;
   desktopInstallLog: string;
   desktopInstallProgress: string;
   desktopInstallCancel: (() => Promise<void>) | null;
@@ -292,7 +292,7 @@ export interface AppState {
     piPackage?: string;
     silent?: boolean;
   }) => Promise<DesktopEnvStatus | null>;
-  repairDesktopDependencies: () => Promise<DesktopInstallResult | null>;
+  repairDesktopDependencies: (mode?: 'search') => Promise<DesktopInstallResult | null>;
   installDesktopLocalHost: (opts?: { relayUrl?: string; packageSpec?: string }) => Promise<DesktopInstallResult | null>;
   installOrUpdateDesktopPi: (opts?: LocalPiInstallOptions) => Promise<DesktopInstallResult | null>;
   startDesktopLocalHost: (opts?: {

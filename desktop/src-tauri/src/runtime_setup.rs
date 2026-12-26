@@ -67,6 +67,7 @@ fn is_valid_npm_host_spec(spec: &str) -> bool {
 
 enum Task<'a> {
     Dependencies,
+    SearchTools { port: u16, offline: bool },
     Host { relay: Option<&'a str> },
     NpmHost(&'a str),
     Pi { spec: &'a str, global: bool },
@@ -76,7 +77,7 @@ enum Task<'a> {
 impl Task<'_> {
     fn source(&self) -> &'static str {
         match self {
-            Self::Dependencies => "dependencies",
+            Self::Dependencies | Self::SearchTools { .. } => "dependencies",
             Self::Host { .. } => "host",
             Self::NpmHost(_) | Self::Pi { global: true, .. } => "npm",
             Self::Pi { global: false, .. } => "npm-managed",
@@ -107,7 +108,7 @@ impl Task<'_> {
             Self::OfflinePi(spec) => {
                 runtime_install::install_npm(Runtime::OfflinePi, root, &npm()?, path, spec, cancel)
             }
-            Self::Dependencies => Ok(DesktopInstallResult {
+            Self::Dependencies | Self::SearchTools { .. } => Ok(DesktopInstallResult {
                 ok: true,
                 source: self.source().into(),
                 version: None,
@@ -146,21 +147,35 @@ fn setup(
     if matches!(task, Task::Host { .. } | Task::NpmHost(_)) && state.status().running {
         return DesktopInstallResult::failure(source, "请先停止本机 Host 再安装");
     }
+    let scope = match task {
+        Task::SearchTools { port, .. } => {
+            // Only an explicit save on this desktop's own running Host may
+            // prepare tools. Re-read its Pi settings, never client-supplied paths.
+            if state.status().direct_url != Some(format!("http://127.0.0.1:{port}")) {
+                return DesktopInstallResult::failure(source, "本机 Host 已变更，请重新连接后再试");
+            }
+            dependencies::Scope::Search
+        }
+        Task::Host { .. } => dependencies::Scope::EmbeddedHost,
+        _ => dependencies::Scope::Full,
+    };
     let root = desktop_runtime_root();
     let _lock = match install_recovery::begin(&root) {
         Ok(lock) => lock,
         Err(e) => return DesktopInstallResult::failure(source, e),
     };
     let path = build_effective_path();
-    let needs_npm = !matches!(task, Task::Host { .. });
     let report = match dependencies::ensure(
         &root,
         dependencies::Sources {
             downloads: &root.join("downloads"),
-            offline_only: matches!(task, Task::OfflinePi(_)),
+            offline_only: matches!(
+                task,
+                Task::OfflinePi(_) | Task::SearchTools { offline: true, .. }
+            ),
         },
         &path,
-        needs_npm,
+        scope,
         &cancel,
         announce,
     ) {
@@ -172,7 +187,7 @@ fn setup(
         Task::Pi { global: true, .. } => announce("正在全局安装 Pi 内核"),
         Task::Pi { global: false, .. } => announce("正在安装 Pi 内核"),
         Task::Host { .. } | Task::NpmHost(_) => announce("正在安装本机 Host"),
-        Task::Dependencies => {}
+        Task::Dependencies | Task::SearchTools { .. } => {}
     }
     let mut result = task.install(&root, &path, &cancel).unwrap_or_else(|e| {
         DesktopInstallResult::failure(source, cancel.check().err().unwrap_or(&e))
@@ -181,7 +196,7 @@ fn setup(
     if let Some(warning) = report.warning {
         // An optional tool failing is a warning during Host/Pi installation,
         // but must be reported as an unsuccessful repair when requested alone.
-        if matches!(task, Task::Dependencies) {
+        if matches!(task, Task::Dependencies | Task::SearchTools { .. }) {
             result = DesktopInstallResult::failure(source, warning);
         } else {
             log.push(warning.clone());
@@ -201,9 +216,15 @@ fn setup(
 pub(super) fn repair_local_dependencies(
     state: State<'_, LocalHostState>,
     webview: tauri::Webview,
+    search_for_port: Option<u16>,
+    offline: Option<bool>,
     progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> DesktopInstallResult {
-    setup(&state, Task::Dependencies, webview, progress)
+    let task = search_for_port.map_or(Task::Dependencies, |port| Task::SearchTools {
+        port,
+        offline: offline.unwrap_or(false),
+    });
+    setup(&state, task, webview, progress)
 }
 
 #[tauri::command(async)]

@@ -61,7 +61,7 @@ fn offline(downloads: &Path) -> Sources<'_> {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Status {
     node_installed: bool,
@@ -192,14 +192,15 @@ pub(super) fn inspect(root: &Path, path: &str, cancel: &CancelToken) -> Status {
         search_tools: search::inspect(&search::agent_dir(), &managed, path, cancel),
         dependencies_ready: false,
     };
-    let ready = required(&status).all(|tool| tool.usable(&status));
+    let ready = required(&status, Scope::Full).all(|tool| tool.usable(&status));
     status.dependencies_ready = ready;
     status
 }
 
-fn required(status: &Status) -> impl Iterator<Item = Tool> + '_ {
+fn required(status: &Status, scope: Scope) -> impl Iterator<Item = Tool> + '_ {
     [Tool::Node, Tool::Git]
         .into_iter()
+        .filter(move |_| scope != Scope::Search)
         .chain(status.search_tools.iter().map(|s| Tool::Search(s.name)))
 }
 
@@ -254,19 +255,34 @@ pub(super) struct Report {
     pub warning: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    EmbeddedHost,
+    Full,
+    Search,
+}
+
 pub(super) fn ensure(
     root: &Path,
     sources: Sources<'_>,
     path: &str,
-    needs_npm: bool,
+    scope: Scope,
     cancel: &CancelToken,
     progress: impl Fn(&str),
 ) -> Result<Report, String> {
-    progress("正在检测 Node.js、npm、Git 和 Bash");
-    let status = inspect(root, path, cancel);
+    let status = if scope == Scope::Search {
+        progress("正在检测 Pi 搜索工具");
+        Status {
+            search_tools: search::inspect(&search::agent_dir(), &root.join("deps"), path, cancel),
+            ..Status::default()
+        }
+    } else {
+        progress("正在检测 Node.js、npm、Git 和 Bash");
+        inspect(root, path, cancel)
+    };
     let mut log = Vec::new();
     let mut warnings = Vec::new();
-    for tool in required(&status) {
+    for tool in required(&status, scope) {
         cancel.check()?;
         let name = tool.label();
         if tool.usable(&status) {
@@ -293,7 +309,7 @@ pub(super) fn ensure(
                 // Git is optional for ordinary chat. An embedded Host can
                 // also run on Node 22 without npm. Preserve that offline use.
                 if matches!(tool, Tool::Node)
-                    && (needs_npm || !at_least(&status.node_version, (22, 0, 0)))
+                    && (scope == Scope::Full || !at_least(&status.node_version, (22, 0, 0)))
                 {
                     return Err(reason);
                 }
@@ -311,6 +327,25 @@ pub(super) fn ensure(
 mod tests {
     use super::*;
     use crate::run_command_capture;
+    #[test]
+    fn search_setup_is_limited_to_tools_enabled_in_pi() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(
+            root.join("settings.json"),
+            r#"{"defaultTools":["grep","-find"]}"#,
+        )
+        .unwrap();
+        let status = Status {
+            search_tools: search::inspect(root, root, "", &CancelToken::default()),
+            ..Status::default()
+        };
+        let tools = |scope| required(&status, scope).map(Tool::key).collect::<Vec<_>>();
+        assert_eq!(tools(Scope::Search), ["rg"]);
+        assert_eq!(tools(Scope::Full), ["node", "git", "rg"]);
+        assert_eq!(tools(Scope::EmbeddedHost), ["node", "git", "rg"]);
+    }
+
     #[test]
     fn version_requirements_match_pi_and_git_switch() {
         assert!(!at_least(&Some("22.18.1".into()), NODE_MIN));
@@ -422,7 +457,7 @@ mod tests {
             root,
             super::offline(&partial),
             &path,
-            true,
+            Scope::Full,
             &CancelToken::default(),
             |s| eprintln!("{s}"),
         )
@@ -433,7 +468,7 @@ mod tests {
             root,
             super::offline(&offline),
             &path,
-            true,
+            Scope::Full,
             &CancelToken::default(),
             |msg| {
                 assert!(!msg.contains("node-v"), "{msg}");
@@ -464,7 +499,7 @@ mod tests {
             root,
             super::offline(&offline),
             &path,
-            true,
+            Scope::Full,
             &CancelToken::default(),
             |msg| {
                 assert!(!msg.contains("下载") && !msg.contains("解压"), "{msg}");
