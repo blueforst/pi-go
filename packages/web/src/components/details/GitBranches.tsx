@@ -29,7 +29,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
 
   async function handleCheckoutBranch(branch: string, create = false) {
     const clean = branch.trim();
-    if (!hostId || !workspaceId || !clean || checkout.current) return;
+    if (!hostId || !workspaceId || !clean || checkout.current || running) return;
     checkout.current = true;
     setSwitchingBranch(clean);
     try {
@@ -103,7 +103,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
             <input
               type="text"
               disabled={switchingBranch !== null}
-                value={newBranchName}
+              value={newBranchName}
               onChange={(e) => setNewBranchName(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing && newBranchName.trim()) {
@@ -116,7 +116,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
             />
             <button
               type="button"
-              disabled={!newBranchName.trim() || switchingBranch !== null}
+              disabled={!newBranchName.trim() || running || switchingBranch !== null}
               onClick={() => void handleCheckoutBranch(newBranchName, true)}
               className="dsh-accent-btn px-2.5 py-1.5 rounded-full text-[11px] font-medium shrink-0 disabled:opacity-50"
             >
@@ -139,6 +139,9 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
         )}
       </div>
 
+      {running && branchData?.isGitRepo && (
+        <p className="px-2 text-[11.5px] dsh-text-sec">会话运行中，结束后可切换分支</p>
+      )}
       {branchError && (
         <div
           className="rounded-[14px] px-3 py-2 text-xs break-words"
@@ -157,7 +160,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
           <span className="quiet-arc" />
           <span>正在读取 Git 分支…</span>
         </div>
-      ) : branchData?.isGitRepo === false ? (
+      ) : branchError && !branchData ? null : branchData?.isGitRepo === false ? (
         <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center space-y-1">
           <div className="text-xs font-medium">未检测到 Git 仓库</div>
           <div className="text-[11.5px] dsh-text-ter font-mono break-all">{workspace.path}</div>
@@ -213,7 +216,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
                     {!b.current && (
                       <button
                         type="button"
-                        disabled={switchingBranch !== null}
+                        disabled={running || switchingBranch !== null}
                         onClick={() => void handleCheckoutBranch(b.name, false)}
                         className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0 disabled:opacity-50"
                       >

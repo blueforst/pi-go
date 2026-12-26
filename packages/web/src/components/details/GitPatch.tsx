@@ -1,0 +1,88 @@
+import { useCallback, useEffect } from 'react';
+import { Check, Copy } from '@phosphor-icons/react';
+import type { WorkspaceGitChange, WorkspaceGitChangesResult } from '@pi-go/protocol';
+import { useHostRequest } from '../useHostRequest';
+import { useCopyFeedback } from '../useCopyFeedback';
+import { PagedLines } from './PreviewPages';
+
+function DiffBlock({ diff }: { diff: string }) {
+  return (
+    <PagedLines content={diff}>
+      {(line, i) => {
+        const isAdd = line.startsWith('+') && !line.startsWith('+++');
+        const isDel = line.startsWith('-') && !line.startsWith('---');
+        const isHunk = line.startsWith('@@');
+        const isMeta = line.startsWith('diff ') || line.startsWith('index ') || line.startsWith('---') || line.startsWith('+++');
+        return (
+          <div
+            key={i}
+            className="px-2.5 whitespace-pre"
+            style={{
+              background: isAdd
+                ? 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                : isDel
+                  ? 'color-mix(in srgb, var(--dsh-err) 12%, transparent)'
+                  : isHunk
+                    ? 'color-mix(in srgb, var(--dsh-accent) 9%, transparent)'
+                    : undefined,
+              color: isAdd
+                ? 'var(--dsh-ok)'
+                : isDel
+                  ? 'var(--dsh-err)'
+                  : isHunk
+                    ? 'var(--dsh-accent)'
+                    : isMeta
+                      ? 'var(--dsh-text-tertiary)'
+                      : 'var(--dsh-text-secondary)'
+            }}
+          >
+            {line || ' '}
+          </div>
+        );
+      }}
+    </PagedLines>
+  );
+}
+
+export function GitPatch({ hostId, workspaceId, file }: {
+  hostId: string | null; workspaceId: string; file: WorkspaceGitChange;
+}) {
+  const { copiedKey, copyText } = useCopyFeedback();
+  const { data, error, run, loading } = useHostRequest<WorkspaceGitChangesResult>(hostId);
+  const load = useCallback(() => {
+    if (file.diffDeferred) {
+      void run({ method: 'workspaces.gitChanges', params: { workspaceId, file: file.path } });
+    }
+  }, [run, workspaceId, file]);
+  useEffect(load, [load]);
+
+  if (error) return (
+    <div className="px-2.5 py-3 text-xs break-all dsh-text-sec">
+      {error} <button className="underline" type="button" onClick={load}>重试</button>
+    </div>
+  );
+  if (file.diffDeferred && (!data || loading)) return (
+    <div className="px-2.5 py-3 text-xs dsh-text-ter">正在读取文件差异…</div>
+  );
+  const item = file.diffDeferred ? data?.files.find(f => f.path === file.path && f.status === file.status) : file;
+  if (!item?.diff) return (
+    <div className="px-2.5 py-3 text-[11.5px] dsh-text-sec">
+      {item ? item.diffWarning || '二进制文件或暂无文本差异' : '此文件的状态已变化，请刷新 Git 改动'}
+    </div>
+  );
+  const name = item.originalPath ? item.originalPath + ' → ' + item.path : item.path;
+  return (
+    <>
+      <div className="px-2.5 py-1.5 flex items-center justify-between text-[10.5px] dsh-text-ter dsh-hair-b">
+        <span className="font-mono truncate" title={name}>{name}</span>
+        <button type="button" onClick={() => copyText(item.path, item.diff)}
+          className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)] shrink-0 ml-2">
+          {copiedKey === item.path ? <Check size={11} /> : <Copy size={11} />}
+          <span>{copiedKey === item.path ? '已复制' : item.diffTruncated ? '复制预览' : '复制 Diff'}</span>
+        </button>
+      </div>
+      {item.diffTruncated && <p className="px-2.5 py-1.5 text-[11px] dsh-text-sec">差异较长，仅显示前一部分</p>}
+      <DiffBlock diff={item.diff} />
+    </>
+  );
+}

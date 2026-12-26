@@ -327,18 +327,33 @@ export interface WorkspaceFileReadResult {
   lineCount: number;
 }
 
+export const WORKSPACE_GIT_PAGE_SIZE = 60;
+
+export type WorkspaceGitOptions = {
+  summaryOnly?: boolean;
+  file?: string;
+  offset?: number;
+};
+
 export interface WorkspaceGitChange {
   path: string;
-  status: 'M' | 'A' | 'D' | 'R' | '?';
+  originalPath?: string;
+  status: 'M' | 'A' | 'D' | 'R' | '?' | 'U';
   added: number;
   deleted: number;
   diff: string;
+  diffDeferred?: boolean;
+  diffTruncated?: boolean;
+  diffWarning?: string;
+  countsPartial?: boolean;
 }
 
 export interface WorkspaceGitChangesResult {
   isGitRepo: boolean;
   branch: string;
   files: WorkspaceGitChange[];
+  offset?: number;
+  totalFiles?: number;
 }
 
 export interface WorkspaceGitBranchItem {
@@ -509,7 +524,7 @@ export type ClientRpcRequest =
   | { id: string; method: 'workspaces.remove'; params: { id: string } }
   | { id: string; method: 'workspaces.files'; params: { workspaceId: string; subPath?: string } & WorkspaceListOptions }
   | { id: string; method: 'workspaces.readFile'; params: { workspaceId: string; relativePath: string } }
-  | { id: string; method: 'workspaces.gitChanges'; params: { workspaceId: string } }
+  | { id: string; method: 'workspaces.gitChanges'; params: { workspaceId: string } & WorkspaceGitOptions }
   | { id: string; method: 'workspaces.gitBranches'; params: { workspaceId: string } }
   | { id: string; method: 'workspaces.gitCheckout'; params: { workspaceId: string; branch: string; create?: boolean } }
   | { id: string; method: 'directoryPicker.list'; params: { path?: string } }

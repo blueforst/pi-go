@@ -125,6 +125,22 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await flush();
     assert(await label('beta.txt').isVisible(), 'a late Git diff replaced the active changes');
     assert(!await label('alpha.txt').isVisible());
+    await label('+current-beta').waitFor();
+    assert(calls.some(req => req.method === 'workspaces.gitChanges' && req.params.summaryOnly));
+    const patches = () => calls.filter(req => req.method === 'workspaces.gitChanges' && req.params.file);
+    assert.equal(patches().at(-1).params.file, 'beta.txt');
+    await label('beta.txt').click();
+    const before = patches().length;
+    for (let i = 0; i < 68; i++) writeFileSync(join(second.path, 'item-' + String(i).padStart(2, '0')), 'added-' + i + '\n');
+    await panel.getByTitle('刷新 Git 改动').click();
+    const diffPages = panel.getByRole('navigation', { name: '改动文件' });
+    await diffPages.getByRole('button', { name: '下一页' }).click();
+    await label('item-67').waitFor();
+    assert.equal(patches().length, before, 'a collapsed patch was fetched');
+    await label('item-67').click();
+    await label('+added-67').waitFor();
+    assert.equal(patches().length, before + 1);
+    assert.equal(patches().at(-1).params.file, 'item-67');
 
     await choose(first);
     hold('workspaces.gitBranches');
