@@ -1,18 +1,21 @@
-import fs from 'node:fs';
+import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { HostDirectoryListing, WorkspaceListOptions } from '@pi-go/protocol';
 import { absoluteDir } from '../host-paths.js';
+import { directoryPage, type WorkspaceDirectoryCache } from './directory-pages.js';
 
-export function listHostDirectory(dir?: string) {
+export async function listHostDirectory(
+  dir?: string, options: WorkspaceListOptions = {}, cache?: WorkspaceDirectoryCache
+): Promise<HostDirectoryListing> {
   const target = absoluteDir(dir || os.homedir());
-  const directories = fs.readdirSync(target, { withFileTypes: true })
-    .filter(e => e.isDirectory() && !e.name.startsWith('.'))
-    .map(e => ({ name: e.name, path: path.join(target, e.name) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  return { path: target, parent: path.dirname(target), directories };
+  const real = await fs.realpath(target);
+  const { items, total, offset, snapshotId } = await directoryPage(target, real, options, cache, 'picker');
+  const directories = items.map(({ name }) => ({ name, path: path.join(target, name) }));
+  return { path: target, parent: path.dirname(target), directories, offset, totalEntries: total, ...(snapshotId && { snapshotId }) };
 }
 
-export function createHostDirectory(parentPath: string, input: string) {
+export async function createHostDirectory(parentPath: string, input: string) {
   const name = input.trim();
   if (!parentPath.trim()) throw new Error('请选择父目录');
   if (!name || name === '.' || name === '..' || path.basename(name) !== name || name.includes('\0')) {
@@ -25,7 +28,7 @@ export function createHostDirectory(parentPath: string, input: string) {
   const created = path.join(absoluteDir(parentPath), name);
   try {
     // One mkdir both detects collisions and leaves a removed parent alone.
-    fs.mkdirSync(created);
+    await fs.mkdir(created);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EEXIST') throw new Error('同名文件或文件夹已存在');

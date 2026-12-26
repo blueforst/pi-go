@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { listWorkspaceFiles, readWorkspaceFile, WorkspaceDirectoryCache } from '../workspace-inspect.js';
+import { listHostDirectory } from '../workspace/directory-picker.js';
 import { makeRepo } from './helpers/git.js';
 
 describe('workspace file previews', () => {
@@ -100,6 +101,30 @@ describe('workspace file previews', () => {
     expect(legacy.entries).toHaveLength(310);
     expect(legacy.entries[240]?.name).toBe(page.entries[0]?.name);
     expect(legacy.entries[240]?.size).toBeUndefined();
+  });
+
+  it('limits the picker to visible directories and never mixes it with the workspace file view', async () => {
+    const { cwd, write } = setup();
+    for (let i = 0; i < 145; i++) write('Folder ' + String(i).padStart(3, '0') + '/file', '');
+    write('.hidden/private', '');
+    write('Folder filename', '');
+    const page = { limit: 60 };
+    const all = await listWorkspaceFiles(cwd, '', page, cache);
+    expect(all.totalEntries).toBe(147);
+    const reads = vi.spyOn(fs.promises, 'readdir');
+    const picker = await listHostDirectory(cwd, { ...page, snapshotId: all.snapshotId }, cache);
+    expect(picker.snapshotId).toBeTruthy();
+    expect(picker.snapshotId).not.toBe(all.snapshotId);
+    expect(picker.totalEntries).toBe(145);
+    expect(picker.directories).toHaveLength(60);
+    const last = await listHostDirectory(cwd, { ...page, offset: 120, snapshotId: picker.snapshotId }, cache);
+    expect(last.directories).toHaveLength(25);
+    const find = await listHostDirectory(cwd, { ...page, query: 'foLDer 144', snapshotId: picker.snapshotId }, cache);
+    expect(find.directories).toEqual([{ name: 'Folder 144', path: path.join(cwd, 'Folder 144') }]);
+    expect(reads).toHaveBeenCalledTimes(1);
+    const legacy = await listHostDirectory(cwd);
+    expect(legacy.directories).toHaveLength(145);
+    expect(legacy.directories.at(-1)).toEqual(last.directories.at(-1));
   });
 
   it('handles hidden files, binary bytes and a truncated multibyte UTF-8 character', async () => {

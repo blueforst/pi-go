@@ -1,61 +1,39 @@
 import { isImeKey } from '../../lib/keyboard';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, FolderPlus, FolderSimple, X } from '@phosphor-icons/react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowClockwise, ArrowUp, Check, FolderPlus, FolderSimple, X } from '@phosphor-icons/react';
 import { workspaceName, workspacePathKey } from '../../lib/workspacePath';
 import { useAppFields, useHostInfo } from '../../store/useAppFields';
-import type { DirectoryListing } from '../../store/types';
+import { ListFilter } from '../ui/ListFilter';
+import { PageNav } from '../ui/PageNav';
+import { usePickerDirectories } from './usePickerDirectories';
 import { SheetFrame, type SheetProps } from './SheetFrame';
 
 export function DirectoryPicker({ closing, close }: SheetProps) {
   const {
-    blankWsId, setBlankWsId, addWorkspaceToActiveHost, listHostDirectory, createHostDirectory, showToast, connectedHostId
+    blankWsId, setBlankWsId, addWorkspaceToActiveHost, createHostDirectory, showToast, connectedHostId
   } = useAppFields(
-    'blankWsId', 'setBlankWsId', 'addWorkspaceToActiveHost', 'listHostDirectory', 'createHostDirectory', 'showToast', 'connectedHostId'
+    'blankWsId', 'setBlankWsId', 'addWorkspaceToActiveHost', 'createHostDirectory', 'showToast', 'connectedHostId'
   );
   const activeHost = useHostInfo();
   const hostWorkspaces = activeHost?.workspaces ?? [];
   const connected = !closing && Boolean(activeHost && connectedHostId === activeHost.id);
-  const [query, setPickerPath] = useState(() =>
+  const directory = usePickerDirectories(connected,
     (hostWorkspaces.find(w => w.id === blankWsId) ?? hostWorkspaces[0])?.path || '~');
-  const [listing, setListing] = useState<{ query: string; data?: DirectoryListing; error?: string } | null>(null);
+  const { query, path: pickerPath, parent: pickerParent, loading: pickerLoading, error: pickerError,
+    ready: canCreate, items: remoteDirs, open: setPickerPath } = directory;
   const [pickerName, setPickerName] = useState('');
   const [pickerBusy, setPickerBusy] = useState(false);
   const [creatingDir, setCreatingDir] = useState(false);
   const [newDirName, setNewDirName] = useState('');
   const operation = useRef(0);
-  const result = connected && listing?.query === query ? listing : null;
-  const pickerPath = result?.data?.path || query;
-  const pickerParent = result?.data?.parent !== pickerPath ? result?.data?.parent : null;
-  const pickerError = connected ? result?.error : '等待宿主机连接…';
-  const pickerLoading = Boolean(connected && query.trim() && !result);
-  const remoteDirs = result?.data?.directories ?? [];
-  const canCreate = Boolean(result?.data?.path);
-  const matchedExistingWs = pickerPath.trim()
-    ? hostWorkspaces.find(w => workspacePathKey(w.path) === workspacePathKey(pickerPath))
-    : undefined;
+  const existing = useMemo(() => new Map(hostWorkspaces.map(w => [workspacePathKey(w.path), w])), [hostWorkspaces]);
+  const selectedPath = pickerPath.trim() ? workspacePathKey(pickerPath) : '';
+  const matchedExistingWs = existing.get(selectedPath);
 
   useLayoutEffect(() => {
     setPickerBusy(false);
     return () => { operation.current++; };
   }, [connected, query]);
-
-  useEffect(() => {
-    setListing(null);
-    if (!connected || !query.trim()) return;
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      try {
-        const data = await listHostDirectory(query.trim());
-        if (!cancelled && data) setListing({ query, data });
-      } catch (error) {
-        if (!cancelled) setListing({ query, error: error instanceof Error ? error.message : '无法读取该目录' });
-      }
-    }, 120);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [connected, query, listHostDirectory]);
 
   const createRemoteSubdir = async () => {
     const clean = newDirName.trim();
@@ -86,6 +64,7 @@ export function DirectoryPicker({ closing, close }: SheetProps) {
         <button
           type="button"
           onClick={close}
+          aria-label="关闭目录选择器"
           className="w-7 h-7 rounded-full flex items-center justify-center pressable shrink-0"
           style={{ background: 'var(--dsh-pill-bg)' }}
         >
@@ -99,7 +78,7 @@ export function DirectoryPicker({ closing, close }: SheetProps) {
           <div className="text-[10.5px] dsh-text-ter">已添加的工作区（点击直接选用）</div>
           <div className="flex flex-wrap gap-1">
             {hostWorkspaces.map((w) => {
-              const isSelected = workspacePathKey(w.path) === workspacePathKey(pickerPath);
+              const isSelected = workspacePathKey(w.path) === selectedPath;
               return (
                 <button
                   key={w.id}
@@ -140,12 +119,25 @@ export function DirectoryPicker({ closing, close }: SheetProps) {
         </button>
         <input
           value={pickerPath}
+          aria-label="宿主机目录路径"
+          title={pickerPath}
           disabled={pickerBusy}
           onChange={(e) => setPickerPath(e.target.value)}
           placeholder="/path/to/project"
           className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none"
           style={{ background: 'var(--dsh-pill-bg)' }}
         />
+        <button
+          type="button"
+          disabled={pickerBusy || pickerLoading || !connected || !query.trim()}
+          onClick={directory.refresh}
+          className="w-8 h-8 rounded-xl flex items-center justify-center pressable shrink-0 disabled:opacity-40"
+          style={{ background: 'var(--dsh-pill-bg)' }}
+          title="刷新文件夹"
+          aria-label="刷新文件夹"
+        >
+          <ArrowClockwise size={14} />
+        </button>
         <button
           type="button"
           disabled={!canCreate || pickerBusy}
@@ -194,8 +186,14 @@ export function DirectoryPicker({ closing, close }: SheetProps) {
         </div>
       )}
 
-      {/* Directory list */}
+      {directory.searchable && (
+        <ListFilter label="筛选当前目录的文件夹" value={directory.filter} maxLength={512}
+          disabled={pickerBusy || !connected} onChange={directory.search} />
+      )}
+      <PageNav label="子文件夹" total={directory.total} offset={directory.offset} limit={directory.limit}
+        onChange={directory.goToPage} disabled={pickerBusy} />
       <div
+        key={JSON.stringify([query, directory.filter, directory.offset])}
         className="rounded-xl p-1 max-h-48 overflow-y-auto quiet-scroll space-y-0.5"
         style={{ background: 'color-mix(in srgb, var(--dsh-pill-bg) 55%, transparent)' }}
       >
@@ -206,10 +204,12 @@ export function DirectoryPicker({ closing, close }: SheetProps) {
             {pickerError}
           </div>
         ) : remoteDirs.length === 0 ? (
-          <div className="py-5 text-center text-xs dsh-text-ter">该目录下没有子文件夹</div>
+          <div className="py-5 text-center text-xs dsh-text-ter">
+            {directory.filter.trim() ? '没有匹配的文件夹' : '该目录下没有子文件夹'}
+          </div>
         ) : (
           remoteDirs.map((d) => {
-            const alreadyAdded = hostWorkspaces.some((w) => workspacePathKey(w.path) === workspacePathKey(d.path));
+            const alreadyAdded = existing.has(workspacePathKey(d.path));
             return (
               <button
                 key={d.path}

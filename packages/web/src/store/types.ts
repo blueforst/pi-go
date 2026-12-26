@@ -1,6 +1,7 @@
 import type { PreparedAttachments } from './attachmentDrafts';
 import type { PairingHint } from '../lib/pairingLink';
 import type {
+  HostDirectoryListing,
   HostDiskUsageResult,
   HostRpcMessage,
   HostUpdateStatus,
@@ -18,7 +19,8 @@ import type {
   ProviderTestResult,
   SlashCommandInfo,
   TrustedDeviceSummary,
-  UpdateTarget
+  UpdateTarget,
+  WorkspaceListOptions
 } from '@pi-go/protocol';
 import type { LeftPref } from '../lib/layout';
 import type { DesktopEnvStatus, DesktopInstallResult } from '../lib/platform';
@@ -130,12 +132,6 @@ export type ExtensionUiRequestItem = {
 export interface HistoryRequest {
   kind: 'open' | 'older' | 'newer' | 'latest' | 'resume';
   generation: number;
-}
-
-export interface DirectoryListing {
-  path: string;
-  parent?: string;
-  directories: Array<{ name: string; path: string }>;
 }
 
 export interface WorkspaceItem {
@@ -429,7 +425,7 @@ export interface AppState {
     overrideEnabled: boolean,
     profile?: PiRuntimeProfile | null
   ) => Promise<PiSettingsApplyResult | null>;
-  listHostDirectory: (path: string) => Promise<DirectoryListing | null>;
+  listHostDirectory: (path: string, page?: WorkspaceListOptions) => Promise<HostDirectoryListing | null>;
   createHostDirectory: (parentPath: string, name: string) => Promise<{ path: string; name: string } | null>;
   addWorkspaceToActiveHost: (
     name: string,

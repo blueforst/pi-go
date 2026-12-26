@@ -325,6 +325,15 @@ export interface WorkspaceFileListing {
   totalEntries?: number;
 }
 
+export interface HostDirectoryListing {
+  path: string;
+  parent?: string;
+  directories: Array<{ name: string; path: string }>;
+  snapshotId?: string;
+  offset?: number;
+  totalEntries?: number;
+}
+
 export interface WorkspaceFileReadResult {
   relativePath: string;
   content: string;
@@ -570,7 +579,7 @@ export type ClientRpcRequest =
   | { id: string; method: 'workspaces.gitChanges'; params: { workspaceId: string } & WorkspaceGitOptions }
   | { id: string; method: 'workspaces.gitBranches'; params: { workspaceId: string; page?: WorkspaceGitBranchPage } }
   | { id: string; method: 'workspaces.gitCheckout'; params: { workspaceId: string; branch: string; create?: boolean; refreshSeparately?: boolean } }
-  | { id: string; method: 'directoryPicker.list'; params: { path?: string } }
+  | { id: string; method: 'directoryPicker.list'; params: { path?: string } & WorkspaceListOptions }
   | { id: string; method: 'directoryPicker.createDirectory'; params: { parentPath: string; name: string } }
   | { id: string; method: 'sessions.list'; params?: { workspaceId?: string } }
   | {

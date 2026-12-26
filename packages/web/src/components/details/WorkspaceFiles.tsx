@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowClockwise, ArrowLeft, CaretRight, FileCode, FolderSimple } from '@phosphor-icons/react';
 import type { WorkspaceFileListing, WorkspaceFileReadResult } from '@pi-go/protocol';
 import { formatBytes } from '../../lib/format';
+import { directoryPage } from '../../lib/directoryPage';
 import { FilePreview } from './FilePreview';
 import { useAppFields } from '../../store/useAppFields';
 import { ListFilter } from '../ui/ListFilter';
@@ -49,13 +50,9 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
 
   if (previewFile) return <FilePreview previewFile={previewFile} closePreview={closePreview} />;
 
-  // Older Hosts return all files. Keep filtering and pagination functional during upgrades.
-  const q = fileSearch.trim().toLowerCase();
-  const entries = data?.entries ?? [];
-  const filtered = data?.totalEntries === undefined && q ? entries.filter(e => e.name.toLowerCase().includes(q)) : entries;
-  const offset = data?.offset ?? location.offset;
-  const total = data?.totalEntries ?? filtered.length;
-  const visibleEntries = data?.totalEntries === undefined ? filtered.slice(offset, offset + pageSize) : filtered;
+  const { items: visibleEntries, offset, total } = directoryPage(
+    data?.entries ?? [], data ?? undefined, fileSearch, location.offset, pageSize
+  );
 
   return (
     <div className="space-y-2.5">
@@ -141,7 +138,7 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
           )}
           {visibleEntries.length === 0 ? (
             <div className="p-3.5 text-center text-xs dsh-text-ter">
-              {q ? `未找到匹配「${fileSearch}」的文件` : '当前目录为空'}
+              {fileSearch.trim() ? `未找到匹配「${fileSearch}」的文件` : '当前目录为空'}
             </div>
           ) : (
             visibleEntries.map((ent, idx) => (

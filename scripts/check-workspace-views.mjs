@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { checkDirectoryPicker } from './check-directory-picker.mjs';
 
 function git(cwd, ...args) {
   return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
@@ -91,12 +92,18 @@ export async function checkWorkspaceViews(browser, host, root, until) {
   const times = [];
   const branchViews = [];
   let legacyBranches = false;
+  let legacyPicker = false;
   let uncachedChanges = false;
   let gate;
   host.runRpc = async function (req, device) {
     calls.push(req);
-    const delay = gate && !gate.ready && req.method === gate.method && req.params.workspaceId === gate.workspaceId ? gate : null;
+    const target = req.method === 'directoryPicker.list' ? req.params.path : req.params?.workspaceId;
+    const delay = gate && !gate.ready && req.method === gate.method && target === gate.workspaceId ? gate : null;
     const start = performance.now();
+    if (legacyPicker && req.method === 'directoryPicker.list') {
+      const { path, parent, directories } = await original.call(this, { ...req, params: { path: req.params.path } }, device);
+      return { path, parent, directories };
+    }
     const result = req.method === 'sessions.ctxStatus' ? {
       installed: true, sessionId: null, fetchedAt: Date.now(), rawText: '', availableCommands: [],
       fields: { warnings: [], historianRunner: 'fixture-' + req.params.workspaceId }
@@ -158,6 +165,10 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await button('连接并绑定宿主机').click();
     await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
     await choose(first);
+    await checkDirectoryPicker(page, root, {
+      calls, button, hold, flush, legacy: value => { legacyPicker = value; },
+      waitForReply: () => until(() => gate.ready, 'delayed picker page')
+    });
     const refreshStatus = page.getByTitle('刷新 ctx-status').first();
     const runner = page.getByTitle('配置 Magic Context 模型').first();
     await refreshStatus.click();

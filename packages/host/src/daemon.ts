@@ -1467,7 +1467,7 @@ export class PiGoHostDaemon {
       }
 
       case 'directoryPicker.list':
-        return listHostDirectory(req.params.path);
+        return listHostDirectory(req.params.path, req.params, this.directories);
 
       case 'directoryPicker.createDirectory':
         return createHostDirectory(req.params.parentPath, req.params.name);

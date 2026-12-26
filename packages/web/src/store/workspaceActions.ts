@@ -1,8 +1,8 @@
-import type { HostDiskUsageResult } from '@pi-go/protocol';
+import type { HostDirectoryListing, HostDiskUsageResult } from '@pi-go/protocol';
 import { workspacePathKey } from '../lib/workspacePath';
 import type { HostActionContext } from './actionContext';
 import { removeWorkspaceDraft } from './composerDrafts';
-import type { AppState, DirectoryListing, HostItem, WorkspaceItem } from './types';
+import type { AppState, HostItem, WorkspaceItem } from './types';
 
 type WorkspaceActions = Pick<AppState,
   'listHostDirectory' | 'createHostDirectory' | 'addWorkspaceToActiveHost' | 'renameWorkspace' | 'removeWorkspace' | 'fetchDiskUsage'
@@ -38,11 +38,11 @@ export function createWorkspaceActions({ get, set, transport, captureConnection 
   }
 
   return {
-    listHostDirectory: async path => {
+    listHostDirectory: async (path, page) => {
       const current = captureConnection();
       if (!current()) return null;
       try {
-        const result = await transport.rpc<DirectoryListing>({ method: 'directoryPicker.list', params: { path } });
+        const result = await transport.rpc<HostDirectoryListing>({ method: 'directoryPicker.list', params: { ...page, path } });
         return current() ? result : null;
       } catch (error) {
         if (!current()) return null;

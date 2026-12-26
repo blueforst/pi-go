@@ -5,6 +5,7 @@ import { ListingSnapshots } from './listing-snapshots.js';
 import { PageIndex, pageOffset } from './page-index.js';
 
 type Entry = { name: string; kind: 'd' | 'l' | 'f' };
+type View = 'workspace' | 'picker';
 type Snapshot = { root: string; stamp: string; rows: PageIndex<Entry> };
 type Rows = { entries: Dirent[] } | { index: PageIndex<Entry>; snapshotId: string };
 const BLOCK = 120;
@@ -22,12 +23,16 @@ function describe(item: Dirent): Entry {
   return { name: item.name, kind: item.isDirectory() ? 'd' : item.isSymbolicLink() ? 'l' : 'f' };
 }
 
-async function scan(real: string) {
+async function scan(real: string, view: View) {
   const entries = await fs.readdir(real, { withFileTypes: true });
   if (entries.length > 4096) await setImmediate();
   const directories: Dirent[] = [];
   const files: Dirent[] = [];
   for (const item of entries) {
+    if (view === 'picker') {
+      if (item.isDirectory() && !item.name.startsWith('.')) directories.push(item);
+      continue;
+    }
     if (item.name === '.git') continue;
     if (item.isDirectory()) directories.push(item);
     else if (item.isFile() || item.isSymbolicLink()) files.push(item);
@@ -50,8 +55,8 @@ export class WorkspaceDirectoryCache {
     this.snapshots.clear();
   }
 
-  async load(workspace: string, real: string, snapshotId?: string): Promise<Rows> {
-    const root = JSON.stringify([workspace, real]);
+  async load(workspace: string, real: string, view: View, snapshotId?: string): Promise<Rows> {
+    const root = JSON.stringify([workspace, real, view]);
     const st = await fs.lstat(real, { bigint: true });
     if (!st.isDirectory()) throw new Error('目录已变化，请刷新后重试');
     const stamp = [st.dev, st.ino, st.ctimeNs, st.mtimeNs, st.size].join('/');
@@ -63,7 +68,7 @@ export class WorkspaceDirectoryCache {
     const key = JSON.stringify([root, stamp]);
     const active = this.pending.get(key);
     if (active) return active;
-    const build: Promise<Rows> = this.build(real, index => {
+    const build: Promise<Rows> = this.build(real, view, index => {
       if (this.pending.get(key) !== build) return '';
       return this.snapshots.retain({ root, stamp, rows: index }, index.bytes);
     });
@@ -75,9 +80,9 @@ export class WorkspaceDirectoryCache {
     }
   }
 
-  private async build(real: string, retain: (index: PageIndex<Entry>) => string): Promise<Rows> {
-    const entries = await scan(real);
-    if (entries.length <= BLOCK) return { entries };
+  private async build(real: string, view: View, retain: (index: PageIndex<Entry>) => string): Promise<Rows> {
+    const entries = await scan(real, view);
+    if (entries.length <= (view === 'picker' ? 60 : BLOCK)) return { entries };
     if (entries.length > 4096) await setImmediate();
     const index = new PageIndex<Entry>(matches, BLOCK, this.budget, {
       encode: rows => rows.map(row => row.kind + row.name).join('\0'),
@@ -98,13 +103,13 @@ export class WorkspaceDirectoryCache {
 }
 
 export async function directoryPage(
-  workspace: string, real: string, options: WorkspaceListOptions, cache?: WorkspaceDirectoryCache
+  workspace: string, real: string, options: WorkspaceListOptions, cache?: WorkspaceDirectoryCache, view: View = 'workspace'
 ) {
   const input = options.query ?? '';
   if (typeof input !== 'string' || input.length > 512) throw new Error('文件筛选内容过长');
   const query = input.trim().toLowerCase();
   const limit = options.limit === undefined ? undefined : Math.max(1, Math.min(300, Math.trunc(options.limit) || 1));
-  const rows = limit && cache ? await cache.load(workspace, real, options.snapshotId) : { entries: await scan(real) };
+  const rows = limit && cache ? await cache.load(workspace, real, view, options.snapshotId) : { entries: await scan(real, view) };
   if ('index' in rows) {
     return { ...await rows.index.page(query, options.offset ?? 0, limit), snapshotId: rows.snapshotId };
   }
