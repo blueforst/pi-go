@@ -4,6 +4,7 @@ mod command_capture;
 mod dependencies;
 mod desktop_env;
 mod host_bundle;
+mod install_recovery;
 mod local_host;
 mod runtime_install;
 
@@ -490,6 +491,10 @@ fn install_with_dependencies(
         }
     };
     let root = desktop_runtime_root();
+    let _lock = match install_recovery::begin(&root) {
+        Ok(lock) => lock,
+        Err(e) => return DesktopInstallResult::failure(source, e),
+    };
     let path = build_effective_path();
     let report =
         match dependencies::ensure(&root, &root.join("downloads"), &path, needs_npm, announce) {
@@ -796,7 +801,10 @@ fn start_local_host(
     host_name: Option<String>,
 ) -> Result<LocalHostStatus, String> {
     let target_port = resolve_target_port(port);
+    // Start cancellation also covers any pending installation recovery.
+    let mut _lock = None;
     state.start(target_port, || {
+        _lock = install_recovery::resume(&desktop_runtime_root())?;
         let path_env = build_effective_path();
         #[cfg(windows)]
         let path_env = dependencies::host_path(&desktop_runtime_root(), path_env);

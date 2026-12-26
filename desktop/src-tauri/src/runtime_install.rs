@@ -1,4 +1,6 @@
-use super::{extract_semver, find_bin_in_dir, run_command_capture, DesktopInstallResult};
+use super::{
+    extract_semver, find_bin_in_dir, install_recovery, run_command_capture, DesktopInstallResult,
+};
 use std::fs;
 use std::path::Path;
 
@@ -25,20 +27,24 @@ pub(super) fn stage_directory<T>(
     prepare: impl FnOnce(&Path, &Path) -> Result<T, String>,
 ) -> Result<T, String> {
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let temp = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
+    let temp = install_recovery::stage(root, name).map_err(|e| e.to_string())?;
     let stage = temp.path().join("stage");
     // The callback creates the directory. On Windows a rename cannot
     // replace even an empty directory at the destination.
     let result = prepare(temp.path(), &stage)?;
+    if !stage.is_dir() {
+        return Err(format!("未找到 {name} 安装目录，已保留原安装"));
+    }
     let dest = root.join(name);
     let backup = temp.path().join("previous");
-    if dest.exists() {
+    let replacing = install_recovery::present(&dest)?;
+    if replacing {
         fs::rename(&dest, &backup).map_err(|e| {
             format!("无法备份 {name}，请先停止本机 Host 并关闭正在使用它的进程 ({e})")
         })?;
     }
     if let Err(e) = fs::rename(&stage, &dest) {
-        if backup.exists() && fs::rename(&backup, &dest).is_err() {
+        if replacing && fs::rename(&backup, &dest).is_err() {
             let _ = temp.keep();
             return Err(format!(
                 "写入 {name} 失败，原安装保留在 {} ({e})",

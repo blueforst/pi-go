@@ -81,8 +81,10 @@ pub(super) fn desktop_env_status(
     check_latest: Option<bool>,
     pi_package: Option<String>,
 ) -> DesktopEnvStatus {
-    let path_env = build_effective_path();
     let root = desktop_runtime_root();
+    // If an installer is active, simply inspect the current live version.
+    let _ = crate::install_recovery::resume(&root);
+    let path_env = build_effective_path();
     let host_found = resolve_local_host_binary(&path_env);
     let (host_installed, host_managed, host_version, host_build_id, host_path) = match host_found {
         Some(LocalHostBinary {
