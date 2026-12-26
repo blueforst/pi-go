@@ -21,7 +21,7 @@ export function buildActivity(endDate: string, calendar: UsageActivity[], mode: 
   for (let i = 0; i < 365; i++) {
     const date = new Date(start + millis * i).toISOString().slice(0, 10);
     const column = Math.floor((i + padding) / 7);
-    if (date.endsWith('-01') && column < columns - 1) months.push({ label: Number(date.slice(5, 7)) + '月', column });
+    if (date.endsWith('-01')) months.push({ label: Number(date.slice(5, 7)) + '月', column });
     const day = byDate.get(date) ?? empty(date);
     if (mode === 'daily') {
       points.push({ ...day, endDate: date });

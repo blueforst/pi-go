@@ -10,10 +10,33 @@ import { Summary } from './Summary';
 import { Trend } from './Trend';
 import { count } from './format';
 
-const ranges = [
-  { value: 1, label: '今日' }, { value: 7, label: '7 天' }, { value: 30, label: '30 天' },
-  { value: 90, label: '90 天' }, { value: 365, label: '近一年' }, { value: 'all', label: '全部' }
+const mainRanges = [{ value: 7, label: '近 7 天' }, { value: 30, label: '近 30 天' }] as const;
+const moreRanges = [
+  { value: 1, label: '今日' }, { value: 90, label: '近 90 天' },
+  { value: 365, label: '近一年' }, { value: 'all', label: '全部' }
 ] as const;
+
+function RangeBar({ range, onChange }: { range: UsageRange; onChange: (range: UsageRange) => void }) {
+  const extra = moreRanges.find(item => item.value === range);
+  return (
+    <div className="usage-section-head usage-range-head">
+      <h3>时间范围</h3>
+      <div className="usage-ranges">
+        <Segmented label="统计时间范围" value={range} onChange={onChange} options={mainRanges} />
+        <label className="usage-extra" data-selected={Boolean(extra)} title="更多时间范围">
+          {extra?.label}<CaretDown size={12} />
+          <select aria-label="更多时间范围" value={extra?.value ?? ''} onChange={event => {
+            const next = moreRanges.find(item => String(item.value) === event.target.value);
+            if (next) onChange(next.value);
+          }}>
+            <option value="" disabled>更多时间范围</option>
+            {moreRanges.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </label>
+      </div>
+    </div>
+  );
+}
 
 function updateTime(report: HostUsageReport) {
   const date = new Date(report.generatedAt);
@@ -33,6 +56,7 @@ function Notes({ report }: { report: HostUsageReport }) {
         统计口径与数据来源 <CaretDown size={12} />
       </summary>
       <ul className="list-disc pl-5 mt-2 space-y-1">
+        <li>近一年活跃 {report.calendar.length} 天，当前连续 {report.currentStreak} 天，历史最长连续 {report.longestStreak} 天。</li>
         <li>按宿主机时区 {timeZone} 统计保留的 Pi 会话，包含归档和子智能体。分叉复制的消息按 ID 与时间去重，删除或撤回后会重新计算。</li>
         <li>每条有用量的模型回复记一次调用，一轮提问可能触发多次调用。缓存命中率为缓存读取占输入、缓存读取和缓存写入之和的比例。</li>
         <li>费用取自 Pi 会话记录的美元估算值。零费用也可能源于模型未配置单价，实际扣费以供应商账单为准。</li>
@@ -44,8 +68,8 @@ function Notes({ report }: { report: HostUsageReport }) {
   );
 }
 
-function Report({ data }: { data: HostUsageReport }) {
-  const { diagnostics, totals } = data;
+function Overview({ data }: { data: HostUsageReport }) {
+  const { diagnostics } = data;
   return (
     <>
       {(diagnostics.invalidEntries > 0 || diagnostics.unreadableFiles > 0) && (
@@ -56,7 +80,14 @@ function Report({ data }: { data: HostUsageReport }) {
       )}
       <Summary report={data} />
       <Activity report={data} />
-      {totals.requests > 0 ? (
+    </>
+  );
+}
+
+function Details({ data }: { data: HostUsageReport }) {
+  return (
+    <>
+      {data.totals.requests > 0 ? (
         <>
           <Trend report={data} />
           <Breakdown report={data} />
@@ -74,7 +105,7 @@ function Report({ data }: { data: HostUsageReport }) {
 }
 
 function ConnectedUsage({ hostId, name }: { hostId: string; name: string }) {
-  const [range, setRange] = useState<UsageRange>(30);
+  const [range, setRange] = useState<UsageRange>(7);
   const { data, loading, run, error } = useHostRequest<HostUsageReport>(hostId, 120_000);
   const [unsupported, setUnsupported] = useState(false);
   const load = useCallback((refresh: boolean) => {
@@ -98,7 +129,6 @@ function ConnectedUsage({ hostId, name }: { hostId: string; name: string }) {
             </span>
           )}
         </div>
-        <Segmented label="统计时间范围" value={range} onChange={setRange} options={ranges} className="usage-ranges" />
         <button type="button" onClick={() => load(true)} disabled={loading}
           className="usage-refresh dsh-glass-pill rounded-full inline-flex items-center justify-center gap-1 px-3 h-8 text-xs pressable"
           aria-label="刷新使用统计" title="重新读取宿主机会话记录">
@@ -112,12 +142,14 @@ function ConnectedUsage({ hostId, name }: { hostId: string; name: string }) {
           <button type="button" className="underline ml-auto shrink-0" onClick={() => load(true)}>重试</button>
         </div>
       )}
+      {report && <Overview data={report} />}
+      <RangeBar range={range} onChange={setRange} />
       {report && (
         <div className={switching ? 'usage-content usage-pending' : 'usage-content'}>
-          <Report data={report} />
+          <Details data={report} />
         </div>
       )}
-      {(!report || switching) && !failure && (
+      {!report && !failure && (
         <div role="status" className="usage-card dsh-glass-card flex justify-center items-center min-h-48 gap-2 text-xs dsh-text-sec">
           <span className="quiet-arc" /> 正在读取宿主机会话历史…
         </div>

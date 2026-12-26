@@ -5,14 +5,21 @@ import { join } from 'node:path';
 
 function sampleHistory() {
   const models = [
-    ['OpenCode Go', 'GLM-5.1'], ['Anthropic', 'Claude Sonnet 4.6'], ['OpenAI', 'GPT-5.4'],
-    ['OpenCode Go', 'DeepSeek V4 Flash'], ['Local', 'local-model-with-an-extra-long-name-for-mobile-layout']
+    ['OpenCode Go', 'GLM-5.1'], ['OpenCode Go', 'DeepSeek V4 Flash'], ['OpenAI', 'GPT-5.4'],
+    ['Anthropic', 'Claude Sonnet 4.6'], ['Local', 'local-model-with-an-extra-long-name-for-mobile-layout']
+  ];
+  // A small active week with idle stretches, plus a denser month with
+  // overlapping series, an unpriced model and very long labels.
+  const recent = [
+    [110, 635, 984, 1613, 1500, 304, 1430],
+    [192, 1276, 0, 0, 490, 52, 0],
+    [0, 0, 0, 0, 35, 0, 385]
   ];
   const rows = [];
   let monthly = 0;
   let today = 0;
   for (let day = 365; day >= 0; day--) {
-    if (day > 6 && day % 7 === 2) continue;
+    if (day > 37 || (day > 6 && day % 7 === 2)) continue;
     const date = new Date();
     date.setDate(date.getDate() - day);
     const point = (idx, role, extra) => {
@@ -22,8 +29,9 @@ function sampleHistory() {
     };
     point(0, 'user');
     for (const [i, [provider, model]] of models.entries()) {
-      if (i && day % (i + 4) === 3) continue;
-      const volume = (day * day * (8 - i) + 299 * (6 - i) + 47 * day) % (2100 - i * 250) + 4;
+      if (day > 6 && i && day % (i + 4) === 3) continue;
+      const volume = day < 7 ? recent[i]?.[6 - day] : (day * day * (8 - i) + 299 * (6 - i) + 47 * day) % (2100 - i * 250) + 4;
+      if (!volume) continue;
       const usage = { input: volume * 139, output: volume * 52, cacheRead: volume * 287, cacheWrite: volume * 12,
         ...(i === 4 ? {} : { cost: { total: volume * (i + 1) / 3300 } }) };
       if (day < 30) monthly += volume * 490;
@@ -52,6 +60,12 @@ export async function checkUsage(browser, host, width, until) {
     mkdirSync(capture, { recursive: true });
     if (tag === 'overview') await page.locator('.dsh-toast[data-open=true]').waitFor({ state: 'hidden' });
     await page.screenshot({ path: join(capture, 'usage-' + width + '-' + tag + '.png') });
+    if (tag === 'overview' || tag === 'dark') {
+      const first = await report.locator('.usage-activity').boundingBox();
+      const last = await report.locator('.usage-trend').boundingBox();
+      const clip = { ...first, height: last.y + last.height - first.y };
+      await page.screenshot({ clip, path: join(capture, 'usage-' + width + '-' + tag + '-charts.png') });
+    }
   };
   let reject = false;
   let held;
@@ -88,13 +102,26 @@ export async function checkUsage(browser, host, width, until) {
     await page.getByText('用量明细', { exact: true }).waitFor();
     await ready();
     assert.equal(await report.locator('.usage-days button').count(), 365);
-    assert.equal(await report.locator('.usage-row').count(), 5);
+    assert.equal(await report.locator('.usage-days > *').count(), 53 * 7);
+    assert.equal(await report.locator('.usage-row').count(), 3);
     assert(!await report.innerText().then(text => text.includes('private-')));
     assert(await report.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'usage page overflows');
     const curves = report.getByRole('slider').locator('svg path');
-    assert.equal(await curves.count(), 5);
+    assert.equal(await curves.count(), 3);
+    assert.equal(await button('近 7 天').getAttribute('aria-pressed'), 'true');
+    assert.equal(await report.locator('.usage-axis-x').count(), 7);
+    await report.getByText('每日 Token 趋势图', { exact: true }).waitFor();
     assert(await curves.evaluateAll(paths => paths.every(p => p.getAttribute('d').includes('C') && p.getTotalLength() > 0)));
     await snap('overview');
+    const activity = report.locator('.usage-days button');
+    await activity.last().focus();
+    await report.locator('.usage-activity-popover').waitFor();
+    await page.keyboard.press('ArrowLeft');
+    assert(await activity.nth(357).evaluate(el => el === document.activeElement));
+    await button('近 30 天').click();
+    await ready();
+    assert.equal(await curves.count(), 5);
+    assert.equal(await report.locator('.usage-row').count(), 5);
     await button('精确数值').click();
     await summary.getByText(monthly.toLocaleString('zh-CN'), { exact: true }).waitFor();
     await button('每周').click();
@@ -117,9 +144,9 @@ export async function checkUsage(browser, host, width, until) {
     await report.getByText('调用次数', { exact: true }).first().waitFor();
     await snap('detail');
     held = { wait: new Promise(resolve => { release = resolve; }) };
-    await button('7 天').click();
+    await button('近 7 天').click();
     await until(() => held.started, 'delayed usage report');
-    await button('今日').click();
+    await report.getByLabel('更多时间范围', { exact: true }).selectOption('1');
     await summary.waitFor();
     await button('简化数值').waitFor();
     await summary.getByText(today.toLocaleString('zh-CN'), { exact: true }).waitFor();
@@ -131,6 +158,12 @@ export async function checkUsage(browser, host, width, until) {
     await button('重试').click();
     await ready();
     assert.equal(await slider.getAttribute('aria-valuemax'), '23');
+    for (const option of ['90', '365', 'all']) {
+      await report.getByLabel('更多时间范围', { exact: true }).selectOption(option);
+      await ready();
+      assert(await report.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      assert(Number(await slider.getAttribute('aria-valuemax')) > 25);
+    }
     await page.keyboard.press('Escape');
     await page.getByPlaceholder('搜索设置…').fill('');
     await page.getByText('主题', { exact: true }).first().click();

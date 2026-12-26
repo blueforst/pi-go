@@ -16,12 +16,21 @@ export function Activity({ report }: { report: HostUsageReport }) {
   const [focus, setFocus] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const last = points.length - 1;
-  const selected = hover ?? focus ?? last;
-  const point = points[selected] ?? points[last]!;
+  const selected = hover ?? focus;
+  const point = selected === null ? undefined : points[selected];
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el) el.scrollLeft = el.scrollWidth;
+    if (!el) return;
+    el.scrollLeft = el.scrollWidth;
+    // A cut-off month can be read as a different month (e.g. 12 月 → 2 月).
+    const labels = new IntersectionObserver(entries => {
+      for (const { target, intersectionRatio } of entries) {
+        (target as HTMLElement).style.visibility = intersectionRatio > 0.98 ? 'visible' : 'hidden';
+      }
+    }, { root: el, threshold: [0, 0.98, 1] });
+    el.querySelectorAll('.usage-months span').forEach(node => labels.observe(node));
+    return () => labels.disconnect();
   }, [mode, report.endDate]);
 
   function navigate(e: KeyboardEvent<HTMLButtonElement>, i: number) {
@@ -35,26 +44,21 @@ export function Activity({ report }: { report: HostUsageReport }) {
   }
 
   return (
-    <section className="dsh-glass-card usage-card" aria-label="年度 Token 活动">
+    <section className="usage-card usage-activity" aria-label="年度 Token 活动">
       <div className="usage-section-head">
-        <h3>Token 活动<span>近一年</span></h3>
+        <h3>Token 活动</h3>
         <Segmented label="活动视图" options={modes} value={mode} onChange={v => {
           setFocus(null); setHover(null); setMode(v);
         }} />
       </div>
-      <div className="usage-streak dsh-text-sec">
-        <span>当前连续 <strong>{report.currentStreak}</strong> 天</span>
-        <span>最长连续 <strong>{report.longestStreak}</strong> 天</span>
-        <span>活跃 <strong>{report.calendar.length}</strong> 天</span>
-      </div>
       <div className="usage-calendar-scroll quiet-scroll" ref={scroller}>
         <div className="usage-calendar">
-          <div className="usage-months" aria-hidden="true">
-            {months.map(m => <span key={m.column} style={{ left: (100 * m.column / columns) + '%' }}>{m.label}</span>)}
-          </div>
           <div className={daily ? 'usage-days' : 'usage-weeks'}
             style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
             onPointerLeave={() => setHover(null)} role="group" aria-label="使用箭头键查看日期与用量">
+            {daily && Array.from({ length: columns * 7 - points.length }, (_, i) => (
+              <span key={i} aria-hidden="true" data-level="0" />
+            ))}
             {points.map((p, i) => {
               const ratio = p.totalTokens / max;
               const level = p.totalTokens ? Math.max(1, Math.ceil(Math.sqrt(ratio) * 5)) : 0;
@@ -65,26 +69,23 @@ export function Activity({ report }: { report: HostUsageReport }) {
                     gridColumn: Math.floor((i + padding) / 7) + 1, gridRow: (i + padding) % 7 + 1
                   } : undefined}
                   onPointerEnter={e => { if (e.pointerType === 'mouse') setHover(i); }}
-                  onKeyDown={e => navigate(e, i)} onClick={() => setFocus(i)} onFocus={() => setFocus(i)}>
+                  onKeyDown={e => navigate(e, i)} onClick={() => setFocus(i)} onFocus={() => setFocus(i)} onBlur={() => setFocus(null)}>
                   {!daily && <span style={{ height: Math.max(1, ratio * 100) + '%' }} />}
                 </button>
               );
             })}
           </div>
+          <div className="usage-months" aria-hidden="true">
+            {months.map(m => <span key={m.column} style={{ left: `min(${100 * m.column / columns}%, 100% - 2.2em)` }}>{m.label}</span>)}
+          </div>
         </div>
       </div>
-      <div className="usage-activity-footer">
-        <div aria-live="polite" className="tabular">
+      {point && (
+        <div className="usage-activity-popover tabular" aria-live="polite">
           <strong>{daily ? point.date : dayLabel(point.date) + ' – ' + dayLabel(point.endDate)}</strong>
           <span>{summarizeActivity(point)}</span>
         </div>
-        <span className="usage-scroll-note">左右滑动查看全年</span>
-        {daily && (
-          <div className="inline-flex items-center gap-[3px] text-[10.5px]" aria-hidden="true">
-            少{[0, 1, 2, 3, 4, 5].map(i => <i key={i} data-level={i} />)}多
-          </div>
-        )}
-      </div>
+      )}
     </section>
   );
 }

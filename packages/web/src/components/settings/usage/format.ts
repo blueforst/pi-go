@@ -31,7 +31,7 @@ export function modelLabel(item: UsageBreakdown, models: UsageBreakdown[]) {
   return models.some(m => m !== item && m.model === item.model) ? item.provider + '/' + item.model : item.model;
 }
 
-export const colors = ['var(--dsh-accent)', '#179d86', '#9871d2', '#d78a34', '#4796c8', '#c76188', '#8090a9'];
+export const colors = ['var(--usage-blue)', 'var(--usage-green)', 'var(--usage-purple)', '#df912d', '#159eb7', '#ce678d', '#8291a8'];
 
 export function summarizeActivity(day: UsageActivity) {
   return `${count(day.totalTokens)} Token · ${count(day.turns)} 轮 · ${cost(day, true)}`;

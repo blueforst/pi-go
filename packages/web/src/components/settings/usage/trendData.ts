@@ -28,15 +28,14 @@ export function trendSeries(report: HostUsageReport, metric: Metric) {
 
 export function bucketLabel(point: UsageBucket, exact = false) {
   if (point.hour !== undefined) return String(point.hour).padStart(2, '0') + ':00';
-  if (!exact) return dayLabel(point.date);
+  if (!exact) return Number(point.date.slice(5, 7)) + '月' + Number(point.date.slice(8)) + '日';
   return point.date === point.endDate ? point.date : point.date + ' – ' + dayLabel(point.endDate);
 }
 
 export function plotScale(max: number, metric: Metric) {
-  if (max <= 0) return metric === 'totalCost' ? 0.04 : 4;
-  const magnitude = 10 ** Math.floor(Math.log10(max / 4));
-  const step = ([1, 2, 2.5, 5, 10].find(n => n * magnitude >= max / 4) ?? 10) * magnitude;
-  return 4 * (metric === 'totalCost' ? step : Math.ceil(step));
+  // The scale is shared across the visible series. Keep the plot height for
+  // actual data, even for small charges or a single call.
+  return max > 0 ? max : metric === 'totalCost' ? 0.01 : 1;
 }
 
 // With equally spaced buckets, the harmonic mean gives a continuous
