@@ -192,6 +192,7 @@ export function SettingsPane() {
     updateModelConfig,
     deleteCustomModel,
     revokeDevice,
+    revokingDevice,
     togglePlugin,
     fetchMagicContextConfig,
     updateMagicContextConfig,
@@ -3473,8 +3474,8 @@ export function SettingsPane() {
                           <div className="text-xs dsh-text-ter font-mono truncate">{d.platform} · {d.publicKey}</div>
                         </div>
                         {!d.name.includes('当前') && (
-                          <button type="button" onClick={() => revokeDevice(d.id)} className="px-3 py-1.5 rounded-full text-xs font-medium shrink-0 pressable" style={{ background: 'color-mix(in srgb, var(--dsh-err) 12%, transparent)', color: 'var(--dsh-err)' }}>
-                            吊销
+                          <button type="button" disabled={Boolean(revokingDevice)} onClick={() => void revokeDevice(d.id)} className="px-3 py-1.5 rounded-full text-xs font-medium shrink-0 pressable" style={{ background: 'color-mix(in srgb, var(--dsh-err) 12%, transparent)', color: 'var(--dsh-err)' }}>
+                            {revokingDevice?.id === d.id ? '吊销中…' : '吊销'}
                           </button>
                         )}
                       </div>

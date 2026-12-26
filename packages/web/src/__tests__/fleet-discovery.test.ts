@@ -215,6 +215,43 @@ describe('Web Relay auto-discovery & fleet trusted-device sync controls', () => 
     expect(toasts).toContain('已自动发现同 Relay 主机「Sibling Linux」');
   });
 
+  it('does not remove a device before confirmation, across a failure or on a different host', async () => {
+    const device = { id: 'phone', publicKey: 'pub', name: 'Phone', platform: 'web', addedAt: new Date().toISOString() };
+    useAppStore.setState({ connectedHostId: 'host-a', trustedDevices: [device] });
+    vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockRejectedValueOnce(new Error('disk full'));
+    const request = useAppStore.getState().revokeDevice(device.id);
+    expect(useAppStore.getState().trustedDevices).toEqual([device]);
+    expect(await request).toBe(false);
+    expect(useAppStore.getState().trustedDevices).toEqual([device]);
+    expect(toasts.at(-1)).toContain('disk full');
+    let finish!: () => void;
+    rpc.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ revoked: true, devices: [] });
+    }));
+    const late = useAppStore.getState().revokeDevice(device.id);
+    useAppStore.setState({ activeHostId: 'host-b', connectedHostId: 'host-b' });
+    finish();
+    expect(await late).toBe(false);
+    expect(useAppStore.getState().trustedDevices).toEqual([device]);
+    expect(toasts).toHaveLength(1);
+    rpc.mockResolvedValueOnce({ revoked: true, devices: [], relayConnected: false });
+    expect(await useAppStore.getState().revokeDevice(device.id)).toBe(true);
+    expect(useAppStore.getState().trustedDevices).toEqual([]);
+    expect(toasts.at(-1)).not.toContain('已同步');
+  });
+
+  it('ignores old fleet updates while another host is loading', async () => {
+    useAppStore.setState({ connectedHostId: 'host-a', hostFleetDeviceSync: true });
+    vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
+    vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ fleetDeviceSync: false, devices: [] });
+    const pending = useAppStore.getState().setHostFleetDeviceSync(false);
+    useAppStore.setState({ activeHostId: 'host-b', connectedHostId: 'host-b' });
+    expect(await pending).toBe(false);
+    expect(useAppStore.getState().hostFleetDeviceSync).toBe(true);
+    expect(toasts).toEqual([]);
+  });
+
   it('toggles per-host fleet device sync via RPC and applies live devices_updated events', async () => {
     let onEventCb: ((msg: HostRpcMessage) => void) | undefined;
     vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockImplementation(async (params) => {

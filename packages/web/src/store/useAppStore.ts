@@ -917,6 +917,7 @@ export interface AppState {
   hostFleetDeviceSync: boolean;
   relayFleetSyncEnabled: boolean;
   hostFleetSyncSaving: boolean;
+  revokingDevice: { id: string } | null;
   enabledPlugins: Record<string, boolean>;
   magicContextConfig: MagicContextConfigResult | null;
   piSettings: PiSettingsState | null;
@@ -1088,7 +1089,7 @@ export interface AppState {
     }
   ) => Promise<boolean>;
   deleteCustomModel: (providerId: string, modelId: string) => Promise<boolean>;
-  revokeDevice: (deviceId: string) => void;
+  revokeDevice: (deviceId: string) => Promise<boolean>;
   setHostFleetDeviceSync: (enabled: boolean) => Promise<boolean>;
   togglePlugin: (key: string) => void;
   fetchMagicContextConfig: () => Promise<MagicContextConfigResult | null>;
@@ -1116,6 +1117,12 @@ function currentHostConnection(hostId: string, generation: number): boolean {
   const state = useAppStore.getState();
   return generation === hydrationSeq && state.activeHostId === hostId && state.connectedHostId === hostId &&
     liveTransport.isConnected && (!liveTransport.targetHostId || liveTransport.targetHostId === hostId);
+}
+
+function activeConnectionGuard(): () => boolean {
+  const { activeHostId } = useAppStore.getState();
+  const generation = hydrationSeq;
+  return () => currentHostConnection(activeHostId, generation);
 }
 
 type ProviderWrite = Extract<Parameters<typeof liveTransport.rpc>[0], {
@@ -1697,6 +1704,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   hostFleetDeviceSync: true,
   relayFleetSyncEnabled: true,
   hostFleetSyncSaving: false,
+  revokingDevice: null,
   enabledPlugins: loadEnabledPlugins(),
   magicContextConfig: null,
   piSettings: null,
@@ -2634,7 +2642,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       blankWsId: h.workspaces[0]?.id ?? '',
       sidebarWorkspaceId: null,
       leftOpenOverlay: false,
-      ...(s.activeHostId !== activeHostId ? { pendingUiRequests: [], piSettings: null, settingsOpen: false } : {})
+      ...(s.activeHostId !== activeHostId ? {
+        pendingUiRequests: [], piSettings: null, settingsOpen: false, hostFleetSyncSaving: false, revokingDevice: null
+      } : {})
     });
     // Explicit re-selection must also recover a half-open socket.
     void s.connectSavedHost(activeHostId);
@@ -4087,24 +4097,40 @@ export const useAppStore = create<AppState>((set, get) => ({
     method: 'models.deleteCustom', params: { providerId, modelId }
   }, `已移除自定义模型 ${modelId}`),
 
-  revokeDevice: (deviceId) => {
-    const syncActive = get().hostFleetDeviceSync && get().relayFleetSyncEnabled;
-    set((s) => ({ trustedDevices: s.trustedDevices.filter((d) => d.id !== deviceId) }));
-    if (liveTransport.isConnected) {
-      void liveTransport.rpc({ method: 'devices.revoke', params: { deviceId } }).catch(() => {});
+  revokeDevice: async (deviceId) => {
+    const s = get();
+    const current = activeConnectionGuard();
+    if (!current()) {
+      s.showToast('请先连接对应宿主机');
+      return false;
     }
-    get().showToast(
-      syncActive
-        ? '已吊销该设备并同步至同 Relay 其他宿主机'
-        : '已吊销该设备，Relay 已实时断开连接'
-    );
+    if (s.revokingDevice) return false;
+    const request = { id: deviceId };
+    set({ revokingDevice: request });
+    try {
+      const res = await liveTransport.rpc<{ revoked: boolean; devices?: TrustedDeviceSummary[] }>({
+        method: 'devices.revoke', params: { deviceId }
+      });
+      if (!current()) return false;
+      if (Array.isArray(res.devices)) set({ trustedDevices: res.devices });
+      else if (res.revoked) set(cur => ({ trustedDevices: cur.trustedDevices.filter(d => d.id !== deviceId) }));
+      s.showToast(res.revoked ? '已从当前宿主机吊销设备' : '该设备已不在信任列表中');
+      return res.revoked;
+    } catch (err) {
+      if (current()) s.showToast(`吊销设备失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    } finally {
+      if (get().revokingDevice === request) set({ revokingDevice: null });
+    }
   },
 
   setHostFleetDeviceSync: async (enabled) => {
-    if (!liveTransport.isConnected) {
-      get().showToast('请先连接宿主机');
+    const current = activeConnectionGuard();
+    if (!current()) {
+      get().showToast('请先连接对应宿主机');
       return false;
     }
+    if (get().hostFleetSyncSaving) return false;
     set({ hostFleetSyncSaving: true });
     try {
       const res = await liveTransport.rpc<{
@@ -4115,6 +4141,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         method: 'devices.setFleetSync',
         params: { enabled }
       });
+      if (!current()) return false;
       set({
         ...(Array.isArray(res?.devices) ? { trustedDevices: res.devices } : {}),
         hostFleetDeviceSync: res?.fleetDeviceSync !== undefined ? Boolean(res.fleetDeviceSync) : enabled,
@@ -4125,11 +4152,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       get().showToast(
         enabled
-          ? '已开启同 Relay 信任设备自动同步，其他主机将自动互通'
-          : '已关闭本机自动同步，仅信任单独配对的设备'
+          ? '已允许本机通过 Relay 同步信任设备'
+          : '已关闭本机自动同步，现有信任设备保持不变'
       );
       return true;
     } catch (err) {
+      if (!current()) return false;
       set({ hostFleetSyncSaving: false });
       get().showToast(`更新同步设置失败：${err instanceof Error ? err.message : String(err)}`);
       return false;
@@ -4646,6 +4674,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           providerWarnings: provRes.warnings ?? [],
           enabledModelKeys: provRes.enabledModels ?? enabledKeys(providers),
           providerSaving: false,
+          hostFleetSyncSaving: false,
+          revokingDevice: null,
           defaultModelKey: nextDefault,
           activeModelKey: activeEntry?.key || nextActiveModelKey,
           activeThinking: nextActiveThinking,

@@ -66,6 +66,31 @@ it('does not replace CLI changes with the daemon startup config or expose settin
   }
 });
 
+it('saves the fleet switch on top of the latest CLI changes and publishes only successful writes', async () => {
+  const daemon = new PiGoHostDaemon({ store, forceMockPi: true });
+  const update = (enabled: boolean) => daemon['dispatchRpc']({
+    id: 'mode', method: 'devices.setFleetSync', params: { enabled }
+  });
+  try {
+    const old = store.loadOrCreateConfig();
+    store.saveConfig({ ...old, hostName: 'New name', titleSummaryModel: 'local/custom' });
+    await update(false);
+    expect(store.readConfig()).toMatchObject({
+      hostName: 'New name', titleSummaryModel: 'local/custom', fleetDeviceSync: false
+    });
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+    await expect(update(true)).rejects.toThrow('disk full');
+    expect(daemon.config.fleetDeviceSync).toBe(false);
+    expect(store.readConfig()!.fleetDeviceSync).toBe(false);
+    fs.writeFileSync(store.devicesPath, '{');
+    await expect(update(true)).rejects.toThrow('HOST_STORE_INVALID');
+    expect(store.readConfig()!.fleetDeviceSync).toBe(false);
+    expect(daemon.config.fleetDeviceSync).toBe(false);
+  } finally {
+    await daemon.stop();
+  }
+});
+
 it('keeps the Host alive and reports degraded health until a damaged device registry is repaired', async () => {
   store.loadOrCreateConfig({ listenPort: 0 });
   const daemon = new PiGoHostDaemon({ store, forceMockPi: true });

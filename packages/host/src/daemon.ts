@@ -425,6 +425,14 @@ export class PiGoHostDaemon {
     this.relayWs.send(JSON.stringify({ type: 'host_whitelist_sync', allowedClientPubKeys }));
   }
 
+  private latestHostConfig(): HostConfig {
+    const nextConfig = this.store.readConfig();
+    if (!nextConfig || nextConfig.identity.id !== this.config.identity.id) {
+      throw new Error('HOST_CONFIG_CHANGED: 宿主机配置已移除或身份已变更，请检查配置并重启');
+    }
+    return nextConfig;
+  }
+
   private isFleetDeviceSyncEnabled(): boolean {
     return this.config.fleetDeviceSync !== false;
   }
@@ -1218,10 +1226,7 @@ export class PiGoHostDaemon {
       case 'host.updateSettings': {
         // Merge only the requested fields into the latest disk config. The CLI
         // can change relay settings and update keys while this daemon runs.
-        const nextConfig = this.store.readConfig();
-        if (!nextConfig || nextConfig.identity.id !== this.config.identity.id) {
-          throw new Error('HOST_CONFIG_CHANGED: 宿主机配置已移除或身份已变更，请检查配置并重启');
-        }
+        const nextConfig = this.latestHostConfig();
         if (req.params.titleSummaryModel !== undefined) {
           const nextModel = req.params.titleSummaryModel.trim();
           if (nextModel) {
@@ -1872,20 +1877,21 @@ export class PiGoHostDaemon {
 
       case 'devices.setFleetSync': {
         const enabled = Boolean(req.params.enabled);
+        const devices = this.store.listDevices();
+        this.store.saveConfig({ ...this.latestHostConfig(), fleetDeviceSync: enabled });
         this.config = { ...this.config, fleetDeviceSync: enabled };
-        this.store.saveConfig(this.config);
         if (this.relayWs?.readyState === WebSocket.OPEN) {
           this.relayWs.send(
             JSON.stringify({
               type: 'host_fleet_sync_mode',
               fleetDeviceSync: enabled,
-              ...(enabled ? { trustedDevices: this.store.listDevices() } : {})
+              ...(enabled ? { trustedDevices: devices } : {})
             })
           );
         }
         this.broadcastDevicesUpdated();
         return {
-          devices: this.store.listDevices(),
+          devices,
           fleetDeviceSync: enabled,
           relayFleetSyncEnabled: this.relayFleetSyncEnabled,
           relayConnected: Boolean(this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN)
