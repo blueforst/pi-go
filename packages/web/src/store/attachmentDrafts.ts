@@ -59,12 +59,11 @@ function merge(key: string, files: Draft) {
   if (missing.length) setAttachmentDraft(key, [...missing, ...existing]);
 }
 
-export function rebindAttachmentDraft(hostId: string, fromId: string, toId: string) {
-  if (fromId === toId) return;
-  const from = composerKey({ hostId, chatId: fromId, workspaceId: '' });
+export function rebindAttachmentDraft(from: string, to: string) {
+  if (from === to) return;
   const existing = getAttachmentDraft(from);
   if (!existing.length) return;
-  merge(composerKey({ hostId, chatId: toId, workspaceId: '' }), existing);
+  merge(to, existing);
   setAttachmentDraft(from, empty);
 }
 

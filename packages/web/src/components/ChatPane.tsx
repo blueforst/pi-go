@@ -1050,7 +1050,8 @@ export function ChatPane({
               <div className="space-y-0.5">
                 <h1 className="text-[20px] font-bold tracking-tight">{greeting()}，想让 Pi 做点什么？</h1>
                 <p className="text-xs dsh-text-sec">
-                  已连接 <span className="font-medium" style={{ color: 'var(--dsh-text)' }}>{host.name}</span> · 选择工作区后即可开始
+                  已连接 <span className="font-medium" style={{ color: 'var(--dsh-text)' }}>{host.name}</span>
+                  {!ws && ' · 选择工作区后即可发送'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs dsh-text-sec">

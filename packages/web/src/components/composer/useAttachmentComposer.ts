@@ -42,11 +42,6 @@ export function useAttachmentComposer(scope: ComposerScope, createFailed: boolea
       showToast('当前宿主机不支持聊天附件，请先更新 Host');
       return false;
     }
-    if (!chatId && !workspaceId) {
-      showToast('请先选择工作区');
-      useAppStore.getState().setActiveSheet('picker');
-      return false;
-    }
     return !active.current;
   }
 
@@ -78,6 +73,11 @@ export function useAttachmentComposer(scope: ComposerScope, createFailed: boolea
   async function submit(original: string) {
     if (!ready() || !files.length) return;
     if (original.startsWith('/')) return showToast('请将斜杠指令和附件分开发送');
+    if (!chatId && !workspaceId) {
+      showToast('附件已保留在本机，请选择工作区后再次发送');
+      useAppStore.getState().setActiveSheet('picker');
+      return;
+    }
     if (isPendingChatId(chatId) && !createFailed) return showToast('新对话正在创建，完成后即可发送附件');
     const target: AttachmentTarget = chatId && !createFailed ? { sessionId: chatId } : { workspaceId };
     const attempt = new AbortController();

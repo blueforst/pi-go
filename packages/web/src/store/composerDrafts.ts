@@ -56,24 +56,24 @@ export function removeWorkspaceDraft(hostId: string, workspaceId: string) {
   setDraftText(key, '');
 }
 
-export function rebindComposerDraft(hostId: string, fromId: string, toId: string): void {
-  if (fromId === toId) return;
-  rebindAttachmentDraft(hostId, fromId, toId);
-  const text = getComposerDraft(hostId, fromId);
-  if (!text) return;
-  restoreComposerDraft(hostId, toId, text, true);
-  setComposerDraft(hostId, fromId, '');
-}
-
-// Text can be entered before the first workspace is added. Keep it on
-// this host and bind it once, without replacing a destination draft.
-export function bindUnassignedDraft(scope: ComposerScope) {
-  if (!scope.hostId || scope.chatId || !scope.workspaceId) return;
-  const from = keyFor(scope.hostId, null);
+function moveDraft(from: string, to: string) {
+  if (from === to) return;
+  rebindAttachmentDraft(from, to);
   const text = getDraftText(from);
   if (!text) return;
-  restoreDraftText(composerKey(scope), text, true);
+  restoreDraftText(to, text, true);
   setDraftText(from, '');
+}
+
+export function rebindComposerDraft(hostId: string, fromId: string, toId: string): void {
+  moveDraft(keyFor(hostId, fromId), keyFor(hostId, toId));
+}
+
+// Before the first workspace is chosen both text and Files stay local.
+// Bind once on the same Host without replacing a destination draft.
+export function bindUnassignedDraft(scope: ComposerScope) {
+  if (!scope.hostId || scope.chatId || !scope.workspaceId) return;
+  moveDraft(keyFor(scope.hostId, null), composerKey(scope));
 }
 
 export function useComposerDraft({ hostId, chatId, workspaceId }: ComposerScope) {

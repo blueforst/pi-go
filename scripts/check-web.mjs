@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { checkChatHistory } from './check-chat-history.mjs';
 import { checkUsage } from './check-web-usage.mjs';
-import { checkChatUpload } from './check-chat-upload.mjs';
+import { checkChatUpload, checkFirstAttachment } from './check-chat-upload.mjs';
 import { checkWorkspaceViews } from './check-workspace-views.mjs';
 import { checkLocalPairing } from './check-local-pairing.mjs';
 
@@ -376,12 +376,17 @@ try {
       } else {
         writeFileSync(config.modelsPath, onlyUsage ? '{}' : '{"providers":[]}');
       }
-      const workspace = store.addWorkspace(project);
+      const firstWorkspace = !livePi && !onlyWorkspace && !onlyHistory && !onlyUsage;
+      const workspace = firstWorkspace ? null : store.addWorkspace(project);
       host = new PiGoHostDaemon({
         store, piConfig: config, indexer: new ReadOnlySessionIndexer(join(dir, 'sessions')), forceMockPi: !livePi
       });
       const { listenPort } = await host.start();
       await until(() => relay.getHubSnapshot().hosts.length === 1, 'Host registration');
+      if (firstWorkspace) {
+        await checkFirstAttachment(browser, host, project, width);
+        await until(() => host.peers.size === 0 && relay.clients.size === 0, 'first-workspace disconnect');
+      }
       if (fixture) {
         const { checkLiveChat } = await import('./check-live-chat.mjs');
         await checkLiveChat({ browser, host, relay, width, until, fixture, workspace });

@@ -29,6 +29,7 @@ describe('composer drafts and asynchronous controls', () => {
   });
   afterEach(() => {
     for (const host of ['h', 'other']) {
+      setAttachmentDraft(composerKey({ hostId: host, chatId: null, workspaceId: '' }), []);
       removeWorkspaceDraft(host, 'w');
       removeWorkspaceDraft(host, 'other');
       for (const id of ['pending-local', 'a', 'b', null]) {
@@ -73,6 +74,24 @@ describe('composer drafts and asynchronous controls', () => {
     expect(getDraftText(composerKey(first))).toBe('unassigned\n\nexisting');
     expect(getDraftText(composerKey(other))).toBe('');
     expect(getDraftText(composerKey(prepare('a')))).toBe('');
+  });
+
+  it('binds an attachment-only draft to the first workspace once, never to a session or different host', () => {
+    const first = prepare(null);
+    const pending = composerKey({ ...first, workspaceId: '' });
+    const local = newAttachment(new File(['saved'], 'first.txt'));
+    setAttachmentDraft(pending, [local]);
+    setAttachmentDraft(composerKey(first), first.files);
+    for (const scope of [prepare('a'), { ...first, hostId: 'other' }, { ...first, workspaceId: '' }]) {
+      bindUnassignedDraft(scope);
+      expect(getAttachmentDraft(pending)).toEqual([local]);
+    }
+    bindUnassignedDraft(first);
+    const second = { ...first, workspaceId: 'other' };
+    bindUnassignedDraft(second);
+    expect(getAttachmentDraft(pending)).toEqual([]);
+    expect(getAttachmentDraft(composerKey(first))).toEqual([local, ...first.files]);
+    expect(getAttachmentDraft(composerKey(second))).toEqual([]);
   });
 
   it('releases a removed workspace draft without discarding saved sessions or other workspaces', async () => {

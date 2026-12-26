@@ -9,6 +9,60 @@ import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_FILE_BYTES, splitAttachmentPrompt } 
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
+export async function checkFirstAttachment(browser, host, project, width) {
+  const context = await browser.newContext({ viewport: { width, height: 850 }, locale: 'zh-CN', reducedMotion: 'reduce' });
+  const calls = [];
+  const original = host.runRpc;
+  host.runRpc = async function(req, device) {
+    if (req.method.startsWith('attachments.') || req.method === 'sessions.create') calls.push(req.method);
+    return original.call(this, req, device);
+  };
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    const { pairLink } = host.startPairWindow(90);
+    await context.route('**/*', route => new URL(route.request().url()).origin === new URL(pairLink).origin ? route.continue() : route.abort());
+    const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+    await page.goto(pairLink);
+    await button('连接并绑定宿主机').click();
+    await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+    const editor = page.locator('textarea.dsh-composer-input');
+    const tray = page.getByRole('region', { name: '待发送附件' });
+    const picker = page.getByRole('dialog', { name: '浏览宿主机目录' });
+    assert.equal(host.store.listWorkspaces().length, 0);
+    await editor.evaluate((input, encoded) => {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], '首张截图.png', { type: 'image/png' }));
+      input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, png);
+    await tray.locator('img').waitFor();
+    assert(!await picker.isVisible());
+    await button('发送').click();
+    await picker.waitFor();
+    await picker.getByRole('button', { name: '取消', exact: true }).click();
+    await picker.waitFor({ state: 'hidden' });
+    await tray.getByText('首张截图.png').waitFor();
+    const dialog = page.waitForEvent('filechooser');
+    await button('添加附件').click();
+    await (await dialog).setFiles({ name: '本机草稿', mimeType: 'application/octet-stream', buffer: randomBytes(19) });
+    await editor.fill('还未选择工作区的草稿');
+    await button('发送').click();
+    await picker.getByPlaceholder('/path/to/project').fill(project);
+    await button('添加工作区').click();
+    await picker.waitFor({ state: 'hidden' });
+    await tray.getByText('本机草稿').waitFor();
+    assert.equal(await tray.getByRole('button').count(), 2);
+    assert.equal(await editor.inputValue(), '还未选择工作区的草稿');
+    assert.equal(await page.getByText(/选择工作区后即可/).count(), 0);
+    assert.equal(host.store.listWorkspaces().length, 1);
+    assert.deepEqual(calls, [], 'choosing a workspace must never submit the draft');
+    console.log('PASS', width + 'px first workspace keeps pasted and picked attachments locally until explicit send');
+  } finally {
+    host.runRpc = original;
+    await context.close();
+  }
+}
+
 export async function checkChatUpload(browser, relay, host, root, width, until) {
   const context = await browser.newContext({ viewport: { width, height: 850 }, locale: 'zh-CN', reducedMotion: 'reduce' });
   const project = join(root, '上传目录-' + width);
