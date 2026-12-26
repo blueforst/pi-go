@@ -342,6 +342,8 @@ export type WorkspaceGitOptions = {
   file?: string;
   /** A staged deletion and an untracked replacement can share a path. */
   fileStatus?: WorkspaceGitChange['status'];
+  /** Limit an individual patch to HEAD → index or index → working tree. Defaults to the net change. */
+  patchMode?: 'staged' | 'unstaged';
   /** Case-insensitive substring of the new or original relative path. */
   query?: string;
   offset?: number;
@@ -351,6 +353,8 @@ export interface WorkspaceGitChange {
   path: string;
   originalPath?: string;
   status: 'M' | 'A' | 'D' | 'R' | '?' | 'U';
+  /** Mixed files have edits both in the index and in the working tree. */
+  staging?: 'staged' | 'mixed';
   added: number;
   deleted: number;
   diff: string;

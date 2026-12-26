@@ -78,7 +78,7 @@ async function fromSnapshot(
   const result = { git, branch, oid, totalFiles, selected, offset: page.offset, matchedFiles: page.total, snapshotId };
   if (options.summaryOnly && options.deferCounts) return result;
 
-  const key = (change: Change) => JSON.stringify([change.path, change.originalPath, change.status]);
+  const key = (change: Change) => JSON.stringify([change.path, change.originalPath, change.status, change.staging]);
   const missing = new Set(selected.map(key));
   for (const paths of pathBatches(selected)) {
     const head = await readStatus(git, prefix, paths, change => missing.delete(key(change)));

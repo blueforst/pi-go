@@ -1,7 +1,7 @@
 import type { WorkspaceGitChange } from '@pi-go/protocol';
 import type { GitCommand } from './git-command.js';
 
-export type Change = Pick<WorkspaceGitChange, 'path' | 'originalPath' | 'status'>;
+export type Change = Pick<WorkspaceGitChange, 'path' | 'originalPath' | 'status' | 'staging'>;
 export type Counts = Pick<WorkspaceGitChange, 'added' | 'deleted'>;
 
 // Porcelain v2 -z has a fixed field count followed by an unquoted filename.
@@ -44,6 +44,9 @@ export async function readStatus(
       status: kind === '?' ? '?' : kind === 'u' ? 'U' : xy.includes('R') ? 'R'
         : xy.includes('D') ? 'D' : xy.includes('A') || xy.includes('C') ? 'A' : 'M'
     } : null;
+    if (change && (kind === '1' || kind === '2') && xy[0] !== '.') {
+      change.staging = xy[1] === '.' ? 'staged' : 'mixed';
+    }
     if (kind === '2') moved = change;
     else if (change) emit(change);
   });

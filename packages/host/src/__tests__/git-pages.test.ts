@@ -209,6 +209,73 @@ describe('demand-loaded Git pages', () => {
     expect((await getWorkspaceGitChanges(cwd, { ...request, fileStatus: 'D' }, cache)).files).toHaveLength(1);
   });
 
+  it('keeps cancelling index and worktree edits separate without loading extra patches', async () => {
+    const { cwd, git, write, commit } = setup();
+    const file = 'a [1] 目录/报告.md';
+    write(file, 'before\n');
+    write('other.md', 'plain\n');
+    commit();
+    write(file, 'staged\n');
+    write('other.md', 'ready\n');
+    git('add', '.');
+    write(file, 'before\n');
+    const run = vi.spyOn(GitCommand.prototype, 'run');
+    const patches = () => run.mock.calls.filter(([args]) => args.includes('--patch'));
+    const page = await getWorkspaceGitChanges(cwd, list, cache);
+    expect(page.files).toMatchObject([{ path: file, staging: 'mixed' }, { path: 'other.md', staging: 'staged' }]);
+    const { snapshotId } = page;
+    const filtered = await getWorkspaceGitChanges(cwd, { ...list, snapshotId, query: '报告' }, cache);
+    expect(filtered.files).toMatchObject([{ path: file, staging: 'mixed' }]);
+    expect(patches()).toHaveLength(0);
+    const read = (patchMode?: 'staged' | 'unstaged') =>
+      getWorkspaceGitChanges(cwd, { file, snapshotId, patchMode }, cache);
+    expect((await read()).files[0]).toMatchObject({ added: 0, deleted: 0, diff: '', staging: 'mixed' });
+    expect(patches()).toHaveLength(1);
+    expect((await read('staged')).files[0]).toMatchObject({
+      added: 1, deleted: 1, diff: expect.stringContaining('-before\n+staged')
+    });
+    expect(patches()).toHaveLength(2);
+    expect((await read('unstaged')).files[0]).toMatchObject({
+      added: 1, deleted: 1, diff: expect.stringContaining('-staged\n+before')
+    });
+    expect(patches()).toHaveLength(3);
+    git('restore', '--', file);
+    expect((await read('unstaged')).files).toEqual([]);
+    expect(patches()).toHaveLength(3);
+  });
+
+  it('splits a staged rename and subsequent edits at the destination', async () => {
+    const { cwd, git, write, commit } = setup();
+    const file = 'new [name]';
+    write('old', 'keep\n');
+    commit();
+    git('mv', 'old', file);
+    write(file, 'edited\n');
+    const { files, snapshotId } = await getWorkspaceGitChanges(cwd, list, cache);
+    expect(files).toMatchObject([{ status: 'R', originalPath: 'old', path: file, staging: 'mixed' }]);
+    const staged = await getWorkspaceGitChanges(cwd, { file, snapshotId, patchMode: 'staged' }, cache);
+    expect(staged.files[0]?.diff).toContain('rename from old');
+    const unstaged = await getWorkspaceGitChanges(cwd, { file, snapshotId, patchMode: 'unstaged' }, cache);
+    expect(unstaged.files[0]).toMatchObject({ added: 1, deleted: 1, diff: expect.stringContaining('-keep\n+edited') });
+    expect(unstaged.files[0]?.diff).not.toContain('rename from');
+  });
+
+  it('can inspect both sides before the first commit and rejects invalid patch ranges', async () => {
+    const { cwd, git, write } = setup();
+    const file = 'first.txt';
+    write(file, 'index\n');
+    git('add', file);
+    write(file, 'after\n');
+    const staged = await getWorkspaceGitChanges(cwd, { file, patchMode: 'staged' });
+    expect(staged.files[0]).toMatchObject({ staging: 'mixed', added: 1, deleted: 0, diff: expect.stringContaining('+index') });
+    const unstaged = await getWorkspaceGitChanges(cwd, { file, patchMode: 'unstaged' });
+    expect(unstaged.files[0]).toMatchObject({ added: 1, deleted: 1, diff: expect.stringContaining('-index\n+after') });
+    await expect(getWorkspaceGitChanges(cwd, { patchMode: 'staged' })).rejects.toThrow('差异范围');
+    await expect(getWorkspaceGitChanges(cwd, { ...list, file, patchMode: 'staged' })).rejects.toThrow('差异范围');
+    await expect(getWorkspaceGitChanges(cwd, { file, patchMode: '--stat' } as unknown as WorkspaceGitOptions))
+      .rejects.toThrow('差异范围');
+  });
+
   it('rejects stale and foreign file names and never uses a client-supplied pathspec', async () => {
     const { cwd, write } = setup();
     const other = setup();

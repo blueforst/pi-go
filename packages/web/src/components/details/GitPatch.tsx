@@ -1,6 +1,7 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy } from '@phosphor-icons/react';
-import type { WorkspaceGitChange, WorkspaceGitChangesResult } from '@pi-go/protocol';
+import type { WorkspaceGitChange, WorkspaceGitChangesResult, WorkspaceGitOptions } from '@pi-go/protocol';
+import { Segmented } from '../ui/Segmented';
 import { useHostRequest } from '../useHostRequest';
 import { useCopyFeedback } from '../useCopyFeedback';
 import { PagedLines } from './PreviewPages';
@@ -44,19 +45,44 @@ function DiffBlock({ diff }: { diff: string }) {
   );
 }
 
-export function GitPatch({ hostId, workspaceId, file, query, offset, snapshotId, showCounts }: {
+interface GitPatchProps {
   hostId: string | null; workspaceId: string; file: WorkspaceGitChange;
   query: string; offset: number; snapshotId?: string; showCounts?: boolean;
-}) {
+}
+
+const ranges = [
+  { value: 'net', label: '合计' },
+  { value: 'staged', label: '已暂存' },
+  { value: 'unstaged', label: '未暂存' }
+] as const;
+
+export function GitPatch(props: GitPatchProps) {
+  const [range, setRange] = useState<typeof ranges[number]['value']>('net');
+  const mixed = props.file.staging === 'mixed' && props.file.diffDeferred;
+  const patchMode = mixed && range !== 'net' ? range : undefined;
+  return (
+    <>
+      {mixed && (
+        <div className="px-2.5 pt-2">
+          <Segmented label="差异范围" options={ranges} value={range} onChange={setRange} />
+        </div>
+      )}
+      <PatchPreview key={patchMode ?? 'net'} {...props} patchMode={patchMode} />
+    </>
+  );
+}
+
+function PatchPreview({ hostId, workspaceId, file, query, offset, snapshotId, showCounts, patchMode }:
+  GitPatchProps & Pick<WorkspaceGitOptions, 'patchMode'>) {
   const { copiedKey, copyText } = useCopyFeedback();
   const { data, error, run, loading } = useHostRequest<WorkspaceGitChangesResult>(hostId);
   const load = useCallback(() => {
     if (file.diffDeferred) {
       void run({ method: 'workspaces.gitChanges', params: {
-        workspaceId, file: file.path, fileStatus: file.status, offset, snapshotId, query: query || undefined
+        workspaceId, file: file.path, fileStatus: file.status, patchMode, offset, snapshotId, query: query || undefined
       } });
     }
-  }, [run, workspaceId, file.path, file.status, file.diffDeferred, query, offset, snapshotId]);
+  }, [run, workspaceId, file.path, file.status, file.diffDeferred, patchMode, query, offset, snapshotId]);
   useEffect(load, [load]);
 
   if (error) return (
@@ -73,12 +99,12 @@ export function GitPatch({ hostId, workspaceId, file, query, offset, snapshotId,
       {item ? item.diffWarning || '二进制文件或暂无文本差异' : '此文件的状态已变化，请刷新 Git 改动'}
     </div>
   );
-  const name = item.originalPath ? item.originalPath + ' → ' + item.path : item.path;
+  const name = item.originalPath && patchMode !== 'unstaged' ? item.originalPath + ' → ' + item.path : item.path;
   return (
     <>
       <div className="px-2.5 py-1.5 flex items-center justify-between text-[10.5px] dsh-text-ter dsh-hair-b">
         <span className="font-mono truncate" title={name}>{name}</span>
-        {showCounts && (
+        {(showCounts || patchMode) && (
           <span className="ml-auto pl-2 shrink-0 tabular" title={item.countsPartial ? '大文件仅统计已读取的部分' : undefined}>
             <span style={{ color: 'var(--dsh-ok)' }}>+{item.added}{item.countsPartial && '*'}</span>{' '}
             <span style={{ color: 'var(--dsh-err)' }}>−{item.deleted}</span>

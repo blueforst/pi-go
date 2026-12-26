@@ -40,10 +40,17 @@ async function untracked(cwd: string, file: WorkspaceGitChange) {
 export async function getWorkspaceGitChanges(
   workspaceRoot: string, options: WorkspaceGitOptions = {}, cache?: GitChangeCache
 ): Promise<WorkspaceGitChangesResult> {
+  const mode = options.patchMode;
+  if (mode !== undefined && (!options.file || options.summaryOnly || (mode !== 'staged' && mode !== 'unstaged'))) {
+    throw new Error('差异范围仅支持单个文件的已暂存或未暂存改动');
+  }
   const page = await gitPage(workspaceRoot, options, cache);
   if (!page) return { isGitRepo: false, branch: '', files: [] };
   const { git, selected, oid, branch, offset, totalFiles, matchedFiles, snapshotId } = page;
   const result = { isGitRepo: true, branch, offset, totalFiles, matchedFiles, ...(snapshotId && { snapshotId }) };
+  if (mode && (selected.length !== 1 || selected[0]!.status === '?' || selected[0]!.status === 'U')) {
+    return { ...result, files: [] };
+  }
   if (options.summaryOnly && options.deferCounts) {
     const files = selected.map(change => ({ ...change, diff: '', diffDeferred: true, added: 0, deleted: 0 }));
     return { ...result, files, countsDeferred: true };
@@ -52,7 +59,7 @@ export async function getWorkspaceGitChanges(
   const tracked = selected.filter(change => change.status !== '?');
   // An unborn branch has no HEAD. Ask Git for its empty tree without writing
   // an object or assuming a particular repository object format.
-  const base = oid || (tracked.length ? (await git.run(['hash-object', '-t', 'tree', '--stdin'])).trim() : '');
+  const base = oid || (tracked.length && mode !== 'unstaged' ? (await git.run(['hash-object', '-t', 'tree', '--stdin'])).trim() : '');
   const stats = new Map<string, Counts>();
   if (options.summaryOnly) {
     for (const paths of pathBatches(tracked)) {
@@ -71,11 +78,19 @@ export async function getWorkspaceGitChanges(
     } else {
       // The extra NUL separates the complete --numstat records from the
       // patch. Compute both in one Git process, including truncated previews.
-      const raw = await git.run([...diff, '--numstat', '-z', '--patch', base, '--', ...changePaths(change)], { preview: true });
+      const revision = mode === 'unstaged' ? [] : mode === 'staged' ? ['--cached', base] : [base];
+      // A staged rename is already at its destination in the index.
+      const paths = mode === 'unstaged' ? [change.path] : changePaths(change);
+      const raw = await git.run([...diff, '--numstat', '-z', '--patch', ...revision, '--', ...paths], { preview: true });
       const boundary = raw.indexOf('\0\0');
       Object.assign(file, changeCounts(change, parseNumstat(boundary < 0 ? raw : raw.slice(0, boundary))));
       if (boundary >= 0) preview(file, raw.slice(boundary + 2));
-      if (!file.diff) file.diffWarning = '与提交版本没有文本差异，请检查暂存区是否有单独的改动';
+      if (!file.diff) {
+        file.diffWarning = mode === 'staged' ? '暂无已暂存的文本改动'
+          : mode === 'unstaged' ? '暂无未暂存的文本改动'
+          : change.staging === 'mixed' ? '已暂存与未暂存的改动相互抵消，可分别查看'
+          : '与提交版本没有文本差异，请检查暂存区是否有单独的改动';
+      }
     }
     return file;
   });

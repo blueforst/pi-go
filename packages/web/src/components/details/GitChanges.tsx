@@ -182,6 +182,11 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {f.staging && (
+                      <span className="text-[10.5px] dsh-text-sec">
+                        {f.staging === 'mixed' ? '部分暂存' : '已暂存'}
+                      </span>
+                    )}
                     <span className="text-[11px] font-mono tabular">
                       {f.added > 0 && <span style={{ color: 'var(--dsh-ok)' }}>+{f.added}{f.countsPartial && '*'}</span>}
                       {f.deleted > 0 && (

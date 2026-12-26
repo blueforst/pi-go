@@ -16,6 +16,10 @@ function repository(host, root, name) {
   writeFileSync(join(dir, name + '.txt'), 'base\n');
   git(dir, 'add', '.');
   git(dir, 'commit', '-qm', 'initial ' + name);
+  if (name === 'beta') {
+    writeFileSync(join(dir, 'beta.txt'), 'staged-beta\n');
+    git(dir, 'add', '--', 'beta.txt');
+  }
   writeFileSync(join(dir, name + '.txt'), 'current-' + name + '\n');
   return host.store.addWorkspace(dir, name);
 }
@@ -250,6 +254,32 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert.equal(patches().at(-1).params.file, 'beta.txt');
     assert.equal(patches().at(-1).params.fileStatus, 'M');
     assert(patches().at(-1).params.snapshotId);
+    const net = patches().at(-1).params;
+    const ranges = panel.getByRole('group', { name: '差异范围' });
+    const chooseRange = name => ranges.getByRole('button', { name, exact: true }).click();
+    await label('部分暂存').waitFor();
+    await label('-base').waitFor();
+    assert(!net.patchMode);
+    const requests = patches().length;
+    await chooseRange('已暂存');
+    await label('+staged-beta').waitFor();
+    assert.equal(patches().length, requests + 1);
+    assert.deepEqual(patches().at(-1).params, { ...net, patchMode: 'staged' });
+    assert(!await label('+current-beta').isVisible());
+    hold('workspaces.gitChanges', second.id);
+    await chooseRange('合计');
+    await until(() => gate.ready, 'delayed net Git diff');
+    await chooseRange('未暂存');
+    await label('-staged-beta').waitFor();
+    await flush();
+    assert(await label('-staged-beta').isVisible(), 'a late net patch replaced the unstaged preview');
+    assert(await label('+current-beta').isVisible());
+    assert.equal(patches().length, requests + 3);
+    assert.deepEqual(patches().at(-1).params, { ...net, patchMode: 'unstaged' });
+    if (process.env.PI_GO_SCREENSHOTS) {
+      mkdirSync(process.env.PI_GO_SCREENSHOTS, { recursive: true });
+      await panel.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'git-staging.png') });
+    }
     await label('beta.txt').click();
     const before = patches().length;
     await label('统计行数').click();

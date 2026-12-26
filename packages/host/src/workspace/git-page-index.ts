@@ -26,7 +26,7 @@ interface PageCodec<T> {
 
 // Git usually lists adjacent paths in the same directory. Store their
 // common prefix once per page. Like Git's -z format, NUL keeps whitespace
-// and quotes literal. Each record has one status byte and two path fields.
+// and quotes literal. Only staged records need an extra byte before status.
 export const changePageCodec: PageCodec<Change> = {
   encode(rows) {
     const first = rows[0]!.path;
@@ -40,7 +40,10 @@ export const changePageCodec: PageCodec<Change> = {
     // A UTF-8 buffer cannot round-trip a surrogate pair split across fields.
     const prefix = first.slice(0, length).replace(/[\ud800-\udbff]$/, '');
     const fields = [prefix];
-    for (const row of rows) fields.push(row.status + row.path.slice(prefix.length), row.originalPath ?? '');
+    for (const row of rows) {
+      const flag = row.staging === 'mixed' ? '*' : row.staging === 'staged' ? '+' : '';
+      fields.push(flag + row.status + row.path.slice(prefix.length), row.originalPath ?? '');
+    }
     return fields.join('\0');
   },
   decode(page) {
@@ -48,7 +51,10 @@ export const changePageCodec: PageCodec<Change> = {
     const rows: Change[] = [];
     for (let i = 1; i < fields.length; i += 2) {
       const pair = fields[i]!;
-      const row: Change = { path: fields[0]! + pair.slice(1), status: pair[0] as Change['status'] };
+      const staging = pair[0] === '*' ? 'mixed' : pair[0] === '+' ? 'staged' : undefined;
+      const start = staging ? 1 : 0;
+      const row: Change = { path: fields[0]! + pair.slice(start + 1), status: pair[start] as Change['status'] };
+      if (staging) row.staging = staging;
       if (fields[i + 1]) row.originalPath = fields[i + 1];
       rows.push(row);
     }
