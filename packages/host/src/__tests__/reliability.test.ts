@@ -193,6 +193,41 @@ describe('Host recovery', () => {
     }
   });
 
+  it('releases a pending dialog if Pi closes stdout while staying alive', async () => {
+    const piCommand = path.join(root, 'no-output.mjs');
+    fs.writeFileSync(piCommand, `#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.once('data', () => {
+  console.log(JSON.stringify({ type: 'extension_ui_request', id: 'q', method: 'confirm' }));
+  if (process.platform !== 'win32') process.stdout.end();
+});
+`, { mode: 0o755 });
+    const resolved = vi.fn();
+    const pool = new SessionPool({
+      piCommand, forceMock: false, indexer: new ReadOnlySessionIndexer(path.join(root, 'sessions')),
+      onUiRequestResolved: resolved, onEvent() {}
+    });
+    const worker = pool.ensureWorker('dialog', root, { create: true });
+    const proc = worker.proc!;
+    const closed = once(proc, 'close');
+    const result = pool.sendRpc('dialog', root, { type: 'prompt', message: 'test' }).catch(err => err.message);
+    try {
+      await vi.waitFor(() => expect(worker.pendingUiRequests.has('q')).toBe(true), { timeout: 2000 });
+      // Windows can retain the child's duplicate stdout handle until exit.
+      if (process.platform === 'win32') proc.stdout.push(null);
+      await vi.waitFor(() => expect(worker.terminated).toBe(true), { timeout: 2000 });
+      expect(await result).toContain('PI_PIPE_ERROR');
+      await closed;
+      expect(resolved).toHaveBeenCalledTimes(1);
+      expect(resolved).toHaveBeenCalledWith({ sessionId: 'dialog', requestId: 'q' });
+      expect(pool.busyWorkerCount).toBe(0);
+      expect(pool.hasWorker('dialog')).toBe(false);
+    } finally {
+      await pool.stopAll();
+      await closed;
+    }
+  });
+
   it('probes a silent process before releasing the worker slot and settling its RPCs', async () => {
     const piCommand = path.join(root, 'silent.mjs');
     fs.writeFileSync(piCommand, '#!/usr/bin/env node\nprocess.stdin.resume()\n', { mode: 0o755 });

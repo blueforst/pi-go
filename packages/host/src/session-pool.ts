@@ -35,6 +35,7 @@ export interface ExtensionUiDialogRequest {
 }
 
 const DIALOG_UI_METHODS = new Set<string>(['select', 'confirm', 'input', 'editor']);
+const PIPE_DRAIN_MS = 500;
 
 interface PendingUiEntry {
   kind: ExtensionUiDialogKind;
@@ -648,18 +649,30 @@ export class SessionPool {
           this.handleWorkerLine(worker, line);
         }
       });
-      proc.stdout.once('end', () => {
+      // Either the process or its output pipe can close first. Give the
+      // other side a chance to finish, including any final stderr message.
+      let drain: NodeJS.Timeout | undefined;
+      const outputEnded = () => {
         if (worker.terminated) return;
         for (const line of worker.splitter.flush()) this.handleWorkerLine(worker, line);
-      });
+        if (drain || !canSend(proc)) return;
+        // A pending extension dialog suppresses normal health checks, but
+        // even a running process cannot answer after stdout reaches EOF.
+        drain = setTimeout(() => {
+          if (canSend(proc)) {
+            this.failAndRemoveWorker(worker, 'PI_PIPE_ERROR: Pi 标准输出管道已关闭', {
+              emitError: this.isWorkerBusy(worker)
+            });
+          }
+        }, PIPE_DRAIN_MS).unref();
+      };
+      proc.stdout.once('end', outputEnded);
+      proc.stdout.once('close', outputEnded);
       proc.on('error', (err) => {
         this.failAndRemoveWorker(worker, `PI_SPAWN_FAILED: Pi 进程启动或运行出错 (${err.message})`, {
           emitError: true
         });
       });
-      // Node may emit exit while the final stdout response is still in
-      // transit. Drain the pipes, but don't wait forever on inherited handles.
-      let drain: NodeJS.Timeout | undefined;
       const finish = (code: number | null, signal: NodeJS.Signals | null) => {
         clearTimeout(drain);
         if (worker.terminated) return;
@@ -672,6 +685,7 @@ export class SessionPool {
       };
       proc.once('close', finish);
       proc.once('exit', (code, signal) => {
+        clearTimeout(drain);
         if (proc.stdout.readableEnded && proc.stderr.readableEnded) return finish(code, signal);
         const release = () => {
           proc.stdout.destroy();
@@ -679,7 +693,7 @@ export class SessionPool {
           finish(code, signal);
         };
         if (worker.terminated) return release();
-        drain = setTimeout(release, 500).unref();
+        drain = setTimeout(release, PIPE_DRAIN_MS).unref();
       });
     }
 
