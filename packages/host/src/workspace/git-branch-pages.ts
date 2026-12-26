@@ -5,6 +5,7 @@ import {
   type WorkspaceGitBranchesResult as Result
 } from '@pi-go/protocol';
 import { GitPageIndex, pageOffset } from './git-page-index.js';
+import type { GitReads } from './git-command.js';
 import { GitSnapshots } from './git-snapshots.js';
 
 const INDEX_BYTES = 12 * 1024 * 1024;
@@ -103,6 +104,8 @@ export function collectBranches(root: string, request: Request, retain?: RetainB
 export class GitBranchCache {
   private readonly snapshots = new GitSnapshots<Snapshot>(INDEX_BYTES);
   private readonly pending = new Map<string, Promise<Result>>();
+
+  constructor(readonly reads?: GitReads) {}
 
   clear() {
     this.pending.clear();

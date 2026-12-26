@@ -1,6 +1,7 @@
 import { measureStorage } from './disk-usage.js';
 import { createUsageService, type UsageReader } from './usage/service.js';
 import { AttachmentStore, attachmentTargetKey } from './attachments.js';
+import { GitReads } from './workspace/git-command.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -129,8 +130,8 @@ export class PiGoHostDaemon {
   readonly piRuntime: PiRuntimeManager;
   private readonly attachments: AttachmentStore;
   private readonly usageIndex: UsageReader;
-  private readonly gitChanges = new GitChangeCache();
-  private readonly gitBranches = new GitBranchCache();
+  private shutdown = new AbortController();
+  private git = this.createGitListings();
   readonly pool: SessionPool;
   readonly updater: HostUpdater;
   config: HostConfig;
@@ -145,7 +146,6 @@ export class PiGoHostDaemon {
   private relayFailures = 0;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
-  private shutdown = new AbortController();
   private diskScan?: { signal: AbortSignal; read: Promise<HostDiskUsageResult> };
   private readonly startedAt = new Date().toISOString();
   private cachedPiInfo: PiRuntimeInfo | null = null;
@@ -286,7 +286,10 @@ export class PiGoHostDaemon {
 
   async start(): Promise<{ listenPort: number; listenHost: string; hostId: string }> {
     this.stopping = false;
-    if (this.shutdown.signal.aborted) this.shutdown = new AbortController();
+    if (this.shutdown.signal.aborted) {
+      this.shutdown = new AbortController();
+      this.git = this.createGitListings();
+    }
     const resolvedPi = this.piRuntime.resolveExecutable(this.config.piCommand);
     await preloadPiBuiltinCatalog({ piExecutablePath: resolvedPi?.path });
     await new Promise<void>((resolve, reject) => {
@@ -315,9 +318,14 @@ export class PiGoHostDaemon {
     return { listenPort, listenHost: this.config.listenHost, hostId: this.config.identity.id };
   }
 
+  private createGitListings() {
+    const reads = new GitReads(this.shutdown.signal);
+    return { reads, changes: new GitChangeCache(undefined, reads), branches: new GitBranchCache(reads) };
+  }
+
   private clearGitListings() {
-    this.gitChanges.clear();
-    this.gitBranches.clear();
+    this.git.changes.clear();
+    this.git.branches.clear();
   }
 
   async stop(): Promise<void> {
@@ -341,6 +349,7 @@ export class PiGoHostDaemon {
     for (const id of this.pendingPairs.keys()) this.forgetPendingPair(id);
     await Promise.all([
       this.pool.stopAll(),
+      this.git.reads.drain(),
       closeSocketServer(this.httpServer, sockets),
       this.piRuntime.drain(),
       this.usageIndex.close?.()
@@ -1437,13 +1446,13 @@ export class PiGoHostDaemon {
       case 'workspaces.gitChanges': {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
         if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
-        return getWorkspaceGitChanges(ws.path, req.params, this.gitChanges);
+        return getWorkspaceGitChanges(ws.path, req.params, this.git.changes);
       }
 
       case 'workspaces.gitBranches': {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
         if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
-        return getWorkspaceGitBranches(ws.path, req.params.page, this.gitBranches);
+        return getWorkspaceGitBranches(ws.path, req.params.page, this.git.branches);
       }
 
       case 'workspaces.gitCheckout': {

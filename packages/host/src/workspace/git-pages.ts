@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { WORKSPACE_GIT_PAGE_SIZE as PAGE, type WorkspaceGitOptions } from '@pi-go/protocol';
 import { GitSnapshots } from './git-snapshots.js';
-import { GitCommand } from './git-command.js';
+import { GitCommand, type GitReads } from './git-command.js';
 import { changePageCodec, GIT_INDEX_BUDGET, GitPageIndex, matchesPath, pageOffset, pathQuery } from './git-page-index.js';
 import { pathBatches, readStatus, type Change } from './git-status.js';
 
@@ -39,9 +39,9 @@ function matchesFile(change: Change, options: WorkspaceGitOptions) {
 // Keep the requested page (or the last one if the listing shrinks) even if
 // the index exceeds our cache budget. No need to retain the raw Git stream.
 async function scan(
-  root: string, offset: number, options: WorkspaceGitOptions = {}, retain?: (index: Snapshot) => string
+  root: string, offset: number, options: WorkspaceGitOptions = {}, reads?: GitReads, retain?: (index: Snapshot) => string
 ): Promise<Page | null> {
-  const location = await new GitCommand(root).statusLocation();
+  const location = await new GitCommand(root, undefined, reads).statusLocation();
   if (!location) return null;
   const { git, prefix } = location;
   const query = pathQuery(options.query);
@@ -68,9 +68,11 @@ async function scan(
 
 // A snapshot authorizes only names on the page the user saw. Re-check these
 // literal paths before reading contents, even for a very recent snapshot.
-async function fromSnapshot(index: Snapshot, snapshotId: string, offset: number, options: WorkspaceGitOptions): Promise<Page | null> {
+async function fromSnapshot(
+  index: Snapshot, snapshotId: string, offset: number, options: WorkspaceGitOptions, reads?: GitReads
+): Promise<Page | null> {
   const { cwd, prefix, branch, oid, totalFiles } = index;
-  const git = new GitCommand(cwd);
+  const git = new GitCommand(cwd, undefined, reads);
   const page = await index.rows.page(pathQuery(options.query), offset);
   const selected = options.file === undefined ? page.items : page.items.filter(change => matchesFile(change, options));
   const result = { git, branch, oid, totalFiles, selected, offset: page.offset, matchedFiles: page.total, snapshotId };
@@ -92,7 +94,7 @@ export class GitChangeCache {
   private readonly snapshots: GitSnapshots<Snapshot>;
   private readonly pending = new Map<string, PendingScan>();
 
-  constructor(ttlMs = 90_000) {
+  constructor(ttlMs = 90_000, private readonly reads?: GitReads) {
     this.snapshots = new GitSnapshots(GIT_INDEX_BUDGET, ttlMs);
   }
 
@@ -107,16 +109,16 @@ export class GitChangeCache {
     const id = options.snapshotId;
     const entry = this.snapshots.get(root, id);
     if (entry) {
-      const hit = await fromSnapshot(entry.index, entry.id, offset, options);
+      const hit = await fromSnapshot(entry.index, entry.id, offset, options, this.reads);
       if (hit) return hit;
       this.snapshots.remove(entry.id);
     }
     if (options.file !== undefined) {
-      if (!id) return scan(root, offset, options);
+      if (!id) return scan(root, offset, options, this.reads);
       const page = await this.fresh(root, offset, options.query, options.snapshotId);
       return page && { ...page, selected: page.selected.filter(change => matchesFile(change, options)) };
     }
-    if (!options.summaryOnly) return scan(root, offset, options);
+    if (!options.summaryOnly) return scan(root, offset, options, this.reads);
     return this.fresh(root, offset, options.query);
   }
 
@@ -134,15 +136,15 @@ export class GitChangeCache {
         if (!result?.totalFiles) return result;
         const id = result.snapshotId;
         const entry = this.snapshots.get(root, id);
-        if (entry) return fromSnapshot(entry.index, entry.id, offset, { query, summaryOnly: true, deferCounts: true });
+        if (entry) return fromSnapshot(entry.index, entry.id, offset, { query, summaryOnly: true, deferCounts: true }, this.reads);
         // An oversized or invalidated index can't supply another page. Stream
         // just that selection without building another discarded index.
-        return scan(root, offset, { query });
+        return scan(root, offset, { query }, this.reads);
       });
       active.pages.set(key, page);
       return page;
     }
-    const first: Promise<Page | null> = scan(root, offset, { query }, index => {
+    const first: Promise<Page | null> = scan(root, offset, { query }, this.reads, index => {
       const pending = this.pending.get(root);
       return pending?.first === first ? this.snapshots.retain(index, index.rows.bytes, pending.previous) : '';
     });

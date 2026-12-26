@@ -72,17 +72,14 @@ async function branches(
   return listing ? listing.finish(summary) : { ...summary, ...rows! };
 }
 
-async function scan(
-  workspaceRoot: string, page?: WorkspaceGitBranchPage, retain?: RetainBranches
-): Promise<WorkspaceGitBranchesResult> {
-  const git = new GitCommand(workspaceRoot);
-  if (!await git.root()) return { isGitRepo: false, currentBranch: '', local: [], remote: [], recentCommits: [] };
-  return branches(git, page, retain);
-}
-
 export async function getWorkspaceGitBranches(
   workspaceRoot: string, page?: WorkspaceGitBranchPage, cache?: GitBranchCache
 ): Promise<WorkspaceGitBranchesResult> {
+  async function scan(root: string, request?: WorkspaceGitBranchPage, retain?: RetainBranches): Promise<WorkspaceGitBranchesResult> {
+    const git = new GitCommand(root, undefined, cache?.reads);
+    if (!await git.root()) return { isGitRepo: false, currentBranch: '', local: [], remote: [], recentCommits: [] };
+    return branches(git, request, retain);
+  }
   const result = await (page && cache ? cache.load(workspaceRoot, page, scan) : scan(workspaceRoot, page));
   // An empty upstream in the index marks a configured merge target. Only
   // compute ahead/behind for these visible rows, never the entire repo.
@@ -93,7 +90,7 @@ export async function getWorkspaceGitBranches(
     tracked.set('refs/heads/' + branch.name, branch);
   }
   if (tracked.size) {
-    const git = new GitCommand(workspaceRoot);
+    const git = new GitCommand(workspaceRoot, undefined, cache?.reads);
     await git.records(['for-each-ref', '--format=%(refname)%00%(objectname:short)%00%(upstream:short)%00%(upstream:track)',
       '--', ...tracked.keys()], '\n', row => {
       const [ref, hash, upstream, track] = row.split('\0');

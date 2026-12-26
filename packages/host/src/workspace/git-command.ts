@@ -43,11 +43,32 @@ interface Options {
   preview?: boolean;
 }
 
+// Read-only Git children belong to one Host lifetime. Track individual
+// commands because a failed parallel lookup may leave its siblings running.
+export class GitReads {
+  private readonly pending = new Set<ReturnType<typeof runChild>>();
+
+  constructor(readonly signal: AbortSignal) {}
+
+  async track(task: ReturnType<typeof runChild>) {
+    this.pending.add(task);
+    try {
+      return await task;
+    } finally {
+      this.pending.delete(task);
+    }
+  }
+
+  drain() {
+    return Promise.allSettled(this.pending);
+  }
+}
+
 export class GitCommand {
   readonly cwd: string;
   private readonly deadline: number;
 
-  constructor(cwd: string, budgetMs = 10_000) {
+  constructor(cwd: string, budgetMs = 10_000, private readonly reads?: GitReads) {
     this.cwd = path.resolve(cwd);
     this.deadline = Date.now() + budgetMs;
   }
@@ -71,12 +92,14 @@ export class GitCommand {
   private async execute(args: string[], stdout: (chunk: string) => void, options: Options = {}) {
     let error = '';
     try {
-      const { code } = await runChild('git', [...gitArgs, ...args], {
+      const task = runChild('git', [...gitArgs, ...args], {
         cwd: this.cwd, env: environment(), timeoutMs: this.timeout(), timeoutMessage: expired, stdout,
+        signal: this.reads?.signal, cancelMessage: 'Host 正在关闭，已取消 Git 查询',
         stderr(chunk) {
           if (error.length < 1500) error += chunk.slice(0, 1500 - error.length);
         }
       });
+      const { code } = await (this.reads ? this.reads.track(task) : task);
       if (code === 0) return true;
       const detail = error.trim();
       if (options.allowEmpty && code === 1 && !detail) return false;
@@ -142,7 +165,7 @@ export class GitCommand {
       // Parent directories can be traversable but not listable. Git can
       // still operate in the original workspace in that case.
       const disk = await diskSpelling(this.cwd, prefix).catch(() => undefined);
-      if (disk) return { git: new GitCommand(disk.dir, this.deadline - Date.now()), prefix: disk.prefix };
+      if (disk) return { git: new GitCommand(disk.dir, this.deadline - Date.now(), this.reads), prefix: disk.prefix };
     }
     return { git: this, prefix };
   }
