@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useLayoutEffect } from 'react';
+import { useCallback, useRef, useState, useLayoutEffect } from 'react';
 import { ArrowCounterClockwise, ArrowLeft, Check } from '@phosphor-icons/react';
 import { useAppStore } from '../store/useAppStore';
 import { UnsavedChangesDialog } from './settings/UnsavedChangesDialog';
@@ -76,7 +76,9 @@ export function SettingsPane() {
     }
   };
 
-  useEffect(() => {
+  // Key handlers must see the same save state as the painted header, even
+  // when Escape immediately follows the host's save acknowledgement.
+  useLayoutEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const st = useAppStore.getState();
@@ -131,6 +133,7 @@ export function SettingsPane() {
           <button
             type="button"
             onClick={handleBack}
+            disabled={activeSaveState?.saving || confirmSaving || providerSaving}
             title={settingsPage === 'hub' ? '关闭设置 (Esc)' : '返回上一页 (Esc)'}
             aria-label={settingsPage === 'hub' ? '关闭设置' : '返回上一页'}
             className="w-8 h-8 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
@@ -169,7 +172,8 @@ export function SettingsPane() {
               type="button"
               disabled={activeSaveState.saving || Boolean(activeSaveState.disabled) || !activeSaveState.dirty}
               onClick={() => void activeSaveState.onSave()}
-              title={activeSaveState.dirty ? '保存更改 (⌘/Ctrl+S)' : '当前无未保存修改'}
+              aria-busy={activeSaveState.saving}
+              title={activeSaveState.saving ? '保存中…' : activeSaveState.dirty ? '保存更改 (⌘/Ctrl+S)' : '当前无未保存修改'}
               className={`h-8 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 pressable transition-all ${
                 activeSaveState.dirty || activeSaveState.saving
                   ? 'dsh-accent-btn'

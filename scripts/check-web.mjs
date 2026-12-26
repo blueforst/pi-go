@@ -181,7 +181,9 @@ async function checkViewport(browser, relay, host, config, width) {
         await page.getByTitle('配置 Magic Context').first().waitFor();
       }
       await page.keyboard.press('Escape');
-      await text('模型与供应商').waitFor();
+      await text('模型与供应商').waitFor().catch(error => {
+        throw new Error('Escape did not return from ' + name, { cause: error });
+      });
     }
 
     // A failed write must keep the draft and leave existing files intact.
