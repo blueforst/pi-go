@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowClockwise, CaretRight, GitBranch, GitDiff } from '@phosphor-icons/react';
 import { WORKSPACE_GIT_PAGE_SIZE, type WorkspaceGitChange } from '@pi-go/protocol';
 import { Collapse } from '../ui/Collapse';
@@ -7,6 +7,32 @@ import { ListFilter } from './ListFilter';
 import { PageNav } from '../ui/PageNav';
 import { fileKey, useGitListing } from './useGitListing';
 import { splitFilePath, type WorkspaceViewProps } from './workspace';
+
+// Without an index each search needs another git status. Keep the draft
+// separate so typing doesn't hide the existing page or start a scan.
+function UncachedFilter({ value, busy, apply }: {
+  value: string; busy: boolean; apply: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const changed = draft.trim() !== value.trim();
+  return (
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (changed && !busy) apply(draft.trim());
+    }}>
+      <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex-1">
+          <ListFilter label="筛选改动路径" value={draft} maxLength={512} onChange={setDraft} />
+        </div>
+        <button type="submit" aria-label="应用路径筛选" disabled={busy || !changed}
+          className="dsh-key-btn shrink-0 h-8 px-3 text-xs disabled:opacity-50">
+          {draft.trim() || !value ? '筛选' : '清除'}
+        </button>
+      </div>
+      <p className="mt-1 px-2 text-[11px] dsh-text-ter">改动较多，按回车或点击按钮后重新扫描。</p>
+    </form>
+  );
+}
 
 export const GitChanges = memo(function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewProps & { running: boolean; turns: number }) {
   const header = useRef<HTMLDivElement>(null);
@@ -26,8 +52,8 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
   const total = gitData?.totalFiles ?? files.length;
   const matched = gitData?.matchedFiles ?? total;
   const paged = matched > files.length;
-  // Older Hosts ignore query. Only advertise cross-page search with an index.
-  const canFilter = filter || (gitData?.snapshotId && gitData.matchedFiles !== undefined && total > WORKSPACE_GIT_PAGE_SIZE);
+  // Older Hosts don't support query and omit matchedFiles.
+  const canFilter = filter || (gitData?.matchedFiles !== undefined && total > WORKSPACE_GIT_PAGE_SIZE);
   const partial = files.some(file => file.countsPartial);
   const totalAdded = files.reduce((acc, f) => acc + f.added, 0);
   const totalDeleted = files.reduce((acc, f) => acc + f.deleted, 0);
@@ -86,8 +112,9 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
         </div>
       </div>
 
-      {canFilter && (
-        <ListFilter label="筛选改动路径" value={filter} maxLength={512} onChange={search} />
+      {canFilter && (gitData?.snapshotId
+        ? <ListFilter label="筛选改动路径" value={filter} maxLength={512} onChange={search} />
+        : <UncachedFilter value={filter} busy={gitLoading || (filtering && !gitError)} apply={search} />
       )}
       {counting && error && <p className="px-2 text-xs dsh-text-sec">统计行数失败：{error}</p>}
       {gitError && (

@@ -87,6 +87,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
   const times = [];
   const branchViews = [];
   let legacyBranches = false;
+  let uncachedChanges = false;
   let gate;
   host.runRpc = async function (req, device) {
     calls.push(req);
@@ -108,6 +109,9 @@ export async function checkWorkspaceViews(browser, host, root, until) {
       delay.ready = true;
       await delay.wait;
       if (delay.error) throw new Error(delay.error);
+    }
+    if (uncachedChanges && req.method === 'workspaces.gitChanges') {
+      return { ...result, snapshotId: undefined };
     }
     return result;
   };
@@ -321,6 +325,34 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert(lists().at(-1).params.snapshotId && lists().at(-1).params.snapshotId !== firstPage.snapshotId);
     assert.equal(patches().length, before + 2, 'navigating mid-refresh should not reopen patches');
     console.log('PASS page and path changes reuse the newest in-flight Git scan');
+
+    // The real Host still supports path filters when an index is too
+    // large. Drop its token here to exercise that UI with a small fixture.
+    uncachedChanges = true;
+    await panel.getByTitle('刷新 Git 改动').click();
+    const submitFilter = panel.getByRole('button', { name: '应用路径筛选' });
+    await submitFilter.waitFor();
+    const uncachedStart = lists().length;
+    await searchPaths.fill('item-');
+    await page.waitForTimeout(270);
+    await searchPaths.fill('item-67');
+    await page.waitForTimeout(270);
+    assert.equal(lists().length, uncachedStart, 'typing triggered a full Git scan');
+    assert(await label('new-search-result').isVisible());
+    await searchPaths.press('Enter');
+    await label('item-67').waitFor();
+    assert.equal(lists().length, uncachedStart + 1);
+    assert.equal(lists().at(-1).params.query, 'item-67');
+    assert(!lists().at(-1).params.snapshotId);
+    await label('item-67').click();
+    await label('+updated').waitFor();
+    await searchPaths.fill('');
+    await submitFilter.click();
+    await diffPages.waitFor();
+    assert.equal(lists().length, uncachedStart + 2);
+    assert(!lists().at(-1).params.query);
+    uncachedChanges = false;
+    console.log('PASS uncached Git searches run once per explicit submission');
 
     await choose(first);
     hold('workspaces.gitBranches');
