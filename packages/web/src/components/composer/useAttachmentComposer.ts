@@ -112,7 +112,7 @@ export function useAttachmentComposer(scope: ComposerScope, createFailed: boolea
     add(event.clipboardData.files);
   }
 
-  function onDragOver(event: DragEvent) {
+  function handleFileDrag(event: DragEvent) {
     if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = active.current ? 'none' : 'copy';
@@ -134,7 +134,10 @@ export function useAttachmentComposer(scope: ComposerScope, createFailed: boolea
     key, files, progress, error, dragging, cancel, remove, submit, input, add, onPaste,
     choose: () => { if (ready()) input.current?.click(); },
     dropHandlers: {
-      onDragOver, onDrop,
+      // WebView2 can release over a new child before its first dragover.
+      onDragEnter: handleFileDrag,
+      onDragOver: handleFileDrag,
+      onDrop,
       onDragLeave(event: DragEvent) {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
       }

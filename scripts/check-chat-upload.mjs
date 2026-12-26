@@ -83,12 +83,20 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       data.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], '粘贴图片.png', { type: 'image/png' }));
       input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
     }, png);
-    const drop = () => editor.evaluate(input => {
+    const tray = page.getByRole('region', { name: '待发送附件' });
+    const drop = () => tray.evaluate(target => {
       const data = new DataTransfer();
       data.items.add(new File([new Uint8Array([0, 1, 3, 0, 255])], '无扩展名'));
-      for (const type of ['dragover', 'drop']) {
-        input.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
-      }
+      const dispatch = (element, type) =>
+        element.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+      dispatch(target, 'dragover');
+      // A native drag can enter a new child just before release. WebView2
+      // won't send a drop if the last dragenter didn't accept the file.
+      // A synthetic DataTransfer in Chromium otherwise ignores dropEffect writes.
+      Object.defineProperty(data, 'dropEffect', { value: 'none', writable: true });
+      const accepted = !dispatch(target.firstElementChild, 'dragenter') && data.dropEffect === 'copy';
+      if (accepted) dispatch(target.firstElementChild, 'drop');
+      return accepted;
     });
     await page.goto(pairLink);
     await button('连接并绑定宿主机').click();
@@ -123,9 +131,8 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     const file = { name: '随机 & 100%.bin', mimeType: 'application/octet-stream', buffer: randomBytes(401_235) };
     await choose([file, { name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) }]);
     await button('移除附件 empty.txt').click();
-    await drop();
+    assert(await drop(), 'file rejected when released over a child of the attachment tray');
     await paste();
-    const tray = page.getByRole('region', { name: '待发送附件' });
     await tray.locator('img').waitFor();
     assert.equal(await tray.getByRole('button').count(), 3);
     assert.equal(calls.length, 0, 'draft files were sent before the user submitted');
@@ -146,6 +153,7 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       hold();
       await button('发送').click();
       await until(() => gate.ready, 'hold chunk for cancellation');
+      assert(!await drop(), 'a second file was accepted while uploading');
       await button('取消上传').click();
       await until(() => calls.includes('attachments.cancel'), 'cancel propagation');
       free();
