@@ -187,6 +187,11 @@ async function checkViewport(browser, relay, host, config, width) {
         await folder.waitFor({ state: 'hidden' });
         assert(await picker.isVisible(), 'Escape dismissed the whole picker instead of the inline form');
         await button('新建子文件夹').click();
+        await folder.fill('临时/项目');
+        await button('创建').click();
+        await page.getByText(/新建目录失败.*文件夹名称/).first().waitFor();
+        assert.equal(await folder.inputValue(), '临时/项目');
+        assert(!existsSync(join(agent, String(width), '项目')));
         await folder.fill('临时 项目');
         await button('创建').click();
         await button('添加工作区').click();

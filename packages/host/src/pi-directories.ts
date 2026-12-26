@@ -1,12 +1,8 @@
-import os from 'node:os';
 import path from 'node:path';
 import { readPiObject } from './config-files.js';
+import { absoluteDir } from './host-paths.js';
 
 // Resolve once in the Host. Each Pi process starts in a different workspace.
-function absoluteDir(value: string): string {
-  return path.resolve(/^~(?:[\\/]|$)/.test(value) ? path.join(os.homedir(), value.slice(2)) : value);
-}
-
 export function piAgentDir(explicit?: string): string {
   return absoluteDir(explicit || process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || '~/.pi/agent');
 }

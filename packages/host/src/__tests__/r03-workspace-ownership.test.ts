@@ -153,12 +153,46 @@ describe('R03: strict workspace validation and session ownership (no silent fall
     ).rejects.toThrow(/SESSION_DIR_MISSING|目录已不存在/i);
   });
 
+  it('preserves the identity of a workspace when its name differs only in case on disk', () => {
+    const { daemon, store } = createIsolatedDaemon();
+    const parent = makeTempDir('pigo-workspace-case-');
+    cleanups.push(() => fs.rmSync(parent, { recursive: true, force: true }));
+    const first = path.join(parent, 'Project');
+    const second = path.join(parent, 'project');
+    fs.mkdirSync(first);
+    const same = fs.existsSync(second);
+    if (!same) fs.mkdirSync(second);
+    const a = store.addWorkspace(first);
+    const b = store.addWorkspace(second);
+    expect(b.id === a.id).toBe(same);
+    daemon.indexer.createSessionFile('second', second);
+    const dirs = store.listWorkspaces();
+    expect(dirs).toHaveLength(same ? 1 : 2);
+    expect(daemon.indexer.listSessions(dirs, new Set())[0]?.workspaceId).toBe(b.id);
+  });
+
+  it('only creates the requested child directory, leaving missing parents and existing names alone', async () => {
+    const { daemon } = createIsolatedDaemon();
+    const parent = makeTempDir('pigo-workspace-new-');
+    cleanups.push(() => fs.rmSync(parent, { recursive: true, force: true }));
+    const create = (name: string, parentPath = parent) => daemon['dispatchRpc']({
+      id: 'dir', method: 'directoryPicker.createDirectory', params: { name, parentPath }
+    });
+    await expect(create('新建/项目')).rejects.toThrow(/文件夹名称/);
+    await expect(create('项目', path.join(parent, '已移除'))).rejects.toThrow(/父目录/);
+    expect(fs.readdirSync(parent)).toEqual([]);
+    const name = '项目 & 100%';
+    await expect(create(name)).resolves.toEqual({ path: path.join(parent, name), name });
+    await expect(create(name)).rejects.toThrow(/已存在/);
+    expect(fs.readdirSync(parent)).toEqual([name]);
+  });
+
   it('deduplicates workspaces by canonical path (trailing slash and symlink) and supports non-destructive rename/remove', async () => {
     const { daemon, store } = createIsolatedDaemon();
     const realDir = makeTempDir('pigo-ws-dedup-');
     const linkParent = makeTempDir('pigo-ws-link-');
     const linkDir = path.join(linkParent, 'alias-dir');
-    fs.symlinkSync(realDir, linkDir);
+    fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
     cleanups.push(() => {
       fs.rmSync(realDir, { recursive: true, force: true });
       fs.rmSync(linkParent, { recursive: true, force: true });
@@ -191,6 +225,26 @@ describe('R03: strict workspace validation and session ownership (no silent fall
     expect(dupLink.created).toBe(false);
     expect(dupLink.workspace.id).toBe(first.workspace.id);
     expect(store.listWorkspaces()).toHaveLength(1);
+
+    // Pi can record either name for the same directory. The session must
+    // stay in the workspace before and after the worker goes away.
+    daemon.pool.ensureWorker('through-link', linkDir, { create: true });
+    const workspaces = store.listWorkspaces();
+    const linked = { id: 'through-link', workspaceId: first.workspace.id, workspacePath: linkDir };
+    expect(daemon.pool.listLiveWorkerSessions(workspaces)).toMatchObject([linked]);
+    await daemon.pool.stopWorkerAndWait('through-link');
+    expect(daemon.indexer.listSessions(workspaces, new Set())).toMatchObject([linked]);
+    const child = path.join(realDir, 'nested');
+    fs.mkdirSync(child);
+    daemon.indexer.createSessionFile('child-dir', child);
+    expect(daemon.indexer.listSessions(workspaces, new Set()).find(s => s.id === 'child-dir')?.workspaceId).toBe('unassigned');
+
+    // If an alias is retargeted later a previous match must not be cached.
+    fs.rmSync(linkDir);
+    fs.symlinkSync(child, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(daemon.indexer.listSessions(workspaces, new Set()).find(s => s.id === 'through-link')?.workspaceId).toBe('unassigned');
+    fs.rmSync(linkDir);
+    fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
 
     // Manually inject a legacy duplicate entry into workspaces.json and verify listWorkspaces deduplicates it
     fs.writeFileSync(

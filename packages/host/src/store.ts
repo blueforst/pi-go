@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { PiConfigEdits } from './config-files.js';
+import { absoluteDir, directoryKey } from './host-paths.js';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -373,15 +374,6 @@ export class HostStore {
     return { changed, addedPubKeys, revokedPubKeys };
   }
 
-  private canonicalDirPath(dirPath: string): string {
-    const resolved = path.resolve(dirPath.replace(/^~(?=\/|$)/, os.homedir()));
-    try {
-      return fs.realpathSync(resolved);
-    } catch {
-      return resolved;
-    }
-  }
-
   listWorkspaces(): WorkspaceRecord[] {
     const raw = readRegistry<WorkspaceRecord[]>(this.workspacesPath, [], workspaces =>
       Array.isArray(workspaces) && workspaces.every(w => nonEmpty(w?.id) && nonEmpty(w?.path))
@@ -389,7 +381,7 @@ export class HostStore {
     const seen = new Set<string>();
     const out: WorkspaceRecord[] = [];
     for (const w of raw) {
-      const key = this.canonicalDirPath(w.path);
+      const key = directoryKey(absoluteDir(w.path));
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(w);
@@ -398,13 +390,13 @@ export class HostStore {
   }
 
   addWorkspaceDetailed(dirPath: string, name?: string): { workspace: WorkspaceRecord; created: boolean } {
-    const resolved = path.resolve(dirPath.replace(/^~(?=\/|$)/, os.homedir()));
+    const resolved = absoluteDir(dirPath);
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
       throw new Error(`Directory does not exist: ${resolved}`);
     }
-    const canonicalTarget = this.canonicalDirPath(resolved);
+    const canonicalTarget = directoryKey(resolved);
     const list = this.listWorkspaces();
-    const existing = list.find((w) => this.canonicalDirPath(w.path) === canonicalTarget);
+    const existing = list.find((w) => directoryKey(absoluteDir(w.path)) === canonicalTarget);
     if (existing) return { workspace: existing, created: false };
     const rec: WorkspaceRecord = {
       id: `ws-${bytesToBase64Url(randomBytes(6))}`,

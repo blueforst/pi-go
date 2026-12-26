@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { cliCommand, findExecutable, supportsAgentSettled } from './cli-command.js';
-import { containsPath, workerPath } from './workspace/paths.js';
+import { containsPath, workerPath, workspaceLookup } from './workspace/paths.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { piAgentDir } from './pi-directories.js';
@@ -225,10 +225,11 @@ export class SessionPool {
 
   listLiveWorkerSessions(workspaces: WorkspaceRecord[]): SessionSummary[] {
     const out: SessionSummary[] = [];
+    const findWorkspace = workspaceLookup(workspaces);
     for (const w of this.workers.values()) {
       if (w.terminated) continue;
       if (!w.mockMode && (!w.proc || w.proc.exitCode !== null || w.proc.killed)) continue;
-      const ws = workspaces.find((item) => w.cwd && path.resolve(item.path) === path.resolve(w.cwd));
+      const ws = findWorkspace(w.cwd);
       out.push({
         id: w.sessionId,
         workspaceId: ws?.id ?? 'unassigned',

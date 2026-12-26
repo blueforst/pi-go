@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { piSessionStorage } from './pi-directories.js';
+import { workspaceLookup } from './workspace/paths.js';
 import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { extractLatestCtxStatusEntry } from './magic-context.js';
 import path from 'node:path';
@@ -867,11 +868,7 @@ export class ReadOnlySessionIndexer {
     this.collectJsonlFiles(path.resolve(this.sessionsRoot), files, unreadable);
     const livePaths = new Set(files);
     const summaries: SessionSummary[] = [];
-    const workspaceIds = new Map<string, string>();
-    for (const ws of workspaces) {
-      const dir = path.resolve(ws.path);
-      if (!workspaceIds.has(dir)) workspaceIds.set(dir, ws.id);
-    }
+    const findWorkspace = workspaceLookup(workspaces);
     for (const absPath of files) {
       try {
         const stat = fs.lstatSync(absPath);
@@ -885,7 +882,7 @@ export class ReadOnlySessionIndexer {
         // Hide internal subagent sessions from user sidebar
         if (cached.isSubagent) continue;
 
-        const workspaceId = cached.cwd ? workspaceIds.get(path.resolve(cached.cwd)) : undefined;
+        const workspaceId = findWorkspace(cached.cwd)?.id;
         summaries.push({
           id: cached.id,
           workspaceId: workspaceId ?? 'unassigned',

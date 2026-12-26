@@ -53,6 +53,8 @@ import {
 } from './jsonl-indexer.js';
 import { getMagicContextConfig, updateMagicContextConfig } from './magic-context.js';
 import { PiConfigEdits } from './config-files.js';
+import { createHostDirectory, listHostDirectory } from './workspace/directory-picker.js';
+import { workspaceLookup } from './workspace/paths.js';
 import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
 import { OperationLog } from './operations.js';
 import { SessionPool } from './session-pool.js';
@@ -1427,26 +1429,11 @@ export class PiGoHostDaemon {
           (root, change) => this.pool.withWorktreeChange(root, change));
       }
 
-      case 'directoryPicker.list': {
-        const target = path.resolve((req.params.path || os.homedir()).replace(/^~(?=\/|$)/, os.homedir()));
-        const entries = fs
-          .readdirSync(target, { withFileTypes: true })
-          .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
-          .map((e) => ({ name: e.name, path: path.join(target, e.name) }))
-          .sort((a, b) => a.name.localeCompare(b.name));
-        return { path: target, parent: path.dirname(target), directories: entries };
-      }
+      case 'directoryPicker.list':
+        return listHostDirectory(req.params.path);
 
-      case 'directoryPicker.createDirectory': {
-        const parent = path.resolve(req.params.parentPath.replace(/^~(?=\/|$)/, os.homedir()));
-        const cleanName = path.basename(req.params.name.trim());
-        if (!cleanName || cleanName === '.' || cleanName === '..') {
-          throw new Error('Invalid directory name');
-        }
-        const created = path.join(parent, cleanName);
-        fs.mkdirSync(created, { recursive: true });
-        return { path: created, name: cleanName };
-      }
+      case 'directoryPicker.createDirectory':
+        return createHostDirectory(req.params.parentPath, req.params.name);
 
       case 'sessions.list': {
         const signal = this.shutdown.signal;
@@ -1833,9 +1820,7 @@ export class PiGoHostDaemon {
           this.pool.rebindWorkerSession(oldSid, newSessionId, newSessionFile, { title: forkTitle });
         }
 
-        const matchedWs = this.store
-          .listWorkspaces()
-          .find((w) => w.path && path.resolve(w.path) === path.resolve(cwd));
+        const matchedWs = workspaceLookup(this.store.listWorkspaces())(cwd);
 
         return {
           ok: true,
