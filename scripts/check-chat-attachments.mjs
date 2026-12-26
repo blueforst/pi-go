@@ -40,6 +40,9 @@ const server = createServer(async (req, res) => {
   for (const delta of [{ role: 'assistant' }, turn, {}]) {
     const response = {
       id: 'test', model, created: Math.floor(Date.now() / 1000), object: 'chat.completion.chunk',
+      ...(!Object.keys(delta).length ? { usage: {
+        prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 40 }
+      } } : {}),
       choices: [{ index: 0, delta, finish_reason: Object.keys(delta).length ? null : read ? 'tool_calls' : 'stop' }]
     };
     res.write('data: ' + JSON.stringify(response) + '\n\n');
@@ -79,7 +82,8 @@ try {
   writeFileSync(join(agentDir, 'models.json'), JSON.stringify({
     providers: { loopback: {
       api: 'openai-completions', apiKey: 'local-only', baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
-      models: [{ id: model, name: model, reasoning: false, input: ['text', 'image'], contextWindow: 65536, maxTokens: 512 }]
+      models: [{ id: model, name: model, reasoning: false, input: ['text', 'image'], contextWindow: 65536, maxTokens: 512,
+        cost: { input: 2, output: 4, cacheRead: 1, cacheWrite: 2 } }]
     } }
   }));
   writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({
@@ -109,9 +113,19 @@ try {
   assert(latest.content.some(c => c.image_url?.url === 'data:image/png;base64,' + png));
   const page = await request('sessions.get', { sessionId, tailTurns: 5, compactToolResults: true });
   assert(!JSON.stringify(page).includes(png), 'Image bytes leaked into compact history');
+  const stats = () => request('host.usage', { range: 'all', refresh: true });
+  const report = await stats();
+  // Two prompts but three model calls because Pi made a read tool call.
+  assert.equal(report.turns, 2);
+  assert.equal(report.totals.requests, 3);
+  assert.equal(report.totals.totalTokens, 360);
+  assert.equal(report.totals.cacheRead, 120);
+  assert(Math.abs(report.totals.totalCost - 0.00072) < 1e-10, JSON.stringify(report.totals));
+  assert(!JSON.stringify(report).includes(marker), 'Usage contained tool output');
   assert.equal(indexer.readSessionEntries(sessionId).filter(e => e.message?.role === 'user').length, 2);
   const rewind = () => request('sessions.rewind', { sessionId, userIndexFromEnd: 0, requireAttachments: true });
   const edited = await rewind();
+  assert.equal((await stats()).totals.totalTokens, 240);
   assert.equal(edited.attachments?.length, 1, 'the Host did not restore the image');
   assert.equal(edited.attachments[0].path, again.path);
   assert.notEqual(edited.attachments[0].uploadId, again.uploadId);
@@ -126,6 +140,15 @@ try {
   await assert.rejects(rewind, /原附件已过期或已改变/);
   assert.equal(indexer.readSessionEntries(sessionId).filter(e => e.message?.role === 'user').length, 2,
     'rewind removed a turn despite a changed attachment');
+  writeFileSync(again.path, Buffer.from(png, 'base64'));
+  const [, u2] = indexer.readSessionEntries(sessionId).filter(e => e.message?.role === 'user');
+  const branch = await request('sessions.fork', { sessionId, entryId: u2.id });
+  assert.notEqual(branch.sessionId, sessionId);
+  assert.equal(branch.attachments?.[0]?.path, again.path, 'Pi fork lost its file reference');
+  const afterFork = await stats();
+  assert.equal(afterFork.totals.totalTokens, 360);
+  assert(afterFork.diagnostics.duplicates > 0, 'Missing shared Pi branch history');
+  console.log('PASS', process.platform, 'Host usage from Pi: 2 turns, 3 calls, 360 tokens, 120 cached, $0.00072, branch counted once');
   assert.deepEqual(readdirSync(workspace), [], 'The upload wrote into the Git workspace');
   console.log('PASS', process.platform, 'Pi', info.currentVersion, 'multi-chunk read, image, receipt, compact history, regenerate and mutation guard');
 } finally {

@@ -1,0 +1,222 @@
+import { type Stats } from 'node:fs';
+import { open, readdir, lstat } from 'node:fs/promises';
+import path from 'node:path';
+import { setImmediate as yieldToHost } from 'node:timers/promises';
+import { readPiUsage, type RecordedUsage } from '@pi-go/protocol';
+
+// A large inline image can span many chunks. Do not load the session or
+// retain any prompt, tool output or response text in the usage cache.
+const MAX_RECORD_BYTES = 20 * 1024 * 1024;
+const MAX_CACHED_FILES = 8192;
+const MAX_CACHED_ROWS = 150_000;
+
+export interface UsageRow {
+  id: string;
+  time: number;
+  // An absent usage marks a user turn, not a model call.
+  usage?: RecordedUsage;
+  provider?: string;
+  model?: string;
+}
+
+interface SessionRows {
+  signature: string;
+  rows: UsageRow[];
+  invalidEntries: number;
+  missingUsage: number;
+}
+
+function signature(stat: Stats) {
+  return [stat.dev, stat.ino, stat.mtimeMs, stat.ctimeMs, stat.size, stat.mode].join(':');
+}
+
+function label(value: unknown, max = 160): string {
+  if (typeof value !== 'string') return '';
+  // V8 sliced strings can otherwise retain an entire input line.
+  return Buffer.from(value.trim().slice(0, max)).toString('utf8');
+}
+
+function timestamp(value: unknown): number {
+  const t = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(t) && t > 0 && t < 253402300800000 ? t : 0;
+}
+
+// Standard Pi entries place type, id, timestamp and role before content.
+// A tool result has no usage. A user turn only needs these four fields. If
+// the prefix has an unfamiliar shape, fall back to parsing the normal record.
+function compactPrefix(first: Buffer, next: Buffer): Buffer | undefined {
+  const prefix = first.length >= 2048 ? first.subarray(0, 2048) :
+    Buffer.concat([first, next.subarray(0, 2048 - first.length)]);
+  const end = prefix.indexOf(',"content":');
+  if (end < 0) return;
+  const stub = Buffer.from(prefix.toString('utf8', 0, end) + '}}');
+  try {
+    const entry = JSON.parse(stub.toString('utf8'));
+    if (entry?.type !== 'message') return;
+    if (entry.message?.role === 'toolResult' || (entry.message?.role === 'user' && timestamp(entry.timestamp))) return stub;
+  } catch { /* Not the standard Pi layout. */ }
+}
+
+function parseRow(data: Buffer, session: SessionRows, last: { provider: string; model: string }) {
+  if (!data.length) return;
+  let entry: Record<string, unknown>;
+  try {
+    const text = data.toString('utf8').trim();
+    if (!text) return;
+    entry = JSON.parse(text);
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error();
+  } catch {
+    session.invalidEntries++;
+    return;
+  }
+  if (entry.type === 'model_change') {
+    last.provider = label(entry.provider);
+    last.model = label(entry.modelId);
+    return;
+  }
+  const message = entry.message as Record<string, unknown> | undefined;
+  if (entry.type !== 'message' || !message || (message.role !== 'user' && message.role !== 'assistant')) return;
+  const time = timestamp(entry.timestamp) || timestamp(message.timestamp);
+  const id = label(entry.id, 128);
+  if (message.role === 'user') {
+    session.rows.push({ time, id });
+    return;
+  }
+  const usage = readPiUsage(message.usage);
+  if (!usage) {
+    session.missingUsage++;
+    return;
+  }
+  session.rows.push({
+    id, time, usage, provider: label(message.provider) || last.provider || '未知供应商',
+    model: label(message.model) || last.model || '未知模型'
+  });
+}
+
+/** Split only on byte 0x0A. Read a fixed-size snapshot, including an
+ * unterminated last record, without chasing writes to an active session. */
+async function readRows(file: string, stat: Stats): Promise<SessionRows> {
+  const result: SessionRows = { signature: signature(stat), rows: [], invalidEntries: 0, missingUsage: 0 };
+  const last = { provider: '', model: '' };
+  const input = await open(file, 'r');
+  try {
+    const actual = await input.stat();
+    if (!actual.isFile() || actual.ino !== stat.ino || actual.dev !== stat.dev || actual.size < stat.size) {
+      throw new Error('Session replaced');
+    }
+    const parts: Buffer[] = [];
+    let size = 0;
+    let stub: Buffer | undefined;
+    let closed = false;
+    function consume(chunk: Buffer, complete: boolean) {
+      const oldSize = size;
+      size += chunk.length;
+      if (size >= 128 * 1024 && oldSize < 128 * 1024) {
+        stub = compactPrefix(parts[0] ?? Buffer.alloc(0), chunk);
+        if (stub) parts.length = 0;
+      }
+      if (stub) {
+        for (let i = chunk.length - 1; i >= 0; i--) {
+          if (chunk[i]! > 32) { closed = chunk[i] === 125; break; }
+        }
+        if (complete && closed) parseRow(stub, result, last);
+        else if (complete) result.invalidEntries++;
+      } else if (size <= MAX_RECORD_BYTES) {
+        if (complete) parseRow(parts.length ? Buffer.concat([...parts, chunk], size) : chunk, result, last);
+        else if (chunk.length) parts.push(Buffer.from(chunk));
+      } else if (complete) {
+        result.invalidEntries++;
+      }
+      if (complete) {
+        size = 0;
+        closed = false;
+        stub = undefined;
+        parts.length = 0;
+      }
+    }
+    const buf = Buffer.allocUnsafe(Math.min(stat.size, 128 * 1024));
+    for (let pos = 0; pos < stat.size;) {
+      const { bytesRead } = await input.read(buf, 0, Math.min(buf.length, stat.size - pos), pos);
+      if (!bytesRead) throw new Error('Session truncated');
+      const chunk = buf.subarray(0, bytesRead);
+      let i = 0;
+      for (let j = chunk.indexOf(10); j !== -1; j = chunk.indexOf(10, i)) {
+        consume(chunk.subarray(i, j), true);
+        i = j + 1;
+      }
+      if (i < bytesRead) consume(chunk.subarray(i), false);
+      pos += bytesRead;
+    }
+    if (size) consume(Buffer.alloc(0), true);
+    return result;
+  } finally {
+    await input.close();
+  }
+}
+
+export class SessionUsageReader {
+  private readonly files = new Map<string, SessionRows>();
+  private rows = 0;
+
+  constructor(private readonly root: string) {}
+
+  private drop(file: string) {
+    const old = this.files.get(file);
+    if (!old) return;
+    this.rows -= old.rows.length;
+    this.files.delete(file);
+  }
+
+  private async load(file: string) {
+    const stat = await lstat(file);
+    if (!stat.isFile()) throw new Error('Not a session file');
+    const cached = this.files.get(file);
+    if (cached?.signature === signature(stat)) return cached;
+    this.drop(file);
+    const next = await readRows(file, stat);
+    if (next.rows.length <= MAX_CACHED_ROWS) {
+      while (this.files.size >= MAX_CACHED_FILES || this.rows + next.rows.length > MAX_CACHED_ROWS) {
+        this.drop(this.files.keys().next().value!);
+      }
+      this.files.set(file, next);
+      this.rows += next.rows.length;
+    }
+    return next;
+  }
+
+  /** Include archived sessions and subagents. Ignore symlinks and directories
+   * outside the same depth as ReadOnlySessionIndexer. */
+  async scan(accept: (session: SessionRows) => Promise<void>) {
+    const live = new Set<string>();
+    let unreadable = 0;
+    const visit = async (dir: string, depth: number) => {
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable++;
+        return;
+      }
+      for (const entry of entries) {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory() && depth < 3) {
+          await visit(file, depth + 1);
+        } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+          live.add(file);
+          let session;
+          try {
+            session = await this.load(file);
+          } catch {
+            unreadable++;
+            continue;
+          }
+          await accept(session);
+          if (live.size % 128 === 0) await yieldToHost();
+        }
+      }
+    };
+    await visit(this.root, 0);
+    for (const file of this.files.keys()) if (!live.has(file)) this.drop(file);
+    return unreadable;
+  }
+}

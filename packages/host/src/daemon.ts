@@ -1,3 +1,4 @@
+import { HostUsageIndex } from './usage/index.js';
 import { AttachmentStore, attachmentTargetKey } from './attachments.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
@@ -120,6 +121,7 @@ export class PiGoHostDaemon {
   readonly indexer: ReadOnlySessionIndexer;
   readonly piRuntime: PiRuntimeManager;
   private readonly attachments: AttachmentStore;
+  private readonly usageIndex: HostUsageIndex;
   readonly pool: SessionPool;
   readonly updater: HostUpdater;
   config: HostConfig;
@@ -162,6 +164,7 @@ export class PiGoHostDaemon {
     this.attachments = new AttachmentStore(this.store.configDir);
     this.piConfig = opts.piConfig ?? new PiConfigManager();
     this.indexer = opts.indexer ?? new ReadOnlySessionIndexer();
+    this.usageIndex = new HostUsageIndex(this.indexer.sessionsRoot);
     this.requireSasConfirm = opts.requireSasConfirm ?? false;
     this.onPairRequest = opts.onPairRequest;
     this.extraUpdatePublicKeys = opts.updatePublicKeys ?? [];
@@ -1674,6 +1677,9 @@ export class PiGoHostDaemon {
         });
         return { ok: true, deleted: true, status: 'deleted' };
       }
+
+      case 'host.usage':
+        return this.usageIndex.report(req.params?.range, req.params?.refresh === true);
 
       case 'host.diskUsage':
         return this.measureHostDiskUsage();

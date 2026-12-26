@@ -1,3 +1,4 @@
+import type { UsageRange } from './usage.js';
 import type { AttachmentRequest } from './attachments.js';
 import type { HandshakeAckMessage, HandshakeInitMessage } from './channel.js';
 import type { MagicContextConfigUpdateParams, MagicContextSettings } from './magic-context.js';
@@ -542,6 +543,7 @@ export type ClientRpcRequest =
       params: { sessionId: string; entryId?: string; userIndexFromEnd?: number; expectedText?: string; expectedUserTurns?: number; requireAttachments?: boolean };
     }
   | { id: string; method: 'sessions.setModel'; params: { sessionId: string; providerId: string; modelId: string; thinkingLevel?: string } }
+  | { id: string; method: 'host.usage'; params?: { range?: UsageRange; refresh?: boolean } }
   | { id: string; method: 'host.diskUsage'; params?: Record<string, never> }
   | { id: string; method: 'commands.list'; params: { workspaceId?: string; sessionId?: string } }
   | { id: string; method: 'providers.list' }

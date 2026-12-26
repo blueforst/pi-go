@@ -48,6 +48,7 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
     let liveInput = 0;
     let liveOutput = 0;
     let liveCacheRead = 0;
+    let liveCacheWrite = 0;
     let liveTotal = 0;
     let liveCost = 0;
     let liveLatestInput = 0;
@@ -59,6 +60,7 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
         liveInput += t.usage.input;
         liveOutput += t.usage.output;
         liveCacheRead += t.usage.cacheRead ?? 0;
+        liveCacheWrite += t.usage.cacheWrite ?? 0;
         liveTotal += t.usage.totalTokens ?? t.usage.input + t.usage.output;
         liveCost += t.usage.cost ?? 0;
         const promptTok = t.usage.input + (t.usage.cacheRead ?? 0) + (t.usage.cacheWrite ?? 0);
@@ -70,11 +72,11 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
         latestTps = t.tps;
       }
     }
-    return { liveInput, liveOutput, liveCacheRead, liveTotal, liveCost, liveLatestInput, latestTps, maxTurnTok };
+    return { liveInput, liveOutput, liveCacheRead, liveCacheWrite, liveTotal, liveCost, liveLatestInput, latestTps, maxTurnTok };
   }, [chat?.turns]);
 
   const liveTurns = chat?.turns ?? [];
-  const { liveInput, liveOutput, liveCacheRead, liveTotal, liveCost, liveLatestInput, latestTps, maxTurnTok } = liveUsageSummary;
+  const { liveInput, liveOutput, liveCacheRead, liveCacheWrite, liveTotal, liveCost, liveLatestInput, latestTps, maxTurnTok } = liveUsageSummary;
 
   const totalInput = Math.max(liveInput, treeData?.usage.totalInput ?? 0);
   const totalOutput = Math.max(liveOutput, treeData?.usage.totalOutput ?? 0);
@@ -82,7 +84,8 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
   const totalTokens = Math.max(liveTotal, treeData?.usage.totalTokens ?? 0);
   const totalCost = Math.max(liveCost, treeData?.usage.totalCost ?? 0);
   const latestInput = liveLatestInput || treeData?.usage.latestInput || 0;
-  const cacheDenom = totalInput + cacheRead;
+  const cacheWrite = Math.max(liveCacheWrite, treeData?.usage.cacheWrite ?? 0);
+  const cacheDenom = totalInput + cacheRead + cacheWrite;
   const cacheHitRate = cacheDenom > 0 ? Number(((cacheRead / cacheDenom) * 100).toFixed(1)) : undefined;
 
   if (tab === 'context') {
@@ -342,6 +345,7 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
               ['输入', formatCount(totalInput)],
               ['输出', formatCount(totalOutput)],
               ['缓存读取', formatCount(cacheRead)],
+              ['缓存写入', formatCount(cacheWrite)],
               ['命中率', cacheHitRate !== undefined ? `${cacheHitRate}%` : '—']
             ].map(([label, val], idx) => (
               <React.Fragment key={label}>

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { extractLatestCtxStatusEntry } from './magic-context.js';
 import path from 'node:path';
-import { attachmentSummary, type SessionSummary, type WorkspaceRecord } from '@pi-go/protocol';
+import { attachmentSummary, readPiUsage, type SessionSummary, type WorkspaceRecord } from '@pi-go/protocol';
 
 /**
  * Strict byte-0x0A JSONL line splitter (Magic Context guardrail §4.4).
@@ -1570,56 +1570,16 @@ export class ReadOnlySessionIndexer {
         if (role === 'user') turnCount += 1;
         const previewText = extractPreviewFromContent(e.message.content, 90, true, role === 'user');
         const msgObj = e.message as Record<string, unknown>;
-        const rawUsage = msgObj.usage as
-          | {
-              input?: number;
-              output?: number;
-              cacheRead?: number;
-              cacheWrite?: number;
-              totalTokens?: number;
-              cost?: { total?: number; input?: number; output?: number } | number;
-            }
-          | undefined;
-
-        let usage:
-          | {
-              input: number;
-              output: number;
-              cacheRead?: number;
-              cacheWrite?: number;
-              totalTokens?: number;
-              cost?: number;
-            }
-          | undefined;
-
-        if (rawUsage && role === 'assistant') {
-          const inp = Number(rawUsage.input ?? 0) || 0;
-          const out = Number(rawUsage.output ?? 0) || 0;
-          const cr = Number(rawUsage.cacheRead ?? 0) || 0;
-          const cw = Number(rawUsage.cacheWrite ?? 0) || 0;
-          const tot = Number(rawUsage.totalTokens ?? inp + out + cr + cw) || inp + out;
-          const costVal =
-            typeof rawUsage.cost === 'number'
-              ? rawUsage.cost
-              : typeof rawUsage.cost === 'object' && rawUsage.cost
-                ? Number(rawUsage.cost.total ?? (rawUsage.cost.input ?? 0) + (rawUsage.cost.output ?? 0)) || 0
-                : 0;
-          totalInput += inp;
-          totalOutput += out;
-          cacheRead += cr;
-          cacheWrite += cw;
-          totalTokens += tot;
-          totalCost += costVal;
-          // Context occupancy counts the whole prompt, including cached tokens.
-          if (inp + cr + cw > 0) latestInput = inp + cr + cw;
-          usage = {
-            input: inp,
-            output: out,
-            ...(cr > 0 ? { cacheRead: cr } : {}),
-            ...(cw > 0 ? { cacheWrite: cw } : {}),
-            totalTokens: tot,
-            ...(costVal > 0 ? { cost: costVal } : {})
-          };
+        const usage = role === 'assistant' ? readPiUsage(msgObj.usage) : undefined;
+        if (usage) {
+          totalInput += usage.input;
+          totalOutput += usage.output;
+          cacheRead += usage.cacheRead;
+          cacheWrite += usage.cacheWrite;
+          totalTokens += usage.totalTokens;
+          totalCost += usage.cost ?? 0;
+          const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
+          if (prompt > 0) latestInput = prompt;
         }
 
         pushNode({

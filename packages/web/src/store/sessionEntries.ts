@@ -1,3 +1,4 @@
+import { readPiUsage } from '@pi-go/protocol';
 import type { TurnUsage, ChatStep, ChatTurn } from './types';
 import { computeToolEditStats, deriveChangedFilesFromSteps, formatEditDiff } from '../lib/toolSteps';
 
@@ -53,35 +54,7 @@ export function summarizeToolArgs(
 }
 
 export function parseRawUsage(raw: unknown): TurnUsage | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const u = raw as {
-    input?: number;
-    output?: number;
-    cacheRead?: number;
-    cacheWrite?: number;
-    totalTokens?: number;
-    cost?: number | { total?: number; input?: number; output?: number };
-  };
-  const input = Number(u.input ?? 0) || 0;
-  const output = Number(u.output ?? 0) || 0;
-  const cacheRead = Number(u.cacheRead ?? 0) || 0;
-  const cacheWrite = Number(u.cacheWrite ?? 0) || 0;
-  const totalTokens = Number(u.totalTokens ?? input + output + cacheRead + cacheWrite) || input + output;
-  const cost =
-    typeof u.cost === 'number'
-      ? u.cost
-      : typeof u.cost === 'object' && u.cost
-        ? Number(u.cost.total ?? (u.cost.input ?? 0) + (u.cost.output ?? 0)) || 0
-        : 0;
-  if (input === 0 && output === 0 && totalTokens === 0) return undefined;
-  return {
-    input,
-    output,
-    ...(cacheRead > 0 ? { cacheRead } : {}),
-    ...(cacheWrite > 0 ? { cacheWrite } : {}),
-    totalTokens,
-    ...(cost > 0 ? { cost } : {})
-  };
+  return readPiUsage(raw);
 }
 
 function parseEntryTs(raw: unknown): number | undefined {
