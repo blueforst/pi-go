@@ -1,4 +1,6 @@
 import type { HostActionContext } from './actionContext';
+import { createModelActions } from './modelActions';
+import { createProviderActions } from './providerActions';
 import { createSettingsActions } from './settingsActions';
 import { createWorkspaceActions } from './workspaceActions';
 import type { AppState } from './types';
@@ -36,6 +38,8 @@ export function initialHostState() {
 
 export function createHostActions(context: HostActionContext) {
   return {
+    ...createModelActions(context),
+    ...createProviderActions(context),
     ...createSettingsActions(context),
     ...createWorkspaceActions(context)
   };

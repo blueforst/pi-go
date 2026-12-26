@@ -3,7 +3,7 @@ import type { HostActionContext, HostRequest } from './actionContext';
 import type { AppState } from './types';
 
 type SettingsActions = Pick<AppState,
-  'fetchMagicContextConfig' | 'updateMagicContextConfig' |
+  'setTitleSummaryModel' | 'fetchMagicContextConfig' | 'updateMagicContextConfig' |
   'fetchPiSettings' | 'updateGlobalPiSettings' | 'updateHostPiOverride'
 >;
 
@@ -60,6 +60,34 @@ export function createSettingsActions({ set, get, transport, captureConnection }
   }
 
   return {
+    setTitleSummaryModel: async (modelKey) => {
+      const s = get();
+      const clean = modelKey.trim();
+      // Before a Host has been selected this setting only has a local view.
+      if (!s.activeHostId && !s.connectedHostId && !transport.isConnected) {
+        set({ titleSummaryModel: clean });
+        s.showToast('尚未绑定主机，修改仅本次打开有效');
+        return true;
+      }
+      const current = captureConnection();
+      if (!current()) {
+        s.showToast('请先连接对应宿主机后再保存');
+        return false;
+      }
+      try {
+        const res = await transport.rpc<{ titleSummaryModel?: string }>({
+          method: 'host.updateSettings', params: { titleSummaryModel: clean }
+        });
+        if (!current()) return false;
+        set({ titleSummaryModel: res.titleSummaryModel ?? clean });
+        s.showToast(clean ? '已更新标题总结模型' : '已关闭自动标题总结');
+        return true;
+      } catch (err) {
+        if (current()) s.showToast(`保存标题总结模型失败：${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      }
+    },
+
     fetchPiSettings: async opts => {
       const current = captureConnection();
       if (!current() || piWrite?.()) return get().piSettings;

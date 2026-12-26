@@ -1,3 +1,4 @@
+import { ConfirmRemoval } from './ConfirmRemoval';
 import { useAppFields } from '../../store/useAppFields';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { useCallback, useMemo, useState } from 'react';
@@ -28,10 +29,10 @@ interface ModelPageProps {
 
 export function ModelPage({ activeProv, activeModel, mTest, runModelTest, onSaveState }: ModelPageProps) {
   const {
-    showToast, togglePinModel, setDefaultModel, defaultModelKey, setSettingsPage,
+    showToast, togglePinModel, setDefaultModel, defaultModelKey,
     updateModelConfig, deleteCustomModel, providerSaving
   } = useAppFields(
-    'showToast', 'togglePinModel', 'setDefaultModel', 'defaultModelKey', 'setSettingsPage',
+    'showToast', 'togglePinModel', 'setDefaultModel', 'defaultModelKey',
     'updateModelConfig', 'deleteCustomModel', 'providerSaving'
   );
   const currentModelLevels = useMemo(() => {
@@ -447,16 +448,11 @@ export function ModelPage({ activeProv, activeModel, mTest, runModelTest, onSave
       </div>
 
       {activeModel.custom && (
-        <button
-          type="button"
-          onClick={async () => {
-            if (await deleteCustomModel(activeProv.id, activeModel.id)) setSettingsPage('provider-detail');
-          }}
-          className="w-full h-9 rounded-full text-xs font-medium pressable"
-          style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
-        >
-          删除自定义模型「{activeModel.name}」
-        </button>
+        <ConfirmRemoval
+          title={`删除自定义模型「${activeModel.name}」`}
+          description="将移除这个模型的配置、勾选和默认选择。历史对话会保留，继续对话前可能需要切换模型。"
+          remove={() => deleteCustomModel(activeProv.id, activeModel.id)}
+        />
       )}
     </>
   );

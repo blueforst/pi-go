@@ -129,6 +129,34 @@ describe('R05 (Web): selectModel awaits host verification, handles partial succe
     expect(toasts.some((t) => /切换模型失败|bad key/.test(t))).toBe(true);
   });
 
+  it('does not claim to switch a disconnected session or an in-flight new session', async () => {
+    rpcSpy = vi.spyOn(liveTransport, 'rpc');
+    useAppStore.setState({ connectedHostId: null });
+    expect(await useAppStore.getState().selectModel('openai/gpt-5', 'max')).toBe(false);
+    useAppStore.setState({ connectedHostId: useAppStore.getState().activeHostId, activeChatId: 'pending-123' });
+    expect(await useAppStore.getState().selectModel('openai/gpt-5', 'max')).toBe(false);
+    expect(useAppStore.getState().activeModelKey).toBe('anthropic/claude-sonnet-4');
+    expect(rpcSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not send overlapping model changes to the same Pi worker', async () => {
+    let done!: (result: unknown) => void;
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockImplementationOnce(() => new Promise(resolve => { done = resolve; }));
+    rpcSpy = rpc;
+    const first = useAppStore.getState().selectModel('openai/gpt-5', 'max');
+    const second = useAppStore.getState().selectModel('anthropic/claude-sonnet-4', 'medium');
+    done({ ok: true, model: 'openai/gpt-5', thinkingLevel: 'max' });
+    expect(await second).toBe(false);
+    expect(await first).toBe(true);
+    expect(rpc).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an unconfirmed model switch', async () => {
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ ok: false, modelApplied: false });
+    expect(await useAppStore.getState().selectModel('openai/gpt-5', 'high')).toBe(false);
+    expect(useAppStore.getState().activeModelKey).toBe('anthropic/claude-sonnet-4');
+  });
+
   it('updates UI to host-confirmed effective model and thinking level on partial success', async () => {
     rpcSpy = vi.spyOn(liveTransport, 'rpc').mockResolvedValueOnce({
       ok: true,

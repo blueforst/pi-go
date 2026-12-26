@@ -1,6 +1,6 @@
 import { probeProvider, requestTitle } from './provider-http.js';
 import {
-  mergeProviderConfig, resolveProviderRoute, type PiAuthFile, type PiModelsFile, type ProviderProbe, type ProviderUpdate
+  hasProviderSettings, isChatModel, mergeProviderConfig, resolveProviderRoute, type PiAuthFile, type PiModelsFile, type ProviderProbe, type ProviderUpdate
 } from './provider-routing.js';
 import { PiConfigEdits, readPiObject } from './config-files.js';
 import { findExecutable } from './cli-command.js';
@@ -539,6 +539,7 @@ export class PiConfigManager {
       });
 
       for (const cm of override?.models ?? []) {
+        if (!isChatModel(cm)) continue;
         if (!mergedModels.some((x) => x.id === cm.id)) {
           const meta = metaFile[`${def.id}/${cm.id}`];
           const nextReasoning = Boolean(cm.reasoning);
@@ -606,7 +607,7 @@ export class PiConfigManager {
         authType,
         authLabel,
         headers,
-        models: (entry.models ?? []).map((cm) => {
+        models: (entry.models ?? []).filter(isChatModel).map((cm) => {
           const meta = metaFile[`${id}/${cm.id}`];
           const nextReasoning = Boolean(cm.reasoning);
           const defaultLevels = getSupportedThinkingLevels({
@@ -674,6 +675,26 @@ export class PiConfigManager {
     edits.commit();
   }
 
+  // Keep catalog, Pi-Go metadata and Pi defaults in the same file transaction.
+  // Credentials are managed independently by Pi, including OAuth sessions.
+  private removeModelReferences(edits: PiConfigEdits, providerId: string, modelId?: string): void {
+    const removed = (key: string) => modelId === undefined
+      ? key.startsWith(providerId + '/')
+      : key === providerId + '/' + modelId;
+    const meta = edits.edit<PiGoModelMetaFile>(this.metaPath);
+    for (const key of Object.keys(meta)) if (removed(key)) delete meta[key];
+
+    const settings = edits.edit<PiSettingsFile>(this.settingsPath, 0o644);
+    if (settings.enabledModels) settings.enabledModels = settings.enabledModels.filter(key => !removed(key));
+    const defaultKey = settings.defaultProvider
+      ? settings.defaultProvider + '/' + (settings.defaultModel ?? '')
+      : settings.defaultModel;
+    if (defaultKey && removed(defaultKey)) {
+      delete settings.defaultProvider;
+      delete settings.defaultModel;
+    }
+  }
+
   deleteCustomProvider(providerId: string): void {
     const edits = new PiConfigEdits();
     const isBuiltin = getActiveBuiltinProviders().some((p) => p.id === providerId);
@@ -681,9 +702,9 @@ export class PiConfigManager {
       throw new Error(`Cannot delete built-in Pi provider: ${providerId}`);
     }
     const modelsFile = edits.edit<PiModelsFile>(this.modelsPath);
-    if (modelsFile.providers && providerId in modelsFile.providers) {
-      delete modelsFile.providers[providerId];
-    }
+    if (!modelsFile.providers || !Object.hasOwn(modelsFile.providers, providerId)) return;
+    delete modelsFile.providers[providerId];
+    this.removeModelReferences(edits, providerId);
     edits.commit();
   }
 
@@ -693,7 +714,8 @@ export class PiConfigManager {
     modelsFile.providers = modelsFile.providers ?? {};
     const prev = modelsFile.providers[providerId] ?? {};
     const list = prev.models ?? [];
-    if (list.some((m) => m.id === model.id)) {
+    const builtin = getActiveBuiltinProviders().find(p => p.id === providerId);
+    if (list.some(m => isChatModel(m) && m.id === model.id) || builtin?.models.some(m => m.id === model.id)) {
       throw new Error(`Model already exists: ${model.id}`);
     }
     list.push({
@@ -767,7 +789,7 @@ export class PiConfigManager {
       modelsFile.providers = modelsFile.providers ?? {};
       const prev = modelsFile.providers[providerId] ?? {};
       const customList = prev.models ?? [];
-      const customIdx = customList.findIndex((m) => m.id === modelId);
+      const customIdx = customList.findIndex(m => isChatModel(m) && m.id === modelId);
 
       if (customIdx >= 0) {
         const existing = customList[customIdx]!;
@@ -813,7 +835,8 @@ export class PiConfigManager {
         if (Object.keys(overrides).length === 0) {
           const restPrev = { ...prev };
           delete restPrev.modelOverrides;
-          modelsFile.providers[providerId] = restPrev;
+          if (hasProviderSettings(restPrev)) modelsFile.providers[providerId] = restPrev;
+          else delete modelsFile.providers[providerId];
         } else {
           modelsFile.providers[providerId] = { ...prev, modelOverrides: overrides };
         }
@@ -837,7 +860,7 @@ export class PiConfigManager {
             provEntry?.modelOverrides?.[modelId]
           );
         } else {
-          const customEntry = provEntry?.models?.find((m) => m.id === modelId);
+          const customEntry = provEntry?.models?.find(m => isChatModel(m) && m.id === modelId);
           if (customEntry) {
             nativeDefaultLevels = getSupportedThinkingLevels({
               reasoning: Boolean(customEntry.reasoning),
@@ -876,14 +899,20 @@ export class PiConfigManager {
   deleteCustomModel(providerId: string, modelId: string): void {
     const edits = new PiConfigEdits();
     const modelsFile = edits.edit<PiModelsFile>(this.modelsPath);
-    const prov = modelsFile.providers?.[providerId];
-    if (!prov?.models) return;
-    prov.models = prov.models.filter((m) => m.id !== modelId);
-    const metaFile = edits.edit<PiGoModelMetaFile>(this.metaPath);
-    const metaKey = `${providerId}/${modelId}`;
-    if (metaKey in metaFile) {
-      delete metaFile[metaKey];
+    const providers = modelsFile.providers;
+    const prov = providers?.[providerId];
+    if (!providers || !prov?.models?.some(m => isChatModel(m) && m.id === modelId)) return;
+    prov.models = prov.models.filter(m => !isChatModel(m) || m.id !== modelId);
+    if (prov.models.length === 0) delete prov.models;
+    const builtin = getActiveBuiltinProviders().find(p => p.id === providerId);
+    if (!builtin?.models.some(m => m.id === modelId)) {
+      if (prov.modelOverrides) {
+        delete prov.modelOverrides[modelId];
+        if (!Object.keys(prov.modelOverrides).length) delete prov.modelOverrides;
+      }
+      this.removeModelReferences(edits, providerId, modelId);
     }
+    if (!hasProviderSettings(prov)) delete providers[providerId];
     edits.commit();
   }
 

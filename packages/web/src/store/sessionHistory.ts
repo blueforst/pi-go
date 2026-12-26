@@ -1,3 +1,4 @@
+import { isPendingChatId } from './sessionSelectors';
 import type { ChatItem, ChatTurn } from './types';
 
 export const MAX_LOADED_TURNS_IN_MEMORY = 120;
@@ -36,7 +37,7 @@ export function trimInactiveHistories(
 ): ChatItem[] {
   const candidates = chats.filter(c =>
     c.loaded && c.id !== activeId && c.status === 'idle' &&
-    !c.createFailed && !c.id.startsWith('pending-') && !c.queuedMsg &&
+    !c.createFailed && !isPendingChatId(c.id) && !c.queuedMsg &&
     !c.loadingOlderTurns && !c.loadingNewerTurns && !dialogs.some(d => d.sessionId === c.id)
   );
   candidates.sort((a, b) => (b.historyAccess ?? 0) - (a.historyAccess ?? 0));

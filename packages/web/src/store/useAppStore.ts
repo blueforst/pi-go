@@ -1,3 +1,5 @@
+import type { ProviderSnapshot } from './providerActions';
+import { isPendingChatId } from './sessionSelectors';
 import { create } from 'zustand';
 import { createHostActions, initialHostState } from './hostActions';
 import { rebindComposerDraft, restoreComposerDraft, setComposerDraft } from './composerDrafts';
@@ -16,12 +18,10 @@ import {
   type HostUpdateStatus,
   type MagicContextConfigResult,
   type PairingLinkPayload,
-  type PiProviderEntry,
   type PiRuntimeInfo,
   type HostRpcMessage,
   type PiSettingsState,
   type PiUpdateResult,
-  type ProviderTestResult,
   type SlashCommandInfo,
   type TrustedDeviceSummary
 } from '@pi-go/protocol';
@@ -46,7 +46,7 @@ import type {
   HostItem,
   AppState
 } from './types';
-import { resolveModelEntry, formatModelWithThinking, enabledKeys } from './modelSelection';
+import { resolveModelEntry, formatModelWithThinking, enabledKeys, initialComposerModel } from './modelSelection';
 import {
   extractTextContent,
   classifyToolKind,
@@ -153,10 +153,6 @@ interface PendingCreateControl {
   abortRequested?: boolean;
 }
 const pendingCreateControls = new Map<string, PendingCreateControl>();
-
-function isPendingChatId(id?: string | null): boolean {
-  return Boolean(id && id.startsWith('pending-'));
-}
 
 function evaluateStreamSeq(
   chat: Pick<ChatItem, 'lastEventSeq' | 'lastEventStreamId' | 'seenStreamIds'>,
@@ -294,75 +290,6 @@ function activeConnectionGuard(): () => boolean {
   const { activeHostId } = useAppStore.getState();
   const generation = hydrationSeq;
   return () => currentHostConnection(activeHostId, generation);
-}
-
-type ProviderWrite = Extract<Parameters<typeof liveTransport.rpc>[0], {
-  method: 'providers.upsert' | 'providers.delete' | 'models.addCustom' | 'models.update' |
-    'models.deleteCustom' | 'models.setEnabled';
-}>;
-
-interface ProviderSnapshot {
-  providers: PiProviderEntry[];
-  warnings?: string[];
-  enabledModels?: string[];
-  defaultModel?: string;
-  defaultThinkingLevel?: string;
-}
-
-let providerWrite: { hostId: string; generation: number } | null = null;
-
-// Each mutation already returns the authoritative catalog. Keep the old view
-// and the editor's draft until that response arrives. Never replay credentials.
-async function saveProviderChange(req: ProviderWrite, success?: string): Promise<boolean> {
-  const state = useAppStore.getState();
-  const hostId = state.activeHostId;
-  const generation = hydrationSeq;
-  const current = () => currentHostConnection(hostId, generation);
-  if (!current()) {
-    state.showToast('请先连接对应宿主机后再保存');
-    return false;
-  }
-  if (providerWrite?.hostId === hostId && providerWrite.generation === generation) return false;
-  const owner = { hostId, generation };
-  providerWrite = owner;
-  useAppStore.setState({ providerSaving: true });
-  try {
-    const result = await liveTransport.rpc<ProviderSnapshot>(req);
-    if (!current()) return false;
-    if (!Array.isArray(result?.providers)) throw new Error('未收到模型列表，请重新连接后核对');
-    const providers = result.providers;
-    useAppStore.setState(cur => {
-      const active = resolveModelEntry(providers, cur.activeModelKey);
-      const thinking = active ? clampThinkingLevel(active.model.thinkingLevels, cur.activeThinking) : cur.activeThinking;
-      const relabel = req.method === 'models.update' && active &&
-        active.key === `${req.params.providerId}/${req.params.modelId}` && cur.activeChatId;
-      return {
-        providers,
-        providerWarnings: result.warnings ?? [],
-        enabledModelKeys: result.enabledModels ?? enabledKeys(providers),
-        defaultModelKey: result.defaultModel ?? cur.defaultModelKey,
-        activeThinking: thinking,
-        ...(relabel ? {
-          hosts: cur.hosts.map(h => h.id !== hostId ? h : {
-            ...h,
-            chats: h.chats.map(chat => chat.id !== cur.activeChatId ? chat : {
-              ...chat, model: formatModelWithThinking(providers, cur.activeModelKey, thinking), thinkingLevel: thinking
-            })
-          })
-        } : {})
-      };
-    });
-    if (success) state.showToast(success);
-    return true;
-  } catch (err) {
-    if (current()) state.showToast(`保存配置失败：${err instanceof Error ? err.message : String(err)}`);
-    return false;
-  } finally {
-    if (providerWrite === owner) {
-      providerWrite = null;
-      useAppStore.setState({ providerSaving: false });
-    }
-  }
 }
 
 let historyClock = 0;
@@ -1800,7 +1727,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     let nextModelKey = s.activeModelKey;
     let nextThinking = s.activeThinking;
     if (!activeChatId) {
-      nextModelKey = s.defaultModelKey || s.activeModelKey;
+      nextModelKey = initialComposerModel(s.providers, s.defaultModelKey, s.activeModelKey);
       const defEntry = resolveModelEntry(s.providers, nextModelKey);
       if (defEntry) {
         nextModelKey = defEntry.key;
@@ -1843,7 +1770,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       candidate && host?.workspaces.some((w) => w.id === candidate)
         ? candidate
         : host?.workspaces[0]?.id ?? '';
-    const nextModelKey = s.defaultModelKey || s.activeModelKey;
+    const nextModelKey = initialComposerModel(s.providers, s.defaultModelKey, s.activeModelKey);
     const defEntry = resolveModelEntry(s.providers, nextModelKey);
     const nextThinking = defEntry
       ? clampThinkingLevel(defEntry.model.thinkingLevels, s.activeThinking)
@@ -2997,240 +2924,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     return { succeeded, alreadyGone, failed };
   },
 
-  selectModel: async (modelKey, thinking) => {
-    const s = get();
-    const found = resolveModelEntry(s.providers, modelKey);
-    if (!found) return false;
-    const levels = found.model.thinkingLevels && found.model.thinkingLevels.length > 0
-      ? found.model.thinkingLevels
-      : ['off'];
-    const nextT = clampThinkingLevel(levels, thinking ?? s.activeThinking);
-
-    const targetHostId = s.activeHostId;
-    const targetChatId = s.activeChatId;
-
-    // Draft / blank / offline chat: update local preference directly
-    if (!liveTransport.isConnected || s.connectedHostId !== targetHostId || !targetChatId || isPendingChatId(targetChatId)) {
-      const label = formatModelWithThinking(s.providers, found.key, nextT);
-      set((cur) => ({
-        activeModelKey: found.key,
-        activeThinking: nextT,
-        hosts: cur.hosts.map((h) =>
-          h.id !== targetHostId
-            ? h
-            : {
-                ...h,
-                chats: h.chats.map((c) =>
-                  c.id === targetChatId ? { ...c, model: label, modelKey: found.key, thinkingLevel: nextT } : c
-                )
-              }
-        )
-      }));
-      return true;
-    }
-
-    const [providerId, ...rest] = found.key.split('/');
-    const prevThinking = s.activeThinking;
-    const generation = hydrationSeq;
-    if (!currentHostConnection(targetHostId, generation)) return false;
-
-    try {
-      const res = await liveTransport.rpc<{
-        ok?: boolean;
-        partial?: boolean;
-        modelApplied?: boolean;
-        thinkingApplied?: boolean;
-        model?: string;
-        thinkingLevel?: string;
-        warning?: string;
-      }>({
-        method: 'sessions.setModel',
-        params: { sessionId: targetChatId, providerId: providerId!, modelId: rest.join('/'), thinkingLevel: nextT }
-      });
-
-      if (!currentHostConnection(targetHostId, generation)) return false;
-      const appliedModel = res?.model || found.key;
-      const appliedEntry = resolveModelEntry(get().providers, appliedModel);
-      const rawAppliedThinking = res?.thinkingLevel ?? (res?.partial ? prevThinking : nextT);
-      const appliedThinking = appliedEntry
-        ? clampThinkingLevel(appliedEntry.model.thinkingLevels, rawAppliedThinking)
-        : rawAppliedThinking;
-      const appliedLabel = formatModelWithThinking(get().providers, appliedModel, appliedThinking);
-
-      set((cur) => ({
-        activeModelKey: cur.activeChatId === targetChatId ? appliedModel : cur.activeModelKey,
-        activeThinking: cur.activeChatId === targetChatId ? appliedThinking : cur.activeThinking,
-        hosts: cur.hosts.map((h) =>
-          h.id !== targetHostId
-            ? h
-            : {
-                ...h,
-                chats: h.chats.map((c) =>
-                  c.id === targetChatId
-                    ? { ...c, model: appliedLabel, modelKey: appliedModel, thinkingLevel: appliedThinking }
-                    : c
-                )
-              }
-        )
-      }));
-
-      if (res?.partial) {
-        get().showToast(res.warning || '模型已切换，但推理等级设置失败，已保留实际生效配置');
-        return false;
-      }
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (currentHostConnection(targetHostId, generation)) get().showToast(`切换模型失败：${msg}`);
-      return false;
-    }
-  },
-
-  togglePinModel: async (providerId, modelId) => {
-    const s = get();
-    const prov = s.providers.find(p => p.id === providerId);
-    const model = prov?.models.find(m => m.id === modelId);
-    if (!model || !prov || prov.authType === 'none') {
-      s.showToast('请先为该供应商配置密钥后再勾选模型');
-      return false;
-    }
-    // Retain Pi selectors and extension model IDs absent from the current catalog.
-    const enabled = new Set(s.enabledModelKeys);
-    const key = `${providerId}/${modelId}`;
-    if (model.pinned) enabled.delete(key);
-    else enabled.add(key);
-    const enabledModels = [...enabled];
-    return saveProviderChange({
-      method: 'models.setEnabled', params: { enabledModels, defaultModel: s.defaultModelKey || enabledModels[0] }
-    });
-  },
-
-  setDefaultModel: async (defaultModelKey) => {
-    const s = get();
-    const generation = hydrationSeq;
-    const enabledModels = [...new Set([...s.enabledModelKeys, defaultModelKey])];
-    const saved = await saveProviderChange({
-      method: 'models.setEnabled', params: { enabledModels, defaultModel: defaultModelKey }
-    }, '已更新默认模型');
-    if (saved && currentHostConnection(s.activeHostId, generation) && get().activeChatId === s.activeChatId) {
-      await get().selectModel(defaultModelKey);
-    }
-    return saved;
-  },
-
-  setTitleSummaryModel: async (modelKey) => {
-    const s = get();
-    const clean = modelKey.trim();
-    // Before a Host has been selected this setting only has a local view.
-    if (!s.activeHostId && !s.connectedHostId && !liveTransport.isConnected) {
-      set({ titleSummaryModel: clean });
-      s.showToast('尚未绑定主机，修改仅本次打开有效');
-      return true;
-    }
-    const generation = hydrationSeq;
-    const current = () => currentHostConnection(s.activeHostId, generation);
-    if (!current()) {
-      s.showToast('请先连接对应宿主机后再保存');
-      return false;
-    }
-    try {
-      const res = await liveTransport.rpc<{ titleSummaryModel?: string }>({
-        method: 'host.updateSettings', params: { titleSummaryModel: clean }
-      });
-      if (!current()) return false;
-      set({ titleSummaryModel: res.titleSummaryModel ?? clean });
-      s.showToast(clean ? '已更新标题总结模型' : '已关闭自动标题总结');
-      return true;
-    } catch (err) {
-      if (current()) s.showToast(`保存标题总结模型失败：${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    }
-  },
-
-  updateProviderConfig: async (providerId, patch) => {
-    const p = get().providers.find(p => p.id === providerId);
-    if (!p) return false;
-    if (p.custom && patch.baseUrl !== undefined && !patch.baseUrl.trim()) {
-      get().showToast('请填写自定义供应商的 Base URL');
-      return false;
-    }
-    return saveProviderChange({
-      method: 'providers.upsert',
-      params: {
-        provider: {
-          id: p.id, name: p.name, custom: p.custom, api: p.api,
-          baseUrl: patch.baseUrl?.trim() ?? p.baseUrl,
-          apiKey: patch.apiKey?.trim() || undefined,
-          headers: patch.headers ?? p.headers
-        }
-      }
-    }, '已保存到宿主机 Pi 配置');
-  },
-
-  testProvider: async (params) => {
-    const hostId = get().activeHostId;
-    const generation = hydrationSeq;
-    if (!currentHostConnection(hostId, generation)) {
-      return { ok: false, latencyMs: 0, message: '请先连接宿主机后再测试' };
-    }
-    try {
-      const result = await liveTransport.rpc<ProviderTestResult>({ method: 'providers.test', params });
-      if (!currentHostConnection(hostId, generation)) return { ok: false, latencyMs: 0, message: '连接已切换，请重新测试' };
-      return result;
-    } catch (err) {
-      return { ok: false, latencyMs: 0, message: err instanceof Error ? err.message : String(err) };
-    }
-  },
-
-  addCustomProvider: async (prov) => {
-    const s = get();
-    const rawId = prov.id.trim() || prov.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const id = s.providers.some(p => p.id === rawId) ? `${rawId}-${Date.now().toString().slice(-3)}` : rawId;
-    const name = prov.name.trim();
-    const saved = await saveProviderChange({
-      method: 'providers.upsert',
-      params: {
-        provider: {
-          id, name, custom: true, api: prov.api, baseUrl: prov.baseUrl.trim(),
-          apiKey: prov.apiKey?.trim() || undefined, headers: prov.headers
-        }
-      }
-    }, `已添加自定义供应商「${name}」`);
-    return saved ? id : null;
-  },
-
-  deleteCustomProvider: async (providerId) => {
-    const saved = await saveProviderChange({
-      method: 'providers.delete', params: { providerId }
-    }, '已删除自定义供应商');
-    if (saved && get().selectedProviderId === providerId) {
-      set({ selectedProviderId: null, selectedModelId: null, settingsPage: 'models' });
-    }
-    return saved;
-  },
-
-  addCustomModel: async (providerId, model) => {
-    const s = get();
-    const prov = s.providers.find(p => p.id === providerId);
-    if (!prov) return false;
-    if (prov.models.some(m => m.id === model.id)) {
-      s.showToast(`模型 ${model.id} 已存在于「${prov.name}」列表中`);
-      return false;
-    }
-    return saveProviderChange({
-      method: 'models.addCustom',
-      params: { providerId, model: { ...model, pinned: prov.authType !== 'none', custom: true } }
-    }, `已添加模型 ${model.name}`);
-  },
-
-  updateModelConfig: (providerId, modelId, patch) => saveProviderChange({
-    method: 'models.update', params: { providerId, modelId, patch }
-  }, patch.resetThinkingLevels ? '已恢复 Pi 默认推理等级' : '模型配置已保存'),
-
-  deleteCustomModel: (providerId, modelId) => saveProviderChange({
-    method: 'models.deleteCustom', params: { providerId, modelId }
-  }, `已移除自定义模型 ${modelId}`),
-
   revokeDevice: async (deviceId) => {
     const s = get();
     const current = activeConnectionGuard();
@@ -3428,10 +3121,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
 
       const providers = provRes.providers || [];
-      const firstPinned = providers
-        .filter((p) => p.authType !== 'none')
-        .flatMap((p) => p.models.filter((m) => m.pinned).map((m) => `${p.id}/${m.id}`))[0];
-      const nextDefault = provRes.defaultModel || firstPinned || '';
+      const nextDefault = initialComposerModel(providers, provRes.defaultModel);
 
       const chats: ChatItem[] = (sessRes.sessions || []).map((sess) => {
         const resolved = sess.model ? resolveModelEntry(providers, sess.model) : null;
@@ -3577,7 +3267,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           providerSaving: false,
           hostFleetSyncSaving: false,
           revokingDevice: null,
-          defaultModelKey: nextDefault,
+          defaultModelKey: provRes.defaultModel ?? '',
           activeModelKey: activeEntry?.key || nextActiveModelKey,
           activeThinking: nextActiveThinking,
           titleSummaryModel: info.titleSummaryModel || '',

@@ -1,5 +1,9 @@
 import type { AppState, ChatItem, HostItem } from './types';
 
+export function isPendingChatId(id?: string | null): boolean {
+  return Boolean(id && id.startsWith('pending-'));
+}
+
 type SessionState = Pick<AppState, 'hosts' | 'activeHostId' | 'activeChatId' | 'sidebarSearch'>;
 
 // Keep high-frequency reply/thinking changes local to the conversation pane.

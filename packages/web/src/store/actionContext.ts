@@ -7,7 +7,7 @@ import type { AppState } from './types';
 export interface HostActionContext {
   get: StoreApi<AppState>['getState'];
   set: StoreApi<AppState>['setState'];
-  transport: Pick<PiGoTransport, 'rpc'>;
+  transport: Pick<PiGoTransport, 'rpc' | 'isConnected'>;
   captureConnection: () => () => boolean;
 }
 

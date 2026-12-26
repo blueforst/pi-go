@@ -1,3 +1,4 @@
+import { ConfirmRemoval } from './ConfirmRemoval';
 import { useAppFields } from '../../store/useAppFields';
 import { Collapse } from '../ui/Collapse';
 import React, { useCallback, useMemo, useState } from 'react';
@@ -533,14 +534,11 @@ export function ProviderPage({ activeProv, activeModel, addModel, onSaveState }:
       </div>
 
       {activeProv.custom && (
-        <button
-          type="button"
-          onClick={() => deleteCustomProvider(activeProv.id)}
-          className="w-full h-9 rounded-full text-xs font-medium pressable"
-          style={{ background: 'color-mix(in srgb, var(--dsh-err) 11%, transparent)', color: 'var(--dsh-err)' }}
-        >
-          删除自定义供应商「{activeProv.name}」
-        </button>
+        <ConfirmRemoval
+          title={`删除自定义供应商「${activeProv.name}」`}
+          description="将移除该供应商及其模型配置。历史对话与 Pi 单独保存在 auth.json 中的凭据会保留。"
+          remove={() => deleteCustomProvider(activeProv.id)}
+        />
       )}
     </>
   );

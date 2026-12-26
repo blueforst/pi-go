@@ -235,9 +235,35 @@ async function checkViewport(browser, relay, host, config, width) {
     await page.getByText(/已连接宿主机/).first().waitFor();
     await openSettings();
     await text('模型与供应商').click();
-    await text('Test provider').waitFor();
+    await text('Test provider').click();
+    await text('test-model').click();
+    await text('设为默认模型').click();
+    await text('当前默认').waitFor();
+    const settings = () => JSON.parse(readFileSync(config.settingsPath, 'utf8'));
+    assert.equal(settings().defaultProvider, 'ui-check');
+    const removeModel = main.getByRole('button', { name: /删除自定义模型/ });
+    await removeModel.click();
+    const confirm = page.getByRole('dialog', { name: /删除自定义模型/ });
+    await confirm.waitFor();
+    await page.keyboard.press('Escape');
+    await confirm.waitFor({ state: 'hidden' });
+    await removeModel.waitFor();
+    assert.equal(savedModel().id, 'test-model');
+    await removeModel.click();
+    await button('确认删除').click();
+    const removeProvider = main.getByRole('button', { name: /删除自定义供应商/ });
+    await removeProvider.waitFor();
+    assert(!settings().enabledModels.includes('ui-check/test-model'));
+    assert(!settings().defaultProvider && !settings().defaultModel);
+    await removeProvider.click();
+    await button('取消').click();
+    await removeProvider.click();
+    await button('确认删除').click();
+    await button('＋ 自定义').waitFor();
+    assert(!JSON.parse(readFileSync(config.modelsPath, 'utf8')).providers['ui-check']);
+    assert.equal(JSON.parse(readFileSync(config.authPath, 'utf8'))['ui-check'].key, 'second-draft');
     assert.deepEqual(errors, []);
-    console.log(`PASS ${width}px, ${startup.reduce((n, f) => n + f.size, 0)} initial JS bytes, settings, 503 recovery, drafts and reconnect`);
+    console.log(`PASS ${width}px, ${startup.reduce((n, f) => n + f.size, 0)} initial JS bytes, settings, 503 recovery, drafts, reconnect and removal`);
   } finally {
     await context.close();
   }

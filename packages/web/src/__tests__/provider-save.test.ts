@@ -115,6 +115,47 @@ describe('settings saves', () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
+  it('does not leave a deleted model selected in the blank composer', async () => {
+    const remaining = { ...provider, models: [{ id: 'two', name: 'Next', pinned: true }] };
+    vi.spyOn(wire, 'rpc').mockResolvedValue({
+      providers: [remaining], enabledModels: ['p/two', 'plugin/hidden']
+    });
+    expect(await state().deleteCustomModel('p', 'one')).toBe(true);
+    expect(state().activeModelKey).toBe('p/two');
+    expect(state().defaultModelKey).toBe('');
+    expect(state().enabledModelKeys).toEqual(['p/two', 'plugin/hidden']);
+  });
+
+  it('clears a deleted default without silently rerouting an existing session', async () => {
+    app.setState({ activeChatId: 'chat' });
+    vi.spyOn(wire, 'rpc').mockResolvedValue({ providers: [], enabledModels: [] });
+    expect(await state().deleteCustomProvider('p')).toBe(true);
+    expect(state().defaultModelKey).toBe('');
+    expect(state().activeModelKey).toBe('p/one');
+  });
+
+  it('does not navigate away if a delayed deletion completes on another page', async () => {
+    let done!: (result: unknown) => void;
+    vi.spyOn(wire, 'rpc').mockImplementation(() => new Promise(resolve => { done = resolve; }));
+    const pending = state().deleteCustomProvider('p');
+    app.setState({ settingsPage: 'appearance' });
+    done({ providers: [] });
+    expect(await pending).toBe(true);
+    expect(state().settingsPage).toBe('appearance');
+  });
+
+  it('does not persist the first pinned model as a default without an explicit choice', async () => {
+    app.setState({ defaultModelKey: '', activeModelKey: '', enabledModelKeys: ['plugin/hidden'] });
+    const pinned = { ...provider, models: provider.models.map(model => ({ ...model, pinned: model.id === 'two' })) };
+    const rpc = vi.spyOn(wire, 'rpc').mockResolvedValue({ providers: [pinned], enabledModels: ['plugin/hidden', 'p/two'] });
+    expect(await state().togglePinModel('p', 'two')).toBe(true);
+    expect(rpc).toHaveBeenCalledWith({
+      method: 'models.setEnabled', params: { enabledModels: ['plugin/hidden', 'p/two'] }
+    });
+    expect(state().defaultModelKey).toBe('');
+    expect(state().activeModelKey).toBe('p/two');
+  });
+
   it('pins a new default in one write and retains models missing from the catalog', async () => {
     const pinned = { ...provider, models: provider.models.map(m => ({ ...m, pinned: true })) };
     const rpc = vi.spyOn(wire, 'rpc').mockResolvedValue({

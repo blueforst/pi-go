@@ -69,6 +69,10 @@ interface BuiltinRoute {
   builtinHeaders?: ProviderHeaderEntry[];
 }
 
+export function isChatModel(model: { type?: string }): boolean {
+  return !model.type || model.type === 'chat';
+}
+
 function gateway(value: string, builtin?: BuiltinRoute): string | undefined {
   const url = value.trim().replace(/\/+$/, '');
   return url && url !== builtin?.baseUrl.replace(/\/+$/, '') ? url : undefined;
@@ -92,15 +96,18 @@ export function mergeProviderConfig(
   else if (next.oauth) next.baseUrl = builtin.baseUrl;
   else delete next.baseUrl;
 
-  // Keep hand-written provider fields. An override with only name/api or
-  // empty collections would make Pi reject the entire models.json file.
-  if (!Object.entries(next).some(([key, value]) => {
+  return hasProviderSettings(next) ? next : undefined;
+}
+
+// Keep hand-written provider fields. An override with only name/api or
+// empty collections would make Pi reject the entire models.json file.
+export function hasProviderSettings(next: Override): boolean {
+  return Object.entries(next).some(([key, value]) => {
     if (key === 'name' || key === 'api') return false;
     if (key === 'models') return Boolean(next.models?.length);
     if (key.endsWith('Overrides')) return value && Object.keys(value).length > 0;
     return true;
-  })) return undefined;
-  return next;
+  });
 }
 
 interface RouteInputs {
@@ -133,7 +140,7 @@ export interface ProviderRoute {
 export function resolveProviderRoute(params: ProviderProbe, inputs: RouteInputs): ProviderRoute {
   const { builtin, entries, override, auth, envKey } = inputs;
   const { modelId, providerId } = params;
-  const definition = modelId ? override?.models?.slice().reverse().find(m => m.id === modelId && (!m.type || m.type === 'chat')) : undefined;
+  const definition = modelId ? override?.models?.slice().reverse().find(m => m.id === modelId && isChatModel(m)) : undefined;
   const entry = (id: string) => entries?.get(providerId + '/' + id);
   const exact = modelId ? entry(modelId) : undefined;
   const findByApi = (api: string) => {

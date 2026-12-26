@@ -62,3 +62,17 @@ export function formatModelWithThinking(
 export function enabledKeys(providers: PiProviderEntry[]): string[] {
   return providers.flatMap(p => p.models.filter(m => m.pinned).map(m => `${p.id}/${m.id}`));
 }
+
+/** The first configured pin is a fallback for a new composer. It is not a
+ * persisted Pi default and should never disable the explicit Save action. */
+export function initialComposerModel(
+  providers: PiProviderEntry[], defaultModel?: string, previousModel?: string
+): string {
+  if (defaultModel) return defaultModel;
+  for (const provider of providers) {
+    if (provider.authType === 'none') continue;
+    const first = provider.models.find(model => model.pinned);
+    if (first) return provider.id + '/' + first.id;
+  }
+  return resolveModelEntry(providers, previousModel)?.key ?? '';
+}
