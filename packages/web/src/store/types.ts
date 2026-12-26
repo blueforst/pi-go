@@ -213,6 +213,7 @@ export interface AppState {
   hosts: HostItem[];
   connectedHostId: string | null;
   fileUploadsSupported: boolean;
+  attachmentRecall: boolean;
   activeHostId: string;
   activeChatId: string | null;
   blankWsId: string;

@@ -1,4 +1,6 @@
 import { getComposerDraft, setComposerDraft } from '../store/composerDrafts';
+import { attachmentPrompt } from '@pi-go/protocol';
+import { attachmentKey, getAttachmentDraft, setAttachmentDraft } from '../store/attachmentDrafts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
 
@@ -73,6 +75,8 @@ describe('Web Store: rewindTurn (recall & edit / regenerate) and forkFromTurn', 
       ],
       activeHostId: 'h1',
       connectedHostId: 'h1',
+      fileUploadsSupported: true,
+      attachmentRecall: true,
       activeChatId: 'sess-1',
       pendingDraftRestore: null,
       showToast: (m: string) => toasts.push(m)
@@ -80,7 +84,56 @@ describe('Web Store: rewindTurn (recall & edit / regenerate) and forkFromTurn', 
   });
 
   afterEach(() => {
+    for (const chatId of ['sess-1', 'sess-next']) {
+      setAttachmentDraft(attachmentKey({ hostId: 'h1', chatId, workspaceId: 'ws-1' }), []);
+    }
     vi.restoreAllMocks();
+  });
+
+  const image = { name: 'photo', path: '/private/photo', size: 20, imageType: 'image/png', uploadId: 'ref-new' } as const;
+  const withFiles = attachmentPrompt('test photo', [image]);
+  function setMessage() {
+    const host = useAppStore.getState().hosts[0]!;
+    const source = host.chats[0]!;
+    useAppStore.setState({ hosts: [{ ...host, chats: [{ ...source, turns: [
+      source.turns[0]!, { ...source.turns[1]!, userText: withFiles }
+    ] }] }] });
+  }
+
+  it('requires server-side attachment checks before rewinding for regeneration', async () => {
+    setMessage();
+    useAppStore.setState({ attachmentRecall: false });
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockRejectedValue(new Error('expired'));
+    const regenerate = () => useAppStore.getState().rewindTurn('t-live-2', { resendText: withFiles });
+    expect((await regenerate()).ok).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+    useAppStore.setState({ attachmentRecall: true });
+    expect((await regenerate()).ok).toBe(false);
+    expect(rpc.mock.calls[0]![0]).toMatchObject({ method: 'sessions.rewind', params: { requireAttachments: true } });
+    expect(useAppStore.getState().hosts[0]!.chats[0]!.turns).toHaveLength(2);
+  });
+
+  it('regenerates using only Host-issued file handles and the original plain text', async () => {
+    setMessage();
+    const rpc = vi.spyOn(liveTransport, 'rpc')
+      .mockResolvedValueOnce({ ok: true, rewound: true, text: withFiles, attachments: [image], remainingTurns: 1 })
+      .mockResolvedValue({ ok: true });
+    await useAppStore.getState().rewindTurn('t-live-2', { resendText: withFiles });
+    expect(rpc.mock.calls[1]![0]).toEqual({
+      method: 'sessions.prompt', params: { sessionId: 'sess-1', text: 'test photo', attachmentIds: [image.uploadId] }
+    });
+  });
+
+  it('puts retained files only in the new draft when forking a conversation', async () => {
+    setMessage();
+    vi.spyOn(liveTransport, 'rpc')
+      .mockResolvedValueOnce({ ok: true, sessionId: 'sess-next', text: withFiles, attachments: [image] })
+      .mockResolvedValue({ sessions: [], entries: [] });
+    expect(await useAppStore.getState().forkFromTurn('t-live-2')).toBe(true);
+    const draft = (chatId: string) => getAttachmentDraft(attachmentKey({ hostId: 'h1', chatId, workspaceId: 'ws-1' }));
+    expect(draft('sess-next')[0]?.file).toEqual(image);
+    expect(draft('sess-1')).toEqual([]);
+    expect(useAppStore.getState().pendingDraftRestore?.text).toBe('test photo');
   });
 
   it('recalls a live latest turn by userIndexFromEnd + expectedText, removes it, and restores composer draft with focus', async () => {

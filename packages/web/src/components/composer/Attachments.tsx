@@ -62,10 +62,12 @@ export function AttachmentTray({ composer }: { composer: AttachmentComposer }) {
         {files.map(({ file, key }) => (
           <div key={key} className="max-w-[82%] shrink-0 flex items-center gap-2 rounded-xl px-2 py-1.5"
             style={{ background: 'var(--dsh-pill-bg)' }}>
-            <FileIcon file={file} />
+            {'uploadId' in file
+              ? (file.imageType ? <FileImage size={21} className="shrink-0 dsh-text-sec" /> : <FileSymbol size={21} className="shrink-0 dsh-text-sec" />)
+              : <FileIcon file={file} />}
             <div className="min-w-0">
               <div className="truncate max-w-[155px] text-xs font-medium" title={file.name}>{file.name}</div>
-              <div className="text-[11px] tabular dsh-text-sec">{formatBytes(file.size)}</div>
+              <div className="text-[11px] tabular dsh-text-sec">{'uploadId' in file && '已上传 · '}{formatBytes(file.size)}</div>
             </div>
             <button type="button" aria-label={`移除附件 ${file.name}`} disabled={!!progress} onClick={() => remove(key)}
               className="size-7 rounded-full flex items-center justify-center dsh-text-sec hover:bg-[var(--dsh-hover)] disabled:opacity-40">
@@ -83,7 +85,7 @@ export function AttachmentTray({ composer }: { composer: AttachmentComposer }) {
       ) : (
         <div className="text-[11px] dsh-text-sec pt-1.5 px-1 flex justify-between gap-1" title={hint}>
           <span>{files.length} 个 · {formatBytes(files.reduce((n, f) => n + f.file.size, 0))}</span>
-          <span>发送时上传 · Host 保存 {ATTACHMENT_RETENTION_DAYS} 天</span>
+          <span>{files.some(f => 'uploadId' in f.file) ? '自首次上传起保存' : '发送时上传 · Host 保存'} {ATTACHMENT_RETENTION_DAYS} 天</span>
         </div>
       )}
       {error && <div role="status" className="text-xs text-[var(--dsh-warn)] break-words pt-1 px-1">{error}</div>}

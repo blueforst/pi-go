@@ -21,6 +21,7 @@ export function initialHostState() {
     ...idleHostRequests(),
     hostCommands: [],
     fileUploadsSupported: false,
+    attachmentRecall: false,
     providers: [],
     providerWarnings: [],
     enabledModelKeys: [],

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  ATTACHMENT_CHUNK_BYTES, ATTACHMENT_FILE_BYTES, ATTACHMENT_RETENTION_DAYS, splitAttachmentPrompt,
+  ATTACHMENT_CHUNK_BYTES, ATTACHMENT_FILE_BYTES, ATTACHMENT_RETENTION_DAYS, attachmentPrompt, splitAttachmentPrompt,
   type AttachmentStart, type AttachmentTarget
 } from '@pi-go/protocol';
 import { AttachmentStore } from '../attachments.js';
@@ -138,6 +138,46 @@ describe('verified chat attachments', () => {
       store.write(device, uploadId, n, content.subarray(n, n + 1).toString('base64url'));
     }
     expect(store.finish(device, uploadId).imageType).toBe('image/png');
+  });
+
+  it('can issue a fresh session-specific reference after restart without duplicating the file', async () => {
+    const image = Buffer.from('89504e470d0a1a0a', 'hex');
+    const upload = prepare(image, 'screenshot');
+    const first = store.claim(device, target, 'check', [upload.uploadId], false);
+    store.stop();
+    store = new AttachmentStore(root);
+    store.start();
+    const [copy] = (await store.retained.restore(device, 'fork', first.message, true))!;
+    expect(copy?.uploadId).not.toBe(upload.uploadId);
+    expect(copy?.path).toBe(upload.path);
+    const ids = [copy!.uploadId];
+    const scope = { sessionId: 'fork' };
+    expect(() => store.claim('another', scope, '', ids, false)).toThrow();
+    expect(() => store.claim(device, target, '', ids, false)).toThrow();
+    expect(() => store.claim(device, scope, '', ids, true)).toThrow(/禁用/);
+    expect(store.claim(device, scope, 'again', ids, false).images).toEqual(first.images);
+    store.cancel(device, ids[0]!);
+    expect(() => store.claim(device, scope, '', ids, false)).toThrow();
+    expect(fs.readFileSync(upload.path)).toEqual(image);
+    expect(fs.readdirSync(store.root)).toHaveLength(1);
+  });
+
+  it('rejects forged history paths, missing or changed files and swapped upload directories', async () => {
+    const upload = prepare(Buffer.from('original'), 'report.txt');
+    const { message } = store.claim(device, target, '', [upload.uploadId], false);
+    const restore = (text: string) => store.retained.restore(device, 'fork', text, true);
+    const forged = attachmentPrompt('', [{ ...upload, path: path.join(root, 'report.txt') }]);
+    await expect(restore(forged)).rejects.toThrow(/已保留原对话/);
+    await expect(restore(attachmentPrompt('', [{ ...upload, imageType: 'image/png' }]))).rejects.toThrow();
+    fs.writeFileSync(upload.path, 'modified');
+    await expect(restore(message)).rejects.toThrow();
+    fs.rmSync(upload.path);
+    expect(await store.retained.restore(device, 'fork', message, false)).toEqual([]);
+    fs.writeFileSync(upload.path, 'original');
+    const dir = path.dirname(upload.path);
+    fs.renameSync(dir, dir + '-moved');
+    fs.symlinkSync(dir + '-moved', dir, 'junction');
+    await expect(restore(message)).rejects.toThrow();
   });
 
   it('expires pending files first and cleans only managed directories after restart', () => {

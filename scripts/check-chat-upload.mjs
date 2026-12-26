@@ -169,6 +169,26 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     assert.equal(sent[1].images[0].data, png);
     assert.equal(splitAttachmentPrompt(sent[1].message).text, '');
     assert(!await page.evaluate(secret => JSON.stringify(localStorage).includes(secret), png));
+    assert.equal(await page.getByRole('button', { name: '撤回并编辑', exact: true }).count(), 2,
+      'host rejection left a phantom turn in the chat');
+    const retainedPath = splitAttachmentPrompt(sent[1].message).files[0].path;
+    const latest = name => page.getByRole('button', { name, exact: true }).last();
+    const saved = calls.length;
+    await latest('重新回答').click();
+    await until(() => sent.length === 3, 'regenerate after retry');
+    assert.equal(sent[2].images[0].data, png);
+    assert.equal(splitAttachmentPrompt(sent[2].message).files[0].path, retainedPath);
+    await latest('重新回答').waitFor();
+    await latest('撤回并编辑').click();
+    await tray.getByText(/已上传/).waitFor();
+    assert.equal(await editor.inputValue(), '');
+    await editor.fill('再看一下');
+    await button('发送').click();
+    await until(() => sent.length === 4, 'edit a recalled image-only message');
+    assert.equal(calls.length, saved, 'recalled files were uploaded twice');
+    assert.equal(sent[3].images[0].data, png);
+    assert.equal(splitAttachmentPrompt(sent[3].message).text, '再看一下');
+    assert.equal(splitAttachmentPrompt(sent[3].message).files[0].path, retainedPath);
     if (width > 800 && process.argv.includes('--large')) {
       const path = join(root, '上限测试.iso');
       const content = randomBytes(ATTACHMENT_FILE_BYTES);
@@ -187,15 +207,15 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       await tray.waitFor();
       const start = Date.now();
       await button('发送').click();
-      await until(() => sent.length === 3, '20 MiB file');
-      const batch = splitAttachmentPrompt(sent[2].message);
+      await until(() => sent.length === 5, '20 MiB file');
+      const batch = splitAttachmentPrompt(sent[4].message);
       assert.equal(batch.files.length, 2);
       assert(readFileSync(batch.files[0].path).equals(content));
       assert(readFileSync(batch.files[1].path).equals(archive));
       console.log('PASS 20 MiB and ZIP bytes, larger file rejected in browser.', Date.now() - start, 'ms');
     }
     assert.deepEqual(errors, []);
-    console.log('PASS', width + 'px', 'picker, paste, drop, private drafts, upload, byte equality and image-only retry');
+    console.log('PASS', width + 'px', 'picker, paste, drop, private drafts, upload, byte equality, retry, regenerate and edit');
   } finally {
     free();
     await context.close();

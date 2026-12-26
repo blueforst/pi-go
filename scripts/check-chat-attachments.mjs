@@ -110,8 +110,24 @@ try {
   const page = await request('sessions.get', { sessionId, tailTurns: 5, compactToolResults: true });
   assert(!JSON.stringify(page).includes(png), 'Image bytes leaked into compact history');
   assert.equal(indexer.readSessionEntries(sessionId).filter(e => e.message?.role === 'user').length, 2);
+  const rewind = () => request('sessions.rewind', { sessionId, userIndexFromEnd: 0, requireAttachments: true });
+  const edited = await rewind();
+  assert.equal(edited.attachments?.length, 1, 'the Host did not restore the image');
+  assert.equal(edited.attachments[0].path, again.path);
+  assert.notEqual(edited.attachments[0].uploadId, again.uploadId);
+  await request('sessions.prompt', { sessionId, text: 'regenerated', attachmentIds: [edited.attachments[0].uploadId] }, randomUUID());
+  await settled(4);
+  const regenerated = requests.at(-1).filter(m => m.role === 'user').at(-1);
+  assert(regenerated.content.some(c => c.text?.includes('regenerated')));
+  assert(regenerated.content.some(c => c.image_url?.url === 'data:image/png;base64,' + png), 'Image was lost on regenerate');
+  const changed = Buffer.from(png, 'base64');
+  changed[changed.length - 1] ^= 1;
+  writeFileSync(again.path, changed);
+  await assert.rejects(rewind, /原附件已过期或已改变/);
+  assert.equal(indexer.readSessionEntries(sessionId).filter(e => e.message?.role === 'user').length, 2,
+    'rewind removed a turn despite a changed attachment');
   assert.deepEqual(readdirSync(workspace), [], 'The upload wrote into the Git workspace');
-  console.log('PASS', process.platform, 'Pi', info.currentVersion, 'multi-chunk file read, image input, image-only follow-up, delivery receipt and compact history');
+  console.log('PASS', process.platform, 'Pi', info.currentVersion, 'multi-chunk read, image, receipt, compact history, regenerate and mutation guard');
 } finally {
   server.close();
   server.closeAllConnections();

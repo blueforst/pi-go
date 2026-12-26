@@ -8,7 +8,7 @@ type Transport = Pick<PiGoTransport, 'rpc' | 'isConnected' | 'targetHostId'>;
 
 export interface LocalAttachment {
   readonly key: number;
-  readonly file: File;
+  readonly file: File | AttachmentReceipt;
 }
 
 export interface UploadProgress {
@@ -24,7 +24,7 @@ const handles = new WeakMap<LocalAttachment, string>();
 
 export function discardUploads(transport: Transport, hostId: string, files: readonly LocalAttachment[]) {
   for (const item of files) {
-    const uploadId = handles.get(item);
+    const uploadId = 'uploadId' in item.file ? item.file.uploadId : handles.get(item);
     handles.delete(item);
     if (!uploadId || !transport.isConnected || transport.targetHostId !== hostId) continue;
     void transport.rpc({ method: 'attachments.cancel', params: { uploadId } }, { timeoutMs: 5000 }).catch(() => {});
@@ -73,10 +73,14 @@ export async function uploadAttachments(options: TransferOptions): Promise<Attac
   const result: AttachmentReceipt[] = [];
   let completed = 0;
   let images = 0;
-  for (const [index, item] of files.entries()) {
+  async function uploadOne(item: LocalAttachment, index: number) {
     check();
     const { name, size } = item.file;
     const report = (offset: number) => onProgress({ name, index, sent: completed + offset, total });
+    if ('uploadId' in item.file) {
+      report(size);
+      return item.file;
+    }
     report(0);
     const buffer = await readFile(item.file);
     check();
@@ -114,10 +118,14 @@ export async function uploadAttachments(options: TransferOptions): Promise<Attac
     if (receipt.uploadId !== uploadId || receipt.name !== name || receipt.size !== size || !receipt.path) {
       throw new Error('附件与宿主机接收结果不匹配');
     }
+    return receipt;
+  }
+  for (const [index, item] of files.entries()) {
+    const receipt = await uploadOne(item, index);
     if (receipt.imageType) images += receipt.size;
     if (images > ATTACHMENT_IMAGE_BYTES) throw new Error(`图片合计最多 ${ATTACHMENT_IMAGE_BYTES / 1024 / 1024} MB，请压缩或分开发送`);
     result.push(receipt);
-    completed += size;
+    completed += receipt.size;
   }
   return result;
 }

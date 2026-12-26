@@ -1263,6 +1263,7 @@ export class PiGoHostDaemon {
           hostName: this.config.hostName,
           hostSignPub: this.config.identity.publicKey,
           attachmentsVersion: 1,
+          attachmentRecall: true,
           platform: process.platform,
           relayUrl: this.config.relayUrl,
           relayConnected: this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN,
@@ -1771,14 +1772,24 @@ export class PiGoHostDaemon {
           workspaceId: matchedWs?.id,
           sessionFile: newSessionFile,
           entryId,
-          text: forkRes?.text
+          text: forkRes?.text,
+          attachments: forkRes?.text ? await this.attachments.retained.restore(device, newSessionId, forkRes.text, false) : undefined
         };
       }
 
       case 'sessions.rewind': {
         const sid = req.params.sessionId;
         this.resolveSessionCwd(sid);
-        const rewind = this.indexer.prepareRewind(sid, req.params);
+        let storedText = '';
+        const rewind = this.indexer.prepareRewind(sid, req.params, text => { storedText = text; });
+        const attachments = await this.attachments.retained.restore(device, sid, storedText, !!req.params.requireAttachments);
+        if (req.params.requireAttachments && !attachments?.length) {
+          throw new Error('未找到原附件，已保留原对话。请重新选择文件');
+        }
+        if (req.params.requireAttachments && attachments) {
+          this.attachments.validate(device, { sessionId: sid }, attachments.map(f => f.uploadId),
+            this.getEffectivePiProfile().blockImages);
+        }
         await this.pool.stopWorkerAndWait(sid);
         const res = rewind();
         this.broadcastToPeers({
@@ -1788,7 +1799,8 @@ export class PiGoHostDaemon {
         return {
           ok: true,
           sessionId: sid,
-          ...res
+          ...res,
+          attachments
         };
       }
 

@@ -1128,7 +1128,7 @@ export class ReadOnlySessionIndexer {
   }
 
   /** Validate the target before stopping Pi, then recheck the file after it exits. */
-  prepareRewind(sessionId: string, opts?: UserMessageLocator): () => RewindSessionResult {
+  prepareRewind(sessionId: string, opts?: UserMessageLocator, inspect?: (storedText: string) => void): () => RewindSessionResult {
     const { filePath, stat, match, totalUserTurns, totalEntries, validEntries, headerCwd } =
       this.scanUserMessageTarget(sessionId, opts);
     if (validEntries !== totalEntries) {
@@ -1138,6 +1138,7 @@ export class ReadOnlySessionIndexer {
         (totalUserTurns > 0 && !opts.expectedText?.trim()))) {
       throw new Error('REWIND_ENTRY_NOT_FOUND: 未找到要撤回的用户消息');
     }
+    if (match) inspect?.(match.text);
     const check = (current: fs.Stats) => {
       if (statSignature(current) !== statSignature(stat)) {
         throw new Error('SESSION_CHANGED: 撤回期间会话文件已变化，请刷新后重试');

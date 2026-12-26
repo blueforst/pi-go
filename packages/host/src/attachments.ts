@@ -1,18 +1,17 @@
 import { createHash, randomBytes, type Hash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { MANAGED_DIR, RETENTION_MS, RetainedAttachments, saveAttachmentRecord } from './retained-attachments.js';
 import {
   ATTACHMENT_BATCH_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_COUNT, ATTACHMENT_IMAGE_BYTES,
-  ATTACHMENT_RETENTION_DAYS, attachmentLimitError, attachmentPrompt,
+  attachmentLimitError, attachmentPrompt,
   type AttachmentFile, type AttachmentProgress, type AttachmentReceipt,
   type AttachmentStart, type AttachmentTarget
 } from '@pi-go/protocol';
 
 const PENDING_MS = 30 * 60_000;
-const RETENTION_MS = ATTACHMENT_RETENTION_DAYS * 86_400_000;
 const MAX_STORAGE = 1024 * 1024 * 1024;
 const MAX_FILES = 4096;
-const MANAGED_DIR = /^(incoming-)?(\d{13})-(\d{1,9})-([\w-]{24})$/;
 
 export function attachmentTargetKey(target: AttachmentTarget): string {
   if (target && typeof target.sessionId === 'string' && target.sessionId && target.workspaceId === undefined) {
@@ -59,6 +58,7 @@ export interface AttachmentMessage {
  * Local paths are always constructed here. The Relay only sees encrypted frames. */
 export class AttachmentStore {
   readonly root: string;
+  readonly retained: RetainedAttachments;
   private readonly pending = new Map<string, Upload>();
   private timer?: ReturnType<typeof setInterval>;
   private reserved = 0;
@@ -67,6 +67,7 @@ export class AttachmentStore {
 
   constructor(configDir: string) {
     this.root = path.resolve(configDir, 'attachments');
+    this.retained = new RetainedAttachments(this.root);
   }
 
   start() {
@@ -79,10 +80,12 @@ export class AttachmentStore {
   stop() {
     clearInterval(this.timer);
     this.timer = undefined;
+    this.retained.clear();
     for (const upload of this.pending.values()) this.drop(upload);
   }
 
   sweep(now = Date.now()) {
+    this.retained.sweep(now);
     for (const upload of this.pending.values()) {
       if (now - upload.touched >= PENDING_MS) this.drop(upload);
     }
@@ -218,6 +221,7 @@ export class AttachmentStore {
         upload.fd = null;
         if (upload.hash.digest('hex') !== upload.expected) throw new Error('附件校验失败，请重新上传');
         upload.file.imageType = imageType(upload.head);
+        saveAttachmentRecord(upload.dir, upload.file, upload.expected);
       } catch (err) {
         this.drop(upload);
         throw err;
@@ -228,6 +232,7 @@ export class AttachmentStore {
   }
 
   cancel(owner: string, id: string) {
+    this.retained.cancel(owner, id);
     const upload = this.pending.get(id);
     if (upload?.owner === owner) this.drop(upload);
     return { ok: true };
@@ -239,8 +244,10 @@ export class AttachmentStore {
     }
     const key = attachmentTargetKey(target);
     const uploads = ids.map(id => {
-      const upload = this.get(owner, id);
-      if (upload.target !== key || upload.fd !== null) throw new Error('附件尚未完成或属于另一个会话');
+      const upload = this.retained.get(id) ?? this.get(owner, id);
+      if (upload.owner !== owner || upload.target !== key || upload.fd !== null) {
+        throw new Error('附件尚未完成或属于另一个会话');
+      }
       return upload;
     });
     const files = uploads.map(u => u.file);
@@ -265,6 +272,7 @@ export class AttachmentStore {
     const images: PiImage[] = [];
     for (const { file, expected, dir } of uploads) {
       const stagingPath = path.join(dir, file.name);
+      if (!fs.lstatSync(dir).isDirectory()) throw new Error('附件目录已改变，请重新上传');
       const stat = fs.lstatSync(stagingPath);
       if (!stat.isFile() || stat.size !== file.size) throw new Error('附件已改变，请重新上传');
       if (file.imageType) {

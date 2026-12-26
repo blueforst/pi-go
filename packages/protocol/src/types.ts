@@ -539,7 +539,7 @@ export type ClientRpcRequest =
   | {
       id: string;
       method: 'sessions.rewind';
-      params: { sessionId: string; entryId?: string; userIndexFromEnd?: number; expectedText?: string; expectedUserTurns?: number };
+      params: { sessionId: string; entryId?: string; userIndexFromEnd?: number; expectedText?: string; expectedUserTurns?: number; requireAttachments?: boolean };
     }
   | { id: string; method: 'sessions.setModel'; params: { sessionId: string; providerId: string; modelId: string; thinkingLevel?: string } }
   | { id: string; method: 'host.diskUsage'; params?: Record<string, never> }

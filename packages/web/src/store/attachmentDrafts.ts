@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AttachmentReceipt } from '@pi-go/protocol';
+import { splitAttachmentPrompt, type AttachmentReceipt } from '@pi-go/protocol';
 import type { LocalAttachment } from '../lib/attachmentTransfer';
 
 export interface AttachmentScope {
@@ -19,8 +19,21 @@ const empty: Draft = [];
 const useDrafts = create<ReadonlyMap<string, Draft>>(() => new Map());
 let nextKey = 0;
 
-export function newAttachment(file: File): LocalAttachment {
+export function newAttachment(file: File | AttachmentReceipt): LocalAttachment {
   return { key: ++nextKey, file };
+}
+
+/** Only the Host can grant new handles for history. Parsed chat paths are
+ * presentation data and are never submitted as local file requests. */
+export function recalledInput(scope: AttachmentScope, message: string, receipts?: AttachmentReceipt[]) {
+  const { text, files } = splitAttachmentPrompt(message);
+  if (!files.length) return { text, missing: false };
+  if (!receipts || files.length !== receipts.length || !receipts.every((r, i) => {
+    const file = files[i]!;
+    return r.uploadId && r.path === file.path && r.name === file.name && r.size === file.size && r.imageType === file.imageType;
+  })) return { text, missing: true };
+  const batch: PreparedAttachments = { ...scope, original: text, receipts, files: receipts.map(newAttachment) };
+  return { text, missing: false, batch };
 }
 
 export function attachmentKey({ hostId, chatId, workspaceId }: AttachmentScope): string {

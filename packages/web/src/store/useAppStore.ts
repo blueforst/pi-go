@@ -1,4 +1,4 @@
-import { restoreAttachmentDraft, type PreparedAttachments } from './attachmentDrafts';
+import { recalledInput, restoreAttachmentDraft, type PreparedAttachments } from './attachmentDrafts';
 import { parsePairingLink } from '../lib/pairingLink';
 import type { ProviderSnapshot } from './providerActions';
 import { isPendingChatId, selectWorkspace } from './sessionSelectors';
@@ -15,6 +15,8 @@ export {
 } from './sessionHistory';
 import {
   attachmentPrompt,
+  splitAttachmentPrompt,
+  type AttachmentReceipt,
   clampThinkingLevel,
   isTerminalSessionEvent,
   type HostUpdateStatus,
@@ -473,6 +475,7 @@ async function forkChat(source: ChatItem, locator: ForkLocator, targetText?: str
   try {
     const res = await liveTransport.rpc<{
       ok?: boolean; cancelled?: boolean; sessionId?: string; workspaceId?: string; text?: string;
+      attachments?: AttachmentReceipt[];
     }>({ method: 'sessions.fork', params: { sessionId: source.id, ...locator } });
     if (!currentHostConnection(hostId, generation)) return false;
     if (res?.cancelled) {
@@ -496,7 +499,10 @@ async function forkChat(source: ChatItem, locator: ForkLocator, targetText?: str
     } catch { /* The fork succeeded. Fall back to the source's workspace. */ }
     if (!currentHostConnection(hostId, generation)) return false;
     const stillHere = getState().activeChatId === source.id;
-    const text = res.text?.trim() ? res.text : targetText;
+    const input = recalledInput({ hostId, chatId: id, workspaceId: listed?.workspaceId || res.workspaceId || source.wsId },
+      res.text?.trim() ? res.text : targetText ?? '', res.attachments);
+    const { text } = input;
+    if (input.batch) restoreAttachmentDraft(input.batch, id);
     setState(cur => ({
       hosts: cur.hosts.map(h => {
         if (h.id !== hostId || h.chats.some(c => c.id === id)) return h;
@@ -519,7 +525,8 @@ async function forkChat(source: ChatItem, locator: ForkLocator, targetText?: str
     } else if (text) {
       restoreComposerDraft(hostId, id, text);
     }
-    getState().showToast(stillHere ? '已分叉并切换到新对话' : '已分叉，新对话已加入列表');
+    getState().showToast(input.missing ? '已分叉，原附件不可用，请重新选择文件' :
+      stillHere ? '已分叉并切换到新对话' : '已分叉，新对话已加入列表');
     return true;
   } catch (err) {
     if (getState().activeHostId === hostId) getState().showToast(`分叉失败：${err instanceof Error ? err.message : String(err)}`);
@@ -565,9 +572,9 @@ async function requestSessionAbort(hostId: string, chatId: string) {
   }
 }
 
-// An extension may consume a prompt without adding a user message or
-// starting a model run. Only remove the optimistic turn for that request.
-function finishHandledPrompt(chat: ChatItem, turnId: string): ChatItem {
+// A rejection or extension may consume a prompt without recording a turn.
+// Drop only the optimistic row for this request, never an actual Pi response.
+function removeUnstartedPrompt(chat: ChatItem, turnId: string): ChatItem {
   const last = chat.turns.at(-1);
   if (!last || last.id !== turnId || last.reply || last.thinking || last.streamingStart || last.steps.length) return chat;
   return {
@@ -1365,7 +1372,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                     chats: h.chats.some(c => c.id === realSessionId)
                       ? h.chats.filter(c => c.id !== tempId)
                       : h.chats.map(c => c.id === tempId
-                        ? { ...(handled ? finishHandledPrompt(c, turn.id) : c), id: realSessionId, createFailed: false, loaded: !refresh }
+                        ? { ...(handled ? removeUnstartedPrompt(c, turn.id) : c), id: realSessionId, createFailed: false, loaded: !refresh }
                         : c)
                   }
             )
@@ -1826,7 +1833,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (result?.disposition === 'handled') {
           set(cur => ({
             hosts: cur.hosts.map(h => h.id !== host.id ? h : {
-              ...h, chats: h.chats.map(c => c.id !== curChat.id ? c : finishHandledPrompt(c, nextTurn.id))
+              ...h, chats: h.chats.map(c => c.id !== curChat.id ? c : removeUnstartedPrompt(c, nextTurn.id))
             })
           }));
           if (get().activeChatId === curChat.id) get().showToast('Pi 扩展已处理这条输入');
@@ -1844,9 +1851,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
         const uncertain = err instanceof DeliveryUnknownError;
-        if (batch && get().hosts.find(h => h.id === host.id)?.chats.some(c => c.id === curChat.id)) {
-          restoreAttachmentDraft(batch, curChat.id);
-          restoreComposerDraft(host.id, curChat.id, batch.original, true);
+        const chat = get().hosts.find(h => h.id === host.id)?.chats.find(c => c.id === curChat.id);
+        const rolledBack = chat && !uncertain ? removeUnstartedPrompt(chat, nextTurn.id) : chat;
+        if (chat && (rolledBack !== chat || (uncertain && batch && !chat.turns.at(-1)?.reply))) {
+          if (batch) restoreAttachmentDraft(batch, curChat.id);
+          restoreComposerDraft(host.id, curChat.id, batch?.original ?? text, true);
         }
         set((cur) => ({
           hosts: cur.hosts.map((h) =>
@@ -1856,8 +1865,9 @@ export const useAppStore = create<AppState>((set, get) => ({
                   ...h,
                   chats: h.chats.map((c) => {
                     if (c.id !== curChat.id) return c;
+                    if (c === chat && rolledBack && rolledBack !== chat) return rolledBack;
                     const last = c.turns[c.turns.length - 1];
-                    if (last?.id !== nextTurn.id || (uncertain && (last.reply || last.steps.length))) return c;
+                    if (last?.id !== nextTurn.id || last.reply || last.thinking || last.steps.length) return c;
                     return {
                       ...c,
                       status: 'idle',
@@ -1921,6 +1931,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (turnIndex < 0) return { ok: false };
     const targetTurn = chat.turns[turnIndex]!;
 
+    const needsFiles = opts?.resendText !== undefined && splitAttachmentPrompt(targetTurn.userText).files.length > 0;
+    if (needsFiles && !s.attachmentRecall) {
+      s.showToast('当前宿主机不能恢复原附件，请先更新 Host，已保留原对话');
+      return { ok: false };
+    }
     const key = sessionOperationKey(hostId, chatId);
     if (pendingRewinds.has(key)) return { ok: false };
     let locator: ForkLocator & { expectedUserTurns?: number };
@@ -1952,24 +1967,32 @@ export const useAppStore = create<AppState>((set, get) => ({
         inMemoryOnly?: boolean;
         rewoundEntryId?: string;
         text?: string;
+        attachments?: AttachmentReceipt[];
         remainingEntries?: number;
         remainingTurns?: number;
       }>({
         method: 'sessions.rewind',
-        params: { sessionId: chatId, ...locator }
+        params: { sessionId: chatId, ...locator, ...(needsFiles ? { requireAttachments: true } : {}) }
       });
 
       if (!res?.ok || (!res.rewound && !res.inMemoryOnly)) throw new Error('宿主机未确认撤回，已保留记录');
-      const restoredText = typeof res.text === 'string' && res.text ? res.text : targetTurn.userText;
+      const input = recalledInput({ hostId, chatId, workspaceId: chat.wsId },
+        typeof res.text === 'string' && res.text ? res.text : targetTurn.userText, res.attachments);
+      const restoredText = input.text;
+      const restore = () => {
+        if (input.batch) restoreAttachmentDraft(input.batch, chatId);
+        restoreComposerDraft(hostId, chatId, restoredText, true);
+      };
       const source = () => get().hosts.find(h => h.id === hostId)?.chats.find(c => c.id === chatId);
       const stillActive = () => get().activeChatId === chatId && currentHostConnection(hostId, generation);
       if (!currentHostConnection(hostId, generation) || !source()) {
-        if (source()) restoreComposerDraft(hostId, chatId, restoredText, true);
+        if (source()) restore();
         return { ok: true, text: restoredText };
       }
       pendingRewinds.set(key, 'refreshing');
       clearPendingStreamDeltas(chatId);
       const stillHere = stillActive();
+      if (opts?.resendText === undefined && input.batch) restoreAttachmentDraft(input.batch, chatId);
 
       set((cur) => ({
         ...(stillHere && opts?.resendText === undefined
@@ -2017,12 +2040,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       // another client. Only regenerate at the exact acknowledged tail.
       const unchanged = current.loaded && current.status === 'idle' && !current.historyRequest &&
         (res.remainingTurns === undefined || current.totalTurns === res.remainingTurns);
-      if (!stillHere || !stillActive() || (opts?.resendText !== undefined && !unchanged)) {
-        restoreComposerDraft(hostId, chatId, restoredText, true);
+      if (input.missing || (needsFiles && !input.batch)) {
+        restore();
+        if (stillActive()) get().showToast('已撤回，原附件不可用，请重新选择文件');
+      } else if (!stillHere || !stillActive() || (opts?.resendText !== undefined && !unchanged)) {
+        restore();
         if (stillActive()) get().showToast('已撤回，历史发生变化或加载失败，原文已放回输入框');
       } else if (opts?.resendText !== undefined) {
         pendingRewinds.delete(key);
-        if (!get().sendMessageOrCommand(opts.resendText)) restoreComposerDraft(hostId, chatId, restoredText, true);
+        const accepted = input.batch
+          ? get().sendMessageOrCommand(restoredText, input.batch)
+          : get().sendMessageOrCommand(opts.resendText);
+        if (!accepted) restore();
       } else {
         get().showToast('已撤回到输入框，修改后可重新发送');
       }
@@ -2393,6 +2422,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           relayUrl?: string;
           titleSummaryModel?: string;
           attachmentsVersion?: number;
+          attachmentRecall?: boolean;
           version?: string;
           buildId?: string;
           autoUpdate?: boolean;
@@ -2629,6 +2659,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...(s.activeHostId !== liveHost.id ? initialHostState() : {}),
           connectedHostId: liveHost.id,
           fileUploadsSupported: info.attachmentsVersion === 1,
+          attachmentRecall: info.attachmentRecall === true,
           activeHostId: liveHost.id,
           activeChatId: resumedChatId,
           pendingUiRequests: restoredUiRequests,
