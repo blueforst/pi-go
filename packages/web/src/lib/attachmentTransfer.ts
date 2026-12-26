@@ -62,8 +62,57 @@ async function digest(buffer: ArrayBuffer) {
   return sha256Hex(new Uint8Array(buffer));
 }
 
-/** Read one bounded file at a time. Wait for each receipt before sending the
- * next chunk so large files cannot saturate the chat WebSocket send buffer. */
+// A write fits in one frame. Even on a slow connection keep less than 1 MiB
+// of encoded attachment data queued on the same WebSocket as chat traffic.
+const MAX_PENDING_WRITES = 4;
+const PIPELINE_AFTER_MS = 25;
+
+async function writeChunks(
+  transport: Transport, buffer: ArrayBuffer, { uploadId, offset }: AttachmentProgress,
+  check: () => void, report: (offset: number) => void
+) {
+  // The WebSocket delivers writes in order and the Host appends
+  // synchronously. Wait for replies in offset order even if one is late.
+  const size = buffer.byteLength;
+  let failed = false;
+  const write = async (start: number, end: number) => {
+    try {
+      check();
+      const data = bytesToBase64Url(new Uint8Array(buffer, start, end - start));
+      const response = transport.rpc<AttachmentProgress>({
+        method: 'attachments.write', params: { uploadId, offset: start, data }
+      });
+      const sent = performance.now();
+      const ack = await response;
+      if (ack.uploadId !== uploadId || ack.offset !== end) throw new Error('附件上传位置不匹配，请重试');
+      return { end, delayed: performance.now() - sent >= PIPELINE_AFTER_MS };
+    } catch (error) {
+      // Observe every rejection, including later replies after cancellation.
+      failed = true;
+      return { error };
+    }
+  };
+  const pending: ReturnType<typeof write>[] = [];
+  let next = offset;
+  let windowSize = 1;
+  while (offset < size) {
+    check();
+    while (!failed && next < size && pending.length < windowSize) {
+      const end = Math.min(size, next + ATTACHMENT_CHUNK_BYTES);
+      pending.push(write(next, end));
+      next = end;
+    }
+    const ack = await pending.shift()!;
+    check();
+    if ('error' in ack) throw ack.error;
+    offset = ack.end;
+    report(offset);
+    // Avoid bursts of encoding and rendering on fast local connections.
+    windowSize = ack.delayed ? Math.min(windowSize + 1, MAX_PENDING_WRITES) : 1;
+  }
+}
+
+/** Read one bounded file at a time. Resume from the Host's confirmed offset. */
 export async function uploadAttachments(options: TransferOptions): Promise<AttachmentReceipt[]> {
   const { transport, hostId, target, files, signal, onProgress } = options;
   const problem = attachmentLimitError(files.map(item => item.file));
@@ -101,11 +150,12 @@ export async function uploadAttachments(options: TransferOptions): Promise<Attac
     const progress = await transport.rpc<AttachmentProgress>({
       method: 'attachments.begin', params: { target, name, size, sha256, ...(resumeId ? { resumeId } : {}) }
     });
-    const { uploadId } = progress;
-    let offset = progress.offset;
+    const { uploadId, offset } = progress;
     if (!uploadId || !Number.isSafeInteger(offset) || offset < 0 || offset > size) throw new Error('宿主机返回了无效的上传进度');
     if (signal.aborted) {
-      if (transport.isConnected && transport.targetHostId === hostId) {
+      // A late resume reply may refer to the same draft already being
+      // retried. Explicit removal/cancel releases known handles separately.
+      if (uploadId !== resumeId && transport.isConnected && transport.targetHostId === hostId) {
         void transport.rpc({ method: 'attachments.cancel', params: { uploadId } }).catch(() => {});
       }
       throw new Error('上传已取消');
@@ -114,16 +164,7 @@ export async function uploadAttachments(options: TransferOptions): Promise<Attac
     completedFiles.delete(item);
     check();
     report(offset);
-    while (offset < size) {
-      check();
-      const length = Math.min(ATTACHMENT_CHUNK_BYTES, size - offset);
-      const data = bytesToBase64Url(new Uint8Array(buffer, offset, length));
-      const ack = await transport.rpc<AttachmentProgress>({ method: 'attachments.write', params: { uploadId, offset, data } });
-      check();
-      if (ack.uploadId !== uploadId || ack.offset !== offset + length) throw new Error('附件上传位置不匹配，请重试');
-      offset = ack.offset;
-      report(offset);
-    }
+    await writeChunks(transport, buffer, progress, check, report);
     check();
     const receipt = await transport.rpc<AttachmentReceipt>({ method: 'attachments.finish', params: { uploadId } });
     check();

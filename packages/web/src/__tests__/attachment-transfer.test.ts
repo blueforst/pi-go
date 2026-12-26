@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ATTACHMENT_CHUNK_BYTES as chunk, sha256Hex } from '@pi-go/protocol';
 import { discardUploads, uploadAttachments } from '../lib/attachmentTransfer';
 import { newAttachment } from '../store/attachmentDrafts';
@@ -20,7 +20,78 @@ function scenario(reply: (req: Request) => unknown, file = new File(['abc'], 'te
   return { control, rpc, transport, options, send: () => uploadAttachments(options) };
 }
 
+function slowUpload() {
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const writes: { ack: (end?: number) => void; fail: () => void }[] = [];
+  const size = 8 * chunk + 7;
+  const received: number[] = [];
+  const transfer = scenario(req => {
+    if (req.method === 'attachments.begin') return { uploadId: 'active', offset: 0 };
+    if (req.method === 'attachments.write') {
+      const start = req.params.offset;
+      received.push(start);
+      return new Promise((resolve, reject) => {
+        writes.push({
+          ack(end = Math.min(start + chunk, size)) {
+            now += 80;
+            resolve({ uploadId: 'active', offset: end });
+          },
+          fail: () => reject(new Error('lost reply'))
+        });
+      });
+    }
+    if (req.method === 'attachments.finish') return { uploadId: 'active', path: '/test', size, name: 'test' };
+  }, new File([new Uint8Array(size)], 'test'));
+  const progress: number[] = [];
+  transfer.options.onProgress = ({ sent }) => progress.push(sent);
+  const waitForWrites = (count: number) => vi.waitFor(() => expect(writes).toHaveLength(count), { interval: 5 });
+  return { ...transfer, received, writes, size, progress, waitForWrites };
+}
+
 describe('chat attachment transfer', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('limits writes in flight and reports only contiguous confirmed bytes', async () => {
+    const { send, writes, waitForWrites, progress, received, size, rpc } = slowUpload();
+    const result = send();
+    await waitForWrites(1);
+    writes[0]!.ack();
+    await waitForWrites(3);
+    writes[2]!.ack();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(progress.at(-1)).toBe(chunk);
+    expect(writes).toHaveLength(3);
+    writes[1]!.ack();
+    await waitForWrites(7);
+    expect(progress.at(-1)).toBe(3 * chunk);
+    for (const write of writes.slice(3).reverse()) write.ack();
+    await waitForWrites(9);
+    expect(rpc.mock.calls.map(([r]) => r.method)).not.toContain('attachments.finish');
+    writes[8]!.ack();
+    writes[7]!.ack();
+    expect((await result)[0]?.size).toBe(size);
+    expect(received).toEqual(Array.from({ length: 9 }, (_, i) => i * chunk));
+    expect(progress.filter(Boolean)).toEqual([...received.slice(1), size]);
+  });
+
+  it.each(['abort', 'host', 'mismatch', 'lost'] as const)('stops pipelined writes on %s', async cause => {
+    const { send, writes, waitForWrites, rpc, control, transport } = slowUpload();
+    const result = send();
+    await waitForWrites(1);
+    writes[0]!.ack();
+    await waitForWrites(3);
+    if (cause === 'abort') control.abort();
+    if (cause === 'host') transport.targetHostId = 'other';
+    if (cause === 'mismatch') writes[2]!.ack(1);
+    else writes[2]!.fail();
+    writes[1]!.ack();
+    const expected = { abort: '已取消', host: '连接已断开', mismatch: '位置不匹配', lost: 'lost reply' };
+    await expect(result).rejects.toThrow(expected[cause]);
+    expect(writes).toHaveLength(3);
+    expect(rpc.mock.calls.map(([r]) => r.method)).not.toContain('attachments.finish');
+  });
+
   it('retrieves the remote position on retry and handles empty files without writes', async () => {
     const bytes = new Uint8Array(chunk + 7).fill(41);
     let offset = 0;
@@ -72,6 +143,22 @@ describe('chat attachment transfer', () => {
     });
     await expect(send()).rejects.toThrow('已取消');
     expect(rpc.mock.calls.map(([r]) => r.method)).toEqual(['attachments.begin', 'attachments.cancel']);
+  });
+
+  it('does not cancel a resumed upload when navigating away during begin', async () => {
+    const { control, rpc, send, options } = scenario(req => {
+      if (req.method === 'attachments.begin') {
+        if (req.params.resumeId) control.abort();
+        return { uploadId: 'active', offset: req.params.resumeId ? 3 : 0 };
+      }
+      if (req.method === 'attachments.write') throw new Error('lost reply');
+      if (req.method === 'attachments.finish') return { uploadId: 'active', path: '/test', size: 3, name: 'test' };
+    });
+    await expect(send()).rejects.toThrow('lost reply');
+    await expect(send()).rejects.toThrow('已取消');
+    expect(rpc.mock.calls.map(([r]) => r.method)).not.toContain('attachments.cancel');
+    options.signal = new AbortController().signal;
+    expect((await send())[0]?.uploadId).toBe('active');
   });
 
   it('rejects invalid offsets, stale writes, and unrelated final receipts', async () => {

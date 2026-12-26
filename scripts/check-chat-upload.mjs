@@ -97,8 +97,14 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     const result = await original.call(this, req, device);
     if (req.method === 'attachments.begin') replies.push(result);
     if (gate && req.method === gate.method) {
-      gate.ready = true;
-      await gate.wait;
+      if (gate.offset && req.params.offset < gate.offset) {
+        // Simulate a slow link so the client can start pipelining chunks.
+        await new Promise(resolve => setTimeout(resolve, 60));
+      } else {
+        gate.ready = true;
+        gate.count++;
+        await gate.wait;
+      }
     }
     return result;
   };
@@ -106,10 +112,10 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     if (payload.type === 'prompt') sent.push({ sid, cwd, ...payload });
     return originalSend.call(this, sid, cwd, payload, ...rest);
   };
-  const hold = (method = 'attachments.write') => {
+  const hold = (method = 'attachments.write', offset = 0) => {
     let release;
     const wait = new Promise(resolve => { release = resolve; });
-    gate = { release, wait, ready: false, method };
+    gate = { release, wait, ready: false, method, offset, count: 0 };
   };
   const free = () => { gate?.release(); gate = null; };
   try {
@@ -230,6 +236,14 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       assert.equal(sent.length, 0, 'old draft submitted after navigation');
       assert.equal(calls.length, switchedAt, 'previous upload continued after navigation');
 
+      hold('attachments.begin');
+      await button('发送').click();
+      await until(() => gate.ready, 'hold resume during workspace switch');
+      await selectWorkspace(other);
+      free();
+      await selectWorkspace(workspace);
+      await tray.waitFor();
+
       hold();
       await button('发送').click();
       await until(() => gate.ready, 'hold receipt during reconnect');
@@ -258,8 +272,8 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     await button('复制附件路径 粘贴图片.png').waitFor();
     await tray.waitFor({ state: 'hidden' });
     if (width > 800) {
-      assert.deepEqual(replies.slice(0, 4).map(r => r.offset), [
-        0, 0, ATTACHMENT_CHUNK_BYTES, 2 * ATTACHMENT_CHUNK_BYTES
+      assert.deepEqual(replies.slice(0, 5).map(r => r.offset), [
+        0, 0, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_CHUNK_BYTES, 2 * ATTACHMENT_CHUNK_BYTES
       ], 'retry did not resume after navigation and reconnect');
     }
     const first = sent[0];
@@ -323,8 +337,13 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       writeFileSync(zip, archive);
       await choose([path, zip]);
       await tray.waitFor();
+      hold('attachments.write', 3 * ATTACHMENT_CHUNK_BYTES);
       const start = Date.now();
       await button('发送').click();
+      await until(() => gate.count >= 4, 'concurrent chunk acknowledgments');
+      assert.equal(gate.count, 4);
+      assert.equal(sent.length, 4, 'prompt submitted with outstanding writes');
+      free();
       await until(() => sent.length === 5, '20 MiB file');
       const batch = splitAttachmentPrompt(sent[4].message);
       assert.equal(batch.files.length, 2);

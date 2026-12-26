@@ -10,6 +10,11 @@ export function bytesToUtf8(bytes: Uint8Array): string {
 }
 
 export function bytesToBase64Url(bytes: Uint8Array): string {
+  // Modern browsers can encode a view directly, without building a binary
+  // string and replacing characters in the result for every upload chunk.
+  if ('toBase64' in bytes && typeof bytes.toBase64 === 'function') {
+    return bytes.toBase64({ alphabet: 'base64url', omitPadding: true });
+  }
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]!);

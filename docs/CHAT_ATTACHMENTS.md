@@ -21,7 +21,7 @@
 
 选择文件后，客户端先把文件保留在当前页面的草稿中，点击发送才开始上传。新对话按宿主机和工作区隔离，已有会话按宿主机和会话隔离。刷新或关闭页面会丢失尚未发送的本地草稿。
 
-文件通过现有加密连接分块发送。Host 校验上传结果，在提交提示词前再次核对文件内容。普通附件位于 Host 配置目录的 `attachments` 子目录，默认路径为 `~/.config/pi-go/attachments`。上传不会向 Git 工作区写入文件。
+文件通过现有加密连接分块发送。网络延迟较高时，客户端最多同时等待 4 个分块的回执。进度只计入 Host 已连续确认的字节。Host 校验上传结果，在提交提示词前再次核对文件内容。普通附件位于 Host 配置目录的 `attachments` 子目录，默认路径为 `~/.config/pi-go/attachments`。上传不会向 Git 工作区写入文件。
 
 - **上传中断**时，回到原对话重试。若临时上传仍有效，可从 Host 已接收的位置继续。点击「取消上传」保留本机草稿，并尝试清理远端临时文件。
 - **消息结果待确认**时，先核对历史。重试相同请求前，客户端会向 Host 查询操作回执。详见[外网连接和任务恢复](CONNECTION_RECOVERY.md)。
@@ -34,6 +34,6 @@
 
 | 命令 | 覆盖场景 |
 | --- | --- |
-| `node scripts/check-web.mjs --attachments --large` | Chromium 中选择、拖放、粘贴、草稿隔离、20 MiB 边界和丢失回执 |
+| `node scripts/check-web.mjs --attachments --large` | Chromium 中选择、拖放、粘贴、切换工作区后续传、延迟回执、20 MiB 边界和丢失回执 |
 | `pnpm check:attachments` | 已安装的 Pi 读取多分块文件、处理图片、重新生成和拒绝被改写的文件 |
 | `pnpm check:live-chat` | 浏览器经 Relay 连接 Host 和真实 Pi，验证工具读取、流式中断恢复及用量 |

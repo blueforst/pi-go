@@ -3,6 +3,21 @@ import {
   ATTACHMENT_BATCH_BYTES, ATTACHMENT_COUNT, ATTACHMENT_FILE_BYTES,
   attachmentLimitError, attachmentPrompt, attachmentSummary, splitAttachmentPrompt
 } from '../attachments.js';
+import { bytesToBase64Url } from '../encoding.js';
+
+it('encodes just the chunk view without padding with and without native base64', () => {
+  const bytes = new Uint8Array([0, 251, 255, 255, 0]);
+  for (const [length, expected] of [[1, '-w'], [2, '-_8'], [3, '-___']] as const) {
+    const view = bytes.subarray(1, 1 + length);
+    Object.defineProperty(view, 'toBase64', { value: undefined, configurable: true });
+    expect(bytesToBase64Url(view)).toBe(expected);
+    Object.defineProperty(view, 'toBase64', { value(options: unknown) {
+      expect(options).toEqual({ alphabet: 'base64url', omitPadding: true });
+      return Buffer.from(this).toString('base64url');
+    } });
+    expect(bytesToBase64Url(view)).toBe(expected);
+  }
+});
 
 describe('structured prompts', () => {
   const files = [
