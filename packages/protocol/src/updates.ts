@@ -305,8 +305,9 @@ function isValidArtifactEntry(v: unknown): v is UpdateArtifactEntry {
     typeof obj.sha256 === 'string' &&
     /^[0-9a-f]{64}$/i.test(obj.sha256) &&
     typeof obj.size === 'number' &&
-    Number.isFinite(obj.size) &&
-    obj.size >= 0
+    Number.isSafeInteger(obj.size) &&
+    obj.size > 0 &&
+    (obj.minRuntimeVersion === undefined || typeof obj.minRuntimeVersion === 'string')
   );
 }
 

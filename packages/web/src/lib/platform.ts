@@ -1,7 +1,10 @@
+import { relayAddress } from './connectionAddress';
 import {
+  compareSemver,
   generateIdentityKeyPair,
   isNewerVersion,
   resolveRelayUpdateUrl,
+  validateRelayTrustedManifest,
   type IdentityKeyPair,
   type SignedUpdateManifest
 } from '@pi-go/protocol';
@@ -14,6 +17,12 @@ export interface LocalHostStatus {
   managedByDesktop: boolean;
   pid?: number;
   directUrl?: string;
+}
+
+export interface LocalPairing {
+  directUrl: string;
+  code: string;
+  hostSignPub: string;
 }
 
 export interface DesktopEnvStatus {
@@ -77,6 +86,7 @@ export interface PlatformBridge {
     port?: number,
     opts?: { relaySecret?: string; hostName?: string }
   ) => Promise<LocalHostStatus>;
+  pairLocalHost?: () => Promise<LocalPairing>;
   stopLocalHost?: () => Promise<LocalHostStatus>;
   localHostStatus?: () => Promise<LocalHostStatus>;
   getDesktopEnvStatus?: (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
@@ -155,6 +165,7 @@ export function initNativeBridge(): void {
           ...(opts?.relaySecret ? { relaySecret: opts.relaySecret } : {}),
           ...(opts?.hostName ? { hostName: opts.hostName } : {})
         }),
+      pairLocalHost: () => tauriInvoke<LocalPairing>('pair_local_host'),
       stopLocalHost: () => tauriInvoke<LocalHostStatus>('stop_local_host'),
       localHostStatus: () => tauriInvoke<LocalHostStatus>('local_host_status'),
       getDesktopEnvStatus: (opts?: { checkLatest?: boolean; piPackage?: string }) =>
@@ -179,14 +190,14 @@ export function initNativeBridge(): void {
         });
         if (res.status === 404) return null;
         if (!res.ok) throw new Error(`桌面端检查更新失败 (HTTP ${res.status})`);
-        const raw = (await res.json()) as SignedUpdateManifest;
-        const payload = raw?.payload;
-        if (!payload || payload.target !== 'desktop' || !payload.version) return null;
+        const checked = validateRelayTrustedManifest(await res.json(), 'desktop');
+        if (!checked.ok) throw new Error('桌面端更新清单无效，' + checked.error);
+        const { payload } = checked.manifest;
         if (!isNewerVersion(payload.version, appVersion, payload.buildId, appBuildId)) {
           return { available: false, version: payload.version, buildId: payload.buildId, mode: 'native' };
         }
         const entry = (target && payload.platforms?.[target]) || payload.artifact;
-        if (!entry) return null;
+        if (!entry || (entry.minRuntimeVersion && compareSemver(appVersion, entry.minRuntimeVersion) < 0)) return null;
         return {
           available: true,
           version: payload.version,
@@ -207,7 +218,8 @@ export function initNativeBridge(): void {
         await tauriInvoke('download_app_update', {
           version: info.version,
           url: info.downloadUrl,
-          expectedSha256: info.sha256
+          expectedSha256: info.sha256,
+          expectedSize: info.size
         });
         onProgress?.(100);
       },
@@ -359,6 +371,10 @@ export function detectPlatformBridge(): PlatformBridge {
       return resolveNative()?.startLocalHost;
     },
 
+    get pairLocalHost() {
+      return resolveNative()?.pairLocalHost;
+    },
+
     get stopLocalHost(): (() => Promise<LocalHostStatus>) | undefined {
       return resolveNative()?.stopLocalHost;
     },
@@ -407,17 +423,18 @@ export function detectPlatformBridge(): PlatformBridge {
       const native = resolveNative();
       if (native?.defaultRelayUrl) return native.defaultRelayUrl();
       try {
-        const saved = localStorage.getItem('pigo_relay_url');
+        const saved = relayAddress(localStorage.getItem('pigo_relay_url') || '');
         if (saved) return saved;
       } catch {
         // ignore storage error
       }
       const win = getWindow();
+      if (native || win?.__TAURI_INTERNALS__ || win?.Capacitor?.isNativePlatform?.()) return '';
       if (win && win.location?.protocol?.startsWith('http')) {
         const dirUrl = new URL('./', win.location.href).href.replace(/\/+$/, '');
         return dirUrl;
       }
-      return 'https://pi.yourdomain.com';
+      return '';
     }
   };
 }

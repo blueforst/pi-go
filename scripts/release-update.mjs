@@ -8,6 +8,7 @@
  *
  * Release Commands (`--key` is optional; omit for self-hosted Relay-trusted mode):
  *   keygen          [--out <path>]
+ *   bundle-host     (local-only archive embedded by the desktop build)
  *   publish-host    [--key <path>] [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--build-id <id>] [--notes "..."]
  *   publish-desktop [--key <path>] --platform <os-arch> --file <artifact> [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--native-sig "..."] [--notes "..."]
  *   publish-mobile  [--key <path>] [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--min-native <ver>] [--bundle <zip>] [--apk <apk>] [--ios-url <url>] [--notes "..."]
@@ -449,20 +450,12 @@ function cmdKeygen(args) {
   console.log('In default self-hosted Relay-trusted mode, Hosts automatically trust updates from their Relay.');
 }
 
-async function cmdPublishHost(args) {
-  const key = loadOptionalSigningKey(getArg(args, '--key'));
-  const transport = resolveRelayTransport(args, false);
-  const outArg = getArg(args, '--out');
-  const writeLocal = Boolean(outArg || transport.mode === 'none');
-  const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
-
+function buildHostBundle(versionOverride, buildId) {
   const hostPkgPath = path.join(repoRoot, 'packages/host/package.json');
   const protoPkgPath = path.join(repoRoot, 'packages/protocol/package.json');
   const hostPkg = readJson(hostPkgPath);
   const protoPkg = readJson(protoPkgPath);
-  const version = getArg(args, '--version') || hostPkg.version || '0.1.0';
-  const buildId = getArg(args, '--build-id') || defaultBuildId();
-  const notes = getArg(args, '--notes');
+  const version = versionOverride || hostPkg.version || '0.1.0';
 
   const hostDistDir = path.join(repoRoot, 'packages/host/dist');
   const protoDistDir = path.join(repoRoot, 'packages/protocol/dist');
@@ -508,7 +501,27 @@ async function cmdPublishHost(args) {
     });
   }
 
-  const archiveBytes = packTarGz(entries);
+  return { archiveBytes: packTarGz(entries), version, buildId };
+}
+
+// Do not use publish-host here. A developer may have production SSH/Relay credentials in the environment.
+function cmdBundleHost() {
+  const { archiveBytes } = buildHostBundle(undefined, process.env.PI_GO_BUILD_ID?.trim() || defaultBuildId());
+  const outDir = path.join(repoRoot, 'desktop', 'build');
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'host.tar.gz'), archiveBytes);
+  console.log('[pi-go] Bundled local Host for desktop (' + archiveBytes.length + ' bytes)');
+}
+
+async function cmdPublishHost(args) {
+  const key = loadOptionalSigningKey(getArg(args, '--key'));
+  const transport = resolveRelayTransport(args, false);
+  const outArg = getArg(args, '--out');
+  const writeLocal = Boolean(outArg || transport.mode === 'none');
+  const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
+
+  const { archiveBytes, version, buildId } = buildHostBundle(getArg(args, '--version'), getArg(args, '--build-id') || defaultBuildId());
+  const notes = getArg(args, '--notes');
   const safeVer = version.replace(/[^0-9A-Za-z._-]/g, '_');
   const safeBuild = buildId.replace(/[^0-9A-Za-z._-]/g, '_');
   const fileName = `pi-go-host-${safeVer}-${safeBuild}.tar.gz`;
@@ -906,6 +919,7 @@ async function main() {
   const cmd = args[0];
 
   if (cmd === 'keygen') cmdKeygen(args.slice(1));
+  else if (cmd === 'bundle-host') cmdBundleHost();
   else if (cmd === 'publish-host') await cmdPublishHost(args.slice(1));
   else if (cmd === 'publish-desktop') await cmdPublishDesktop(args.slice(1));
   else if (cmd === 'publish-mobile') await cmdPublishMobile(args.slice(1));
@@ -917,7 +931,7 @@ async function main() {
   else if (cmd === 'hub-rollback') await cmdHubRollback(args.slice(1));
   else {
     console.log(
-      'Usage: node scripts/release-update.mjs <keygen|publish-host|publish-desktop|publish-mobile|hub-status|hub-policy|hub-rollout|hub-command|hub-pi-update|hub-rollback> [options]'
+      'Usage: node scripts/release-update.mjs <keygen|bundle-host|publish-host|publish-desktop|publish-mobile|hub-status|hub-policy|hub-rollout|hub-command|hub-pi-update|hub-rollback> [options]'
     );
     process.exit(cmd ? 1 : 0);
   }

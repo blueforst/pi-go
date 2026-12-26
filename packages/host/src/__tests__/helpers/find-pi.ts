@@ -1,15 +1,6 @@
-import fs from 'node:fs';
+import { findBinInDir, findExecutable, isExecutableFile } from '../../cli-command.js';
 import os from 'node:os';
 import path from 'node:path';
-
-function isExecutable(filePath: string): boolean {
-  try {
-    fs.accessSync(filePath, fs.constants.X_OK);
-    return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Shared real Pi CLI locator for portable host tests.
@@ -23,31 +14,21 @@ function isExecutable(filePath: string): boolean {
  */
 export function findRealPiBinary(): string | null {
   const explicit = (process.env.PI_BIN || '').trim();
-  if (explicit && isExecutable(explicit)) {
+  if (explicit && isExecutableFile(explicit)) {
     return explicit;
   }
 
-  const pathEnv = process.env.PATH || '';
-  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    for (const ext of exts) {
-      const candidate = path.join(dir, `pi${ext}`);
-      if (isExecutable(candidate)) {
-        return candidate;
-      }
-    }
-  }
+  const fromPath = findExecutable('pi');
+  if (fromPath) return fromPath;
 
-  const fallbacks = [
-    path.join(os.homedir(), '.local', 'pi-cli', 'node_modules', '.bin', 'pi'),
-    '/usr/local/bin/pi',
-    '/usr/bin/pi'
-  ];
-  for (const candidate of fallbacks) {
-    if (isExecutable(candidate)) {
-      return candidate;
-    }
+  for (const dir of [
+    path.join(os.homedir(), '.pi-go', 'runtime', 'pi', 'node_modules', '.bin'),
+    path.join(os.homedir(), '.local', 'pi-cli', 'node_modules', '.bin'),
+    '/usr/local/bin',
+    '/usr/bin'
+  ]) {
+    const candidate = findBinInDir(dir, 'pi');
+    if (candidate) return candidate;
   }
 
   if (process.env.REQUIRE_REAL_PI === '1') {

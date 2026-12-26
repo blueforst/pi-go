@@ -107,6 +107,7 @@ describe('Web Relay auto-discovery & fleet trusted-device sync controls', () => 
       hostSignPub: string;
       relayUrl: string;
     }>;
+    expect(saved[0]?.hostId).toBe('host-a');
     expect(saved.find((h) => h.hostId === 'host-b')).toEqual({
       hostId: 'host-b',
       hostName: 'Mac Studio',
@@ -137,6 +138,36 @@ describe('Web Relay auto-discovery & fleet trusted-device sync controls', () => 
     });
   });
 
+  it('preserves pinned identities and local routes across discovery events', async () => {
+    const local = { hostId: 'local', hostName: 'PC', hostSignPub: 'pc-key', relayUrl: 'ws://127.0.0.1:7788/ws/direct' };
+    const saved = JSON.parse(storageBag.get('pigo_paired_hosts_v1')!);
+    storageBag.set('pigo_paired_hosts_v1', JSON.stringify([...saved, local]));
+    const remote = useAppStore.getState().hosts[0]!;
+    const pc = { ...remote, id: local.hostId, hostSignPub: local.hostSignPub, name: 'PC', relayUrl: local.relayUrl };
+    useAppStore.setState({ hosts: [remote, pc] });
+    vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockImplementation(async ({ callbacks }) => {
+      callbacks.onPresence?.(['host-a', 'local'], [
+        { hostId: 'host-a', hostSignPub: 'different-key', hostName: 'Wrong host' },
+        { hostId: 'local', hostSignPub: 'pc-key', hostName: 'Other route' }
+      ]);
+      callbacks.onHostPresence?.('local', true, { hostId: 'local', hostName: 'Other route', hostSignPub: 'pc-key' });
+    });
+    await useAppStore.getState().connectSavedHost('host-a');
+    expect(useAppStore.getState().hosts[0]).toMatchObject({ name: 'Host A', hostSignPub: 'pub-a' });
+    expect(useAppStore.getState().hosts[1]).toEqual(pc);
+    expect(JSON.parse(storageBag.get('pigo_paired_hosts_v1')!)).toEqual([...saved, local]);
+  });
+
+  it('leaves the active connection intact on invalid pairing input', async () => {
+    const start = vi.spyOn(liveTransport, 'pairViaShortCode');
+    useAppStore.setState({ connectedHostId: 'host-a' });
+    const pair = useAppStore.getState().pairHostWithShortCode;
+    await expect(pair({ relayUrl: 'https://relay.example.com', code: 'bad' })).rejects.toThrow('8 位配对码');
+    await expect(pair({ relayUrl: 'http://tauri.localhost', code: 'ABCD2345' })).rejects.toThrow('Relay 地址');
+    expect(start).not.toHaveBeenCalled();
+    expect(useAppStore.getState().connectedHostId).toBe('host-a');
+  });
+
   it('discovers sibling hosts immediately after pairing with one host via short code', async () => {
     let onPresenceCb: ((onlineIds: string[], hosts?: DiscoveredRelayHost[]) => void) | undefined;
     let onConnectedCb: ((hid: string, hostSignPub: string) => void) | undefined;
@@ -162,7 +193,7 @@ describe('Web Relay auto-discovery & fleet trusted-device sync controls', () => 
 
     await useAppStore.getState().pairHostWithShortCode({
       relayUrl: 'https://relay.example.com',
-      code: 'ABCD1234'
+      code: 'ABCD2345'
     });
     onConnectedCb?.('host-a', 'pub-a');
     onPresenceCb?.(

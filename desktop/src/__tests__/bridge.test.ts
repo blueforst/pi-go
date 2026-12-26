@@ -81,7 +81,8 @@ describe('@pi-go/desktop bridge', () => {
     expect(invoke).toHaveBeenCalledWith('download_app_update', {
       version: '0.2.0',
       url: 'https://43.133.239.138/pi-go/updates/desktop/Pi-Go-0.2.0.dmg',
-      expectedSha256: sha256Hex(pkg)
+      expectedSha256: sha256Hex(pkg),
+      expectedSize: pkg.byteLength
     });
 
     await bridge.installAppUpdateAndRestart();

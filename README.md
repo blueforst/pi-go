@@ -117,6 +117,7 @@ pi-go/
 See [Remote connectivity and task recovery (Chinese)](docs/CONNECTION_RECOVERY.md) for network changes, Relay migration, and lost task responses.
 See [Long-session benchmarks (Chinese)](docs/LONG_SESSION_PERFORMANCE.md) for memory limits, large libraries and reproducible performance tests.
 See [Relay-distributed self-update guide (Chinese)](docs/SELF_UPDATE.md) for offline-signed Host auto-updates, Web/PWA refresh, Desktop download-and-restart, and Mobile OTA updates.
+[Windows desktop setup and smoke tests (Chinese)](docs/WINDOWS_DESKTOP.md) cover the bundled local Host, direct pairing, and private Relay setup.
 
 ### Option 1: One-Command Docker Compose Deployment (Relay + Host)
 

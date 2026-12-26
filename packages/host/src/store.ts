@@ -6,6 +6,7 @@ import {
   generateIdentityKeyPair,
   normalizePiProfileEnvelope,
   normalizePiRuntimeProfile,
+  normalizeRelayHttpBase,
   randomBytes,
   type IdentityKeyPair,
   type PiProfileEnvelope,
@@ -35,6 +36,15 @@ export interface HostPiProfileRecord {
   globalDefaults: PiProfileEnvelope | null;
   overrideEnabled: boolean;
   hostOverride: PiRuntimeProfile | null;
+}
+
+function mergeConfig(current: HostConfig, overrides: Partial<HostConfig>): HostConfig {
+  // Never forward an existing registration secret to a different Relay.
+  if (current.relaySecret && overrides.relayUrl && overrides.relaySecret === undefined &&
+      normalizeRelayHttpBase(current.relayUrl || '') !== normalizeRelayHttpBase(overrides.relayUrl)) {
+    throw new Error('RELAY_SECRET_REQUIRED: 更换 Relay 时请同时提供新地址和对应的 RELAY_SECRET');
+  }
+  return { ...current, ...overrides };
 }
 
 function ensureDir(dir: string): void {
@@ -140,7 +150,7 @@ export class HostStore {
     const existing = this.readConfig();
     if (existing) {
       if (overrides) {
-        const merged: HostConfig = { ...existing, ...overrides };
+        const merged = mergeConfig(existing, overrides);
         writeJsonAtomic(this.configPath, merged, 0o600);
         return merged;
       }
@@ -170,7 +180,7 @@ export class HostStore {
       const winner = this.readConfig();
       if (!winner) throw error;
       if (!overrides) return winner;
-      const merged = { ...winner, ...overrides };
+      const merged = mergeConfig(winner, overrides);
       this.saveConfig(merged);
       return merged;
     } finally {

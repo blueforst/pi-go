@@ -85,12 +85,15 @@ pnpm hub hub-rollback --ssh ubuntu@your-relay-server --target host
 
 ---
 
-## 桌面端一键安装本机 Host / Pi 与更新 Pi 内核
+## 桌面端安装本机 Host 和 Pi 内核
 
-- **桌面端「设置 → 本机 Host 与 Pi 内核」**：
-  - 自动探测本机 Node.js、npm、`pi-go-host` 与 `pi` 内核版本及 npm 最新版本。
-  - **一键安装本机 Host**：优先从已配置 Relay 的 `/updates/host/manifest.json` 极速下载校验版独立包到 `~/.pi-go/runtime/host/`，若 Relay 未托管则自动回退 `npm install --prefix`，无需 `sudo`；并支持直接启停本机 Host（Supervisor 托管模式）。
-  - **一键安装 / 更新本机 Pi 内核**：默认免 `sudo` 安装/更新 `@earendil-works/pi-coding-agent@latest` 到 `~/.pi-go/runtime/pi/`（可选指定版本、切换 `@mariozechner/pi-coding-agent` 或全局 `-g` 安装），桌面端启动本机 Host 时自动注入 `PATH` 与 `PI_BIN`。
+详细流程见 [Windows 安装与测试指南](WINDOWS_DESKTOP.md)。
+
+- 在桌面端的「设置 → 本机 Host 与 Pi 内核」查看 Node.js、npm、Host 和 Pi 版本。
+  - **安装内置 Host** 直接使用随桌面应用构建的独立包，安装到 `~/.pi-go/runtime/host/`。构建命令 `pnpm --filter @pi-go/desktop run prepare:host` 只生成本地文件 `desktop/build/host.tar.gz`，无需向公共 npm 或 Relay 发布。
+  - 在高级选项中可选择从自托管 Relay 安装。只有 `/updates/host/manifest.json` 返回 HTTP 404 时才回退到内置包。其他 HTTP 错误、包大小、SHA-256 或版本校验失败都会中止更新，保留原安装。下载源和 Host 启动时注册的 Relay 独立配置，请仅使用可信的 HTTPS 地址。
+  - 仅在显式输入自定义 Host 包名时使用当前 npm 源。默认的 Pi 内核安装使用 npm 获取 `@earendil-works/pi-coding-agent@latest`，也可以指定版本或使用 `@mariozechner/pi-coding-agent`。桌面端先验证托管 Pi 的版本，再切换 `~/.pi-go/runtime/pi/`。可选的全局安装使用 `npm -g`，不提供此回退。
+  - 点击「启动本机 Host」运行 Supervisor，再点「直连本机」完成回环配对。已配置的 Host 仍会按原配置连接 Relay，下载新版和切换运行版本由 Supervisor 的更新策略管理。
 - **任意已连接宿主机「设置 → 关于与更新 → 宿主机 Pi 内核更新」**：
   - 通过 E2EE RPC（`host.piInfo` / `host.updatePi`）查询宿主机当前 `pi` 版本与 npm 最新版，一键安装/更新到 `<configDir>/pi-runtime`（Docker 部署下位于持久化卷 `pi_go_host_config`，重启容器不丢失，且新会话立即使用新内核，不打断进行中的任务）。
 

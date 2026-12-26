@@ -111,6 +111,7 @@ export function readWorkspaceFile(workspaceRoot: string, relativePath: string): 
 function runGit(cwd: string, args: string[]): string | null {
   try {
     return execFileSync('git', args, {
+      windowsHide: true,
       cwd,
       encoding: 'utf8',
       maxBuffer: 2 * 1024 * 1024,
@@ -308,6 +309,7 @@ export function checkoutWorkspaceGitBranch(
   const args = create ? ['checkout', '-b', clean] : ['checkout', clean];
   try {
     execFileSync('git', args, {
+      windowsHide: true,
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe']

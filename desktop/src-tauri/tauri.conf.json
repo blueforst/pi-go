@@ -4,9 +4,10 @@
   "version": "0.1.0",
   "identifier": "dev.pigo.desktop",
   "build": {
-    "beforeDevCommand": "pnpm --filter @pi-go/web dev",
+    "features": ["bundled-host"],
+    "beforeDevCommand": "pnpm run prepare:dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "pnpm --filter @pi-go/web build",
+    "beforeBuildCommand": "pnpm run prepare:build",
     "frontendDist": "../../packages/web/dist"
   },
   "app": {
@@ -17,11 +18,12 @@
         "height": 820,
         "minWidth": 360,
         "minHeight": 640,
+        "dragDropEnabled": false,
         "resizable": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http: https: ws: wss:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http: https: ws: wss:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

@@ -87,7 +87,7 @@ export async function runClientUpdateCheck(params: {
 
   const relayBase =
     params.relayUrl.trim() ||
-    (typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')
+    (platform === 'web' && typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')
       ? new URL('./', window.location.href).href.replace(/\/+$/, '')
       : '');
 

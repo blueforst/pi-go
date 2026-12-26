@@ -134,6 +134,7 @@ export class PiGoHostDaemon {
   private readonly peers = new Map<string, ActivePeer>();
   private readonly pendingPairs = new Map<string, PendingPairRequest>();
   private activePairCode: { code: string; codeHash: string; expiresAt: number } | null = null;
+  private desktopPairCode: { codeHash: string; expiresAt: number } | null = null;
   private readonly requireSasConfirm: boolean;
   private readonly onPairRequest?: (req: PendingPairRequest) => void;
   private readonly extraUpdatePublicKeys: string[];
@@ -276,6 +277,7 @@ export class PiGoHostDaemon {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.desktopPairCode = null;
     this.updater.stop();
     if (this.relayReconnectTimer) {
       clearTimeout(this.relayReconnectTimer);
@@ -787,7 +789,8 @@ export class PiGoHostDaemon {
       });
       req.on('end', () => {
         try {
-          resolve(body ? (JSON.parse(body) as Record<string, unknown>) : {});
+          const parsed = body ? JSON.parse(body) : null;
+          resolve(parsed && typeof parsed === 'object' ? parsed : {});
         } catch {
           resolve({});
         }
@@ -821,6 +824,19 @@ export class PiGoHostDaemon {
       if (!this.isLoopback(req)) {
         res.writeHead(403, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'Loopback only' }));
+        return;
+      }
+      // The native shell uses a separate endpoint so an older Host cannot
+      // accidentally register a desktop code with the Relay as a CLI code.
+      if (req.method === 'POST' && url.pathname === '/__local/pair/desktop') {
+        if (req.headers.origin !== undefined || req.headers.host !== '127.0.0.1:' + this.getBoundPort()) {
+          res.writeHead(403).end();
+          return;
+        }
+        const code = generateShortCode();
+        this.desktopPairCode = { codeHash: hashShortCode(code), expiresAt: Date.now() + 60_000 };
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ code, hostSignPub: this.config.identity.publicKey }));
         return;
       }
       if (req.method === 'POST' && url.pathname === '/__local/pair/start') {
@@ -890,6 +906,7 @@ export class PiGoHostDaemon {
           clientIp,
           hello: msg,
           via: 'direct',
+          loopback: this.isLoopback(req),
           viaPairCode: Boolean(msg.pairCodeHash),
           directWs: ws
         });
@@ -910,6 +927,7 @@ export class PiGoHostDaemon {
     hello: HandshakeInitMessage;
     via: 'relay' | 'direct';
     viaPairCode: boolean;
+    loopback?: boolean;
     directWs?: WebSocket;
   }): void {
     const rejectStorageFailure = (error: unknown) => {
@@ -929,11 +947,11 @@ export class PiGoHostDaemon {
     } catch (error) {
       return rejectStorageFailure(error);
     }
-    const pairValid =
-      params.viaPairCode &&
-      this.activePairCode &&
-      Date.now() < this.activePairCode.expiresAt &&
-      params.hello.pairCodeHash === this.activePairCode.codeHash;
+    const localPair = params.via === 'direct' && params.loopback && this.desktopPairCode &&
+      params.hello.pairCodeHash === this.desktopPairCode.codeHash;
+    const pairCode = localPair ? this.desktopPairCode : this.activePairCode;
+    const pairValid = params.viaPairCode && pairCode && Date.now() < pairCode.expiresAt &&
+      params.hello.pairCodeHash === pairCode.codeHash;
 
     if (!trusted && !pairValid) {
       if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
@@ -966,6 +984,7 @@ export class PiGoHostDaemon {
       return;
     }
 
+    if (localPair && pairValid) this.desktopPairCode = null;
     if (autoApprovePair) {
       let addedDevice: TrustedDeviceSummary;
       try {
@@ -978,7 +997,7 @@ export class PiGoHostDaemon {
       } catch (error) {
         return rejectStorageFailure(error);
       }
-      this.activePairCode = null;
+      if (!localPair) this.activePairCode = null;
       this.peers.set(params.connId, {
         connId: params.connId,
         deviceId: params.hello.deviceId,

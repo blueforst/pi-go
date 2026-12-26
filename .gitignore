@@ -8,6 +8,7 @@ coverage/
 .env.*
 !.env.example
 desktop/src-tauri/target/
+desktop/src-tauri/gen/schemas/
 mobile/android/
 mobile/ios/
 updates/*

@@ -5,7 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
+    "prepare:host": "pnpm --filter @pi-go/host... --workspace-concurrency=1 build && node ../scripts/release-update.mjs bundle-host",
+    "prepare:dev": "pnpm run prepare:host && pnpm --filter @pi-go/web dev --strictPort",
+    "prepare:build": "pnpm run prepare:host && pnpm --filter @pi-go/web build",
     "tauri:build": "tauri build",
+    "tauri:build:windows-gnu": "tauri build --target x86_64-pc-windows-gnullvm --no-bundle && tauri bundle --target x86_64-pc-windows-gnullvm --bundles nsis --config src-tauri/tauri.gnullvm.conf.json",
     "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"

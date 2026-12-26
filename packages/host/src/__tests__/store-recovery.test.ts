@@ -92,3 +92,12 @@ it('loads the winning identity if another process finishes first-run setup concu
   expect(store.loadOrCreateConfig({ hostName: 'test' })).toMatchObject({ identity: other.identity, hostName: 'test' });
   expect(fs.readdirSync(root).filter(f => f.includes('.init.'))).toEqual([]);
 });
+
+it('keeps credentials bound to the configured Relay when startup overrides are merged', () => {
+  store.loadOrCreateConfig({ relayUrl: 'wss://relay.example/a/', relaySecret: 'first' });
+  expect(store.loadOrCreateConfig({ relayUrl: 'https://relay.example/a' }).relaySecret).toBe('first');
+  expect(() => store.loadOrCreateConfig({ relayUrl: 'https://relay.example/b' })).toThrow('RELAY_SECRET_REQUIRED');
+  expect(store.readConfig()).toMatchObject({ relayUrl: 'https://relay.example/a', relaySecret: 'first' });
+  expect(store.loadOrCreateConfig({ relayUrl: 'https://relay.example/b', relaySecret: 'next' }))
+    .toMatchObject({ relayUrl: 'https://relay.example/b', relaySecret: 'next' });
+});

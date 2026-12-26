@@ -145,6 +145,7 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
       });
 
       const child = spawn(process.execPath, [targetEntry, ...childArgs], {
+        windowsHide: true,
         stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
         env: {
           ...process.env,

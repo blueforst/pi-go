@@ -5,10 +5,18 @@ description = "Pi-Go unified desktop client (Tauri v2 wrapper over @pi-go/web)"
 edition = "2021"
 license = "MIT"
 
+[features]
+bundled-host = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+command-group = "5"
+flate2 = "1"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = [] }

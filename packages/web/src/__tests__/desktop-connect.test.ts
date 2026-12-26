@@ -1,0 +1,109 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clientSocketAddress, isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
+import { workspaceName, workspacePathKey } from '../lib/workspacePath';
+import { detectPlatformBridge, initNativeBridge } from '../lib/platform';
+import { runClientUpdateCheck } from '../lib/updater';
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('Desktop routing', () => {
+  it('keeps reverse proxy prefixes and permits a real loopback Relay', () => {
+    expect(relayAddress('  wss://Relay.example/pigo/ws/host/ ')).toBe('https://relay.example/pigo');
+    expect(clientSocketAddress('https://relay.example/pigo/ws/client')).toBe('wss://relay.example/pigo/ws/client');
+    expect(clientSocketAddress('http://127.0.0.1:6688')).toBe('ws://127.0.0.1:6688/ws/client');
+    expect(clientSocketAddress('ws://127.0.0.1:7788/ws/direct')).toBe('ws://127.0.0.1:7788/ws/direct');
+  });
+
+  it('does not interpret the app origin, credentials, or remote direct endpoints as a Relay', () => {
+    for (const raw of [
+      'http://tauri.localhost/', 'http://127.0.0.1:0', 'https://ipc.localhost', 'file:///C:/pi-go', 'https://user:pass@relay.example',
+      'https://relay.example?token=secret', 'https://relay.example/#fragment',
+      'ws://other.example:7788/ws/direct', 'ws://127.0.0.1:0/ws/direct', 'ws://127.0.0.1:65536/ws/direct'
+    ]) {
+      expect(isLocalHostRoute(raw)).toBe(false);
+      expect(relayAddress(raw)).toBe('');
+      expect(() => clientSocketAddress(raw)).toThrow();
+    }
+  });
+
+  it('boots Tauri with no Relay and asks the shell for local pairing only when requested', async () => {
+    const result = { directUrl: 'ws://127.0.0.1:7788/ws/direct', hostSignPub: 'pub', code: 'ABCD-2345' };
+    const invoke = vi.fn(async () => result);
+    vi.stubGlobal('window', {
+      location: { protocol: 'http:', href: 'http://tauri.localhost/' }, __TAURI_INTERNALS__: { invoke }
+    });
+    const getItem = vi.fn().mockReturnValue('http://tauri.localhost');
+    vi.stubGlobal('localStorage', { getItem });
+    initNativeBridge();
+    const bridge = detectPlatformBridge();
+    expect(bridge.defaultRelayUrl()).toBe('');
+    const fetchImpl = vi.fn();
+    const state = await runClientUpdateCheck({ bridge, relayUrl: '', fetchImpl, onStatus: vi.fn() });
+    expect(state.phase).toBe('idle');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await bridge.pairLocalHost?.()).toEqual(result);
+    expect(invoke).toHaveBeenCalledWith('pair_local_host');
+    getItem.mockReturnValue('wss://relay.example/pi-go/ws/client');
+    expect(bridge.defaultRelayUrl()).toBe('https://relay.example/pi-go');
+  });
+
+  it('validates the Windows artifact and sends its size and checksum to native code', async () => {
+    const invoke = vi.fn(async () => 'windows-x86_64');
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } });
+    const source = 'https://relay.example/desk';
+    const entry = { url: '/updates/desktop/setup.exe', size: 42, sha256: 'a'.repeat(64), minRuntimeVersion: '0.1.0' };
+    const payload = {
+      schemaVersion: 1, target: 'desktop', version: '0.2.0', buildId: 'win-test',
+      publishedAt: '2026-12-26T07:00:00Z', platforms: { 'windows-x86_64': entry }
+    };
+    const fetchManifest = vi.fn(async () => Response.json({ payload, trust: 'relay' }));
+    vi.stubGlobal('fetch', fetchManifest);
+    const bridge = detectPlatformBridge();
+    const update = await bridge.checkAppUpdate!(source);
+    const url = source + entry.url;
+    expect(fetchManifest).toHaveBeenCalledWith(source + '/updates/desktop/manifest.json', { cache: 'no-store' });
+    expect(update).toMatchObject({ available: true, downloadUrl: url, size: entry.size, platformKey: 'windows-x86_64' });
+    await bridge.downloadAppUpdate!(update!);
+    expect(invoke).toHaveBeenCalledWith('download_app_update', {
+      version: payload.version, url, expectedSha256: entry.sha256, expectedSize: entry.size
+    });
+    entry.minRuntimeVersion = '99.0.0';
+    expect(await bridge.checkAppUpdate!(source)).toBeNull();
+    entry.size = 0.5;
+    await expect(bridge.checkAppUpdate!(source)).rejects.toThrow('桌面端更新清单无效');
+    entry.size = 42;
+    entry.sha256 = 'invalid';
+    await expect(bridge.checkAppUpdate!(source)).rejects.toThrow('桌面端更新清单无效');
+  });
+
+  it('ignores an outdated environment probe that finishes after startup', async () => {
+    const { useAppStore } = await import('../store/useAppStore');
+    let finish!: (result: { hostRunning: boolean }) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const getDesktopEnvStatus = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce({ hostRunning: true });
+    vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: { kind: 'desktop-tauri', getDesktopEnvStatus } });
+    const stale = useAppStore.getState().fetchDesktopEnvStatus({ silent: true });
+    await useAppStore.getState().fetchDesktopEnvStatus({ silent: true });
+    finish({ hostRunning: false });
+    expect(await stale).toBeNull();
+    expect(useAppStore.getState().desktopEnvLoading).toBe(false);
+    expect(useAppStore.getState().desktopEnv?.hostRunning).toBe(true);
+  });
+});
+
+describe('Workspace paths use the remote operating system', () => {
+  it('understands Windows drives and UNC shares from any client', () => {
+    expect(workspaceName('C:\\中文\\One & Two\\')).toBe('One & Two');
+    expect(workspaceName('C:\\')).toBe('C:');
+    expect(workspaceName('\\\\Server\\Team\\project')).toBe('project');
+    expect(workspacePathKey('C:\\项目\\Foo\\')).toBe(workspacePathKey('c:/项目/foo'));
+    expect(workspacePathKey('\\\\SERVER\\USER\\Repo\\')).toBe('//server/user/repo');
+  });
+
+  it('keeps POSIX case, literal backslashes and the root', () => {
+    expect(workspaceName('/Users/dev/a\\b')).toBe('a\\b');
+    expect(workspacePathKey('/home/Repo/')).toBe('/home/Repo');
+    expect(workspacePathKey('/')).toBe('/');
+  });
+});

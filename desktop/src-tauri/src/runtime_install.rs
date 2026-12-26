@@ -1,0 +1,97 @@
+use super::{extract_semver, find_bin_in_dir, run_command_capture, DesktopInstallResult};
+use std::fs;
+use std::path::Path;
+
+// A failed download, npm install or unpack must leave the previous installation usable.
+// Swapping a clean directory also prevents an old bundle from shadowing npm's bin.
+pub(super) fn stage_runtime(
+    root: &Path,
+    name: &str,
+    prepare: impl FnOnce(&Path, &Path) -> Result<DesktopInstallResult, String>,
+) -> Result<DesktopInstallResult, String> {
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let temp = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
+    let stage = temp.path().join("stage");
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    let mut result = prepare(temp.path(), &stage)?;
+    let dest = root.join(name);
+    let backup = temp.path().join("previous");
+    if dest.exists() {
+        fs::rename(&dest, &backup).map_err(|e| {
+            format!("无法备份 {name}，请先停止本机 Host 并关闭正在使用它的进程 ({e})")
+        })?;
+    }
+    if let Err(e) = fs::rename(&stage, &dest) {
+        if backup.exists() && fs::rename(&backup, &dest).is_err() {
+            let _ = temp.keep();
+            return Err(format!(
+                "写入 {name} 失败，原安装保留在 {} ({e})",
+                backup.display()
+            ));
+        }
+        return Err(format!("写入 {name} 失败 ({e})"));
+    }
+    if let Some(path) = &result.path {
+        result.path = Some(dest.join(path).to_string_lossy().into_owned());
+    }
+    Ok(result)
+}
+
+pub(super) enum Runtime {
+    Host,
+    Pi,
+}
+
+pub(super) fn install_npm(
+    runtime: Runtime,
+    root: &Path,
+    npm: &Path,
+    path_env: &str,
+    spec: &str,
+) -> Result<DesktopInstallResult, String> {
+    let (name, executable, source) = match runtime {
+        Runtime::Host => ("host", "pi-go-host", "npm"),
+        Runtime::Pi => ("pi", "pi", "npm-managed"),
+    };
+    stage_runtime(root, name, |_, stage| {
+        fs::write(
+            stage.join("package.json"),
+            format!(r#"{{"name":"pi-go-desktop-{name}","private":true}}"#),
+        )
+        .map_err(|e| e.to_string())?;
+        let output = run_command_capture(
+            npm,
+            &[
+                "install",
+                "--no-audit",
+                "--no-fund",
+                "--prefix",
+                &stage.to_string_lossy(),
+                spec,
+            ],
+            path_env,
+        )?;
+        let bin = find_bin_in_dir(&stage.join("node_modules/.bin"), executable)
+            .ok_or_else(|| format!("此 npm 包没有提供 {executable} 命令，已保留原安装"))?;
+        let version = if matches!(runtime, Runtime::Pi) {
+            let out = run_command_capture(&bin, &["--version"], path_env)
+                .map_err(|e| format!("Pi 启动验证失败，已保留原安装 ({e})"))?;
+            Some(extract_semver(&out).ok_or("未能识别 Pi 版本，已保留原安装")?)
+        } else {
+            None
+        };
+        Ok(DesktopInstallResult {
+            ok: true,
+            source: source.into(),
+            version,
+            path: Some(
+                bin.strip_prefix(stage)
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            output,
+            error: None,
+        })
+    })
+}

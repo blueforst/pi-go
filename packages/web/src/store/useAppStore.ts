@@ -9,6 +9,7 @@ import {
   base64UrlToBytes,
   bytesToUtf8,
   clampThinkingLevel,
+  normalizeShortCode,
   DEFAULT_REASONING_THINKING_LEVELS,
   type DiscoveredRelayHost,
   type HostDiskUsageResult,
@@ -39,6 +40,8 @@ import {
 } from '../lib/platform';
 import { DeliveryUnknownError } from '../lib/delivery';
 import { PiGoTransport } from '../lib/transport';
+import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
+import { workspacePathKey } from '../lib/workspacePath';
 import { computeToolEditStats, deriveChangedFilesFromSteps, formatEditDiff } from '../lib/toolSteps';
 import {
   applyReadyClientUpdate,
@@ -540,10 +543,13 @@ function loadSavedHosts(): SavedPairedHost[] {
   }
 }
 
-function savePairedHost(entry: SavedPairedHost): boolean {
-  const existing = loadSavedHosts().filter((h) => h.hostId !== entry.hostId);
+function savePairedHost(entry: SavedPairedHost, discovered = false): boolean {
+  const saved = loadSavedHosts();
+  // Discovery must not change the startup target or replace a previously pinned identity.
+  if (discovered && saved.some(h => h.hostId === entry.hostId)) return false;
+  const next = discovered ? [...saved, entry] : [entry, ...saved.filter(h => h.hostId !== entry.hostId)];
   try {
-    localStorage.setItem(PAIRED_HOSTS_KEY, JSON.stringify([entry, ...existing]));
+    localStorage.setItem(PAIRED_HOSTS_KEY, JSON.stringify(next));
     return true;
   } catch {
     return false;
@@ -828,6 +834,7 @@ function findMatchingStepIndex(
 export const platformBridge = detectPlatformBridge();
 export const liveTransport = new PiGoTransport();
 let connectAttemptSeq = 0;
+let desktopEnvRequestSeq = 0;
 let hydrationSeq = 0;
 let hydrationTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -964,6 +971,7 @@ export interface AppState {
   pairHostWithShortCode: (params: {
     relayUrl: string;
     code: string;
+    expectedHostSignPub?: string;
     onSasReady?: (sasCode: string, hostId: string) => void;
     onPaired?: (hostId: string) => void;
     onError?: (message: string) => void;
@@ -1491,16 +1499,19 @@ function applyDiscoveredHosts(
         workspaces: [],
         chats: []
       };
-      nextHosts.push(item);
-      byId.set(d.hostId, item);
-      newlyDiscovered.push(d);
-      savePairedHost({
+      const saved = savePairedHost({
         hostId: d.hostId,
         hostName: item.name,
         hostSignPub: d.hostSignPub,
         relayUrl: cleanRelay
-      });
+      }, true);
+      if (!saved) continue;
+      nextHosts.push(item);
+      byId.set(d.hostId, item);
+      newlyDiscovered.push(d);
     } else {
+      if ((existing.relayUrl && existing.relayUrl !== cleanRelay) ||
+          (existing.hostSignPub && existing.hostSignPub !== d.hostSignPub)) continue;
       const idx = nextHosts.findIndex((h) => h.id === d.hostId);
       if (idx >= 0) {
         const isConnectingTarget =
@@ -1636,8 +1647,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       hostSignPub: h.hostSignPub,
       relayUrl: h.relayUrl,
       status: 'connecting',
-      shortStatus: '正在通过 Relay 重连…',
-      detail: `中继 ${h.relayUrl}`,
+      shortStatus: isLocalHostRoute(h.relayUrl) ? '正在直连本机…' : '正在通过 Relay 重连…',
+      detail: isLocalHostRoute(h.relayUrl) ? '本机直连' : `中继 ${h.relayUrl}`,
       workspaces: [],
       chats: []
     }));
@@ -1656,7 +1667,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     const activeHost = get().hosts.find((h) => h.id === get().activeHostId);
-    const targetRelayUrl = activeHost?.relayUrl || get().relayUrl || platformBridge.defaultRelayUrl();
+    const targetRelayUrl = relayAddress(activeHost?.relayUrl || '') || get().relayUrl || platformBridge.defaultRelayUrl();
+    if (!targetRelayUrl && platformBridge.kind !== 'web') {
+      if (!opts?.silent) get().showToast('请先配置自托管 Relay 地址');
+      return;
+    }
     const res = await runClientUpdateCheck({
       relayUrl: targetRelayUrl,
       bridge: platformBridge,
@@ -1813,22 +1828,27 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   fetchDesktopEnvStatus: async (opts) => {
     if (!platformBridge.getDesktopEnvStatus) return null;
+    const seq = ++desktopEnvRequestSeq;
     set({ desktopEnvLoading: true });
     try {
       const status = await platformBridge.getDesktopEnvStatus({
         checkLatest: Boolean(opts?.checkLatest),
         piPackage: opts?.piPackage
       });
+      if (seq !== desktopEnvRequestSeq) return null;
       set({ desktopEnv: status, desktopEnvLoading: false });
       if (!opts?.silent && opts?.checkLatest) {
         if (status.piUpdateAvailable && status.piLatestVersion) {
           get().showToast(`发现 Pi 内核新版本 v${status.piLatestVersion}`);
+        } else if (status.piInstalled && status.piLatestVersion && status.piVersion) {
+          get().showToast(`本机 Pi 内核已是最新 (v${status.piVersion})`);
         } else if (status.piInstalled) {
-          get().showToast(`本机 Pi 内核已是最新${status.piVersion ? ` (v${status.piVersion})` : ''}`);
+          get().showToast('已找到本机 Pi，但无法确认最新版本');
         }
       }
       return status;
     } catch (err) {
+      if (seq !== desktopEnvRequestSeq) return null;
       set({ desktopEnvLoading: false });
       if (!opts?.silent) {
         get().showToast(`检测本机环境失败：${err instanceof Error ? err.message : String(err)}`);
@@ -1844,9 +1864,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set({ desktopHostBusy: true });
     try {
-      const targetRelay = opts?.relayUrl?.trim() || get().relayUrl || platformBridge.defaultRelayUrl();
+      const targetRelay = relayAddress(opts?.relayUrl || '');
+      if (opts?.relayUrl?.trim() && !targetRelay) throw new Error('请输入有效的 Relay 地址');
       const res = await platformBridge.installLocalHost({
-        relayUrl: targetRelay,
+        relayUrl: targetRelay || undefined,
         packageSpec: opts?.packageSpec?.trim() || undefined
       });
       set({ desktopHostBusy: false, desktopInstallLog: res.output || res.error || '' });
@@ -1903,7 +1924,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set({ desktopHostBusy: true });
     try {
-      const st = await platformBridge.startLocalHost(opts?.relayUrl, opts?.port, {
+      const relay = relayAddress(opts?.relayUrl || '');
+      if (opts?.relayUrl?.trim() && !relay) throw new Error('请输入有效的 Relay 地址');
+      if (opts?.relaySecret && !relay) throw new Error('请同时填写本机 Host 连接的 Relay 地址');
+      const st = await platformBridge.startLocalHost(relay || undefined, opts?.port, {
         relaySecret: opts?.relaySecret,
         hostName: opts?.hostName
       });
@@ -2013,7 +2037,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       connectedHostId: null,
       pendingUiRequests: [],
       hosts: s.hosts.map((h) =>
-        h.id === hostId ? { ...h, status: 'connecting', shortStatus: '正在通过 Relay 重连…' } : h
+        h.id === hostId ? { ...h, status: 'connecting', shortStatus: isLocalHostRoute(relay) ? '正在直连本机…' : '正在通过 Relay 重连…' } : h
       )
     }));
 
@@ -2057,7 +2081,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           let newlyDiscovered: DiscoveredRelayHost[] = [];
           set((s) => {
             const baseHosts = s.hosts.map((h) => {
-              if (h.id !== hid) return h;
+              if (h.id !== hid || (h.relayUrl && h.relayUrl !== activeRelay && h.id !== hostId)) return h;
               if (!online) return { ...h, status: 'offline' as const, shortStatus: '已离线' };
               if (hid === hostId && s.connectedHostId !== hid) {
                 return { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' };
@@ -2121,18 +2145,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   pairHostWithShortCode: async (params) => {
+    // Reject invalid input before disconnecting the currently active Host.
+    const usedRelayUrl = isLocalHostRoute(params.relayUrl) ? params.relayUrl : relayAddress(params.relayUrl);
+    if (!usedRelayUrl) throw new Error('请输入有效的 Relay 地址，例如 https://pi.example.com');
+    try {
+      normalizeShortCode(params.code);
+    } catch {
+      throw new Error('请输入有效的 8 位配对码');
+    }
     cancelHydration();
     const attemptId = ++connectAttemptSeq;
     const identity = await platformBridge.getOrCreateIdentity();
     if (attemptId !== connectAttemptSeq) return;
 
-    const usedRelayUrl = params.relayUrl.trim().replace(/\/+$/, '');
     const savedList = loadSavedHosts();
     let pairedHostId: string | null = null;
 
     await liveTransport.pairViaShortCode({
       relayUrl: usedRelayUrl,
       code: params.code,
+      expectedHostSignPub: params.expectedHostSignPub,
       identity,
       deviceName: platformBridge.deviceName,
       platform: platformBridge.kind,
@@ -2176,7 +2208,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           let newlyDiscovered: DiscoveredRelayHost[] = [];
           set((s) => {
             const baseHosts = s.hosts.map((h) => {
-              if (h.id !== hid) return h;
+              if (h.id !== hid || (h.relayUrl && h.relayUrl !== usedRelayUrl && h.id !== targetId)) return h;
               if (!online) return { ...h, status: 'offline' as const, shortStatus: '已离线' };
               if (targetId && hid === targetId && s.connectedHostId !== hid) {
                 return { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' };
@@ -2503,7 +2535,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   setActiveSheet: (activeSheet, svg) =>
     set((s) => ({ activeSheet, mermaidModalSvg: svg !== undefined ? svg : s.mermaidModalSvg })),
   setRelayUrl: (relayUrl) => {
-    const clean = relayUrl.trim().replace(/\/+$/, '');
+    const clean = relayAddress(relayUrl);
+    if (!clean && relayUrl.trim()) return;
     try {
       localStorage.setItem('pigo_relay_url', clean);
     } catch {}
@@ -4214,7 +4247,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       s.showToast('请先连接宿主机');
       return null;
     }
-    const normalizePath = (p: string) => p.replace(/\/+$/, '') || '/';
     try {
       const res = await liveTransport.rpc<{
         workspace: { id: string; name: string; path: string };
@@ -4224,7 +4256,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         params: { path: dirPath, name }
       });
       const w = res.workspace;
-      const targetPath = normalizePath(w.path);
+      const targetPath = workspacePathKey(w.path);
       let existedLocally = false;
       const nextItem: WorkspaceItem = { id: w.id, name: w.name, path: w.path, branch: 'main', files: [] };
 
@@ -4235,7 +4267,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         hosts: cur.hosts.map((h) => {
           if (h.id !== cur.activeHostId) return h;
           const idx = h.workspaces.findIndex(
-            (x) => x.id === w.id || normalizePath(x.path) === targetPath
+            (x) => x.id === w.id || workspacePathKey(x.path) === targetPath
           );
           let nextWorkspaces: WorkspaceItem[];
           if (idx >= 0) {
@@ -4433,7 +4465,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const seenWsPaths = new Set<string>();
       const workspaces: WorkspaceItem[] = [];
       for (const w of wsRes.workspaces || []) {
-        const normPath = w.path.replace(/\/+$/, '') || '/';
+        const normPath = workspacePathKey(w.path);
         if (seenWsIds.has(w.id) || seenWsPaths.has(normPath)) continue;
         seenWsIds.add(w.id);
         seenWsPaths.add(normPath);

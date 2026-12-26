@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { cliCommand, findBinInDir, findExecutable, isExecutableFile } from './cli-command.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,9 +35,10 @@ function defaultExecRunner(
   opts?: { timeoutMs?: number; cwd?: string }
 ): Promise<ExecRunnerResult> {
   return new Promise((resolve, reject) => {
+    const command = cliCommand(cmd, args);
     execFile(
-      cmd,
-      args,
+      command.file,
+      command.args,
       {
         cwd: opts?.cwd,
         timeout: opts?.timeoutMs ?? 15_000,
@@ -53,37 +55,6 @@ function defaultExecRunner(
       }
     );
   });
-}
-
-function isExecutableFile(filePath: string): boolean {
-  try {
-    const st = fs.statSync(filePath);
-    if (!st.isFile()) return false;
-    if (process.platform === 'win32') return true;
-    fs.accessSync(filePath, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function findBinInDir(binDir: string, name: string): string | null {
-  const exts = process.platform === 'win32' ? ['.cmd', '.exe', '.bat', ''] : [''];
-  for (const ext of exts) {
-    const candidate = path.join(binDir, `${name}${ext}`);
-    if (isExecutableFile(candidate)) return candidate;
-  }
-  return null;
-}
-
-function findCommandOnPath(name: string): string | null {
-  const pathEnv = process.env.PATH || '';
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    const found = findBinInDir(dir, name);
-    if (found) return found;
-  }
-  return null;
 }
 
 function extractSemverToken(raw: string): string | undefined {
@@ -111,10 +82,6 @@ export class PiRuntimeManager {
    */
   resolveExecutable(configuredCommand = 'pi'): { path: string; managed: boolean } | null {
     const cmd = configuredCommand.trim() || 'pi';
-    if (path.isAbsolute(cmd) || cmd.includes('/') || cmd.includes('\\')) {
-      return isExecutableFile(cmd) ? { path: cmd, managed: false } : null;
-    }
-
     if (cmd === 'pi') {
       const hostManaged = findBinInDir(path.join(this.managedDir, 'node_modules', '.bin'), 'pi');
       if (hostManaged) return { path: hostManaged, managed: true };
@@ -128,7 +95,7 @@ export class PiRuntimeManager {
       }
     }
 
-    const fromPath = findCommandOnPath(cmd);
+    const fromPath = findExecutable(cmd);
     return fromPath ? { path: fromPath, managed: false } : null;
   }
 

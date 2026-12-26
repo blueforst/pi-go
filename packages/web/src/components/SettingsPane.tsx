@@ -36,6 +36,7 @@ import {
   X
 } from '@phosphor-icons/react';
 import {
+  compareSemver,
   DEFAULT_PI_PACKAGE,
   DEFAULT_REASONING_THINKING_LEVELS,
   EXTENDED_THINKING_LEVELS,
@@ -46,6 +47,7 @@ import {
   type RelayHubSnapshot,
   type RelayRolloutStrategy
 } from '@pi-go/protocol';
+import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
 import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../lib/theme';
 import { platformBridge, THINKING_LABELS, useAppStore } from '../store/useAppStore';
 import { PiGoLogo } from './PiGoLogo';
@@ -219,6 +221,7 @@ export function SettingsPane() {
     fetchDesktopEnvStatus,
     installDesktopLocalHost,
     installOrUpdateDesktopPi,
+    pairHostWithShortCode,
     startDesktopLocalHost,
     stopDesktopLocalHost,
     fetchHostPiInfo,
@@ -245,6 +248,40 @@ export function SettingsPane() {
   const [desktopHostRelayDraft, setDesktopHostRelayDraft] = useState('');
   const [desktopHostSecretDraft, setDesktopHostSecretDraft] = useState('');
   const [desktopAdvancedOpen, setDesktopAdvancedOpen] = useState(false);
+  const [pairingLocal, setPairingLocal] = useState(false);
+  const [hostFromRelay, setHostFromRelay] = useState(false);
+  const [hostDownloadRelay, setHostDownloadRelay] = useState('');
+  const nodeTooOld = Boolean(desktopEnv?.nodeVersion && compareSemver(desktopEnv.nodeVersion, '22.0.0') < 0);
+  const warnPiRuntime = Boolean(desktopEnv?.nodeVersion && compareSemver(desktopEnv.nodeVersion, '22.19.0') < 0);
+
+  useEffect(() => {
+    if (desktopEnv?.hostRunning || settingsPage !== 'local-env') {
+      setDesktopHostSecretDraft('');
+      setDesktopHostRelayDraft('');
+    }
+  }, [desktopEnv?.hostRunning, settingsPage]);
+
+  const connectLocalHost = async () => {
+    if (!platformBridge.pairLocalHost || pairingLocal) return;
+    setPairingLocal(true);
+    try {
+      const pair = await platformBridge.pairLocalHost();
+      if (!isLocalHostRoute(pair.directUrl) || !pair.hostSignPub) throw new Error('本机 Host 返回的配对信息无效');
+      await pairHostWithShortCode({
+        relayUrl: pair.directUrl,
+        code: pair.code,
+        expectedHostSignPub: pair.hostSignPub,
+        onPaired: () => setPairingLocal(false),
+        onError: (message) => {
+          setPairingLocal(false);
+          showToast(message);
+        }
+      });
+    } catch (err) {
+      setPairingLocal(false);
+      showToast(`本机连接失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
   const [hostPiSpecDraft, setHostPiSpecDraft] = useState(`${DEFAULT_PI_PACKAGE}@latest`);
   const [hostPiAdvancedOpen, setHostPiAdvancedOpen] = useState(false);
   const [confirmArchiveDeleteId, setConfirmArchiveDeleteId] = useState<string | null>(null);
@@ -375,9 +412,9 @@ export function SettingsPane() {
   const [hubError, setHubError] = useState<string | null>(null);
 
   const activeRelayHttpBase = useMemo(() => {
-    const raw = (host?.relayUrl || relayUrl || '').trim();
+    const raw = relayAddress(host?.relayUrl || '') || relayUrl;
     if (raw) return normalizeRelayHttpBase(raw);
-    if (typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
+    if (platformBridge.kind === 'web' && typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
       return new URL('./', window.location.href).href.replace(/\/+$/, '');
     }
     return '';
@@ -707,7 +744,11 @@ export function SettingsPane() {
   }, [settingsPage, relayDraft, relayUrl]);
 
   const handleSaveRelayUrl = useCallback((): boolean => {
-    const clean = relayDraft.trim().replace(/\/+$/, '');
+    const clean = relayAddress(relayDraft);
+    if (!clean && relayDraft.trim()) {
+      showToast('请输入有效的 Relay 地址，例如 https://pi.example.com');
+      return false;
+    }
     setRelayUrl(clean);
     setRelayDraft(clean);
     showToast('已保存默认 Relay 地址');
@@ -1195,7 +1236,7 @@ export function SettingsPane() {
                         ]
                       : []),
                     { title: '远程主机', val: `${hosts.filter((h) => h.status === 'online').length} 台在线`, icon: <Desktop size={18} />, onClick: () => setSettingsPage('hosts') },
-                    { title: '自托管 Relay', val: relayUrl.replace(/^https?:\/\//, ''), icon: <CloudArrowUp size={18} />, onClick: () => setSettingsPage('relay') },
+                    { title: '自托管 Relay', val: relayUrl.replace(/^https?:\/\//, '') || '未配置', icon: <CloudArrowUp size={18} />, onClick: () => setSettingsPage('relay') },
                     { title: '已信任设备', val: `${trustedDevices.length} 台`, icon: <DeviceMobile size={18} />, onClick: () => setSettingsPage('devices') }
                   ]
                 },
@@ -2605,7 +2646,7 @@ export function SettingsPane() {
                   </div>
                 )}
 
-                {isDesktop && desktopEnv && !desktopEnv.nodeInstalled && (
+                {isDesktop && desktopEnv && (!desktopEnv.nodeInstalled || warnPiRuntime) && (
                   <div
                     className="text-xs rounded-xl px-3 py-2 flex items-start gap-1.5"
                     style={{
@@ -2614,7 +2655,10 @@ export function SettingsPane() {
                     }}
                   >
                     <WarningCircle size={14} className="shrink-0 mt-0.5" />
-                    <span>未检测到 Node.js，请先安装 Node.js 22+（nodejs.org 或 Homebrew / nvm）后再点击安装。</span>
+                    <span>
+                      {!desktopEnv.nodeInstalled ? '未检测到可运行的 Node.js。' : nodeTooOld ? '本机 Host 需要 Node.js 22 或更高版本。' : ''}
+                      Pi 1.11 和 1.12 需要 Node.js 22.19.0 或更高版本。建议安装 Node.js 24 LTS 后重启桌面端。
+                    </span>
                   </div>
                 )}
               </div>
@@ -2653,7 +2697,7 @@ export function SettingsPane() {
                         <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
                           {desktopEnv?.hostPath
                             ? `${desktopEnv.hostManaged ? '托管安装 · ' : '系统 PATH · '}${desktopEnv.hostPath}`
-                            : '优先从已配置 Relay 极速下载校验版 Host 包，若 Relay 未托管则自动回退 npm 安装（免 sudo）。'}
+                            : '桌面端已内置 Host，安装后可直接连接本机。远程使用时可在高级选项中配置 Relay。'}
                         </div>
                       </div>
                     </div>
@@ -2661,13 +2705,18 @@ export function SettingsPane() {
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         type="button"
-                        disabled={desktopHostBusy}
-                        onClick={() =>
+                        disabled={desktopHostBusy || desktopPiBusy || desktopEnv?.hostRunning || !desktopEnv?.nodeInstalled || nodeTooOld}
+                        onClick={() => {
+                          const source = hostFromRelay ? (hostDownloadRelay.trim() || relayUrl) : undefined;
+                          if (hostFromRelay && !source) {
+                            showToast('请先填写 Relay 地址');
+                            return;
+                          }
                           void installDesktopLocalHost({
-                            relayUrl: desktopHostRelayDraft.trim() || relayUrl,
-                            packageSpec: desktopHostSpecDraft.trim() || undefined
-                          })
-                        }
+                            relayUrl: source,
+                            packageSpec: hostFromRelay ? undefined : desktopHostSpecDraft.trim() || undefined
+                          });
+                        }}
                         className="flex-1 min-w-[140px] h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
                         style={{ background: 'var(--dsh-accent)' }}
                       >
@@ -2675,24 +2724,32 @@ export function SettingsPane() {
                         <span>
                           {desktopHostBusy
                             ? '正在处理 Host…'
-                            : desktopEnv?.hostInstalled
-                              ? '重新安装 / 更新 Host'
-                              : '一键安装 Host'}
+                            : hostFromRelay ? '从 Relay 安装 Host'
+                              : desktopHostSpecDraft.trim() ? '安装自定义 Host'
+                              : desktopEnv?.hostInstalled ? '重新安装内置 Host' : '安装内置 Host'}
                         </span>
                       </button>
 
                       {desktopEnv?.hostInstalled && (
                         <button
                           type="button"
-                          disabled={desktopHostBusy}
+                          disabled={desktopHostBusy || pairingLocal || (!desktopEnv.hostRunning && (desktopPiBusy || nodeTooOld || !desktopEnv.nodeInstalled))}
                           onClick={() => {
                             if (desktopEnv.hostRunning) {
                               void stopDesktopLocalHost();
                             } else {
-                              const parsedPort = Number(desktopHostPortDraft);
+                              const parsedPort = Number(desktopHostPortDraft.trim() || '7788');
+                              if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+                                showToast('监听端口必须是 1 到 65535 的整数');
+                                return;
+                              }
+                              if (Boolean(desktopHostRelayDraft.trim()) !== Boolean(desktopHostSecretDraft.trim())) {
+                                showToast('注册本机 Host 请同时填写 Relay 地址和 RELAY_SECRET。仅沿用已保存的配置时请将两项留空。');
+                                return;
+                              }
                               void startDesktopLocalHost({
-                                relayUrl: desktopHostRelayDraft.trim() || relayUrl || undefined,
-                                port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 7788,
+                                relayUrl: desktopHostRelayDraft.trim() || undefined,
+                                port: parsedPort,
                                 relaySecret: desktopHostSecretDraft.trim() || undefined
                               });
                             }
@@ -2707,6 +2764,16 @@ export function SettingsPane() {
                         >
                           {desktopEnv.hostRunning ? <Stop size={13} weight="fill" /> : <Play size={13} weight="fill" />}
                           <span>{desktopEnv.hostRunning ? '停止 Host' : '启动本机 Host'}</span>
+                        </button>
+                      )}
+                      {desktopEnv?.hostRunning && platformBridge.pairLocalHost && (
+                        <button
+                          type="button"
+                          disabled={desktopHostBusy || pairingLocal}
+                          onClick={() => void connectLocalHost()}
+                          className="flex-1 min-w-[120px] h-9 rounded-xl text-xs font-semibold pressable dsh-accent-btn disabled:opacity-50"
+                        >
+                          {pairingLocal ? '正在连接…' : '直连本机'}
                         </button>
                       )}
                     </div>
@@ -2744,7 +2811,7 @@ export function SettingsPane() {
                                 : desktopEnv.piLatestVersion
                                   ? `v${desktopEnv.piVersion || '?'} · 已是最新`
                                   : `已安装 v${desktopEnv.piVersion || '?'}`
-                              : '未安装'}
+                              : desktopEnv?.piPath ? '无法启动，请检查 Node.js 或重新安装' : '未安装'}
                           </span>
                         </div>
                         <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
@@ -2773,7 +2840,7 @@ export function SettingsPane() {
                       <div className="flex items-center gap-2 flex-wrap">
                         <button
                           type="button"
-                          disabled={desktopPiBusy || !desktopEnv?.npmInstalled}
+                          disabled={desktopPiBusy || desktopHostBusy || !desktopEnv?.npmInstalled}
                           onClick={() =>
                             void installOrUpdateDesktopPi({
                               packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
@@ -2826,7 +2893,7 @@ export function SettingsPane() {
                             />
                             <button
                               type="button"
-                              disabled={desktopPiBusy || !desktopEnv?.npmInstalled}
+                              disabled={desktopPiBusy || desktopHostBusy || !desktopEnv?.npmInstalled}
                               onClick={() =>
                                 void installOrUpdateDesktopPi({
                                   packageSpec: desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`,
@@ -2847,6 +2914,24 @@ export function SettingsPane() {
                           <span className="dsh-text-sec">使用 npm 全局安装（-g，默认免 sudo 安装到用户托管目录）</span>
                           <ToggleSwitch on={desktopPiGlobal} />
                         </button>
+                        <button type="button" onClick={() => setHostFromRelay(v => !v)}
+                          className="w-full flex items-center justify-between gap-2 py-1 text-left">
+                          <span className="dsh-text-sec">从自托管 Relay 安装 Host（未发布时使用内置包）</span>
+                          <ToggleSwitch on={hostFromRelay} />
+                        </button>
+                        {hostFromRelay && (
+                          <label className="block space-y-1">
+                            <span className="dsh-text-sec font-medium">Host 下载地址（仅用于安装）</span>
+                            <input
+                              type="url"
+                              value={hostDownloadRelay}
+                              onChange={(e) => setHostDownloadRelay(e.target.value)}
+                              placeholder={relayUrl || 'https://pi.example.com'}
+                              className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
+                              style={{ background: 'var(--dsh-pill-bg)' }}
+                            />
+                          </label>
+                        )}
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <div className="space-y-1">
                             <label className="dsh-text-sec font-medium">本机 Host 监听端口</label>
@@ -2860,12 +2945,13 @@ export function SettingsPane() {
                             />
                           </div>
                           <div className="space-y-1">
-                            <label className="dsh-text-sec font-medium">自定义 Host 包源（留空优先 Relay）</label>
+                            <label className="dsh-text-sec font-medium">自定义 npm 包名（留空使用内置 Host）</label>
                             <input
                               type="text"
+                              disabled={hostFromRelay}
                               value={desktopHostSpecDraft}
                               onChange={(e) => setDesktopHostSpecDraft(e.target.value)}
-                              placeholder="@pi-go/host@latest"
+                              placeholder="可选，使用已配置的 npm 源"
                               className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
                               style={{ background: 'var(--dsh-pill-bg)' }}
                             />
@@ -2878,7 +2964,7 @@ export function SettingsPane() {
                               type="text"
                               value={desktopHostRelayDraft}
                               onChange={(e) => setDesktopHostRelayDraft(e.target.value)}
-                              placeholder={relayUrl || 'https://pi.example.com'}
+                              placeholder="注册时填写 https://pi.example.com"
                               className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
                               style={{ background: 'var(--dsh-pill-bg)' }}
                             />
@@ -2889,7 +2975,8 @@ export function SettingsPane() {
                               type="password"
                               value={desktopHostSecretDraft}
                               onChange={(e) => setDesktopHostSecretDraft(e.target.value)}
-                              placeholder="仅需向 Relay 注册时填写"
+                              autoComplete="off"
+                              placeholder="注册时填写，两项留空沿用原配置"
                               className="w-full rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
                               style={{ background: 'var(--dsh-pill-bg)' }}
                             />
@@ -2996,26 +3083,22 @@ export function SettingsPane() {
             <div className="space-y-3">
               <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
                 <div className="text-xs font-semibold">新设备默认 Relay 地址</div>
-                <input value={relayDraft} onChange={(e) => setRelayDraft(e.target.value)} className="w-full rounded-xl px-2.5 py-1.5 text-sm font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                <input aria-label="新设备默认 Relay 地址" placeholder="https://pi.example.com" value={relayDraft} onChange={(e) => setRelayDraft(e.target.value)} className="w-full rounded-xl px-2.5 py-1.5 text-sm font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
                 <div className="flex items-center justify-between gap-2 text-xs dsh-text-ter">
                   <span>只用于新配对，已绑定主机保留各自的地址</span>
                   <span className="text-[11px] shrink-0 opacity-80">右上角保存</span>
                 </div>
                 {host && (
                   <div className="space-y-2 pt-3">
-                    <label htmlFor="host-relay" className="text-xs font-semibold">{host.name} 的 Relay 地址</label>
+                    <label htmlFor="host-relay" className="text-xs font-semibold">{host.name} 的连接地址</label>
                     <input id="host-relay" value={hostRelayDraft} onChange={e => setHostRelayDraft(e.target.value)}
                       className="w-full rounded-xl px-2.5 py-1.5 text-sm font-mono" style={{ background: 'var(--dsh-pill-bg)' }} />
                     <div className="flex items-center justify-between gap-2 text-xs dsh-text-ter">
                       <span>连接并同步成功后才会保存新地址</span>
                       <button type="button" className="shrink-0 px-3 py-1.5 rounded-full dsh-accent-btn font-semibold"
                         onClick={() => {
-                          const next = hostRelayDraft.trim().replace(/\/+$/, '');
-                          try {
-                            const url = new URL(next);
-                            if (!['https:', 'wss:', 'http:', 'ws:'].includes(url.protocol) ||
-                                url.username || url.password || url.search || url.hash) throw new Error();
-                          } catch {
+                          const next = isLocalHostRoute(hostRelayDraft) ? hostRelayDraft : relayAddress(hostRelayDraft);
+                          if (!next) {
                             showToast('请输入有效的 Relay 地址，例如 https://pi.example.com');
                             return;
                           }

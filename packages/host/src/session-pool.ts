@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { cliCommand, findExecutable } from './cli-command.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -377,32 +378,6 @@ export class SessionPool {
     }
   }
 
-  private isCommandAvailable(cmd: string): boolean {
-    if (path.isAbsolute(cmd) || cmd.includes(path.sep)) {
-      try {
-        fs.accessSync(cmd, fs.constants.X_OK);
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    const pathEnv = process.env.PATH || '';
-    const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
-    for (const dir of pathEnv.split(path.delimiter)) {
-      if (!dir) continue;
-      for (const ext of exts) {
-        const candidate = path.join(dir, `${cmd}${ext}`);
-        try {
-          fs.accessSync(candidate, fs.constants.X_OK);
-          return true;
-        } catch {
-          // continue searching PATH
-        }
-      }
-    }
-    return false;
-  }
-
   private materializeUnmaterializedForkIfNeeded(worker: WorkerEntry): void {
     if (!worker.unmaterializedFork) return;
     worker.unmaterializedFork = false;
@@ -512,12 +487,18 @@ export class SessionPool {
       }
     }
 
-    const effectivePiCommand = !this.forceMock
-      ? (this.resolvePiCommand?.() ?? (this.isCommandAvailable(this.piCommand) ? this.piCommand : null))
-      : this.piCommand;
-
-    if (!this.forceMock && !effectivePiCommand) {
-      throw new Error(`PI_UNAVAILABLE: 未找到 Pi 可执行文件 "${this.piCommand}"，请先安装或检查 PATH 配置`);
+    let command: ReturnType<typeof cliCommand> | undefined;
+    if (!this.forceMock) {
+      const binary = this.resolvePiCommand?.() ?? findExecutable(this.piCommand);
+      if (!binary) {
+        throw new Error(`PI_UNAVAILABLE: 未找到 Pi 可执行文件 "${this.piCommand}"，请先安装或检查 PATH 配置`);
+      }
+      // Resolve shims before allocating a session file or evicting an idle worker.
+      try {
+        command = cliCommand(binary, []);
+      } catch (err) {
+        throw new Error(`PI_SPAWN_FAILED: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
 
     // Check capacity BEFORE creating any session file or spawning a new Pi process
@@ -575,12 +556,13 @@ export class SessionPool {
       rpcSeq: 1
     };
 
-    if (!this.forceMock) {
+    if (command) {
       let proc: ChildProcessWithoutNullStreams;
       try {
         // Magic Context guardrail §4.4: inherit MAGIC_CONTEXT_STORAGE_DIR and do NOT force auto_compaction
         const extraArgs = this.getPiSpawnArgs?.() ?? [];
-        proc = spawn(effectivePiCommand!, ['--mode', 'rpc', '--session', sessionFile, ...extraArgs], {
+        proc = spawn(command.file, [...command.args, '--mode', 'rpc', '--session', sessionFile, ...extraArgs], {
+          windowsHide: true,
           cwd: effectiveCwd,
           env: {
             ...process.env,

@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUp, Check, FolderPlus, FolderSimple, X } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
-import { liveTransport, useAppStore } from '../store/useAppStore';
+import { relayAddress } from '../lib/connectionAddress';
+import { workspaceName, workspacePathKey } from '../lib/workspacePath';
+import { liveTransport, platformBridge, useAppStore } from '../store/useAppStore';
 
 export function Sheets() {
   const {
     activeSheet,
     mermaidModalSvg,
     relayUrl,
+    setRelayUrl,
     prefillPairCode,
     motionLevel,
     pendingUiRequests,
@@ -29,6 +32,7 @@ export function Sheets() {
       activeSheet: s.activeSheet,
       mermaidModalSvg: s.mermaidModalSvg,
       relayUrl: s.relayUrl,
+      setRelayUrl: s.setRelayUrl,
       prefillPairCode: s.prefillPairCode,
       motionLevel: s.motionLevel,
       pendingUiRequests: s.pendingUiRequests,
@@ -48,11 +52,13 @@ export function Sheets() {
     }))
   );
 
+  const native = platformBridge.kind !== 'web';
+  const [pairRelay, setPairRelay] = useState(relayUrl);
   const [pairCode, setPairCode] = useState('');
   const [pairSas, setPairSas] = useState<string | null>(null);
   const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
-  const [pickerPath, setPickerPath] = useState('/workspace');
+  const [pickerPath, setPickerPath] = useState('~');
   const [pickerParent, setPickerParent] = useState<string | null>(null);
   const [pickerName, setPickerName] = useState('');
   const [pickerLoading, setPickerLoading] = useState(false);
@@ -107,11 +113,15 @@ export function Sheets() {
   }, [activeSheet, prefillPairCode, clearPrefillPairCode]);
 
   useEffect(() => {
-    if (activeSheet !== 'pair') {
+    if (activeSheet === 'pair') {
+      setPairRelay(relayUrl);
+    } else {
+      setPairCode('');
+      setPairSas(null);
       setPairBusy(false);
       setPairError(null);
     }
-  }, [activeSheet]);
+  }, [activeSheet, relayUrl]);
 
   // Safety net: relay never answered the lookup
   useEffect(() => {
@@ -144,7 +154,7 @@ export function Sheets() {
   useEffect(() => {
     if (activeSheet !== 'picker') return;
     const curWs = hostWorkspaces.find((w) => w.id === blankWsId) ?? hostWorkspaces[0];
-    setPickerPath(curWs?.path || '/workspace');
+    setPickerPath(curWs?.path || '~');
     setPickerName('');
     setPickerError(null);
     setCreatingDir(false);
@@ -156,7 +166,6 @@ export function Sheets() {
     const queryPath = pickerPath.trim();
     if (!queryPath) return;
     let cancelled = false;
-    const norm = (p: string) => p.replace(/\/+$/, '') || '/';
     const timer = window.setTimeout(() => {
       setPickerLoading(true);
       setPickerError(null);
@@ -168,7 +177,7 @@ export function Sheets() {
         .then((res) => {
           if (cancelled) return;
           setPickerLoading(false);
-          if (res.path && norm(res.path) !== norm(queryPath)) setPickerPath(res.path);
+          if (res.path && workspacePathKey(res.path) !== workspacePathKey(queryPath)) setPickerPath(res.path);
           setPickerParent(res.parent && res.parent !== res.path ? res.parent : null);
           setRemoteDirs(res.directories || []);
         })
@@ -397,7 +406,8 @@ export function Sheets() {
       setPairError(null);
       setPairBusy(true);
       try {
-        const usedRelayUrl = relayUrl.trim().replace(/\/+$/, '');
+        const usedRelayUrl = relayAddress(native ? pairRelay : relayUrl);
+        if (!usedRelayUrl) throw new Error('请输入有效的 Relay 地址，例如 https://pi.example.com');
         await pairHostWithShortCode({
           relayUrl: usedRelayUrl,
           code: pairCode,
@@ -406,6 +416,7 @@ export function Sheets() {
             setPairSas(sas);
           },
           onPaired: () => {
+            if (native) setRelayUrl(usedRelayUrl);
             setPairBusy(false);
             close();
           },
@@ -447,7 +458,26 @@ export function Sheets() {
               <div className="text-xs dsh-text-sec">
                 在宿主机运行 <code className="dsh-inline-code whitespace-nowrap">pi-go pair</code>，输入一次性 8 位配对码即可绑定：
               </div>
+              {native && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">自托管 Relay 地址</span>
+                  <input
+                    aria-label="自托管 Relay 地址"
+                    type="url"
+                    value={pairRelay}
+                    disabled={pairBusy}
+                    placeholder="https://pi.example.com"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    onChange={(e) => { setPairRelay(e.target.value); setPairError(null); }}
+                    className="w-full rounded-xl px-3 py-2 text-sm font-mono focus:outline-none"
+                    style={{ background: 'var(--dsh-pill-bg)' }}
+                  />
+                </label>
+              )}
               <input
+                aria-label="8 位配对码"
+                disabled={pairBusy}
                 value={pairCode}
                 onChange={(e) => {
                   setPairCode(e.target.value.toUpperCase());
@@ -469,7 +499,7 @@ export function Sheets() {
                   {pairError}
                 </div>
               )}
-              <div className="text-[11px] dsh-text-ter font-mono truncate" title={relayUrl}>中继：{relayUrl}</div>
+              {!native && <div className="text-[11px] dsh-text-ter font-mono truncate" title={relayUrl}>中继：{relayUrl}</div>}
               <button
                 type="button"
                 onClick={() => void startPair()}
@@ -486,8 +516,7 @@ export function Sheets() {
     );
   }
 
-  const normPath = (p: string) => p.replace(/\/+$/, '') || '/';
-  const matchedExistingWs = hostWorkspaces.find((w) => normPath(w.path) === normPath(pickerPath)) ?? null;
+  const matchedExistingWs = hostWorkspaces.find((w) => workspacePathKey(w.path) === workspacePathKey(pickerPath)) ?? null;
 
   const createRemoteSubdir = async () => {
     const clean = newDirName.trim();
@@ -539,7 +568,7 @@ export function Sheets() {
             <div className="text-[10.5px] dsh-text-ter">已添加的工作区（点击直接选用）</div>
             <div className="flex flex-wrap gap-1">
               {hostWorkspaces.map((w) => {
-                const isSelected = normPath(w.path) === normPath(pickerPath);
+                const isSelected = workspacePathKey(w.path) === workspacePathKey(pickerPath);
                 return (
                   <button
                     key={w.id}
@@ -646,7 +675,7 @@ export function Sheets() {
             <div className="py-5 text-center text-xs dsh-text-ter">该目录下没有子文件夹</div>
           ) : (
             remoteDirs.map((d) => {
-              const alreadyAdded = hostWorkspaces.some((w) => normPath(w.path) === normPath(d.path));
+              const alreadyAdded = hostWorkspaces.some((w) => workspacePathKey(w.path) === workspacePathKey(d.path));
               return (
                 <button
                   key={d.path}
@@ -685,7 +714,7 @@ export function Sheets() {
           <input
             value={pickerName}
             onChange={(e) => setPickerName(e.target.value)}
-            placeholder={`显示名称（选填，默认：${pickerPath.split('/').filter(Boolean).pop() || pickerPath}）`}
+            placeholder={`显示名称（选填，默认：${workspaceName(pickerPath)}）`}
             className="w-full rounded-xl px-3 py-1.5 text-xs focus:outline-none"
             style={{ background: 'var(--dsh-pill-bg)' }}
           />
@@ -711,7 +740,7 @@ export function Sheets() {
                 return;
               }
               setPickerBusy(true);
-              const fallbackName = pickerPath.split('/').filter(Boolean).pop() || pickerPath;
+              const fallbackName = workspaceName(pickerPath);
               await addWorkspaceToActiveHost(pickerName.trim() || fallbackName, pickerPath.trim());
               setPickerBusy(false);
             }}

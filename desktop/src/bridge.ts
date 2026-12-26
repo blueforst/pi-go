@@ -2,6 +2,7 @@ import {
   compareSemver,
   isNewerVersion,
   resolveRelayUpdateUrl,
+  validateRelayTrustedManifest,
   verifyUpdateManifest,
   type IdentityKeyPair,
   type SignedUpdateManifest,
@@ -15,6 +16,12 @@ export interface LocalHostStatus {
   managedByDesktop: boolean;
   pid?: number;
   directUrl?: string;
+}
+
+export interface LocalPairing {
+  directUrl: string;
+  code: string;
+  hostSignPub: string;
 }
 
 export interface DesktopEnvStatus {
@@ -84,6 +91,7 @@ export interface DesktopNativeBridge {
     port?: number,
     opts?: { relaySecret?: string; hostName?: string }
   ) => Promise<LocalHostStatus>;
+  pairLocalHost: () => Promise<LocalPairing>;
   stopLocalHost: () => Promise<LocalHostStatus>;
   localHostStatus: () => Promise<LocalHostStatus>;
   getDesktopEnvStatus: (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
@@ -130,6 +138,7 @@ export function createDesktopBridge(
         ...(extra?.hostName ? { hostName: extra.hostName } : {})
       });
     },
+    pairLocalHost: () => invoke<LocalPairing>('pair_local_host'),
     async stopLocalHost(): Promise<LocalHostStatus> {
       return invoke<LocalHostStatus>('stop_local_host');
     },
@@ -173,8 +182,9 @@ export function createDesktopBridge(
         }
       }
 
-      const payload = raw?.payload;
-      if (!payload || payload.target !== 'desktop' || !payload.version) return null;
+      const checked = validateRelayTrustedManifest(raw, 'desktop');
+      if (!checked.ok) throw new Error('Invalid desktop update manifest: ' + checked.error);
+      const { payload } = checked.manifest;
       const newer = isNewerVersion(payload.version, appVersion, payload.buildId, appBuildId);
       if (!newer) {
         return { available: false, version: payload.version, buildId: payload.buildId, mode: 'native' };
@@ -209,7 +219,8 @@ export function createDesktopBridge(
       await invoke('download_app_update', {
         version: info.version,
         url: info.downloadUrl,
-        expectedSha256: info.sha256
+        expectedSha256: info.sha256,
+        expectedSize: info.size
       });
       onProgress?.(100);
     },

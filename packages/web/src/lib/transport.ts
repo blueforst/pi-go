@@ -1,3 +1,4 @@
+import { clientSocketAddress, isLocalHostRoute } from './connectionAddress';
 import { DeliveryUnknownError, SessionDelivery } from './delivery';
 import {
   bytesToBase64Url,
@@ -61,6 +62,20 @@ interface ActiveHandshake {
   connId: string;
   hello: HandshakeInitMessage;
   ephemeral: ReturnType<typeof createClientHello>['ephemeral'];
+}
+
+// Direct Hosts send handshake messages without the Relay envelope, and never
+// provide Relay presence, discovery or update notifications.
+function readControl(data: unknown, directConnId?: string): RelayServerToClientMessage | null {
+  try {
+    const msg = JSON.parse(String(data));
+    if (!msg || typeof msg !== 'object') return null;
+    if (directConnId === undefined) return msg;
+    if (!['e2ee_hello_ack', 'pair_approved', 'pair_rejected'].includes(msg.type)) return null;
+    return { type: 'relay_signal', connId: directConnId, payload: msg };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -287,24 +302,27 @@ export class PiGoTransport {
   async pairViaShortCode(params: {
     relayUrl: string;
     code: string;
+    expectedHostSignPub?: string;
     identity: IdentityKeyPair;
     deviceName: string;
     platform: string;
     watchedHostIds?: string[];
     callbacks: TransportCallbacks;
   }): Promise<void> {
+    const codeHash = hashShortCode(params.code);
+    const socketUrl = clientSocketAddress(params.relayUrl);
     this.disconnect('Disconnected: switched connection', { notify: false });
     const myGen = ++this.generation;
-    this.viaRelay = true;
+    const direct = isLocalHostRoute(params.relayUrl);
+    this.viaRelay = !direct;
     this.activeTargetHostId = null;
     this.currentRelayUrl = params.relayUrl.trim().replace(/\/+$/, '');
     this.activeCallbacks = params.callbacks;
     this.setState('connecting', params.callbacks);
 
-    const wsBase = params.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
     let ws: WebSocket;
     try {
-      ws = new WebSocket(`${wsBase}/ws/client`);
+      ws = new WebSocket(socketUrl);
     } catch {
       this.disconnect('Relay 地址无效', { notify: false });
       params.callbacks.onError?.('无法打开中继地址，请检查地址和协议');
@@ -315,7 +333,6 @@ export class PiGoTransport {
 
     const pairConnId = `c-${bytesToBase64Url(randomBytes(6))}`;
     this.connId = pairConnId;
-    const codeHash = hashShortCode(params.code);
     const { hello, ephemeral } = createClientHello({
       connId: pairConnId,
       hostId: 'pending-pair',
@@ -401,7 +418,7 @@ export class PiGoTransport {
       this.ready(hid, hostSignPub, params.callbacks);
 
       // Immediately subscribe to Relay presence on the same open WS so future Host restarts auto-reconnect
-      if (!presenceAuthStarted && ws.readyState === WebSocket.OPEN) {
+      if (!direct && !presenceAuthStarted && ws.readyState === WebSocket.OPEN) {
         presenceAuthStarted = true;
         const watchSet = new Set([...(params.watchedHostIds ?? []), hid]);
         try {
@@ -432,7 +449,7 @@ export class PiGoTransport {
           // ignore
         }
       }, this.handshakeTimeoutMs);
-      ws.send(JSON.stringify({ type: 'client_pair_lookup', connId: pairConnId, codeHash, hello }));
+      ws.send(JSON.stringify(direct ? hello : { type: 'client_pair_lookup', connId: pairConnId, codeHash, hello }));
     };
 
     ws.onmessage = (ev) => {
@@ -441,12 +458,8 @@ export class PiGoTransport {
         this.handleBinary(new Uint8Array(ev.data), params.callbacks);
         return;
       }
-      let msg: RelayServerToClientMessage;
-      try {
-        msg = JSON.parse(String(ev.data)) as RelayServerToClientMessage;
-      } catch {
-        return;
-      }
+      const msg = readControl(ev.data, direct ? this.connId : undefined);
+      if (!msg) return;
 
       if (msg.type === 'presence_challenge') {
         const sig = signB64(
@@ -514,7 +527,9 @@ export class PiGoTransport {
         if (!pairedHostId && msg.connId === pairConnId) {
           if (msg.payload.type === 'e2ee_hello_ack') {
             try {
-              const ch = completeClientHandshake({ hello, clientEphemeral: ephemeral, ack: msg.payload });
+              const ch = completeClientHandshake({
+                hello, clientEphemeral: ephemeral, ack: msg.payload, expectedHostSignPub: params.expectedHostSignPub
+              });
               this.channel = ch;
               pairedHostSignPub = msg.payload.hostSignPub;
               this.clearHandshakeTimer();
@@ -596,13 +611,16 @@ export class PiGoTransport {
       if (myGen !== this.generation || this.ws !== ws) return;
       if (!reported.value) {
         reported.value = true;
-        params.callbacks.onError?.('无法连接中继服务器，请确认自托管 Relay 地址可达');
+        params.callbacks.onError?.(direct ? '无法连接本机 Host，请确认已启动' : '无法连接中继服务器，请确认自托管 Relay 地址可达');
       }
     };
 
     ws.onclose = (ev) => {
-      const reason = ev?.reason ? `Relay 连接已断开 (${ev.reason})` : 'Relay 连接已断开';
-      this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported, true);
+      const revoked = direct && ev?.code === 4003;
+      const reason = direct
+        ? (revoked ? '本机 Host 未授权，请重新配对' : '本机 Host 连接已断开')
+        : (ev?.reason ? `Relay 连接已断开 (${ev.reason})` : 'Relay 连接已断开');
+      this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported, !revoked);
     };
   }
 
@@ -615,16 +633,16 @@ export class PiGoTransport {
     this.trusted = params;
     this.retryCount = retryCount;
     const myGen = ++this.generation;
-    this.viaRelay = true;
+    const direct = isLocalHostRoute(params.relayUrl);
+    this.viaRelay = !direct;
     this.activeTargetHostId = params.hostId;
     this.currentRelayUrl = params.relayUrl.trim().replace(/\/+$/, '');
     this.activeCallbacks = params.callbacks;
     this.setState('connecting', params.callbacks);
 
-    const wsBase = params.relayUrl.replace(/^http(s?):/, 'ws$1:').replace(/\/+$/, '');
     let ws: WebSocket;
     try {
-      ws = new WebSocket(`${wsBase}/ws/client`);
+      ws = new WebSocket(clientSocketAddress(params.relayUrl));
     } catch {
       this.disconnect('Relay 地址无效', { notify: false });
       params.callbacks.onError?.('无法打开中继地址，请检查地址和协议');
@@ -677,7 +695,7 @@ export class PiGoTransport {
       }, this.handshakeTimeoutMs);
 
       try {
-        ws.send(JSON.stringify({ type: 'client_connect_host', connId: nextConnId, hostId: params.hostId, hello }));
+        ws.send(JSON.stringify(direct ? hello : { type: 'client_connect_host', connId: nextConnId, hostId: params.hostId, hello }));
       } catch {
         this.restart('发送握手请求失败');
       }
@@ -685,6 +703,10 @@ export class PiGoTransport {
 
     ws.onopen = () => {
       if (myGen !== this.generation || this.ws !== ws) return;
+      if (direct) {
+        startHostHandshake();
+        return;
+      }
       ws.send(
         JSON.stringify({
           type: 'client_presence_init',
@@ -701,12 +723,8 @@ export class PiGoTransport {
         this.handleBinary(new Uint8Array(ev.data), params.callbacks);
         return;
       }
-      let msg: RelayServerToClientMessage;
-      try {
-        msg = JSON.parse(String(ev.data)) as RelayServerToClientMessage;
-      } catch {
-        return;
-      }
+      const msg = readControl(ev.data, direct ? this.connId : undefined);
+      if (!msg) return;
       if (msg.type === 'presence_challenge') {
         const sig = signB64(
           utf8ToBytes(`pigo-presence-v1|${msg.nonce}|${params.identity.publicKey}`),
@@ -790,13 +808,16 @@ export class PiGoTransport {
       if (myGen !== this.generation || this.ws !== ws) return;
       if (!reported.value) {
         reported.value = true;
-        params.callbacks.onError?.('无法连接中继服务器，请确认自托管 Relay 地址可达');
+        params.callbacks.onError?.(direct ? '无法连接本机 Host，请确认已启动' : '无法连接中继服务器，请确认自托管 Relay 地址可达');
       }
     };
 
     ws.onclose = (ev) => {
-      const reason = ev?.reason ? `Relay 连接已断开 (${ev.reason})` : 'Relay 连接已断开';
-      this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported, true);
+      const revoked = direct && ev?.code === 4003;
+      const reason = direct
+        ? (revoked ? '本机 Host 未授权，请重新配对' : '本机 Host 连接已断开')
+        : (ev?.reason ? `Relay 连接已断开 (${ev.reason})` : 'Relay 连接已断开');
+      this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported, !revoked);
     };
   }
 

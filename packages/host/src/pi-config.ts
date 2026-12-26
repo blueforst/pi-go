@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { findExecutable } from './cli-command.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -290,19 +290,8 @@ function resolvePiAiDistDir(piExecutablePath?: string): string | null {
     if (found) return found;
   }
 
-  try {
-    const whichCmd = process.platform === 'win32' ? 'where' : 'which';
-    const raw = execFileSync(whichCmd, ['pi'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-      .split(/\r?\n/)[0]
-      ?.trim();
-    if (raw) {
-      const found = findPiAiDistFromBin(raw);
-      if (found) return found;
-    }
-  } catch {
-    // pi CLI not installed on this host; fallback catalog will be used
-  }
-  return null;
+  const fromPath = findExecutable('pi');
+  return fromPath ? findPiAiDistFromBin(fromPath) : null;
 }
 
 export function buildBuiltinCatalog(
