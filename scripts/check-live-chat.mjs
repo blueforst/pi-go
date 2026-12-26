@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { png } from './fixtures/attachment-model.mjs';
+import { selectExistingWorkspace } from './check-directory-picker.mjs';
 
 export async function checkLiveChat({ browser, host, relay, width, until, fixture, workspace }) {
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width, height: 920 }, reducedMotion: 'reduce' });
@@ -22,10 +23,7 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
     await page.goto(pairLink);
     await button('连接并绑定宿主机').click();
     await connected();
-    await button('选择工作区目录').click();
-    const picker = page.getByRole('dialog');
-    await picker.getByTitle(workspace.path, { exact: true }).click();
-    await picker.waitFor({ state: 'hidden' });
+    await selectExistingWorkspace(page, workspace);
 
     const chooser = page.waitForEvent('filechooser');
     await button('添加附件').click();

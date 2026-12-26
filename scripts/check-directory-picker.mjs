@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+export async function selectExistingWorkspace(page, workspace) {
+  await page.getByRole('button', { name: '选择工作区目录', exact: true }).filter({ visible: true }).first().click();
+  const picker = page.getByRole('dialog', { name: '浏览宿主机目录' });
+  // The path input also has this title when the workspace is already selected.
+  await picker.getByRole('button').and(picker.getByTitle(workspace.path, { exact: true })).click();
+  await picker.waitFor({ state: 'hidden' });
+}
+
 export async function checkDirectoryPicker(page, root, { calls, button, hold, flush, legacy, waitForReply }) {
   const target = join(root, '中文目录 & 100%');
   mkdirSync(target);

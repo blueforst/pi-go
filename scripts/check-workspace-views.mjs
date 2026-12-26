@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkDirectoryPicker } from './check-directory-picker.mjs';
+import { checkDirectoryPicker, selectExistingWorkspace } from './check-directory-picker.mjs';
 
 function git(cwd, ...args) {
   return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
@@ -137,12 +137,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     page.setDefaultTimeout(10_000);
     const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
-    const choose = async ws => {
-      await button('选择工作区目录').click();
-      const picker = page.getByRole('dialog');
-      await picker.getByTitle(ws.path, { exact: true }).click();
-      await picker.waitFor({ state: 'hidden' });
-    };
+    const choose = ws => selectExistingWorkspace(page, ws);
     const hold = (method, workspaceId = first.id) => {
       let release;
       const wait = new Promise(resolve => { release = resolve; });

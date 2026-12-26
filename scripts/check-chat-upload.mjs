@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { selectExistingWorkspace } from './check-directory-picker.mjs';
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_FILE_BYTES, ATTACHMENT_IMAGE_BYTES, splitAttachmentPrompt } from '../packages/protocol/dist/index.js';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -126,12 +127,7 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     const { pairLink } = host.startPairWindow(90);
     await context.route('**/*', route => new URL(route.request().url()).origin === new URL(pairLink).origin ? route.continue() : route.abort());
     const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
-    const selectWorkspace = async ws => {
-      await button('选择工作区目录').click();
-      const picker = page.getByRole('dialog');
-      await picker.getByTitle(ws.path, { exact: true }).click();
-      await picker.waitFor({ state: 'hidden' });
-    };
+    const selectWorkspace = ws => selectExistingWorkspace(page, ws);
     const choose = async files => {
       const chooser = page.waitForEvent('filechooser');
       await button('添加附件').click();
