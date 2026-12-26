@@ -2130,6 +2130,7 @@ version = "0.1.0"
 dependencies = [
  "command-group",
  "flate2",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

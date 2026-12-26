@@ -7,8 +7,8 @@ mod windows_path;
 pub(super) use windows_path::host_path;
 
 use crate::{
-    extract_semver, find_bin_in_dir, find_command_in_path, parse_semver_tuple, run_cancellable,
-    runtime_install::stage_directory, CancelToken,
+    find_bin_in_dir, find_command_in_path, run_cancellable, runtime_install::stage_directory,
+    versions, CancelToken,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -77,8 +77,8 @@ impl Tool {
 fn at_least(version: &Option<String>, min: (u64, u64, u64)) -> bool {
     version
         .as_deref()
-        .and_then(parse_semver_tuple)
-        .is_some_and(|v| v >= min)
+        .and_then(versions::parse)
+        .is_some_and(|v| v >= semver::Version::new(min.0, min.1, min.2))
 }
 
 // Include these paths even before they exist. A Host which remains running
@@ -93,7 +93,7 @@ pub(super) fn directories(root: &Path) -> Vec<PathBuf> {
 fn version(bin: Option<&Path>, path: &str, cancel: &CancelToken) -> Option<String> {
     let output = run_cancellable(bin?, &["--version"], path, cancel).ok()?;
     // Git for Windows reports e.g. 2.56.1.windows.2.
-    extract_semver(output.split(".windows.").next()?)
+    versions::tool(output.split(".windows.").next()?)
 }
 
 #[cfg(windows)]
@@ -259,6 +259,7 @@ mod tests {
     #[test]
     fn version_requirements_match_pi_and_git_switch() {
         assert!(!at_least(&Some("22.18.1".into()), NODE_MIN));
+        assert!(!at_least(&Some("22.19.0-rc.2".into()), NODE_MIN));
         assert!(at_least(&Some("22.19.0".into()), NODE_MIN));
         assert!(at_least(&Some("24.0.0".into()), NODE_MIN));
         assert!(!at_least(&None, NODE_MIN));

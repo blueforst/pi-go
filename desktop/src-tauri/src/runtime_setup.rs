@@ -53,7 +53,7 @@ fn is_valid_pi_package_spec(spec: &str) -> bool {
     let Some(tag) = prefix.strip_prefix('@') else {
         return false;
     };
-    !tag.is_empty()
+    tag.starts_with(|c: char| c.is_ascii_alphanumeric())
         && tag.len() <= 64
         && tag
             .chars()

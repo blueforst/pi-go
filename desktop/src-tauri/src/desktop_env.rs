@@ -1,8 +1,7 @@
 use crate::{
-    build_effective_path, dependencies, desktop_runtime_root, extract_semver, find_command_in_path,
-    host_bundle, managed_pi_dir, parse_semver_tuple, resolve_local_host_binary,
-    resolve_local_pi_binary, run_command_capture, LocalHostBinary, LocalHostState,
-    DEFAULT_PI_PACKAGE,
+    build_effective_path, dependencies, desktop_runtime_root, find_command_in_path, host_bundle,
+    managed_pi_dir, resolve_local_host_binary, resolve_local_pi_binary, run_command_capture,
+    versions, LocalHostBinary, LocalHostState, DEFAULT_PI_PACKAGE,
 };
 use serde::Serialize;
 use tauri::State;
@@ -68,7 +67,7 @@ fn latest_pi_version(path: &str, package: &str) -> Option<String> {
         path,
     )
     .ok()?;
-    extract_semver(&output)
+    versions::pi(&output)
 }
 
 #[tauri::command(async)]
@@ -105,7 +104,7 @@ pub(super) fn desktop_env_status(
                 args.push("status");
                 run_command_capture(&bin, &args, &path_env)
                     .ok()
-                    .and_then(|s| extract_semver(&s))
+                    .and_then(|s| versions::tool(&s))
             });
             (true, managed, ver, build_id, Some(display_path))
         }
@@ -117,7 +116,7 @@ pub(super) fn desktop_env_status(
     let read_version = || {
         let (bin, _) = pi.as_ref()?;
         let output = run_command_capture(bin, &["--version"], &path_env).ok()?;
-        extract_semver(&output)
+        versions::pi(&output)
     };
     // Independent local checks can overlap. Limit this to one helper thread
     // and fall back to serial probes on resource-constrained systems.
@@ -145,8 +144,8 @@ pub(super) fn desktop_env_status(
     };
 
     let pi_update_available = match (&pi_version, &pi_latest_version) {
-        (Some(cur), Some(lat)) => match (parse_semver_tuple(lat), parse_semver_tuple(cur)) {
-            (Some(l), Some(c)) => l > c,
+        (Some(cur), Some(lat)) => match (versions::parse(lat), versions::parse(cur)) {
+            (Some(l), Some(c)) => l.cmp_precedence(&c).is_gt(),
             _ => lat != cur,
         },
         (None, Some(_)) => true,

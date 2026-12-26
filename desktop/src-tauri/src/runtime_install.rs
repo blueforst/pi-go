@@ -1,7 +1,6 @@
 use super::{
-    build_effective_path, extract_semver, find_bin_in_dir, install_recovery,
-    resolve_local_pi_binary, run_cancellable, run_command_capture, CancelToken,
-    DesktopInstallResult,
+    build_effective_path, find_bin_in_dir, install_recovery, resolve_local_pi_binary,
+    run_cancellable, run_command_capture, versions, CancelToken, DesktopInstallResult,
 };
 use std::fs;
 use std::path::Path;
@@ -106,7 +105,7 @@ pub(super) fn install_npm(
         let version = if matches!(runtime, Runtime::Pi) {
             let out = run_cancellable(&bin, &["--version"], path_env, cancel)
                 .map_err(|e| format!("Pi 启动验证失败，已保留原安装 ({e})"))?;
-            Some(extract_semver(&out).ok_or("未能识别 Pi 版本，已保留原安装")?)
+            Some(versions::verify_pi(stage, spec, &out)?)
         } else {
             None
         };
@@ -149,7 +148,7 @@ pub(super) fn install_global_pi(
     let version = bin
         .as_ref()
         .and_then(|b| run_command_capture(b, &["--version"], &next_path).ok())
-        .and_then(|s| extract_semver(&s));
+        .and_then(|s| versions::pi(&s));
     Ok(DesktopInstallResult {
         ok: true,
         source: "npm-global".to_string(),

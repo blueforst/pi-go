@@ -9,6 +9,7 @@ mod install_recovery;
 mod local_host;
 mod runtime_install;
 mod runtime_setup;
+mod versions;
 
 use command_capture::CancelToken;
 use local_host::{LocalHostState, LocalHostStatus, LocalPairing};
@@ -264,37 +265,6 @@ fn run_cancellable(
             combined
         })
     }
-}
-
-fn extract_semver(raw: &str) -> Option<String> {
-    for token in
-        raw.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '(' || c == ')')
-    {
-        let trimmed = token.trim().trim_start_matches('v').trim_start_matches('V');
-        let core = trimmed.split('-').next().unwrap_or("");
-        let parts: Vec<&str> = core.split('.').collect();
-        if parts.len() == 3
-            && parts
-                .iter()
-                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-        {
-            return Some(trimmed.to_string());
-        }
-    }
-    None
-}
-
-fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
-    let core = raw.trim().trim_start_matches('v').split('-').next()?;
-    let parts: Vec<&str> = core.split('.').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    Some((
-        parts[0].parse().ok()?,
-        parts[1].parse().ok()?,
-        parts[2].parse().ok()?,
-    ))
 }
 
 fn normalize_relay_http_base(relay_url: &str) -> String {
@@ -720,7 +690,7 @@ mod tests {
         let path_env = std::env::var("PATH").unwrap();
         let npm = find_command_in_path("npm", &path_env).unwrap();
         let version = run_command_capture(&npm, &["--version"], &path_env).unwrap();
-        assert!(extract_semver(&version).is_some(), "{version}");
+        assert!(versions::tool(&version).is_some(), "{version}");
         let temp = tempfile::Builder::new()
             .prefix("测试 & path 100% ")
             .tempdir()
