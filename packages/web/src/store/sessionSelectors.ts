@@ -48,6 +48,9 @@ export function createInspectorSelector() {
       previous.wsId === next.wsId &&
       previous.status === next.status &&
       previous.compactionCount === next.compactionCount &&
+      previous.totalTurns === next.totalTurns &&
+      previous.hasNewerTurns === next.hasNewerTurns &&
+      previous.hasOlderTurns === next.hasOlderTurns &&
       previous.turns.length === next.turns.length
     ) {
       const a = previous.turns.at(-1);

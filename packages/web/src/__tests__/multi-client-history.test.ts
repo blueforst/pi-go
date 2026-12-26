@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPendingStreamDeltas, liveTransport, useAppStore as app, type ChatItem } from '../store/useAppStore';
+import { parseSessionEntries } from '../store/sessionEntries';
 
 const chat = (overrides: Partial<ChatItem> = {}): ChatItem => ({
   id: 'a', wsId: 'w', group: 'Today', title: 'A', model: 'Pi', status: 'idle',
@@ -39,6 +40,78 @@ describe('two clients on the same session', () => {
     flushPendingStreamDeltas();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  const toolCall = {
+    role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', name: 'read', id: 'tool' }],
+    usage: { input: 60, output: 20, cacheRead: 40, cost: { total: 0.00024 } }
+  };
+  const answer = {
+    role: 'assistant', stopReason: 'stop', content: 'done',
+    usage: { input: 50, output: 20, cacheRead: 40, cacheWrite: 10, cost: { total: 0.00024 } }
+  };
+  const total = {
+    input: 110, output: 40, cacheRead: 80, cacheWrite: 10, totalTokens: 240, cost: 0.00048,
+    latestInput: 100, requests: 2
+  };
+
+  it('counts tool and answer usage once during streaming, on settlement and after reload', () => {
+    const messages = [{ role: 'user', content: 'second' }, toolCall, { role: 'toolResult', content: 'read' }, answer];
+    emit(1, 'agent_start');
+    user(2, 'second');
+    emit(3, 'message_start', { message: { role: 'assistant' } });
+    emit(4, 'message_end', { message: toolCall });
+    emit(4, 'message_end', { message: toolCall });
+    emit(5, 'turn_end', { message: toolCall });
+    expect(current().turns.at(-1)?.usage?.totalTokens).toBe(120);
+    emit(6, 'message_start', { message: { role: 'assistant' } });
+    emit(7, 'message_delta', { delta: 'done' });
+    emit(8, 'message_end', { message: answer });
+    emit(9, 'agent_end', { awaitingSettlement: true, messages });
+    emit(10, 'agent_settled', { messages });
+    const live = current().turns.at(-1)!;
+    expect(live.usage).toMatchObject(total);
+    expect(live.reply).toBe('done');
+    const history = parseSessionEntries(messages.map(message => ({ type: 'message', message })));
+    expect(history.turns[0]?.usage).toEqual(live.usage);
+  });
+
+  it('counts all calls after the final user message when only agent_end reports usage', () => {
+    emit(1, 'agent_start');
+    user(2, 'second');
+    emit(3, 'agent_end', { messages: [
+      { role: 'user', content: 'first' }, answer, { role: 'user', content: 'second' }, toolCall, answer
+    ] });
+    expect(current().turns.at(-1)?.usage).toMatchObject(total);
+  });
+
+  it('keeps recorded charges for a hidden retry without showing its draft or error', () => {
+    const entries = [
+      { type: 'message', message: { role: 'user', content: 'hello' } },
+      { type: 'message', id: 'failed', message: { ...toolCall, content: 'partial', stopReason: 'error', errorMessage: '503' } },
+      { type: 'context_edit', targetId: 'failed', replacement: null },
+      { type: 'message', message: answer }
+    ];
+    const turn = parseSessionEntries(entries).turns[0]!;
+    expect(turn.reply).toBe('done');
+    expect(turn.usage).toMatchObject(total);
+  });
+
+  it('keeps queued turns separate and displays a completed message even without streaming deltas', () => {
+    emit(1, 'agent_start');
+    user(2, 'second');
+    emit(3, 'message_start', { message: { role: 'assistant' } });
+    emit(4, 'message_end', { message: answer });
+    user(5, 'third');
+    emit(6, 'message_start', { message: { role: 'assistant' } });
+    emit(7, 'message_end', { message: { ...answer, content: 'last' } });
+    emit(8, 'agent_end', { messages: [
+      { role: 'user', content: 'second' }, answer, { role: 'user', content: 'third' }, answer
+    ] });
+    expect(current().turns.slice(-2).map(t => [t.userText, t.reply, t.usage?.totalTokens])).toEqual([
+      ['second', 'done', 120], ['third', 'last', 120]
+    ]);
+    for (const turn of current().turns.slice(-2)) expect(turn.stats).toContain('120 Token');
   });
 
   it('removes only the failed streaming attempt, keeping work before the retry', () => {

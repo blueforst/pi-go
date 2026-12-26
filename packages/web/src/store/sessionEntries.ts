@@ -1,5 +1,5 @@
-import { readPiUsage } from '@pi-go/protocol';
-import type { TurnUsage, ChatStep, ChatTurn } from './types';
+import { appendTurnUsage, turnStats } from './turnUsage';
+import type { ChatStep, ChatTurn } from './types';
 import { computeToolEditStats, deriveChangedFilesFromSteps, formatEditDiff } from '../lib/toolSteps';
 
 export function extractTextContent(content: unknown): { text: string; thinking?: string } {
@@ -51,10 +51,6 @@ export function summarizeToolArgs(
     detail,
     ...(edit ? { diff: formatEditDiff(edit), filePath: edit.path } : {})
   };
-}
-
-export function parseRawUsage(raw: unknown): TurnUsage | undefined {
-  return readPiUsage(raw);
 }
 
 function parseEntryTs(raw: unknown): number | undefined {
@@ -112,7 +108,11 @@ export function parseSessionEntries(
     const msg = e.message as Record<string, unknown> | undefined;
     if (!msg) continue;
     const role = String(msg.role || '');
-    if (role === 'assistant' && msg.stopReason === 'error' && typeof e.id === 'string' && omitted.has(e.id)) continue;
+    if (role === 'assistant' && msg.stopReason === 'error' && typeof e.id === 'string' && omitted.has(e.id)) {
+      // A retry hides the failed output from the conversation, not its recorded cost.
+      if (current) current.usage = appendTurnUsage(current.usage, msg.usage);
+      continue;
+    }
     const entryTs = parseEntryTs(e.timestamp) ?? parseEntryTs(msg.timestamp);
     const { text, thinking } = extractTextContent(msg.content);
     if (role === 'user') {
@@ -184,20 +184,14 @@ export function parseSessionEntries(
 
       const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : '';
       const errMsg = typeof msg.errorMessage === 'string' ? msg.errorMessage : '';
+      current.usage = appendTurnUsage(current.usage, msg.usage);
       if (stopReason === 'error' && errMsg) {
         current.reply = current.reply
           ? `${current.reply}\n\n> **模型调用失败**：\`${errMsg}\``
           : `> **模型调用失败**\n>\n> \`${errMsg}\``;
         current.stats = '调用失败';
-      } else {
-        const parsed = parseRawUsage(msg.usage);
-        if (parsed) {
-          current.usage = parsed;
-          if (parsed.output > 0 && current.durationMs && current.durationMs > 0) {
-            current.tps = Number((parsed.output / (current.durationMs / 1000)).toFixed(1));
-          }
-          current.stats = `${parsed.input} in · ${parsed.output} out${current.tps ? ` · ${current.tps} tok/s` : ''}`;
-        }
+      } else if (current.usage) {
+        Object.assign(current, turnStats(current.usage, current.durationMs));
       }
     } else if (role === 'toolResult' && current && current.steps.length > 0) {
       const rawCallId = msg.toolCallId ?? msg.tool_use_id ?? msg.callId;

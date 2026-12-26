@@ -1,3 +1,4 @@
+import { cacheRate, summarizeTurns } from '../store/turnUsage';
 import { useHostInfo } from '../store/useAppFields';
 import { Collapse } from './ui/Collapse';
 import { createInspectorSelector, selectWorkspace } from '../store/sessionSelectors';
@@ -112,12 +113,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     let changedFileCount = 0;
     let baseDurationMs = 0;
     let activeTurnStartedAt: number | undefined;
-    let totalInput = 0;
-    let totalOutput = 0;
-    let cacheRead = 0;
-    let totalTokens = 0;
-    let latestInput = 0;
-    let latestTps: number | undefined;
+    const { totalInput, totalOutput, cacheRead, cacheWrite, totalTokens, latestInput, latestTps } = summarizeTurns(turns);
 
     for (let i = 0; i < turns.length; i++) {
       const t = turns[i]!;
@@ -126,18 +122,6 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
         baseDurationMs += t.durationMs;
       } else if (chat.status === 'running' && i === turns.length - 1 && t.startedAt) {
         activeTurnStartedAt = t.startedAt;
-      }
-      if (t.usage) {
-        totalInput += t.usage.input;
-        totalOutput += t.usage.output;
-        cacheRead += t.usage.cacheRead ?? 0;
-        totalTokens += t.usage.totalTokens ?? t.usage.input + t.usage.output;
-        // Context occupancy = full prompt size (uncached input + cache reads/writes).
-        const promptTok = t.usage.input + (t.usage.cacheRead ?? 0) + (t.usage.cacheWrite ?? 0);
-        if (promptTok > 0) latestInput = promptTok;
-      }
-      if (typeof t.tps === 'number' && t.tps > 0) {
-        latestTps = t.tps;
       }
     }
 
@@ -170,8 +154,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     }
     const recentSteps = recentStepsRev.reverse();
 
-    const cacheDenom = totalInput + cacheRead;
-    const cacheHitRate = cacheDenom > 0 ? Number(((cacheRead / cacheDenom) * 100).toFixed(1)) : undefined;
+    const cacheHitRate = cacheRate(totalInput, cacheRead, cacheWrite);
 
     return {
       id: chat.id,

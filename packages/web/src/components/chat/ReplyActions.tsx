@@ -1,3 +1,4 @@
+import { usageDescription } from '../../store/turnUsage';
 import { useState } from 'react';
 import { ActionMenu } from '../ui/ActionMenu';
 import {
@@ -116,7 +117,8 @@ export function ReplyActions({
         <button
           type="button"
           onClick={onOpenUsage}
-          className="px-1.5 py-0.5 rounded-md text-[11px] dsh-text-ter tabular flex items-center gap-0.5 hover:bg-[var(--dsh-pill-bg)]"
+          title={turn.usage && usageDescription(turn.usage)}
+          className="min-w-0 px-1.5 py-0.5 rounded-md text-[11px] dsh-text-ter tabular flex items-center gap-0.5 hover:bg-[var(--dsh-pill-bg)]"
         >
           <span className="truncate">{turn.stats}</span>
           <CaretRight size={11} />

@@ -15,11 +15,12 @@ function writeTranscript(file) {
   msg('assistant', [{ type: 'thinking', thinking: 'history-test-note' }]);
   for (let i = 0; i < 27; i++) {
     const id = 'read-' + i;
-    msg('assistant', [{ type: 'toolCall', id, name: 'read', arguments: { path: id + '.ts' } }]);
+    msg('assistant', [{ type: 'toolCall', id, name: 'read', arguments: { path: id + '.ts' } }],
+      i === 0 ? { usage: { input: 60, output: 20, cacheRead: 40, cost: { total: 0.01 } } } : {});
     msg('toolResult', [{ type: 'text', text: 'value-from-' + i }], { toolName: 'read', toolCallId: id });
   }
   msg('assistant', '检查完成\n\n```js\nconst values = [' + '1,'.repeat(13000) + '];\n```',
-    { usage: { input: 100, output: 20, cost: { total: 0.02 } } });
+    { usage: { input: 50, output: 20, cacheRead: 40, cacheWrite: 10, cost: { total: 0.02 } } });
   appendFileSync(file, rows.join('\n') + '\n');
 }
 
@@ -87,6 +88,13 @@ export async function checkChatHistory(browser, host, width) {
     assert.equal(await tools.count(), 27);
     assert.equal(await last.getByRole('button', { name: /已思考/ }).getAttribute('aria-expanded'), 'true');
     assert(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'transcript overflows horizontally');
+    const totals = last.getByTitle(/2 次模型调用，共 240 Token，输入 110，输出 40，缓存读取 80，缓存写入 10/);
+    await totals.click();
+    await page.getByText('会话累计用量', { exact: true }).waitFor();
+    await page.getByText('240 Token', { exact: true }).waitFor();
+    await page.getByText('40%', { exact: true }).first().waitFor();
+    await page.getByRole('button', { name: '上下文', exact: true }).filter({ visible: true }).first().click();
+    await page.getByText(/^100 \/ .*剩/).first().waitFor();
     assert.deepEqual(errors, []);
     console.log('PASS', width + 'px sidebar cancel, 27 tools, dense code, offscreen history and restored expansion');
   } catch (err) {

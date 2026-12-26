@@ -24,6 +24,9 @@ import type { DesktopEnvStatus, DesktopInstallResult } from '../lib/platform';
 import type { ClientUpdateStatus } from '../lib/updater';
 
 export interface TurnUsage {
+  /** Number of assistant messages with usage and size of the last prompt (including cache). */
+  requests?: number;
+  latestInput?: number;
   input: number;
   output: number;
   cacheRead?: number;

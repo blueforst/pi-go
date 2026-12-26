@@ -33,7 +33,9 @@ import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewWidgets';
 import { DeliveryUnknownError } from '../lib/delivery';
 import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
 import { workspacePathKey } from '../lib/workspacePath';
-import { deriveChangedFilesFromSteps } from '../lib/toolSteps';
+import {
+  applyLiveEvent, appendStreamDelta, evaluateStreamSeq, MAX_SEEN_STREAM_IDS, newLiveTurnId
+} from './liveSession';
 import {
   applyReadyClientUpdate,
   createInitialClientUpdateStatus,
@@ -50,14 +52,7 @@ import type {
   AppState
 } from './types';
 import { resolveModelEntry, formatModelWithThinking, enabledKeys, initialComposerModel } from './modelSelection';
-import {
-  extractTextContent,
-  classifyToolKind,
-  summarizeToolArgs,
-  parseRawUsage,
-  parseSessionEntries,
-  findMatchingStepIndex
-} from './sessionEntries';
+import { parseSessionEntries } from './sessionEntries';
 import {
   OVERVIEW_WIDGETS_KEY,
   OVERVIEW_DISMISSED_KEY,
@@ -106,10 +101,8 @@ interface PendingStreamDelta {
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingCreateSeq = 0;
-let liveTurnSeq = 0;
 const MAX_EARLY_EVENT_SESSIONS = 32;
 const MAX_EARLY_EVENTS_PER_SESSION = 200;
-const MAX_SEEN_STREAM_IDS = 16;
 const MAX_RESYNC_ATTEMPTS = 4;
 export const DEFAULT_SESSION_TAIL_TURNS = 40;
 export const DEFAULT_SESSION_PAGE_ENTRIES = 240;
@@ -157,66 +150,6 @@ interface PendingCreateControl {
   abortRequested?: boolean;
 }
 const pendingCreateControls = new Map<string, PendingCreateControl>();
-
-function evaluateStreamSeq(
-  chat: Pick<ChatItem, 'lastEventSeq' | 'lastEventStreamId' | 'seenStreamIds'>,
-  evSeq: number,
-  evStreamId?: string
-):
-  | { accept: false }
-  | {
-      accept: true;
-      patch: Partial<Pick<ChatItem, 'lastEventSeq' | 'lastEventStreamId' | 'seenStreamIds'>>;
-    } {
-  const cleanStreamId = typeof evStreamId === 'string' && evStreamId.trim() ? evStreamId.trim() : undefined;
-  const curStreamId = chat.lastEventStreamId;
-  const seen = chat.seenStreamIds ?? [];
-
-  if (cleanStreamId) {
-    // Reject late events from an already-superseded worker stream instance
-    if (seen.includes(cleanStreamId)) {
-      return { accept: false };
-    }
-    if (!curStreamId) {
-      if (evSeq > 0 && typeof chat.lastEventSeq === 'number' && evSeq <= chat.lastEventSeq) {
-        // First time seeing a streamId after unstreamed events -> accept new stream if seq restarted,
-        // otherwise keep monotonic check? If chat had no streamId, adopt this stream cleanly.
-        return {
-          accept: true,
-          patch: { lastEventStreamId: cleanStreamId, lastEventSeq: evSeq }
-        };
-      }
-      return {
-        accept: true,
-        patch: {
-          lastEventStreamId: cleanStreamId,
-          ...(evSeq > 0 ? { lastEventSeq: Math.max(chat.lastEventSeq ?? 0, evSeq) } : {})
-        }
-      };
-    }
-    if (cleanStreamId !== curStreamId) {
-      // New worker stream instance (e.g. respawned after pool eviction or Host restart)
-      const nextSeen = [...seen, curStreamId].slice(-MAX_SEEN_STREAM_IDS);
-      return {
-        accept: true,
-        patch: {
-          lastEventStreamId: cleanStreamId,
-          seenStreamIds: nextSeen,
-          lastEventSeq: evSeq > 0 ? evSeq : 0
-        }
-      };
-    }
-  }
-
-  // Same stream (or legacy unstreamed events): deduplicate strictly by seq > 0
-  if (evSeq > 0 && typeof chat.lastEventSeq === 'number' && evSeq <= chat.lastEventSeq) {
-    return { accept: false };
-  }
-  return {
-    accept: true,
-    patch: evSeq > 0 ? { lastEventSeq: Math.max(chat.lastEventSeq ?? 0, evSeq) } : {}
-  };
-}
 
 function bufferEarlySessionEvent(msg: SessionEventMessage): void {
   const sid = msg.sessionId;
@@ -1737,7 +1670,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const hadReclaimedBottom = Boolean(curChat.hasNewerTurns);
     const nextTurn: ChatTurn = {
-      id: `t-${Date.now().toString(36)}-live-${++liveTurnSeq}`,
+      id: newLiveTurnId(),
       userText: text,
       steps: [],
       reply: '',
@@ -3012,235 +2945,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    set((s) => ({
-      hosts: s.hosts.map((h) => {
-        if (h.id !== connectedId) return h;
-        return {
-          ...h,
-          chats: h.chats.map((c) => {
-            if (c.id !== sessionId) return c;
-            const innerEval = evaluateStreamSeq(c, evSeq, evStreamId);
-            if (!innerEval.accept) {
-              return c;
-            }
-            const nextSeqPatch = innerEval.patch;
-            if (evType === 'agent_start' && c.status !== 'running') {
-              return { ...c, ...nextSeqPatch, status: 'running', awaitingRemoteTurn: true,
-                unread: c.unread || s.activeChatId !== sessionId };
-            }
-            const msg = evType === 'message_start' ? ev.message as Record<string, unknown> | undefined : undefined;
-            if (msg?.role === 'user' && c.loaded && !c.hasNewerTurns && c.status === 'running') {
-              const text = extractTextContent(msg.content).text;
-              const tail = c.turns.at(-1);
-              // Local prompts already own a turn. A queued prompt may arrive
-              // within the same agent run, after the preceding reply.
-              if (text && (c.awaitingRemoteTurn || tail?.reply || tail?.steps.length ||
-                  (c.queuedMsg === text && tail?.userText !== text))) {
-                const turn: ChatTurn = {
-                  id: `t-${Date.now().toString(36)}-live-${++liveTurnSeq}`, userText: text,
-                  steps: [], reply: '', stats: '', startedAt: Date.now(), changedFiles: []
-                };
-                return { ...c, ...nextSeqPatch, awaitingRemoteTurn: undefined,
-                  queuedMsg: c.queuedMsg === text ? null : c.queuedMsg,
-                  totalTurns: c.totalTurns === undefined ? undefined : c.totalTurns + 1,
-                  turns: [...c.turns, turn] };
-              }
-            }
-            // When lower turns are reclaimed while reading history, c.turns.at(-1) is an
-            // older historical turn — keep status/compaction/seq accurate without mutating it.
-            if (c.awaitingRemoteTurn || c.hasNewerTurns || !c.turns.length) {
-              if (isTerminalSessionEvent(ev)) {
-                return { ...c, ...nextSeqPatch, id: sessionId, status: 'idle', queuedMsg: null };
-              }
-              if (evType === 'auto_compaction_end' && !ev.aborted) {
-                return { ...c, ...nextSeqPatch, id: sessionId, compactionCount: (c.compactionCount ?? 0) + 1 };
-              }
-              return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
-            }
-            const turns = c.turns.length > 0 ? [...c.turns] : [];
-            const last = turns[turns.length - 1];
-            if (!last) return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
-
-            if (msg?.role === 'assistant' && c.status === 'running') {
-              turns[turns.length - 1] = {
-                ...last,
-                streamingStart: { reply: last.reply.length, thinking: last.thinking?.length ?? 0 },
-                pendingModelError: undefined
-              };
-              return { ...c, ...nextSeqPatch, turns };
-            }
-
-            if (deltaKind === 'reply') {
-              const hasRunningStep = last.steps.some((st) => st.running);
-              turns[turns.length - 1] = {
-                ...last,
-                firstTokenAt: last.firstTokenAt ?? Date.now(),
-                ...(hasRunningStep ? { steps: last.steps.map((st) => (st.running ? { ...st, running: false } : st)) } : {}),
-                reply: `${last.reply}${deltaText}`
-              };
-              return { ...c, ...nextSeqPatch, id: sessionId, turns };
-            }
-
-            if (deltaKind === 'thinking') {
-              turns[turns.length - 1] = {
-                ...last,
-                firstTokenAt: last.firstTokenAt ?? Date.now(),
-                thinking: `${last.thinking || ''}${deltaText}`
-              };
-              return { ...c, ...nextSeqPatch, id: sessionId, turns };
-            }
-
-            if (evType === 'tool_execution_start') {
-              const toolName = String(ev.toolName || ev.name || 'tool');
-              const rawCallId = ev.toolCallId ?? ev.callId ?? ev.id;
-              const toolCallId = typeof rawCallId === 'string' && rawCallId.trim() ? rawCallId.trim() : undefined;
-              const summary = summarizeToolArgs(toolName, ev.args ?? ev.arguments ?? ev.input);
-              if (toolCallId && last.steps.some((st) => st.toolCallId === toolCallId)) {
-                return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
-              }
-              turns[turns.length - 1] = {
-                ...last,
-                steps: [
-                  ...last.steps,
-                  {
-                    kind: classifyToolKind(toolName),
-                    toolName,
-                    ...(toolCallId ? { toolCallId } : {}),
-                    text: summary.label,
-                    detail: summary.detail,
-                    ...(summary.diff ? { diff: summary.diff } : {}),
-                    ...(summary.filePath ? { filePath: summary.filePath } : {}),
-                    running: true,
-                    startedAt: Date.now()
-                  }
-                ]
-              };
-              return { ...c, ...nextSeqPatch, id: sessionId, turns };
-            }
-
-            if (evType === 'tool_execution_end') {
-              const isError = Boolean(ev.isError);
-              const rawCallId = ev.toolCallId ?? ev.callId ?? ev.id;
-              const toolCallId = typeof rawCallId === 'string' && rawCallId.trim() ? rawCallId.trim() : undefined;
-              const toolName =
-                typeof ev.toolName === 'string'
-                  ? ev.toolName
-                  : typeof ev.name === 'string'
-                    ? ev.name
-                    : undefined;
-              const rawRes = ev.result;
-              let outText = '';
-              if (typeof rawRes === 'string') outText = rawRes;
-              else if (rawRes && typeof rawRes === 'object') {
-                const resObj = rawRes as { content?: unknown };
-                outText = resObj.content ? extractTextContent(resObj.content).text : JSON.stringify(rawRes, null, 2);
-              }
-              const trimmedOut = outText.trim().slice(0, 1200);
-              const nextSteps = [...last.steps];
-              const idx = findMatchingStepIndex(nextSteps, toolCallId, toolName, true);
-              if (idx >= 0) {
-                const prev = nextSteps[idx]!;
-                if (prev.resultApplied) {
-                  return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
-                }
-                nextSteps[idx] = {
-                  ...prev,
-                  running: false,
-                  resultApplied: true,
-                  isError,
-                  ...(prev.startedAt ? { durationMs: Math.max(1, Date.now() - prev.startedAt) } : {}),
-                  ...(trimmedOut
-                    ? { detail: prev.detail ? `${prev.detail}\n\n--- 输出 ---\n${trimmedOut}` : trimmedOut }
-                    : {})
-                };
-              }
-              turns[turns.length - 1] = {
-                ...last,
-                steps: nextSteps,
-                changedFiles: deriveChangedFilesFromSteps(nextSteps)
-              };
-              return { ...c, ...nextSeqPatch, id: sessionId, turns };
-            }
-
-            if (evType === 'agent_error') {
-              const errText = String(ev.error || 'Pi 进程执行出错');
-              turns[turns.length - 1] = {
-                ...last,
-                steps: last.steps.map((st) => ({ ...st, running: false })),
-                reply: last.reply ? `${last.reply}\n\n> **错误**：\`${errText}\`` : `> **宿主机 Pi 错误**\n>\n> \`${errText}\``,
-                stats: '执行出错'
-              };
-              return { ...c, ...nextSeqPatch, id: sessionId, status: 'idle', queuedMsg: null, turns };
-            }
-
-            if ((evType === 'agent_end' || evType === 'auto_compaction_end') && ev.willRetry === true && !ev.aborted) {
-              // Discard only the interrupted assistant message. Earlier text
-              // and completed tools in this turn belong to the successful run.
-              const start = last.streamingStart;
-              turns[turns.length - 1] = {
-                ...last, streamingStart: undefined, pendingModelError: undefined,
-                ...(start ? {
-                  reply: last.reply.slice(0, start.reply),
-                  thinking: last.thinking?.slice(0, start.thinking) || undefined
-                } : {})
-              };
-              return {
-                ...c, ...nextSeqPatch, status: 'running', turns,
-                ...(evType === 'auto_compaction_end' ? { compactionCount: (c.compactionCount ?? 0) + 1 } : {})
-              };
-            }
-            if (evType === 'agent_end' || isTerminalSessionEvent(ev)) {
-              const msgs = Array.isArray(ev.messages) ? (ev.messages as Array<Record<string, unknown>>) : [];
-              const settled = isTerminalSessionEvent(ev);
-              const lastAsst = [...msgs].reverse().find((m) => m?.role === 'assistant');
-              const errMsg = lastAsst?.stopReason === 'error' && typeof lastAsst.errorMessage === 'string'
-                ? lastAsst.errorMessage
-                : evType === 'auto_retry_end' && typeof ev.finalError === 'string' ? ev.finalError
-                : evType === 'agent_settled' && !ev.aborted ? last.pendingModelError : undefined;
-              const parsedUsage = parseRawUsage(lastAsst?.usage);
-              const originTs = last.firstTokenAt ?? last.startedAt;
-              const durationMs = originTs ? Math.max(100, Date.now() - originTs) : undefined;
-              const tps =
-                parsedUsage && parsedUsage.output > 0 && durationMs
-                  ? Number((parsedUsage.output / (durationMs / 1000)).toFixed(1))
-                  : undefined;
-
-              let reply = last.reply;
-              let stats = last.stats;
-
-              if (errMsg && settled && last.stats !== '调用失败') {
-                reply = reply ? `${reply}\n\n> **模型调用失败**：\`${errMsg}\`` : `> **模型调用失败**\n>\n> \`${errMsg}\``;
-                stats = '调用失败';
-              } else if (parsedUsage) {
-                stats = `${parsedUsage.input} in · ${parsedUsage.output} out${tps ? ` · ${tps} tok/s` : ''}`;
-              }
-
-              turns[turns.length - 1] = {
-                ...last,
-                streamingStart: settled ? undefined : last.streamingStart,
-                pendingModelError: settled ? undefined : errMsg,
-                steps: last.steps.map((st) => ({ ...st, running: false })),
-                reply,
-                stats,
-                ...(parsedUsage ? { usage: parsedUsage } : {}),
-                ...(durationMs ? { durationMs } : {}),
-                ...(tps ? { tps } : {})
-              };
-              return {
-                ...c, ...nextSeqPatch, turns,
-                ...(settled ? { status: 'idle' as const, queuedMsg: null } : {})
-              };
-            }
-
-            if (evType === 'auto_compaction_end' && !ev.aborted) {
-              return { ...c, ...nextSeqPatch, id: sessionId, compactionCount: (c.compactionCount ?? 0) + 1 };
-            }
-
-            return Object.keys(nextSeqPatch).length > 0 ? { ...c, ...nextSeqPatch } : c;
-          })
-        };
-      })
-    }));
+    const updated = applyLiveEvent(freshChat, ev, seqPatch, get().activeChatId === sessionId, deltaKind, deltaText);
+    if (updated !== freshChat) {
+      set(s => ({
+        hosts: s.hosts.map(h => {
+          if (h.id !== connectedId) return h;
+          const index = streamChatIndex(h.chats, sessionId);
+          if (h.chats[index] !== freshChat) return h;
+          const chats = h.chats.slice();
+          chats[index] = updated;
+          return { ...h, chats };
+        })
+      }));
+    }
     if (isTerminalSessionEvent(ev) && evType !== 'agent_error' && !ev.aborted) {
       void trimSettledHistory(connectedId, sessionId);
     }
@@ -3384,14 +3101,7 @@ export function flushPendingStreamDeltas(sessionId?: string): void {
           continue;
         }
         const turns = [...c.turns];
-        const hasRunningStep = d.replyDelta.length > 0 && last.steps.some((st) => st.running);
-        turns[turns.length - 1] = {
-          ...last,
-          firstTokenAt: last.firstTokenAt ?? d.firstTokenAt,
-          ...(hasRunningStep ? { steps: last.steps.map((st) => (st.running ? { ...st, running: false } : st)) } : {}),
-          ...(d.replyDelta ? { reply: `${last.reply}${d.replyDelta}` } : {}),
-          ...(d.thinkingDelta ? { thinking: `${last.thinking || ''}${d.thinkingDelta}` } : {})
-        };
+        turns[turns.length - 1] = appendStreamDelta(last, d.replyDelta, d.thinkingDelta, d.firstTokenAt);
         nextChats ??= h.chats.slice();
         nextChats[index] = { ...c, ...innerEval.patch, turns };
       }

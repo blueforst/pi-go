@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Gauge, Sparkle } from '@phosphor-icons/react';
 import { attachmentSummary, type SessionTreeResult } from '@pi-go/protocol';
 import { formatCount, formatTokenLimit } from '../../lib/format';
+import { cacheRate, promptTokens, summarizeTurns, turnTokens, usageDescription } from '../../store/turnUsage';
 import { useAppFields } from '../../store/useAppFields';
 import { isPendingChatId } from '../../store/sessionSelectors';
 import type { ChatItem } from '../../store/types';
@@ -20,6 +21,7 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
   const { data: treeData, run } = useHostRequest<SessionTreeResult>(hostId);
   const lastCompaction = useRef<number | null>(null);
   const sessionId = chat?.id;
+  const totalTurns = chat?.totalTurns;
   const compactionCount = chat?.compactionCount ?? 0;
   const running = chat?.status === 'running';
   const [contextLimit, setContextLimit] = useState(40);
@@ -31,7 +33,7 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
     void run({ method: 'sessions.tree', params: { sessionId } },
       () => { lastCompaction.current = compactionCount; },
       () => { lastCompaction.current = null; });
-  }, [hostId, sessionId, running, compactionCount, run]);
+  }, [hostId, sessionId, running, totalTurns, compactionCount, run]);
 
   const activeModelMeta = useMemo(() => {
     if (!activeModelKey || !activeModelKey.includes('/')) return null;
@@ -43,50 +45,17 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
     return model ? { providerId: pId, modelId: mId, name: model.shortName || model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens } : null;
   }, [activeModelKey, providers]);
 
-  const liveUsageSummary = useMemo(() => {
-    const turns = chat?.turns ?? [];
-    let liveInput = 0;
-    let liveOutput = 0;
-    let liveCacheRead = 0;
-    let liveCacheWrite = 0;
-    let liveTotal = 0;
-    let liveCost = 0;
-    let liveLatestInput = 0;
-    let latestTps: number | undefined;
-    let maxTurnTok = 1;
-    for (let i = 0; i < turns.length; i++) {
-      const t = turns[i]!;
-      if (t.usage) {
-        liveInput += t.usage.input;
-        liveOutput += t.usage.output;
-        liveCacheRead += t.usage.cacheRead ?? 0;
-        liveCacheWrite += t.usage.cacheWrite ?? 0;
-        liveTotal += t.usage.totalTokens ?? t.usage.input + t.usage.output;
-        liveCost += t.usage.cost ?? 0;
-        const promptTok = t.usage.input + (t.usage.cacheRead ?? 0) + (t.usage.cacheWrite ?? 0);
-        if (promptTok > 0) liveLatestInput = promptTok;
-        const sum = t.usage.input + t.usage.output;
-        if (sum > maxTurnTok) maxTurnTok = sum;
-      }
-      if (t.tps !== undefined) {
-        latestTps = t.tps;
-      }
-    }
-    return { liveInput, liveOutput, liveCacheRead, liveCacheWrite, liveTotal, liveCost, liveLatestInput, latestTps, maxTurnTok };
-  }, [chat?.turns]);
-
+  const live = useMemo(() => summarizeTurns(chat?.turns ?? []), [chat?.turns]);
   const liveTurns = chat?.turns ?? [];
-  const { liveInput, liveOutput, liveCacheRead, liveCacheWrite, liveTotal, liveCost, liveLatestInput, latestTps, maxTurnTok } = liveUsageSummary;
-
-  const totalInput = Math.max(liveInput, treeData?.usage.totalInput ?? 0);
-  const totalOutput = Math.max(liveOutput, treeData?.usage.totalOutput ?? 0);
-  const cacheRead = Math.max(liveCacheRead, treeData?.usage.cacheRead ?? 0);
-  const totalTokens = Math.max(liveTotal, treeData?.usage.totalTokens ?? 0);
-  const totalCost = Math.max(liveCost, treeData?.usage.totalCost ?? 0);
-  const latestInput = liveLatestInput || treeData?.usage.latestInput || 0;
-  const cacheWrite = Math.max(liveCacheWrite, treeData?.usage.cacheWrite ?? 0);
-  const cacheDenom = totalInput + cacheRead + cacheWrite;
-  const cacheHitRate = cacheDenom > 0 ? Number(((cacheRead / cacheDenom) * 100).toFixed(1)) : undefined;
+  const { latestTps, maxTurnTok } = live;
+  const totalInput = Math.max(live.totalInput, treeData?.usage.totalInput ?? 0);
+  const totalOutput = Math.max(live.totalOutput, treeData?.usage.totalOutput ?? 0);
+  const cacheRead = Math.max(live.cacheRead, treeData?.usage.cacheRead ?? 0);
+  const totalTokens = Math.max(live.totalTokens, treeData?.usage.totalTokens ?? 0);
+  const totalCost = Math.max(live.totalCost, treeData?.usage.totalCost ?? 0);
+  const latestInput = (!chat?.hasNewerTurns && live.latestInput) || treeData?.usage.latestInput || 0;
+  const cacheWrite = Math.max(live.cacheWrite, treeData?.usage.cacheWrite ?? 0);
+  const cacheHitRate = cacheRate(totalInput, cacheRead, cacheWrite);
 
   if (tab === 'context') {
     const ctxLimit = activeModelMeta?.contextWindow ?? 128_000;
@@ -106,8 +75,8 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
     }> = [];
     for (let i = liveTurns.length - 1; i >= startIdx; i--) {
       const t = liveTurns[i]!;
-      const inp = t.usage?.input ?? 0;
-      const prevInp = i > 0 ? (liveTurns[i - 1]?.usage?.input ?? 0) : 0;
+      const inp = promptTokens(t.usage);
+      const prevInp = i > 0 ? promptTokens(liveTurns[i - 1]?.usage) : 0;
       const delta = i > 0 && inp > 0 && prevInp > 0 ? inp - prevInp : null;
       visibleContextRows.push({ turn: t, turnNumber: i + 1, inp, pct: Math.min(100, (inp / Math.max(1, ctxLimit)) * 100), delta });
     }
@@ -378,9 +347,7 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
           ) : (
             <div>
               {visibleUsageRows.map(({ t, turnNumber }, idx) => {
-                const inp = t.usage?.input ?? 0;
-                const out = t.usage?.output ?? 0;
-                const sum = inp + out;
+                const sum = turnTokens(t.usage);
                 const pct = sum > 0 ? Math.max(4, (sum / maxTurnTok) * 100) : 0;
                 return (
                   <React.Fragment key={t.id}>
@@ -391,8 +358,8 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
                           <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
                           {attachmentSummary(t.userText) || '消息'}
                         </span>
-                        <span className="text-[11px] dsh-text-sec tabular shrink-0">
-                          {sum > 0 ? `${formatCount(inp)} · ${formatCount(out)}` : t.stats || '—'}
+                        <span className="text-[11px] dsh-text-sec tabular shrink-0" title={t.usage && usageDescription(t.usage)}>
+                          {sum > 0 ? `${formatCount(sum)} Token` : t.stats || '—'}
                         </span>
                       </div>
                       {pct > 0 && (
