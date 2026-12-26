@@ -1,109 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
-import type {
-  WorkspaceFileEntry,
-  WorkspaceFileReadResult,
-  WorkspaceGitChange,
-  WorkspaceGitChangesResult
-} from '@pi-go/protocol';
+import type { WorkspaceGitChange, WorkspaceGitChangesResult } from '@pi-go/protocol';
+import { readWorkspaceFile } from './workspace/files.js';
+export { readWorkspaceFile, listWorkspaceFiles } from './workspace/files.js';
 
-const MAX_READ_BYTES = 128 * 1024;
 const MAX_DIFF_CHARS = 32_000;
-const SKIP_DIRS = new Set(['.git']);
-
-function confinePath(workspaceRoot: string, subPath?: string): { absPath: string; relPath: string } {
-  const root = path.resolve(workspaceRoot);
-  const cleaned = (subPath || '').replace(/^\/+/, '');
-  const target = path.resolve(root, cleaned);
-  const rel = path.relative(root, target);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error('Path escapes workspace root');
-  }
-  return { absPath: target, relPath: rel === '' ? '' : rel.split(path.sep).join('/') };
-}
-
-export function listWorkspaceFiles(
-  workspaceRoot: string,
-  subPath?: string
-): { path: string; relativePath: string; entries: WorkspaceFileEntry[] } {
-  const { absPath, relPath } = confinePath(workspaceRoot, subPath);
-  if (!fs.existsSync(absPath)) {
-    return { path: absPath, relativePath: relPath, entries: [] };
-  }
-  const dirents = fs.readdirSync(absPath, { withFileTypes: true });
-  const entries: WorkspaceFileEntry[] = [];
-  for (const d of dirents) {
-    if (SKIP_DIRS.has(d.name)) continue;
-    const childAbs = path.join(absPath, d.name);
-    const childRel = relPath ? `${relPath}/${d.name}` : d.name;
-    let size: number | undefined;
-    let mtime: string | undefined;
-    try {
-      const st = fs.statSync(childAbs);
-      if (!d.isDirectory()) size = st.size;
-      mtime = st.mtime.toISOString();
-    } catch {
-      // ignore broken symlinks
-    }
-    entries.push({
-      name: d.name,
-      relativePath: childRel,
-      isDir: d.isDirectory(),
-      ...(size !== undefined ? { size } : {}),
-      ...(mtime ? { mtime } : {})
-    });
-  }
-  entries.sort((a, b) => {
-    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-  return { path: absPath, relativePath: relPath, entries };
-}
-
-export function readWorkspaceFile(workspaceRoot: string, relativePath: string): WorkspaceFileReadResult {
-  const { absPath, relPath } = confinePath(workspaceRoot, relativePath);
-  const st = fs.statSync(absPath);
-  if (st.isDirectory()) {
-    throw new Error('Cannot read directory as file');
-  }
-  const toRead = Math.min(st.size, MAX_READ_BYTES);
-  const fd = fs.openSync(absPath, 'r');
-  const buf = Buffer.alloc(toRead);
-  try {
-    fs.readSync(fd, buf, 0, toRead, 0);
-  } finally {
-    fs.closeSync(fd);
-  }
-  // Heuristic binary check (null byte in first 4KB)
-  const checkLen = Math.min(buf.length, 4096);
-  let binary = false;
-  for (let i = 0; i < checkLen; i++) {
-    if (buf[i] === 0) {
-      binary = true;
-      break;
-    }
-  }
-  if (binary) {
-    return {
-      relativePath: relPath,
-      content: '',
-      truncated: false,
-      binary: true,
-      size: st.size,
-      lineCount: 0
-    };
-  }
-  const content = buf.toString('utf8');
-  return {
-    relativePath: relPath,
-    content,
-    truncated: st.size > MAX_READ_BYTES,
-    binary: false,
-    size: st.size,
-    lineCount: content ? content.split('\n').length : 0
-  };
-}
 
 function runGit(cwd: string, args: string[]): string | null {
   try {
@@ -119,7 +20,7 @@ function runGit(cwd: string, args: string[]): string | null {
   }
 }
 
-export function getWorkspaceGitChanges(workspaceRoot: string): WorkspaceGitChangesResult {
+export async function getWorkspaceGitChanges(workspaceRoot: string): Promise<WorkspaceGitChangesResult> {
   const cwd = path.resolve(workspaceRoot);
   const inside = runGit(cwd, ['rev-parse', '--is-inside-work-tree']);
   if (!inside || inside.trim() !== 'true') {
@@ -169,7 +70,7 @@ export function getWorkspaceGitChanges(workspaceRoot: string): WorkspaceGitChang
 
     if (status === '?') {
       try {
-        const readRes = readWorkspaceFile(cwd, filePath);
+        const readRes = await readWorkspaceFile(cwd, filePath);
         if (!readRes.binary) {
           const lines = readRes.content.split('\n').slice(0, 120);
           added = readRes.lineCount;

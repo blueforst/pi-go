@@ -248,12 +248,12 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(wsDir, 'src', 'app.ts'), 'export const answer = 42;\n', 'utf8');
 
-    const rootList = listWorkspaceFiles(wsDir);
+    const rootList = await listWorkspaceFiles(wsDir);
     expect(rootList.entries[0]).toMatchObject({ name: 'src', isDir: true });
-    const fileRes = readWorkspaceFile(wsDir, 'src/app.ts');
+    const fileRes = await readWorkspaceFile(wsDir, 'src/app.ts');
     expect(fileRes).toMatchObject({ relativePath: 'src/app.ts', binary: false, lineCount: 2 });
     expect(fileRes.content).toContain('answer = 42');
-    expect(() => readWorkspaceFile(wsDir, '../etc/passwd')).toThrow(/escapes workspace/);
+    await expect(readWorkspaceFile(wsDir, '../etc/passwd')).rejects.toThrow(/escapes workspace/);
 
     const indexer = new ReadOnlySessionIndexer(sessDir);
     const sessFile = indexer.ensureSessionFile('sess-tree-1', wsDir);

@@ -301,6 +301,21 @@ export interface WorkspaceFileEntry {
   isDir: boolean;
   size?: number;
   mtime?: string;
+  unavailable?: boolean;
+}
+
+export type WorkspaceListOptions = {
+  offset?: number;
+  limit?: number;
+  query?: string;
+};
+
+export interface WorkspaceFileListing {
+  path: string;
+  relativePath: string;
+  entries: WorkspaceFileEntry[];
+  offset?: number;
+  totalEntries?: number;
 }
 
 export interface WorkspaceFileReadResult {
@@ -492,7 +507,7 @@ export type ClientRpcRequest =
   | { id: string; method: 'workspaces.add'; params: { path: string; name?: string } }
   | { id: string; method: 'workspaces.rename'; params: { id: string; name: string } }
   | { id: string; method: 'workspaces.remove'; params: { id: string } }
-  | { id: string; method: 'workspaces.files'; params: { workspaceId: string; subPath?: string } }
+  | { id: string; method: 'workspaces.files'; params: { workspaceId: string; subPath?: string } & WorkspaceListOptions }
   | { id: string; method: 'workspaces.readFile'; params: { workspaceId: string; relativePath: string } }
   | { id: string; method: 'workspaces.gitChanges'; params: { workspaceId: string } }
   | { id: string; method: 'workspaces.gitBranches'; params: { workspaceId: string } }

@@ -319,7 +319,8 @@ try {
   const { PiGoRelayServer } = await import('../packages/relay/dist/index.js');
   browser = await chromium.launch({ headless: true, executablePath });
   const onlyUsage = process.argv.includes('--usage');
-  const widths = onlyUsage && process.env.PI_GO_USAGE_WIDTHS ? process.env.PI_GO_USAGE_WIDTHS.split(',').map(Number) : [1380, 390];
+  const onlyWorkspace = process.argv.includes('--workspace');
+  const widths = onlyWorkspace ? [1380] : onlyUsage && process.env.PI_GO_USAGE_WIDTHS ? process.env.PI_GO_USAGE_WIDTHS.split(',').map(Number) : [1380, 390];
   for (const width of widths) {
     const relaySecret = randomUUID();
     const relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret, webDistDir, updatePollMs: 0 });
@@ -339,6 +340,10 @@ try {
       });
       const { listenPort } = await host.start();
       await until(() => relay.getHubSnapshot().hosts.length === 1, 'Host registration');
+      if (onlyWorkspace) {
+        await checkWorkspaceViews(browser, host, root, until);
+        continue;
+      }
       const onlyUploads = process.argv.includes('--attachments');
       if (!onlyUploads) {
         await checkUsage(browser, host, width, until);

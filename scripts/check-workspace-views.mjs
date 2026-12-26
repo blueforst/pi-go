@@ -23,6 +23,12 @@ function repository(host, root, name) {
 export async function checkWorkspaceViews(browser, host, root, until) {
   const first = repository(host, root, 'alpha');
   const second = repository(host, root, 'beta');
+  const many = join(second.path, 'many');
+  mkdirSync(many);
+  writeFileSync(join(second.path, '.git', 'info', 'exclude'), '/many/\n');
+  for (let i = 0; i < 250; i++) writeFileSync(join(many, 'entry-' + String(i).padStart(3, '0')), 'test');
+  writeFileSync(join(many, '日志.txt'), '\n'.repeat(100_000) + 'last-line');
+  writeFileSync(join(many, 'numbers.js'), '1,'.repeat(65_000));
   const context = await browser.newContext({ viewport: { width: 1380, height: 890 }, reducedMotion: 'reduce' });
   const original = host.runRpc;
   const calls = [];
@@ -85,6 +91,30 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await label('beta.txt').click();
     await panel.getByTitle('复制文件内容').waitFor();
     assert((await panel.innerText()).includes('current-beta'));
+    await panel.getByRole('button', { name: '返回' }).click();
+    await label('many').click();
+    const pages = panel.getByRole('navigation', { name: '目录文件' });
+    await pages.getByRole('button', { name: '下一页' }).click();
+    await label('entry-120').waitFor();
+    assert(await panel.getByRole('button').count() < 150, 'directory must be paginated');
+    const filter = panel.getByPlaceholder('过滤当前目录文件…');
+    await filter.fill('日志');
+    await label('日志.txt').click();
+    const linePages = panel.getByRole('navigation', { name: '预览行' });
+    await linePages.waitFor();
+    assert(await panel.locator('div').count() < 300, 'preview rendered every line');
+    await linePages.getByRole('button', { name: '下一页' }).click();
+    await label('181').waitFor();
+    const jump = linePages.getByLabel('跳转到页码');
+    await jump.fill('556');
+    await jump.press('Enter');
+    await label('100001').waitFor();
+    await label('last-line').waitFor();
+    await panel.getByRole('button', { name: '返回' }).click();
+    await filter.fill('numbers');
+    await label('numbers.js').click();
+    await panel.getByTitle('复制文件内容').waitFor();
+    assert(await panel.locator('span').count() < 150, 'minified input generated too many tokens');
 
     await choose(first);
     hold('workspaces.gitChanges');
@@ -114,7 +144,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert.equal(git(first.path, 'branch', '--show-current'), 'branch-alpha');
     assert.equal(git(second.path, 'branch', '--show-current'), 'feature/only-for-beta');
     assert.deepEqual(errors, []);
-    console.log('PASS workspace isolation, delayed preview, Git diff, branch list and checkout');
+    console.log('PASS workspace isolation, pages, 100k lines, minified file, delayed previews, Git diff, branches and checkout');
   } finally {
     gate?.release();
     host.runRpc = original;

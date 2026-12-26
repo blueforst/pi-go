@@ -1347,7 +1347,7 @@ export class PiGoHostDaemon {
       case 'workspaces.files': {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
         if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
-        return listWorkspaceFiles(ws.path, req.params.subPath);
+        return listWorkspaceFiles(ws.path, req.params.subPath, req.params);
       }
 
       case 'workspaces.readFile': {
