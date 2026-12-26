@@ -102,6 +102,37 @@ describe('usage of current Host', () => {
     expect((await index.report('all', true)).totals.requests).toBe(0);
   });
 
+  it('retires an in-flight snapshot after changes and shares the next scan between devices', async () => {
+    const file = write('changing', response('first'));
+    const original = SessionUsageReader.prototype.scan;
+    let resume!: () => void;
+    let read!: () => void;
+    const doneReading = new Promise<void>(resolve => { read = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const scan = vi.spyOn(SessionUsageReader.prototype, 'scan')
+      .mockImplementationOnce(async function(this: SessionUsageReader, accept) {
+        const count = await original.call(this, accept);
+        read();
+        await gate;
+        return count;
+      });
+    const old = index.report(7);
+    await doneReading;
+    fs.appendFileSync(file, JSON.stringify(response('second')) + '\n');
+    index.invalidate();
+    const next = Promise.all([index.report(7), index.report(30), index.report('all')]);
+    expect(scan).toHaveBeenCalledOnce();
+    resume();
+    expect((await old).totals.requests).toBe(1);
+    for (const report of await next) expect(report.totals.requests).toBe(2);
+    expect(scan).toHaveBeenCalledTimes(2);
+    expect((await index.report(7)).totals.requests).toBe(2);
+    fs.unlinkSync(file);
+    index.invalidate();
+    expect((await index.report(7)).totals.requests).toBe(0);
+    expect(scan).toHaveBeenCalledTimes(3);
+  });
+
   it('counts missing dates only in all time, keeps provider fallback, ignores symlinks, and reads UTF-8 across chunks', async () => {
     const entry = response('no-date');
     const msg = response('fallback').message;

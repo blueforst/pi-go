@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { closeSocketServer, monitorSocket } from '@pi-go/protocol/node';
 import {
   acceptClientHello,
+  affectsHostUsage,
   attachmentSummary,
   arePiRuntimeProfilesEqual,
   buildPiSpawnArgs,
@@ -184,6 +185,7 @@ export class PiGoHostDaemon {
       forceMock: opts.forceMockPi,
       onPendingRpcChange: () => this.syncWorkerTelemetryIfChanged(),
       onEvent: (sessionId, buffered) => {
+        if (affectsHostUsage(buffered.event)) this.usageIndex.invalidate();
         this.broadcastToPeers({
           type: 'session_event',
           sessionId,
@@ -1237,6 +1239,7 @@ export class PiGoHostDaemon {
       try {
         return await this.applyRpc(req, device);
       } finally {
+        this.usageIndex.invalidate();
         this.sessionMutations.delete(sid);
       }
     }

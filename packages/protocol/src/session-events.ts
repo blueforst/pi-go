@@ -6,3 +6,9 @@ export function isTerminalSessionEvent(event: Record<string, unknown>): boolean 
   return (event.type === 'agent_end' && event.willRetry !== true) ||
     (event.type === 'auto_retry_end' && event.success === false);
 }
+
+/** Events after which retained session usage may have changed. */
+export function affectsHostUsage(event: Record<string, unknown>): boolean {
+  return event.type === 'session_deleted' || event.type === 'session_rewound' ||
+    event.type === 'agent_end' || isTerminalSessionEvent(event);
+}

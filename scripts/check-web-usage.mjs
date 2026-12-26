@@ -173,11 +173,24 @@ export async function checkUsage(browser, host, width, until) {
     await page.getByText('用量明细', { exact: true }).waitFor();
     await ready();
     await snap('dark');
+    // Another device finishes a turn and removes it while Settings stays open.
+    const activeId = 'fresh-' + width;
+    const dir = host.store.listWorkspaces()[0].path;
+    const active = host.indexer.createSessionFile(activeId, dir);
+    appendFileSync(active, JSON.stringify({ type: 'message', id: 'fresh-reply', timestamp: new Date().toISOString(),
+      message: { role: 'assistant', provider: 'fixture', model: 'live-usage-update', usage: { input: 22, output: 15 } }
+    }) + '\n');
+    await host.pool.sendRpc(activeId, dir, { type: 'prompt', message: 'new request' });
+    const live = report.getByText('live-usage-update', { exact: true }).first();
+    await live.waitFor();
+    await host.runRpc({ method: 'sessions.delete', params: { sessionId: activeId } }, 'other-device');
+    await live.waitFor({ state: 'hidden' });
+    await ready();
     unlinkSync(file);
     await button('刷新使用统计').click();
     await page.getByText('所选时段暂无模型用量').waitFor();
     assert.deepEqual(errors, []);
-    console.log('PASS', width + 'px Host usage: totals, search, heatmap, trend, models, stale ranges, retry, dark theme and deletion');
+    console.log('PASS', width + 'px Host usage: totals, search, heatmap, trend, models, stale ranges, retry, dark theme, live updates and deletion');
   } catch (error) {
     await snap('error');
     throw error;

@@ -18,6 +18,7 @@ import {
   splitAttachmentPrompt,
   type AttachmentReceipt,
   clampThinkingLevel,
+  affectsHostUsage,
   isTerminalSessionEvent,
   type HostUpdateStatus,
   type MagicContextConfigResult,
@@ -719,6 +720,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   ...initialHostState(),
   hosts: [],
   connectedHostId: null,
+  usageRevision: 0,
   activeHostId: '',
   activeChatId: null,
   blankWsId: '',
@@ -2795,6 +2797,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const evStreamId = typeof msg.streamId === 'string' && msg.streamId.trim() ? msg.streamId.trim() : undefined;
     const connectedId = get().connectedHostId;
     if (!connectedId) return;
+
+    if (get().settingsPage === 'usage' && affectsHostUsage(ev)) {
+      set(s => ({ usageRevision: s.usageRevision + 1 }));
+    }
 
     if (evType === 'extension_notify' && typeof ev.message === 'string') {
       get().showToast(ev.message);

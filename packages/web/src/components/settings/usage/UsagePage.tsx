@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, CaretDown, ChartBar, Desktop, WarningCircle } from '@phosphor-icons/react';
 import { type HostUsageReport, type UsageRange } from '@pi-go/protocol';
 import { useAppFields, useHostInfo } from '../../../store/useAppFields';
@@ -106,6 +106,9 @@ function Details({ data }: { data: HostUsageReport }) {
 
 function ConnectedUsage({ hostId, name }: { hostId: string; name: string }) {
   const [range, setRange] = useState<UsageRange>(7);
+  const { usageRevision } = useAppFields('usageRevision');
+  const lastRevision = useRef(usageRevision);
+  const firstLoad = useRef(true);
   const { data, loading, run, error } = useHostRequest<HostUsageReport>(hostId, 120_000);
   const [unsupported, setUnsupported] = useState(false);
   const load = useCallback((refresh: boolean) => {
@@ -113,7 +116,23 @@ function ConnectedUsage({ hostId, name }: { hostId: string; name: string }) {
       setUnsupported(!next?.totals || !Array.isArray(next.trend));
     });
   }, [run, range]);
-  useEffect(() => { load(false); }, [load]);
+  useEffect(() => {
+    load(firstLoad.current);
+    firstLoad.current = false;
+  }, [load]);
+  useEffect(() => {
+    if (lastRevision.current === usageRevision || loading) return;
+    const timer = window.setTimeout(() => {
+      lastRevision.current = usageRevision;
+      load(false);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [usageRevision, loading, load]);
+  useEffect(() => {
+    const onVisibility = () => { if (document.visibilityState === 'visible') load(false); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [load]);
   const report = !unsupported && (!error || data?.range === range) ? data : null;
   const switching = report && report.range !== range;
   const failure = unsupported ? '此宿主机暂不支持使用统计，请先更新 Host。' : error;

@@ -213,6 +213,7 @@ export interface AppState {
   // Live Hosts & Conversations (zero demo data)
   hosts: HostItem[];
   connectedHostId: string | null;
+  usageRevision: number;
   fileUploadsSupported: boolean;
   attachmentRecall: boolean;
   activeHostId: string;
