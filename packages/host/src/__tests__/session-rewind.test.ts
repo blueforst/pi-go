@@ -103,6 +103,23 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
     return { ...ctx, file, sessionId, before, row, rewind };
   }
 
+  it('allows reads but prevents a conflicting write during attachment verification', async () => {
+    const { sessionId, dispatch, rewind } = seed();
+    const params = { target: { sessionId }, name: 'data', size: 0, sha256: sha256Hex(new Uint8Array()) };
+    const { uploadId } = await dispatch({ id: 'b', method: 'attachments.begin', params }) as AttachmentReceipt;
+    await dispatch({ id: 'f', method: 'attachments.finish', params: { uploadId } });
+    const prompt = (ids?: string[]) => dispatch({
+      id: 'send', method: 'sessions.prompt', params: { sessionId, text: 'read', attachmentIds: ids }
+    });
+    const sending = prompt([uploadId]);
+    await expect(rewind({ entryId: 'two' })).rejects.toThrow(/SESSION_BUSY/);
+    await expect(prompt()).rejects.toThrow(/SESSION_BUSY/);
+    await expect(dispatch({ id: 'del', method: 'sessions.delete', params: { sessionId } })).rejects.toThrow(/SESSION_BUSY/);
+    await dispatch({ id: 'view', method: 'sessions.get', params: { sessionId } });
+    await sending;
+    await expect(prompt([uploadId])).rejects.toThrow(/失效/);
+  });
+
   it('rejects stale ids, positions and ambiguous matches before touching a running worker', async () => {
     const { daemon, sessionId, ws, before, file, row, rewind } = seed();
     daemon.pool.ensureWorker(sessionId, ws.path);

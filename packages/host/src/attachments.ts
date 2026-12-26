@@ -1,6 +1,7 @@
 import { createHash, randomBytes, type Hash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { checkAttachmentDir, verifyAttachmentFile } from './attachment-file.js';
 import { MANAGED_DIR, RETENTION_MS, RetainedAttachments, saveAttachmentRecord } from './retained-attachments.js';
 import {
   ATTACHMENT_BATCH_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_COUNT, ATTACHMENT_IMAGE_BYTES,
@@ -60,6 +61,7 @@ export class AttachmentStore {
   readonly root: string;
   readonly retained: RetainedAttachments;
   private readonly pending = new Map<string, Upload>();
+  private readonly claiming = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private reserved = 0;
   private count = 0;
@@ -91,9 +93,11 @@ export class AttachmentStore {
     }
     let names: string[];
     try {
+      checkAttachmentDir(this.root);
       names = fs.readdirSync(this.root);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.ready = false;
         console.warn('[pi-go] 无法读取附件目录', String(error));
         return;
       }
@@ -134,6 +138,7 @@ export class AttachmentStore {
       upload.fd = null;
     }
     try {
+      checkAttachmentDir(this.root);
       fs.rmSync(upload.dir, { recursive: true, force: true });
       this.reserved -= upload.file.size;
       this.count--;
@@ -170,6 +175,7 @@ export class AttachmentStore {
     const storageKey = `${Date.now()}-${size}-${uploadId}`;
     const dir = path.join(this.root, 'incoming-' + storageKey);
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    checkAttachmentDir(this.root);
     fs.mkdirSync(dir, { mode: 0o700 });
     // Publish the final name only when a prompt has claimed this upload.
     const file = { uploadId, name, size, path: path.join(this.root, storageKey, name) };
@@ -221,6 +227,8 @@ export class AttachmentStore {
         upload.fd = null;
         if (upload.hash.digest('hex') !== upload.expected) throw new Error('附件校验失败，请重新上传');
         upload.file.imageType = imageType(upload.head);
+        checkAttachmentDir(this.root);
+        checkAttachmentDir(upload.dir);
         saveAttachmentRecord(upload.dir, upload.file, upload.expected);
       } catch (err) {
         this.drop(upload);
@@ -267,30 +275,48 @@ export class AttachmentStore {
     this.select(owner, target, ids, blockImages);
   }
 
-  claim(owner: string, target: AttachmentTarget, text: string, ids: string[], blockImages: boolean): AttachmentMessage {
+  async claim(
+    owner: string, target: AttachmentTarget, text: string, ids: string[], blockImages: boolean
+  ): Promise<AttachmentMessage> {
     const { uploads, files } = this.select(owner, target, ids, blockImages);
-    const images: PiImage[] = [];
-    for (const { file, expected, dir } of uploads) {
-      const stagingPath = path.join(dir, file.name);
-      if (!fs.lstatSync(dir).isDirectory()) throw new Error('附件目录已改变，请重新上传');
-      const stat = fs.lstatSync(stagingPath);
-      if (!stat.isFile() || stat.size !== file.size) throw new Error('附件已改变，请重新上传');
-      if (file.imageType) {
-        const content = fs.readFileSync(stagingPath);
-        if (createHash('sha256').update(content).digest('hex') !== expected) throw new Error('图片已改变，请重新上传');
-        images.push({ type: 'image', data: content.toString('base64'), mimeType: file.imageType });
+    if (ids.some(id => this.claiming.has(id))) throw new Error('附件正在发送，请稍后重试');
+    for (const id of ids) this.claiming.add(id);
+    try {
+      const images: PiImage[] = [];
+      const checks: (() => void)[] = [];
+      const changed = (id: string) => {
+        // A retry must upload a fresh copy. Cancelling a restored reference
+        // only retires its handle, never the original conversation's file.
+        this.cancel(owner, id);
+        return new Error('附件已改变或无法读取，请重新上传');
+      };
+      for (const { file, expected, dir } of uploads) {
+        const verified = await verifyAttachmentFile(this.root, dir, file, expected, true)
+          .catch(() => { throw changed(file.uploadId); });
+        checks.push(() => {
+          try { verified.check(); } catch { throw changed(file.uploadId); }
+        });
+        if (file.imageType && verified.image) {
+          images.push({ type: 'image', data: verified.image.toString('base64'), mimeType: file.imageType });
+        }
       }
-    }
-    for (const upload of uploads) {
-      const finalDir = path.dirname(upload.file.path);
-      // If a previous attempt failed midway, already moved files still
-      // belong to this pending batch and can be retried or cancelled.
-      if (upload.dir !== finalDir) {
-        fs.renameSync(upload.dir, finalDir);
-        upload.dir = finalDir;
+      // An upload may have been cancelled or expired during the async reads.
+      // From here to publication there must be no more async gaps.
+      this.select(owner, target, ids, blockImages);
+      for (const check of checks) check();
+      for (const upload of uploads) {
+        const finalDir = path.dirname(upload.file.path);
+        // If a previous attempt failed midway, already moved files still
+        // belong to this pending batch and can be retried or cancelled.
+        if (upload.dir !== finalDir) {
+          fs.renameSync(upload.dir, finalDir);
+          upload.dir = finalDir;
+        }
       }
+      for (const id of ids) this.pending.delete(id);
+      return { message: attachmentPrompt(text, files), ...(images.length ? { images } : {}) };
+    } finally {
+      for (const id of ids) this.claiming.delete(id);
     }
-    for (const id of ids) this.pending.delete(id);
-    return { message: attachmentPrompt(text, files), ...(images.length ? { images } : {}) };
   }
 }

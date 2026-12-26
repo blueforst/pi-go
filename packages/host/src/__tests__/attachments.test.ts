@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 describe('verified chat attachments', () => {
-  it('rejects incomplete, out-of-order and oversized chunks and can resume after a lost receipt', () => {
+  it('rejects incomplete, out-of-order and oversized chunks and can resume after a lost receipt', async () => {
     const bytes = randomBytes(ATTACHMENT_CHUNK_BYTES + 155);
     const { uploadId } = start(bytes);
     const head = bytes.subarray(0, ATTACHMENT_CHUNK_BYTES).toString('base64url');
@@ -60,11 +60,11 @@ describe('verified chat attachments', () => {
     expect(fs.existsSync(file.path)).toBe(false);
     expect(store.finish(device, uploadId)).toEqual(file);
     expect(start(bytes, { resumeId: uploadId }).offset).toBe(bytes.length);
-    const result = store.claim(device, target, '查看文件', [uploadId], false);
+    const result = await store.claim(device, target, '查看文件', [uploadId], false);
     expect(splitAttachmentPrompt(result.message)).toMatchObject({ text: '查看文件', files: [{ name: file.name, size: bytes.length }] });
     expect(result.images).toBeUndefined();
     expect(fs.readFileSync(file.path).equals(bytes)).toBe(true);
-    expect(() => store.claim(device, target, 'reuse', [uploadId], false)).toThrow(/失效/);
+    await expect(store.claim(device, target, 'reuse', [uploadId], false)).rejects.toThrow(/失效/);
     store.cancel(device, uploadId);
     expect(fs.existsSync(file.path)).toBe(true);
   });
@@ -79,17 +79,17 @@ describe('verified chat attachments', () => {
     expect(fs.existsSync(store.root)).toBe(false);
   });
 
-  it('keeps duplicate names separate, including empty files and cancelled uploads', () => {
+  it('keeps duplicate names separate, including empty files and cancelled uploads', async () => {
     const a = prepare(Buffer.alloc(0), '同名.txt');
     const b = prepare(Buffer.from('second'), '同名.txt');
     expect(a.path).not.toBe(b.path);
     store.cancel(device, b.uploadId);
     expect(fs.existsSync(b.path)).toBe(false);
     expect(fs.readdirSync(store.root)).toHaveLength(1);
-    expect(splitAttachmentPrompt(store.claim(device, target, '', [a.uploadId], false).message).files).toHaveLength(1);
+    expect(splitAttachmentPrompt((await store.claim(device, target, '', [a.uploadId], false)).message).files).toHaveLength(1);
   });
 
-  it('binds each upload to its device and chat, even if the workspace ID is the same string', () => {
+  it('binds each upload to its device and chat, even if the workspace ID is the same string', async () => {
     const content = Buffer.from('private');
     const { uploadId } = start(content);
     expect(() => store.write('another', uploadId, 0, content.toString('base64url'))).toThrow();
@@ -98,11 +98,11 @@ describe('verified chat attachments', () => {
     store.finish(device, uploadId);
     store.cancel('another', uploadId);
     expect(fs.readdirSync(store.root)).toHaveLength(1);
-    expect(() => store.claim('another', target, 'wrong owner', [uploadId], false)).toThrow();
-    expect(() => store.claim(device, { workspaceId: 'other' }, '', [uploadId], false)).toThrow();
-    expect(() => store.claim(device, { sessionId: 'first' }, '', [uploadId], false)).toThrow();
-    expect(() => store.claim(device, target, '', [uploadId, uploadId], false)).toThrow();
-    expect(store.claim(device, target, '', [uploadId], false).message).toContain('实验');
+    await expect(store.claim('another', target, 'wrong owner', [uploadId], false)).rejects.toThrow();
+    await expect(store.claim(device, { workspaceId: 'other' }, '', [uploadId], false)).rejects.toThrow();
+    await expect(store.claim(device, { sessionId: 'first' }, '', [uploadId], false)).rejects.toThrow();
+    await expect(store.claim(device, target, '', [uploadId, uploadId], false)).rejects.toThrow();
+    expect((await store.claim(device, target, '', [uploadId], false)).message).toContain('实验');
   });
 
   it('rejects a digest mismatch or a write failure and cleans the partial file', () => {
@@ -117,14 +117,14 @@ describe('verified chat attachments', () => {
     expect(fs.readdirSync(store.root)).toHaveLength(0);
   });
 
-  it('detects images by content, enforces the Pi policy and keeps base64 out of the text', () => {
+  it('detects images by content, enforces the Pi policy and keeps base64 out of the text', async () => {
     const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
     const scope = { sessionId: 'session' };
     const file = prepare(bytes, '截图.bin', scope);
     const other = prepare(Buffer.from('not an image'), 'other.png', scope);
     const ids = [file.uploadId, other.uploadId];
-    expect(() => store.claim(device, scope, '检查', ids, true)).toThrow(/已禁用/);
-    const result = store.claim(device, scope, '检查', ids, false);
+    await expect(store.claim(device, scope, '检查', ids, true)).rejects.toThrow(/已禁用/);
+    const result = await store.claim(device, scope, '检查', ids, false);
     expect(result.images).toEqual([{ type: 'image', data: bytes.toString('base64'), mimeType: 'image/png' }]);
     expect(result.message).not.toContain('iVBOR');
     expect(result.message).not.toContain('"uploadId"');
@@ -143,7 +143,7 @@ describe('verified chat attachments', () => {
   it('can issue a fresh session-specific reference after restart without duplicating the file', async () => {
     const image = Buffer.from('89504e470d0a1a0a', 'hex');
     const upload = prepare(image, 'screenshot');
-    const first = store.claim(device, target, 'check', [upload.uploadId], false);
+    const first = await store.claim(device, target, 'check', [upload.uploadId], false);
     store.stop();
     store = new AttachmentStore(root);
     store.start();
@@ -152,19 +152,19 @@ describe('verified chat attachments', () => {
     expect(copy?.path).toBe(upload.path);
     const ids = [copy!.uploadId];
     const scope = { sessionId: 'fork' };
-    expect(() => store.claim('another', scope, '', ids, false)).toThrow();
-    expect(() => store.claim(device, target, '', ids, false)).toThrow();
-    expect(() => store.claim(device, scope, '', ids, true)).toThrow(/禁用/);
-    expect(store.claim(device, scope, 'again', ids, false).images).toEqual(first.images);
+    await expect(store.claim('another', scope, '', ids, false)).rejects.toThrow();
+    await expect(store.claim(device, target, '', ids, false)).rejects.toThrow();
+    await expect(store.claim(device, scope, '', ids, true)).rejects.toThrow(/禁用/);
+    expect((await store.claim(device, scope, 'again', ids, false)).images).toEqual(first.images);
     store.cancel(device, ids[0]!);
-    expect(() => store.claim(device, scope, '', ids, false)).toThrow();
+    await expect(store.claim(device, scope, '', ids, false)).rejects.toThrow();
     expect(fs.readFileSync(upload.path)).toEqual(image);
     expect(fs.readdirSync(store.root)).toHaveLength(1);
   });
 
   it('rejects forged history paths, missing or changed files and swapped upload directories', async () => {
     const upload = prepare(Buffer.from('original'), 'report.txt');
-    const { message } = store.claim(device, target, '', [upload.uploadId], false);
+    const { message } = await store.claim(device, target, '', [upload.uploadId], false);
     const restore = (text: string) => store.retained.restore(device, 'fork', text, true);
     const forged = attachmentPrompt('', [{ ...upload, path: path.join(root, 'report.txt') }]);
     await expect(restore(forged)).rejects.toThrow(/已保留原对话/);
@@ -180,10 +180,77 @@ describe('verified chat attachments', () => {
     await expect(restore(message)).rejects.toThrow();
   });
 
-  it('expires pending files first and cleans only managed directories after restart', () => {
+  it('rejects equal-size changes after upload and lets the client restart from zero', async () => {
+    const bytes = Buffer.from('original');
+    const upload = prepare(bytes, 'report.txt');
+    const staged = path.join(store.root, 'incoming-' + path.basename(path.dirname(upload.path)), upload.name);
+    fs.writeFileSync(staged, 'modified');
+    await expect(store.claim(device, target, '', [upload.uploadId], false)).rejects.toThrow(/改变/);
+    expect(fs.existsSync(upload.path)).toBe(false);
+    const retry = start(bytes, { name: upload.name, resumeId: upload.uploadId });
+    expect(retry.uploadId).not.toBe(upload.uploadId);
+    expect(retry.offset).toBe(0);
+  });
+
+  it('checks the original file again when sending a restored attachment', async () => {
+    const upload = prepare(Buffer.from('original'), 'report.txt');
+    const first = await store.claim(device, target, '', [upload.uploadId], false);
+    const [copy] = (await store.retained.restore(device, 'fork', first.message, true))!;
+    fs.writeFileSync(upload.path, 'modified');
+    await expect(store.claim(device, { sessionId: 'fork' }, '', [copy!.uploadId], false))
+      .rejects.toThrow(/改变/);
+    expect(fs.readFileSync(upload.path, 'utf8')).toBe('modified');
+  });
+
+  it('rejects overlapping claims and aborts the entire batch if cancelled while checking', async () => {
+    const first = prepare(randomBytes(256 * 1024), 'first');
+    const second = prepare(Buffer.from('second'), 'second');
+    const sending = store.claim(device, target, '', [first.uploadId, second.uploadId], false);
+    await expect(store.claim(device, target, '', [first.uploadId], false)).rejects.toThrow(/正在发送/);
+    store.cancel(device, second.uploadId);
+    await expect(sending).rejects.toThrow();
+    expect(fs.existsSync(first.path)).toBe(false);
+    expect(fs.existsSync(second.path)).toBe(false);
+    await store.claim(device, target, '', [first.uploadId], false);
+    expect(fs.existsSync(first.path)).toBe(true);
+  });
+
+  it('rechecks an earlier file if replaced while verifying a later file', async () => {
+    const first = prepare(Buffer.from('original'), 'first');
+    const second = prepare(randomBytes(256 * 1024), 'second');
+    const staged = path.join(store.root, 'incoming-' + path.basename(path.dirname(first.path)), first.name);
+    const open = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (file, ...args) => {
+      if (path.basename(String(file)) === second.name && fs.existsSync(staged)) {
+        fs.renameSync(staged, staged + '.old');
+        fs.writeFileSync(staged, 'modified');
+      }
+      return open(file, ...args);
+    });
+    await expect(store.claim(device, target, '', [first.uploadId, second.uploadId], false)).rejects.toThrow(/改变/);
+    expect(fs.existsSync(first.path)).toBe(false);
+    expect(fs.existsSync(second.path)).toBe(false);
+    await store.claim(device, target, '', [second.uploadId], false);
+    expect(fs.existsSync(second.path)).toBe(true);
+  });
+
+  it('never follows a replaced attachment root when saving or removing files', async () => {
+    const upload = prepare(Buffer.from('file'), 'note');
+    const moved = path.join(root, 'moved');
+    fs.renameSync(store.root, moved);
+    fs.symlinkSync(moved, store.root, 'junction');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(store.claim(device, target, '', [upload.uploadId], false)).rejects.toThrow();
+    expect(() => start(Buffer.from('x'))).toThrow(/目录/);
+    store.sweep(Date.now() + 31 * 60_000);
+    expect(fs.readdirSync(moved)).toHaveLength(1);
+    expect(fs.existsSync(upload.path)).toBe(false);
+  });
+
+  it('expires pending files first and cleans only managed directories after restart', async () => {
     const a = prepare(Buffer.from('a'), 'keep.txt');
     const b = prepare(Buffer.from('b'), 'unused.txt');
-    store.claim(device, target, 'test', [a.uploadId], false);
+    await store.claim(device, target, 'test', [a.uploadId], false);
     const unmanaged = path.join(store.root, 'other');
     fs.mkdirSync(unmanaged);
     store.sweep(Date.now() + 31 * 60_000);

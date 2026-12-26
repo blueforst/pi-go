@@ -145,6 +145,7 @@ export class PiGoHostDaemon {
 
   private readonly operations = new OperationLog();
   private readonly sessionMutations = new Set<string>();
+  private readonly checkingAttachments = new Set<string>();
   private readonly peers = new Map<string, ActivePeer>();
   private readonly pendingPairs = new Map<string, {
     request: PendingPairRequest;
@@ -1231,10 +1232,13 @@ export class PiGoHostDaemon {
     const sid = 'params' in req && req.params && 'sessionId' in req.params ? req.params.sessionId : undefined;
     // A setup or fork may itself be waiting for an extension dialog.
     const dialog = req.method === 'extensionUi.respond' || req.method === 'extensionUi.list';
-    if (sid && ((!dialog && this.sessionMutations.has(sid)) || this.pool.isStoppingForFileChange(sid))) {
+    const mutating = req.method === 'sessions.delete' || req.method === 'sessions.rewind' || req.method === 'sessions.fork';
+    const writingPrompt = mutating || req.method === 'sessions.prompt';
+    if (sid && ((!dialog && this.sessionMutations.has(sid)) || this.pool.isStoppingForFileChange(sid) ||
+        (writingPrompt && this.checkingAttachments.has(sid)))) {
       throw new Error('SESSION_BUSY: 会话正在变更，请稍后重试');
     }
-    if (sid && (req.method === 'sessions.delete' || req.method === 'sessions.rewind' || req.method === 'sessions.fork')) {
+    if (sid && mutating) {
       this.sessionMutations.add(sid);
       try {
         return await this.applyRpc(req, device);
@@ -1524,7 +1528,7 @@ export class PiGoHostDaemon {
           }
           stage = 'attachments';
           prompt = ids === undefined ? { message: req.params.prompt } :
-            this.attachments.claim(device, target, req.params.prompt, ids, this.getEffectivePiProfile().blockImages);
+            await this.attachments.claim(device, target, req.params.prompt, ids, this.getEffectivePiProfile().blockImages);
         } catch (err) {
           const reason = stage === 'attachments' ? '无法提交附件' : stage === 'model'
             ? `MODEL_SET_FAILED: 无法切换到指定模型 ${rawModel}`
@@ -1554,11 +1558,22 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.prompt': {
-        const cwd = this.resolveSessionCwd(req.params.sessionId);
-        const prompt = req.params.attachmentIds === undefined ? { message: req.params.text } :
-          this.attachments.claim(device, { sessionId: req.params.sessionId },
-            req.params.text, req.params.attachmentIds, this.getEffectivePiProfile().blockImages);
-        return this.pool.sendRpc(req.params.sessionId, cwd, {
+        const { sessionId, text, attachmentIds } = req.params;
+        const cwd = this.resolveSessionCwd(sessionId);
+        let prompt;
+        if (attachmentIds === undefined) {
+          prompt = { message: text };
+        } else {
+          // Serialize only conflicting writes. Readers and aborts remain
+          // available while a large attachment is being checked on disk.
+          this.checkingAttachments.add(sessionId);
+          try {
+            prompt = await this.attachments.claim(device, { sessionId }, text, attachmentIds, this.getEffectivePiProfile().blockImages);
+          } finally {
+            this.checkingAttachments.delete(sessionId);
+          }
+        }
+        return this.pool.sendRpc(sessionId, cwd, {
           type: 'prompt', ...prompt,
           ...(req.params.streamingBehavior ? { streamingBehavior: req.params.streamingBehavior } : {})
         });

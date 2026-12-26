@@ -1,6 +1,7 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { verifyAttachmentFile } from './attachment-file.js';
 import {
   ATTACHMENT_RETENTION_DAYS, splitAttachmentPrompt, type AttachmentFile, type AttachmentReceipt
 } from '@pi-go/protocol';
@@ -87,28 +88,7 @@ export class RetainedAttachments {
     const record = JSON.parse(fs.readFileSync(meta, 'utf8'));
     if (file.name !== record.name || file.imageType !== record.imageType ||
         typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) throw new Error('Invalid upload record');
-    const current = fs.lstatSync(local);
-    if (!current.isFile() || current.size !== file.size) throw new Error('File changed');
-    // A rewind may cover 40 MiB. Keep the Relay heartbeat and other workers
-    // responsive and bound reads even if the underlying file grows.
-    const handle = await fs.promises.open(local, 'r');
-    try {
-      const opened = await handle.stat();
-      if (!opened.isFile() || opened.size !== file.size || opened.ino !== current.ino || opened.dev !== current.dev) {
-        throw new Error('File replaced');
-      }
-      const hash = createHash('sha256');
-      const chunk = Buffer.allocUnsafe(Math.min(128 * 1024, file.size));
-      for (let offset = 0; offset < file.size;) {
-        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, file.size - offset), offset);
-        if (bytesRead === 0) throw new Error('Incomplete file');
-        hash.update(chunk.subarray(0, bytesRead));
-        offset += bytesRead;
-      }
-      if (hash.digest('hex') !== record.sha256) throw new Error('File changed');
-    } finally {
-      await handle.close();
-    }
+    await verifyAttachmentFile(this.root, dir, file, record.sha256);
     const uploadId = 'ref-' + randomBytes(18).toString('base64url');
     return {
       dir, owner, expires, target: 'session:' + sessionId, expected: record.sha256, fd: null,

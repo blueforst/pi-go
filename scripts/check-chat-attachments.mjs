@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { createAttachmentModel, png } from './fixtures/attachment-model.mjs';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HostStore, PiConfigManager, PiGoHostDaemon, PiRuntimeManager, ReadOnlySessionIndexer } from '../packages/host/dist/index.js';
 import { ATTACHMENT_CHUNK_BYTES, sha256Hex } from '../packages/protocol/dist/index.js';
@@ -68,6 +68,13 @@ try {
   assert(user.content.some(c => c.text?.includes('消息 & 数据.txt')), 'Missing file reference');
   assert(requests[1].some(m => m.role === 'tool' && JSON.stringify(m.content).includes(marker)), 'Pi did not read the file');
   assert.equal((await request('sessions.create', first, operation)).sessionId, sessionId);
+  const changedText = await upload({ sessionId }, 'report.txt', Buffer.from('original'));
+  const pendingDir = 'incoming-' + basename(dirname(changedText.path));
+  writeFileSync(join(configDir, 'attachments', pendingDir, changedText.name), 'modified');
+  await assert.rejects(request('sessions.prompt', {
+    sessionId, text: '', attachmentIds: [changedText.uploadId]
+  }, randomUUID()), /附件已改变/);
+  assert.equal(requests.length, 2, 'Pi saw a file that changed after upload');
   const again = await upload({ sessionId }, '第二张.png', Buffer.from(png, 'base64'));
   await request('sessions.prompt', { sessionId, text: '', attachmentIds: [again.uploadId] }, randomUUID());
   await settled(3);
@@ -112,7 +119,7 @@ try {
   assert(afterFork.diagnostics.duplicates > 0, 'Missing shared Pi branch history');
   console.log('PASS', process.platform, 'Host usage from Pi: 2 turns, 3 calls, 360 tokens, 120 cached, $0.00072, branch counted once');
   assert.deepEqual(readdirSync(workspace), [], 'The upload wrote into the Git workspace');
-  console.log('PASS', process.platform, 'Pi', info.currentVersion, 'multi-chunk read, image, receipt, compact history, regenerate and mutation guard');
+  console.log('PASS', process.platform, 'Pi', info.currentVersion, 'multi-chunk read, image, receipt, compact history, regenerate, changed text and image rejection');
 } finally {
   fixture.stop();
   if (host) {
