@@ -83,9 +83,8 @@ async function checkRuntimeSetup(browser, origin) {
     const runtime = page.getByText('本机 Host 与 Pi 内核', { exact: true }).first();
     const tools = page.getByRole('group', { name: '本机依赖' });
     await page.goto(origin);
-    await page.getByTitle('展开侧边栏').first().click();
-    await button('设置').click();
-    await runtime.click();
+    await button('输入 8 位配对码连接宿主机').waitFor();
+    await button('配置本机 Host 与 Pi').click();
     await tools.getByText('Node 待配置').waitFor();
     assert.equal(await button('补齐依赖').count(), 0);
     assert(await button('一键安装 Pi 内核').isEnabled());
@@ -186,7 +185,7 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
     const pairing = { ...await response.json(), directUrl };
     await page.addInitScript(({ base, pairing, previous }) => {
       let first = true;
-      let stopped = false;
+      let stopped = sessionStorage.getItem('testHostStopped') === '1';
       let registryChecked = false;
       window.__TAURI_INTERNALS__ = {
         transformCallback() { return 1; },
@@ -199,7 +198,17 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
           if (command === 'stop_local_host') {
             await new Promise(resolve => { window.finishStop = resolve; });
             stopped = true;
+            sessionStorage.setItem('testHostStopped', '1');
             return { running: false };
+          }
+          if (command === 'start_local_host') {
+            window.startPorts ??= [];
+            window.startPorts.push(args.port);
+            if (window.startPorts.length === 1) throw new Error('测试端口被占用');
+            await new Promise(resolve => { window.finishStart = resolve; });
+            stopped = false;
+            sessionStorage.removeItem('testHostStopped');
+            return { running: true, directUrl: base };
           }
           if (stopped && command === 'desktop_env_status') throw new Error('probe unavailable');
           if (command === 'desktop_pi_latest_version' && !registryChecked) {
@@ -220,7 +229,7 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
             }
             return pairing;
           }
-          if (command === 'local_host_status') return { running: true, directUrl: base };
+          if (command === 'local_host_status') return stopped ? { running: false } : { running: true, directUrl: base };
           return null;
         }
       };
@@ -301,8 +310,22 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
     await button('启动本机 Host').waitFor();
     assert(!await selected.isVisible(), 'stopped Host reported stale runtime');
     assert(await button('启动本机 Host').isEnabled(), 'a failed probe blocked restart');
-    assert.deepEqual(errors, []);
     console.log('PASS cancelled local pairing, native settings direct Host channel and stop with a failed environment probe');
+    await page.reload();
+    await button('启动并重连').waitFor();
+    assert.deepEqual(sockets, [directUrl], 'stopped Host was contacted before manual start');
+    assert.equal(await button('输入 8 位配对码连接宿主机').count(), 0);
+    await button('启动并重连').click();
+    await page.getByRole('alert').filter({ hasText: '测试端口被占用' }).first().waitFor();
+    await button('启动并重连').click();
+    await page.waitForFunction(() => !!window.finishStart);
+    assert(await button('正在启动…').isDisabled());
+    assert.deepEqual(await page.evaluate(() => window.startPorts), [listenPort, listenPort]);
+    await page.evaluate(() => window.finishStart());
+    await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+    assert.deepEqual(sockets, [directUrl, directUrl]);
+    assert.deepEqual(errors, []);
+    console.log('PASS desktop welcome starts the saved port on demand and reconnects without pairing again');
   } finally {
     host.runRpc = original;
     await context.close();

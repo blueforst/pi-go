@@ -42,7 +42,7 @@ import {
 } from './turnVisibility';
 import { PiGoLogo } from './PiGoLogo';
 import { ChatTurnRow, CompletedTurns, type RowOptions } from './chat/ChatTurnRow';
-import { CopyableCommand } from './ui/CopyableCommand';
+import { HostWelcome } from './chat/HostWelcome';
 
 const INITIAL_RENDER_WINDOW = 60;
 const RENDER_WINDOW_STEP = 40;
@@ -1009,39 +1009,7 @@ export function ChatPane({
         onClick={() => modelPopOpen && setModelPopOpen(false)}
       >
         {!host || !isLiveConnected ? (
-          /* Real Unpaired / Connecting Onboarding State (Zero Demo Data) */
-          <div key="onboarding" className="min-h-full flex flex-col justify-center py-4">
-            <div className="max-w-[440px] w-full mx-auto text-center space-y-3.5 dsh-turn-enter">
-              <PiGoLogo size={44} className="mx-auto drop-shadow-sm" />
-              <div className="space-y-1">
-                <h1 className="text-lg font-bold tracking-tight">
-                  {host ? `正在连接 ${host.name}` : '连接你的 Pi-Go 宿主机'}
-                </h1>
-                <p className="text-xs sm:text-[13px] dsh-text-sec leading-relaxed [text-wrap:balance]">
-                  {host
-                    ? `${host.shortStatus} · 若宿主机已重置，请重新输入 8 位配对码绑定。`
-                    : '连接宿主机上的 Pi，首次访问输入一次性 8 位配对码即可完成绑定。'}
-                </p>
-              </div>
-              <div className="dsh-glass-card rounded-[14px] p-3 text-left space-y-2 text-xs dsh-text-sec">
-                <div className="font-semibold text-[var(--dsh-text)]">配对步骤</div>
-                <div className="leading-relaxed space-y-1.5">
-                  <div>
-                    1. 在宿主机运行 <code className="dsh-inline-code whitespace-nowrap">pi-go pair</code>，Docker 环境运行：
-                  </div>
-                  <CopyableCommand command="docker exec -it pi-go-host node packages/host/dist/cli.js pair" />
-                </div>
-                <div className="leading-relaxed">2. 点击下方按钮，填入一次性 8 位配对码（用后失效）</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveSheet('pair')}
-                className="h-9 px-5 rounded-full dsh-accent-btn text-xs font-semibold"
-              >
-                输入 8 位配对码连接宿主机
-              </button>
-            </div>
-          </div>
+          <HostWelcome host={host} />
         ) : !chat ? (
           /* Real Connected Blank New Chat View (DSH Go Style) */
           <div key="blank-chat" className="min-h-full flex flex-col justify-center py-4">
