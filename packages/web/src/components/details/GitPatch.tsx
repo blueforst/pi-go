@@ -44,16 +44,17 @@ function DiffBlock({ diff }: { diff: string }) {
   );
 }
 
-export function GitPatch({ hostId, workspaceId, file }: {
+export function GitPatch({ hostId, workspaceId, file, offset, snapshotId, showCounts }: {
   hostId: string | null; workspaceId: string; file: WorkspaceGitChange;
+  offset: number; snapshotId?: string; showCounts?: boolean;
 }) {
   const { copiedKey, copyText } = useCopyFeedback();
   const { data, error, run, loading } = useHostRequest<WorkspaceGitChangesResult>(hostId);
   const load = useCallback(() => {
     if (file.diffDeferred) {
-      void run({ method: 'workspaces.gitChanges', params: { workspaceId, file: file.path } });
+      void run({ method: 'workspaces.gitChanges', params: { workspaceId, file: file.path, offset, snapshotId } });
     }
-  }, [run, workspaceId, file]);
+  }, [run, workspaceId, file.path, file.diffDeferred, offset, snapshotId]);
   useEffect(load, [load]);
 
   if (error) return (
@@ -75,6 +76,12 @@ export function GitPatch({ hostId, workspaceId, file }: {
     <>
       <div className="px-2.5 py-1.5 flex items-center justify-between text-[10.5px] dsh-text-ter dsh-hair-b">
         <span className="font-mono truncate" title={name}>{name}</span>
+        {showCounts && (
+          <span className="ml-auto pl-2 shrink-0 tabular" title={item.countsPartial ? '大文件仅统计已读取的部分' : undefined}>
+            <span style={{ color: 'var(--dsh-ok)' }}>+{item.added}{item.countsPartial && '*'}</span>{' '}
+            <span style={{ color: 'var(--dsh-err)' }}>−{item.deleted}</span>
+          </span>
+        )}
         <button type="button" onClick={() => copyText(item.path, item.diff)}
           className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)] shrink-0 ml-2">
           {copiedKey === item.path ? <Check size={11} /> : <Copy size={11} />}

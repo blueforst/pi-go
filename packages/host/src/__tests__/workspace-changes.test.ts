@@ -106,11 +106,14 @@ describe('workspace Git changes', () => {
     expect(page).toMatchObject({ totalFiles: 126, offset: 120 });
     expect(page.files).toHaveLength(6);
     expect(page.files.every(file => file.diffDeferred && file.diff === '')).toBe(true);
-    expect(run.mock.calls.filter(([args]) => args[0] === 'diff' && !args.includes('--numstat'))).toHaveLength(0);
+    expect(run.mock.calls.filter(([args]) => args[0] === 'diff' && args.includes('--patch'))).toHaveLength(0);
+    run.mockClear();
     const one = await getWorkspaceGitChanges(cwd, { file: 'doc-125' });
     expect(one.files[0]).toMatchObject({ path: 'doc-125', added: 1, deleted: 1, diffTruncated: true });
     expect(one.files[0]!.diff).toHaveLength(32_000);
-    expect(run.mock.calls.filter(([args]) => args[0] === 'diff' && !args.includes('--numstat'))).toHaveLength(1);
+    const diffs = run.mock.calls.filter(([args]) => args[0] === 'diff');
+    expect(diffs).toHaveLength(1);
+    expect(diffs[0]?.[0]).toEqual(expect.arrayContaining(['--numstat', '--patch']));
   });
 
   it('avoids external link contents and distinguishes failed Git reads from clean worktrees', async () => {

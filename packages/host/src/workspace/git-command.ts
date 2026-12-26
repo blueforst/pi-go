@@ -1,10 +1,12 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { directoryKey } from '../host-paths.js';
 
 const exec = promisify(execFile);
+const gitArgs = ['--no-pager', '-c', 'color.ui=false', '-c', 'core.quotepath=false'];
+const expired = 'Git 操作超时，请检查仓库状态后刷新';
 
 // Git for Windows uses the spelling of cwd as a literal pathspec, even when
 // core.ignorecase is enabled. A mismatched prefix hides tracked changes.
@@ -52,14 +54,59 @@ export class GitCommand {
     this.deadline = Date.now() + budgetMs;
   }
 
-  async run(args: string[], options: Options = {}): Promise<string> {
+  private timeout() {
     const timeout = this.deadline - Date.now();
-    const expired = 'Git 操作超时，请检查仓库状态后刷新';
     if (timeout <= 0) throw new Error(expired);
+    return timeout;
+  }
+
+  // Status is unbounded even when a page has only a few names. Decode UTF-8
+  // across chunks, and keep just the unfinished NUL-delimited record.
+  async status(paths: string[], onRecord: (row: string) => void): Promise<void> {
+    const child = spawn('git', [...gitArgs, 'status', '--porcelain=v2', '-z', '--branch',
+      '--no-ahead-behind', paths.length ? '--untracked-files=normal' : '--untracked-files=all',
+      '--', ...(paths.length ? paths : ['.'])], {
+      cwd: this.cwd, env: environment(), timeout: this.timeout(), killSignal: 'SIGKILL',
+      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let stderr = '';
+    let pending = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      if (stderr.length < 1500) stderr += chunk.slice(0, 1500 - stderr.length);
+    });
+    const exit = new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    async function read() {
+      for await (const chunk of child.stdout.setEncoding('utf8')) {
+        const data = pending + chunk;
+        let start = 0;
+        let end: number;
+        while ((end = data.indexOf('\0', start)) !== -1) {
+          onRecord(data.slice(start, end));
+          start = end + 1;
+        }
+        pending = data.slice(start);
+        if (pending.length > 128 * 1024) throw new Error('Git 状态记录过长');
+      }
+    }
     try {
-      const command = exec('git', [
-        '--no-pager', '-c', 'color.ui=false', '-c', 'core.quotepath=false', ...args
-      ], {
+      const [code] = await Promise.all([exit, read()]);
+      if (child.killed) throw new Error(expired);
+      if (code !== 0) throw new Error(stderr.trim() || 'Git 操作失败');
+      if (pending) throw new Error('Git 文件状态不完整');
+    } catch (err) {
+      if (child.exitCode === null && !child.killed) child.kill('SIGKILL');
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('未找到 Git 命令或工作区目录');
+      throw err;
+    }
+  }
+
+  async run(args: string[], options: Options = {}): Promise<string> {
+    const timeout = this.timeout();
+    try {
+      const command = exec('git', [...gitArgs, ...args], {
         cwd: this.cwd, env: environment(), timeout, killSignal: 'SIGKILL',
         windowsHide: true, encoding: 'utf8', maxBuffer: options.preview ? 160 * 1024 : 4 * 1024 * 1024
       });

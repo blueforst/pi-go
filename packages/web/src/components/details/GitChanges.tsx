@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, CaretRight, GitBranch, GitDiff } from '@phosphor-icons/react';
 import { WORKSPACE_GIT_PAGE_SIZE, type WorkspaceGitChange, type WorkspaceGitChangesResult } from '@pi-go/protocol';
 import { Collapse } from '../ui/Collapse';
@@ -11,26 +11,47 @@ function fileKey(file: WorkspaceGitChange) {
   return JSON.stringify([file.status, file.path]);
 }
 
-export function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewProps & { running: boolean; turns: number }) {
-  const { data: gitData, loading: gitLoading, error: gitError, run } = useHostRequest<WorkspaceGitChangesResult>(hostId);
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [offset, setOffset] = useState(0);
+export const GitChanges = memo(function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewProps & { running: boolean; turns: number }) {
+  const { data: gitData, loading: gitLoading, error, run } = useHostRequest<WorkspaceGitChangesResult>(hostId);
+  const [expanded, setExpanded] = useState<string | null>();
+  const [counting, setCounting] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const currentOffset = useRef(0);
+  const opened = useRef(false);
   const workspaceId = workspace?.id;
   const isConnected = Boolean(hostId && workspaceId);
+  const gitError = counting ? null : error;
 
-  const loadGitChanges = useCallback(() => {
+  const loadGitChanges = useCallback((offset = currentOffset.current, snapshotId?: string, count = false) => {
     if (!workspaceId) return;
-    return run({ method: 'workspaces.gitChanges', params: { workspaceId, summaryOnly: true, offset } }, result => {
+    setCounting(count);
+    return run({ method: 'workspaces.gitChanges', params: {
+      workspaceId, summaryOnly: true, deferCounts: !count, offset, snapshotId
+    } }, result => {
+      currentOffset.current = result.offset ?? offset;
+      if (!count || result.snapshotId !== snapshotId) setRevision(value => value + 1);
       setExpanded(prev => {
+        // Respect an explicit collapse, including when just one file remains.
+        if (prev === null) return null;
         if ((result.totalFiles ?? result.files.length) === 1 && result.files[0]) return fileKey(result.files[0]);
-        return result.files.some(f => fileKey(f) === prev) ? prev : null;
+        return result.files.some(f => fileKey(f) === prev) ? prev : undefined;
       });
     });
-  }, [workspaceId, run, offset]);
+  }, [workspaceId, run]);
 
-  useEffect(() => { void loadGitChanges(); }, [loadGitChanges, running, turns]);
+  useEffect(() => {
+    // Open immediately even mid-turn. Coalesce idle/turn updates after a
+    // response, without scanning on prompt submission or streaming deltas.
+    if (opened.current && running) return;
+    const timer = window.setTimeout(() => {
+      opened.current = true;
+      void loadGitChanges();
+    }, opened.current ? 180 : 0);
+    return () => window.clearTimeout(timer);
+  }, [loadGitChanges, running, turns]);
 
   const files: WorkspaceGitChange[] = gitError ? [] : gitData?.files ?? [];
+  const offset = gitData?.offset ?? currentOffset.current;
   const total = gitData?.totalFiles ?? files.length;
   const paged = total > files.length;
   const partial = files.some(file => file.countsPartial);
@@ -63,10 +84,21 @@ export function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewP
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {files.length > 0 && (
-            <span className="text-[11px] dsh-text-ter tabular">
-              {paged ? '本页 ' : ''}{files.length} 文件 · <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdded}{partial && '*'}</span>{' '}
-              <span style={{ color: 'var(--dsh-err)' }}>−{totalDeleted}</span>
-            </span>
+            <>
+              <span className="text-[11px] dsh-text-ter tabular">{total} 文件</span>
+              {gitData?.countsDeferred ? (
+                <button type="button" className="dsh-key-btn px-2 py-1 text-[11px] dsh-text-sec disabled:opacity-50"
+                  title="仅统计当前页文件的增删行数" disabled={gitLoading}
+                  onClick={() => void loadGitChanges(offset, gitData.snapshotId, true)}>
+                  {counting && gitLoading ? '统计中…' : paged ? '统计本页行数' : '统计行数'}
+                </button>
+              ) : (
+                <span className="text-[11px] dsh-text-ter tabular">
+                  {paged ? '本页 ' : ''}<span style={{ color: 'var(--dsh-ok)' }}>+{totalAdded}{partial && '*'}</span>{' '}
+                  <span style={{ color: 'var(--dsh-err)' }}>−{totalDeleted}</span>
+                </span>
+              )}
+            </>
           )}
           <button
             type="button"
@@ -80,6 +112,7 @@ export function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewP
         </div>
       </div>
 
+      {counting && error && <p className="px-2 text-xs dsh-text-sec">统计行数失败：{error}</p>}
       {gitError && (
         <div
           className="rounded-[14px] px-3 py-2 text-xs"
@@ -93,7 +126,7 @@ export function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewP
         <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center text-xs dsh-text-ter">
           连接宿主机后可实时查看工作区 Git 改动与 Diff
         </div>
-      ) : gitLoading && !gitData ? (
+      ) : !gitData && !gitError ? (
         <div className="dsh-glass-card rounded-[14px] px-4 py-5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
           <span className="quiet-arc" />
           <span>正在检查工作区改动…</span>
@@ -107,8 +140,8 @@ export function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewP
         </div>
       ) : (
         <div className="space-y-2">
-          <PageNav label="改动文件" total={total} offset={gitData?.offset ?? offset}
-            limit={WORKSPACE_GIT_PAGE_SIZE} onChange={setOffset} />
+          <PageNav label="改动文件" total={total} offset={offset}
+            limit={WORKSPACE_GIT_PAGE_SIZE} onChange={next => void loadGitChanges(next, gitData?.snapshotId)} />
           {partial && <p className="text-[11px] dsh-text-sec">* 大文件新增行数仅统计已读取的部分</p>}
           {files.map((f) => {
             const key = fileKey(f);
@@ -151,9 +184,10 @@ export function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewP
                   </div>
                 </button>
                 <Collapse open={open}>
-                  {open && workspaceId && !gitLoading && !gitError && (
+                  {open && workspaceId && !gitError && (
                     <div className="dsh-hair-t">
-                      <GitPatch hostId={hostId} workspaceId={workspaceId} file={f} />
+                      <GitPatch key={revision} hostId={hostId} workspaceId={workspaceId} file={f}
+                        offset={offset} snapshotId={gitData?.snapshotId} showCounts={gitData?.countsDeferred} />
                     </div>
                   )}
                 </Collapse>
@@ -164,4 +198,4 @@ export function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewP
       )}
     </div>
   );
-}
+});

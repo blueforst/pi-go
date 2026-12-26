@@ -1,10 +1,12 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { WORKSPACE_GIT_PAGE_SIZE as PAGE, type WorkspaceGitChange, type WorkspaceGitChangesResult, type WorkspaceGitOptions } from '@pi-go/protocol';
+import type { WorkspaceGitChange, WorkspaceGitChangesResult, WorkspaceGitOptions } from '@pi-go/protocol';
 import { mapBatches } from './batches.js';
 import { readWorkspaceFile } from './files.js';
-import { GitCommand } from './git-command.js';
-import { changeCounts, parseNumstat, parseStatus } from './git-status.js';
+import { gitPage, type GitChangeCache } from './git-pages.js';
+import { changeCounts, changePaths, parseNumstat, pathBatches, type Counts } from './git-status.js';
+
+export { GitChangeCache } from './git-pages.js';
 
 const MAX_DIFF_CHARS = 32_000;
 const diff = ['diff', '--relative', '--no-ext-diff', '--no-textconv', '--find-renames', '--no-color'];
@@ -38,44 +40,46 @@ async function untracked(cwd: string, file: WorkspaceGitChange) {
 }
 
 export async function getWorkspaceGitChanges(
-  workspaceRoot: string, options: WorkspaceGitOptions = {}
+  workspaceRoot: string, options: WorkspaceGitOptions = {}, cache?: GitChangeCache
 ): Promise<WorkspaceGitChangesResult> {
-  const location = await new GitCommand(workspaceRoot).statusLocation();
-  if (!location) return { isGitRepo: false, branch: '', files: [] };
-  const { git, prefix } = location;
-  const status = await git.run(['status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind', '--untracked-files=all', '--', '.']);
-  const { branch, changes, oid } = parseStatus(status, prefix);
-  const totalFiles = changes.length;
-  const last = Math.max(0, Math.floor((totalFiles - 1) / PAGE)) * PAGE;
-  const offset = Math.max(0, Math.min(last, Math.floor((options.offset || 0) / PAGE) * PAGE));
-  // Resolve requested paths against this workspace's current status. Never pass
-  // an arbitrary name from a remote request as a Git pathspec.
-  const selected = options.file !== undefined
-    ? changes.filter(change => change.path === options.file) : changes.slice(offset, offset + PAGE);
-  const tracked = selected.some(change => change.status !== '?');
+  const page = await gitPage(workspaceRoot, options, cache);
+  if (!page) return { isGitRepo: false, branch: '', files: [] };
+  const { git, selected, oid, branch, offset, totalFiles, snapshotId } = page;
+  const result = { isGitRepo: true, branch, offset, totalFiles, ...(snapshotId && { snapshotId }) };
+  if (options.summaryOnly && options.deferCounts) {
+    const files = selected.map(change => ({ ...change, diff: '', diffDeferred: true, added: 0, deleted: 0 }));
+    return { ...result, files, countsDeferred: true };
+  }
+
+  const tracked = selected.filter(change => change.status !== '?');
   // An unborn branch has no HEAD. Ask Git for its empty tree without writing
   // an object or assuming a particular repository object format.
-  const base = oid || (tracked ? (await git.run(['hash-object', '-t', 'tree', '--stdin'])).trim() : '');
-  const single = selected.length === 1 ? selected[0] : undefined;
-  const scope = single ? (single.originalPath ? [single.originalPath, single.path] : [single.path]) : ['.'];
-  const stats = tracked
-    ? parseNumstat(await git.run([...diff, '--numstat', '-z', base, '--', ...scope]))
-    : new Map<string, { added: number; deleted: number }>();
+  const base = oid || (tracked.length ? (await git.run(['hash-object', '-t', 'tree', '--stdin'])).trim() : '');
+  const stats = new Map<string, Counts>();
+  if (options.summaryOnly) {
+    for (const paths of pathBatches(tracked)) {
+      const raw = await git.run([...diff, '--numstat', '-z', base, '--', ...paths]);
+      for (const [name, counts] of parseNumstat(raw)) stats.set(name, counts);
+    }
+  }
   const files = await mapBatches(selected, 3, async change => {
     const file: WorkspaceGitChange = {
       ...change, diff: '', added: 0, deleted: 0, ...(options.summaryOnly ? { diffDeferred: true } : {})
     };
     if (change.status === '?') {
       await untracked(git.cwd, file);
-    } else {
+    } else if (file.diffDeferred) {
       Object.assign(file, changeCounts(change, stats));
-      if (!file.diffDeferred) {
-        const paths = change.originalPath ? [change.originalPath, change.path] : [change.path];
-        preview(file, await git.run([...diff, base, '--', ...paths], { preview: true }));
-        if (!file.diff) file.diffWarning = '与提交版本没有文本差异，请检查暂存区是否有单独的改动';
-      }
+    } else {
+      // The extra NUL separates the complete --numstat records from the
+      // patch. Compute both in one Git process, including truncated previews.
+      const raw = await git.run([...diff, '--numstat', '-z', '--patch', base, '--', ...changePaths(change)], { preview: true });
+      const boundary = raw.indexOf('\0\0');
+      Object.assign(file, changeCounts(change, parseNumstat(boundary < 0 ? raw : raw.slice(0, boundary))));
+      if (boundary >= 0) preview(file, raw.slice(boundary + 2));
+      if (!file.diff) file.diffWarning = '与提交版本没有文本差异，请检查暂存区是否有单独的改动';
     }
     return file;
   });
-  return { isGitRepo: true, branch, offset, totalFiles, files };
+  return { ...result, files };
 }

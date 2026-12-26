@@ -1,7 +1,8 @@
 import type { WorkspaceGitChange } from '@pi-go/protocol';
+import type { GitCommand } from './git-command.js';
 
-type Change = Pick<WorkspaceGitChange, 'path' | 'originalPath' | 'status'>;
-type Counts = Pick<WorkspaceGitChange, 'added' | 'deleted'>;
+export type Change = Pick<WorkspaceGitChange, 'path' | 'originalPath' | 'status'>;
+export type Counts = Pick<WorkspaceGitChange, 'added' | 'deleted'>;
 
 // Porcelain v2 -z has a fixed field count followed by an unquoted filename.
 // Only consume the separators before the name. Whitespace is valid in a path.
@@ -14,32 +15,64 @@ function pathAfter(record: string, fields: number) {
   return record.slice(pos + 1);
 }
 
-export function parseStatus(raw: string, prefix: string) {
+export async function readStatus(
+  git: GitCommand, prefix: string, paths: string[], emit: (change: Change) => void
+) {
   let branch = 'HEAD';
   let oid = '';
-  const changes: Change[] = [];
-  const records = raw.split('\0');
-  for (let i = 0; i < records.length; i++) {
-    const row = records[i]!;
+  let moved: Change | null | undefined;
+  await git.status(paths, row => {
+    // A type-2 record consumes one more path, even if the destination
+    // falls outside our prefix. The second record may arrive much later.
+    if (moved !== undefined) {
+      if (moved) {
+        if (moved.status === 'R' && row.startsWith(prefix)) moved.originalPath = row.slice(prefix.length);
+        emit(moved);
+      }
+      moved = undefined;
+      return;
+    }
     if (row.startsWith('# branch.head ')) branch = row.slice('# branch.head '.length);
     if (row.startsWith('# branch.oid ')) oid = row.slice('# branch.oid '.length);
     const kind = row[0];
     const fields = kind === '1' ? 8 : kind === '2' ? 9 : kind === 'u' ? 10 : kind === '?' ? 1 : 0;
-    if (!fields) continue;
+    if (!fields) return;
     const xy = row.slice(2, 4);
     const name = pathAfter(row, fields);
-    const from = kind === '2' ? records[++i] : undefined;
-    if (!name.startsWith(prefix)) continue;
-    const change: Change = {
+    const change: Change | null = name.startsWith(prefix) ? {
       path: name.slice(prefix.length),
       status: kind === '?' ? '?' : kind === 'u' ? 'U' : xy.includes('R') ? 'R'
         : xy.includes('D') ? 'D' : xy.includes('A') || xy.includes('C') ? 'A' : 'M'
-    };
-    if (change.status === 'R' && from?.startsWith(prefix)) change.originalPath = from.slice(prefix.length);
-    changes.push(change);
-  }
+    } : null;
+    if (kind === '2') moved = change;
+    else if (change) emit(change);
+  });
+  if (moved !== undefined) throw new Error('Git 重命名记录不完整');
   if (branch === '(detached)') branch = oid.slice(0, 7) || 'HEAD';
-  return { branch, changes, oid: oid === '(initial)' ? '' : oid };
+  return { branch, oid: oid === '(initial)' ? '' : oid };
+}
+
+export function changePaths(change: Change) {
+  return change.originalPath ? [change.originalPath, change.path] : [change.path];
+}
+
+// Keep Git's command line below the Windows limit, including escaping and
+// quoting, without separating the two sides of a rename.
+export function* pathBatches(changes: Change[]) {
+  let paths: string[] = [];
+  let length = 0;
+  for (const change of changes) {
+    const names = changePaths(change);
+    const size = names.reduce((n, name) => n + name.length + 3, 0);
+    if (paths.length && length + size > 14_000) {
+      yield paths;
+      paths = [];
+      length = 0;
+    }
+    paths.push(...names);
+    length += size;
+  }
+  if (paths.length) yield paths;
 }
 
 export function parseNumstat(raw: string) {

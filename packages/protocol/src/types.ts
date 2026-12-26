@@ -333,6 +333,10 @@ export const WORKSPACE_GIT_PAGE_SIZE = 60;
 
 export type WorkspaceGitOptions = {
   summaryOnly?: boolean;
+  /** With summaryOnly, list paths and statuses without opening files to count lines. */
+  deferCounts?: boolean;
+  /** Reuse a short-lived listing. Send the displayed offset when expanding a file. */
+  snapshotId?: string;
   file?: string;
   offset?: number;
 };
@@ -354,6 +358,9 @@ export interface WorkspaceGitChangesResult {
   isGitRepo: boolean;
   branch: string;
   files: WorkspaceGitChange[];
+  snapshotId?: string;
+  /** added/deleted are placeholders until counts or an individual patch are requested. */
+  countsDeferred?: boolean;
   offset?: number;
   totalFiles?: number;
 }

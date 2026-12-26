@@ -161,6 +161,7 @@ Run `pnpm check:web` after a build for desktop and mobile browser smoke tests. I
 | --- | --- |
 | `node scripts/check-web.mjs --usage` | Usage charts in desktop, mobile and dark layouts |
 | `pnpm check:large-history --large` | Concurrent lists, pagination and usage over 81,000 synthetic turns |
+| `pnpm check:large-git` | Browser pagination, lazy patches and rendered row count with 48,000 modified and 12,000 untracked files in a temporary repository |
 | `pnpm check:pi-install` | Pi upgrade and rollback using a temporary local npm registry and test packages |
 | `pnpm check:attachments` | File reads and images through an installed Pi CLI |
 | `pnpm check:live-chat` | Browser, Relay and installed Pi CLI with a midstream disconnect and usage checks |

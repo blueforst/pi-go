@@ -1,0 +1,169 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WORKSPACE_GIT_PAGE_SIZE as PAGE } from '@pi-go/protocol';
+import { GitCommand } from '../workspace/git-command.js';
+import { getWorkspaceGitChanges, GitChangeCache } from '../workspace/git-changes.js';
+import { pathBatches, type Change } from '../workspace/git-status.js';
+import { makeRepo } from './helpers/git.js';
+
+const list = { summaryOnly: true, deferCounts: true };
+const doc = (n: number) => '文档 [' + String(n).padStart(3, '0') + '].txt';
+
+describe('demand-loaded Git pages', () => {
+  const cache = new GitChangeCache();
+  const cleanups: Array<() => void> = [];
+  function setup() {
+    const repo = makeRepo();
+    cleanups.push(repo.cleanup);
+    return repo;
+  }
+  afterEach(() => {
+    cache.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    while (cleanups.length) cleanups.pop()!();
+  });
+
+  it('shares concurrent scans and does no extra Git or untracked file reads when paging', async () => {
+    const { cwd, write } = setup();
+    for (let i = 0; i < PAGE * 2 + 3; ++i) write(doc(i), 'first\n');
+    const open = vi.spyOn(fs.promises, 'open');
+    const status = vi.spyOn(GitCommand.prototype, 'status');
+    const run = vi.spyOn(GitCommand.prototype, 'run');
+    const [a, b] = await Promise.all([getWorkspaceGitChanges(cwd, list, cache), getWorkspaceGitChanges(cwd, list, cache)]);
+    expect(a.snapshotId).toBeTruthy();
+    expect(b.snapshotId).toBe(a.snapshotId);
+    expect(a).toMatchObject({ offset: 0, totalFiles: 123, countsDeferred: true });
+    const page = { snapshotId: a.snapshotId, offset: PAGE * 2 };
+    const end = await getWorkspaceGitChanges(cwd, { ...list, ...page, offset: 999 }, cache);
+    expect(end.offset).toBe(PAGE * 2);
+    expect(end.files.map(f => f.path)).toEqual([doc(120), doc(121), doc(122)]);
+    expect(end.files.every(f => f.diffDeferred && !f.diff)).toBe(true);
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls.map(([args]) => args[0])).toEqual(['rev-parse']);
+    expect(open).not.toHaveBeenCalled();
+
+    write(doc(120), 'fresh\n');
+    const patch = await getWorkspaceGitChanges(cwd, { ...page, file: doc(120) }, cache);
+    expect(patch.files).toMatchObject([{ diff: expect.stringContaining('+fresh'), added: 1 }]);
+    expect(status.mock.calls.at(-1)?.[0]).toEqual([doc(120)]);
+    expect(open).toHaveBeenCalledTimes(1);
+
+    const counts = await getWorkspaceGitChanges(cwd, { summaryOnly: true, ...page }, cache);
+    expect(counts.files.map(f => f.added)).toEqual([1, 1, 1]);
+    expect(counts.countsDeferred).toBeUndefined();
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(status.mock.calls.at(-1)?.[0]).toEqual(end.files.map(f => f.path));
+  });
+
+  it('scopes counts and patches to literal names, including both sides of a staged rename', async () => {
+    const { cwd, write, commit, git } = setup();
+    for (let i = 0; i < PAGE + 2; ++i) write(doc(i), 'line ' + i + '\n');
+    write('old', 'keep this\n');
+    commit();
+    for (let i = 0; i < PAGE + 2; ++i) write(doc(i), 'after\n');
+    git('mv', 'old', 'a [renamed]');
+    const run = vi.spyOn(GitCommand.prototype, 'run');
+    const page = await getWorkspaceGitChanges(cwd, list, cache);
+    expect(page.files[0]).toMatchObject({ status: 'R', originalPath: 'old', path: 'a [renamed]' });
+    const stats = () => run.mock.calls.map(([args]) => args).filter(args => args.includes('--numstat'));
+    expect(stats()).toHaveLength(0);
+    const { snapshotId } = page;
+    const counted = await getWorkspaceGitChanges(cwd, { snapshotId, summaryOnly: true }, cache);
+    expect(counted.files[1]).toMatchObject({ added: 1, deleted: 1 });
+    expect(stats()).toHaveLength(1);
+    const args = stats()[0]!;
+    expect(args.slice(args.indexOf('--') + 1)).toEqual(['old', ...page.files.map(f => f.path)]);
+    const patch = await getWorkspaceGitChanges(cwd, { snapshotId, file: 'a [renamed]' }, cache);
+    expect(patch.files[0]?.diff).toContain('rename from old');
+    expect(stats()[1]?.slice(-2)).toEqual(['old', 'a [renamed]']);
+  });
+
+  it('rejects stale and foreign file names and never uses a client-supplied pathspec', async () => {
+    const { cwd, write } = setup();
+    const other = setup();
+    write('gone', 'discarded\n');
+    other.write('other', 'other\n');
+    const { snapshotId } = await getWorkspaceGitChanges(cwd, list, cache);
+    const status = vi.spyOn(GitCommand.prototype, 'status');
+    const open = vi.spyOn(fs.promises, 'open');
+    for (const file of ['../outside', '.', ':(glob)**', 'not-present']) {
+      expect((await getWorkspaceGitChanges(cwd, { snapshotId, file }, cache)).files).toEqual([]);
+    }
+    expect(status).not.toHaveBeenCalled();
+    fs.unlinkSync(path.join(cwd, 'gone'));
+    expect((await getWorkspaceGitChanges(cwd, { snapshotId, file: 'gone' }, cache)).files).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
+    const foreign = await getWorkspaceGitChanges(other.cwd, { ...list, snapshotId }, cache);
+    expect(foreign.snapshotId).not.toBe(snapshotId);
+    expect(foreign.files.map(f => f.path)).toEqual(['other']);
+    expect((await getWorkspaceGitChanges(cwd, list, cache)).files).toEqual([]);
+  });
+
+  it('refreshes expired, evicted or explicitly invalidated snapshots and clamps after removal', async () => {
+    const { cwd, write } = setup();
+    write('keep', 'first');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const page = await getWorkspaceGitChanges(cwd, list, cache);
+    write('next', 'second');
+    const old = { ...list, snapshotId: page.snapshotId, offset: PAGE };
+    expect((await getWorkspaceGitChanges(cwd, old, cache)).totalFiles).toBe(1);
+    vi.advanceTimersByTime(91_000);
+    const fresh = await getWorkspaceGitChanges(cwd, old, cache);
+    expect(fresh).toMatchObject({ totalFiles: 2, offset: 0 });
+    expect(fresh.snapshotId).not.toBe(page.snapshotId);
+    for (let i = 0; i < 4; i++) await getWorkspaceGitChanges(cwd, list, cache);
+    const evicted = await getWorkspaceGitChanges(cwd, { ...old, snapshotId: fresh.snapshotId }, cache);
+    expect(evicted.snapshotId).not.toBe(fresh.snapshotId);
+    cache.clear();
+    fs.unlinkSync(path.join(cwd, 'next'));
+    const cleared = await getWorkspaceGitChanges(cwd, { ...old, snapshotId: evicted.snapshotId }, cache);
+    expect(cleared.totalFiles).toBe(1);
+  });
+
+  it('renews an expired panel once for multiple patches and merges no paths from other pages', async () => {
+    const { cwd, write } = setup();
+    for (let i = 0; i < PAGE + 2; i++) write(doc(i), 'contents ' + i);
+    const { snapshotId } = await getWorkspaceGitChanges(cwd, list, cache);
+    const status = vi.spyOn(GitCommand.prototype, 'status');
+    cache.clear();
+    const request = { snapshotId, offset: PAGE };
+    const first = await getWorkspaceGitChanges(cwd, { ...request, file: doc(60) }, cache);
+    const second = await getWorkspaceGitChanges(cwd, { ...request, file: doc(61) }, cache);
+    expect(first.snapshotId).not.toBe(snapshotId);
+    expect(second.snapshotId).toBe(first.snapshotId);
+    expect(first.files[0]?.diff).toContain('+contents 60');
+    expect(second.files[0]?.diff).toContain('+contents 61');
+    expect((await getWorkspaceGitChanges(cwd, { ...request, file: doc(0) }, cache)).files).toEqual([]);
+    expect(status.mock.calls.map(([paths]) => paths)).toEqual([[], [doc(61)]]);
+  });
+
+  it('keeps exact totals for indexes larger than the cache and does not retain partial scans', async () => {
+    const { cwd } = setup();
+    const name = '目录/'.repeat(350);
+    const status = vi.spyOn(GitCommand.prototype, 'status').mockImplementationOnce(async (_, emit) => {
+      emit('? partial');
+      throw new Error('interrupted');
+    }).mockImplementation(async (_, emit) => {
+      for (let i = 0; i < 13_000; i++) emit('? ' + name + i);
+    });
+    await expect(getWorkspaceGitChanges(cwd, list, cache)).rejects.toThrow('interrupted');
+    const page = await getWorkspaceGitChanges(cwd, { ...list, offset: 12_000 }, cache);
+    expect(page).toMatchObject({ totalFiles: 13_000, offset: 12_000 });
+    expect(page.files).toHaveLength(PAGE);
+    expect(page.files[0]?.path).toBe(name + '12000');
+    expect(page.snapshotId).toBeUndefined();
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+
+  it('fits a full page of long paths into bounded batches without splitting renames', () => {
+    const files: Change[] = Array.from({ length: PAGE }, (_, n) => ({
+      status: 'R', originalPath: 'a'.repeat(240) + n, path: 'b'.repeat(240) + n
+    }));
+    const batches = [...pathBatches(files)];
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.every(names => names.length % 2 === 0 && names.join(' ').length <= 14_000)).toBe(true);
+    expect(batches.flat()).toEqual(files.flatMap(f => [f.originalPath, f.path]));
+  });
+});

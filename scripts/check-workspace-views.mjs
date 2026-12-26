@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 function git(cwd, ...args) {
   return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-    '-c', 'commit.gpgSign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', timeout: 8000 }).trim();
+    '-c', 'commit.gpgSign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', timeout: 60_000 }).trim();
 }
 
 function repository(host, root, name) {
@@ -20,9 +20,25 @@ function repository(host, root, name) {
   return host.store.addWorkspace(dir, name);
 }
 
+const gitFile = i => '项目 [' + String(i).padStart(5, '0') + '] & 产品说明.md';
+
+// Enough tracked changes to exceed a 4 MiB porcelain stream. Do the setup
+// before pairing so slow disks cannot interfere with connection timeouts.
+function largeRepository(host, root) {
+  const repo = repository(host, root, 'large');
+  const file = i => join(repo.path, 'group-' + String(Math.floor(i / 500)).padStart(3, '0'), gitFile(i));
+  for (let i = 0; i < 120; ++i) mkdirSync(join(repo.path, 'group-' + String(i).padStart(3, '0')));
+  for (let i = 0; i < 48_000; ++i) writeFileSync(file(i), 'original\n');
+  git(repo.path, 'add', '.');
+  git(repo.path, 'commit', '-qm', 'base');
+  for (let i = 0; i < 60_000; ++i) writeFileSync(file(i), 'edited-' + i + '\n');
+  return repo;
+}
+
 export async function checkWorkspaceViews(browser, host, root, until) {
   const first = repository(host, root, 'alpha');
   const second = repository(host, root, 'beta');
+  const large = process.argv.includes('--workspace') && process.argv.includes('--large') && largeRepository(host, root);
   const many = join(second.path, 'many');
   mkdirSync(many);
   writeFileSync(join(second.path, '.git', 'info', 'exclude'), '/many/\n');
@@ -32,11 +48,17 @@ export async function checkWorkspaceViews(browser, host, root, until) {
   const context = await browser.newContext({ viewport: { width: 1380, height: 890 }, reducedMotion: 'reduce' });
   const original = host.runRpc;
   const calls = [];
+  const times = [];
   let gate;
   host.runRpc = async function (req, device) {
     calls.push(req);
     const delay = gate && req.method === gate.method && req.params.workspaceId === first.id ? gate : null;
+    const start = performance.now();
     const result = await original.call(this, req, device);
+    if (large && req.method === 'workspaces.gitChanges' && req.params.workspaceId === large.id) {
+      times.push(Number((performance.now() - start).toFixed(2)));
+      assert(result.files.length <= 60);
+    }
     if (delay) {
       delay.ready = true;
       await delay.wait;
@@ -117,6 +139,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert(await panel.locator('span').count() < 150, 'minified input generated too many tokens');
 
     await choose(first);
+    assert(!calls.some(req => req.method === 'workspaces.gitChanges'), 'a hidden Git tab triggered a status scan');
     hold('workspaces.gitChanges');
     await button('改动').click();
     await until(() => gate.ready, 'delayed Git diff');
@@ -126,21 +149,45 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert(await label('beta.txt').isVisible(), 'a late Git diff replaced the active changes');
     assert(!await label('alpha.txt').isVisible());
     await label('+current-beta').waitFor();
-    assert(calls.some(req => req.method === 'workspaces.gitChanges' && req.params.summaryOnly));
+    const lists = () => calls.filter(req => req.method === 'workspaces.gitChanges' && req.params.summaryOnly);
+    assert(lists().at(-1).params.deferCounts);
     const patches = () => calls.filter(req => req.method === 'workspaces.gitChanges' && req.params.file);
     assert.equal(patches().at(-1).params.file, 'beta.txt');
+    assert(patches().at(-1).params.snapshotId);
     await label('beta.txt').click();
     const before = patches().length;
+    await label('统计行数').click();
+    await label('−1').waitFor();
+    assert.equal(patches().length, before, 'counting lines reopened a collapsed single file');
+    assert.equal(await label('beta.txt').locator('xpath=ancestor::button[1]').getAttribute('aria-expanded'), 'false');
     for (let i = 0; i < 68; i++) writeFileSync(join(second.path, 'item-' + String(i).padStart(2, '0')), 'added-' + i + '\n');
     await panel.getByTitle('刷新 Git 改动').click();
     const diffPages = panel.getByRole('navigation', { name: '改动文件' });
+    await diffPages.waitFor();
+    assert(!lists().at(-1).params.snapshotId, 'manual refresh must scan for new files');
+    await label('69 文件').waitFor();
     await diffPages.getByRole('button', { name: '下一页' }).click();
     await label('item-67').waitFor();
+    const secondPage = lists().at(-1).params;
+    assert(secondPage.snapshotId && secondPage.deferCounts && secondPage.offset === 60);
     assert.equal(patches().length, before, 'a collapsed patch was fetched');
     await label('item-67').click();
     await label('+added-67').waitFor();
     assert.equal(patches().length, before + 1);
     assert.equal(patches().at(-1).params.file, 'item-67');
+    assert.equal(patches().at(-1).params.offset, 60);
+    assert.equal(patches().at(-1).params.snapshotId, secondPage.snapshotId);
+    await label('统计本页行数').click();
+    await label('+9').waitFor();
+    assert.equal(lists().at(-1).params.snapshotId, secondPage.snapshotId);
+    assert.equal(lists().at(-1).params.deferCounts, false);
+    assert.equal(patches().length, before + 1, 'page statistics reloaded an active patch');
+    writeFileSync(join(second.path, 'item-67'), 'updated\n');
+    await panel.getByTitle('刷新 Git 改动').click();
+    await label('+updated').waitFor();
+    assert(!lists().at(-1).params.snapshotId);
+    assert.notEqual(patches().at(-1).params.snapshotId, secondPage.snapshotId);
+    assert.equal(patches().length, before + 2);
 
     await choose(first);
     hold('workspaces.gitBranches');
@@ -159,6 +206,40 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert.deepEqual(checkouts.map(req => req.params.workspaceId), [second.id]);
     assert.equal(git(first.path, 'branch', '--show-current'), 'branch-alpha');
     assert.equal(git(second.path, 'branch', '--show-current'), 'feature/only-for-beta');
+    if (large) {
+      await choose(large);
+      const count = patches().length;
+      await button('改动').click();
+      await label('60000 文件').waitFor({ timeout: 20_000 });
+      await label(gitFile(0)).waitFor();
+      const rows = panel.locator('button[aria-expanded]').filter({ hasText: '产品说明.md' });
+      assert.equal(await rows.count(), 60);
+      const input = diffPages.getByLabel('跳转到页码');
+      await input.fill('1000');
+      await input.press('Enter');
+      await label(gitFile(59_999)).waitFor();
+      assert.equal(await rows.count(), 60);
+      assert.equal(patches().length, count);
+      assert.equal(lists().at(-1).params.offset, 59_940);
+      const id = lists().at(-1).params.snapshotId;
+      assert(id);
+      await label(gitFile(59_940)).click();
+      await label('+edited-59940').waitFor();
+      assert.equal(patches().at(-1).params.snapshotId, id);
+      await input.fill('2');
+      await input.press('Enter');
+      await label(gitFile(60)).click();
+      await label('+edited-60').waitFor();
+      assert.equal(patches().length, count + 2);
+      assert.equal(patches().at(-1).params.snapshotId, id);
+      assert.equal(await rows.count(), 60);
+      assert.equal(times.length, 5, 'expected one listing, two pages, two patches');
+      if (process.env.PI_GO_SCREENSHOTS) {
+        mkdirSync(process.env.PI_GO_SCREENSHOTS, { recursive: true });
+        await panel.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'git-large.png') });
+      }
+      console.log('PASS 60000 changes, 60 mounted rows, Host ms [open, page 1000, untracked, page 2, tracked]', times);
+    }
     assert.deepEqual(errors, []);
     console.log('PASS workspace isolation, pages, 100k lines, minified file, delayed previews, Git diff, branches and checkout');
   } finally {
