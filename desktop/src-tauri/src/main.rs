@@ -1,9 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod command_capture;
 mod host_bundle;
 mod runtime_install;
 
-use command_group::{CommandGroup, GroupChild};
+use command_group::GroupChild;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -167,12 +168,11 @@ fn resolve_login_shell_path() -> Option<String> {
     #[cfg(unix)]
     {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-        let output = Command::new(shell)
-            .args(["-lc", "printf %s \"$PATH\""])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
+        let output = command_capture::output(
+            Command::new(shell).args(["-lc", "printf %s \"$PATH\""]),
+            Duration::from_secs(5),
+        )
+        .ok()?;
         if output.status.success() {
             let s = String::from_utf8(output.stdout).ok()?;
             if !s.trim().is_empty() {
@@ -292,10 +292,13 @@ fn cli_command(bin: &Path, path_env: &str) -> Command {
 }
 
 fn run_command_capture(bin: &Path, args: &[&str], path_env: &str) -> Result<String, String> {
-    let out = cli_command(bin, path_env)
-        .args(args)
-        .output()
-        .map_err(|e| format!("Failed to invoke {}: {e}", bin.display()))?;
+    let timeout = match args.first().copied() {
+        Some("install") => Duration::from_secs(15 * 60),
+        Some("view") => Duration::from_secs(20),
+        _ => Duration::from_secs(15),
+    };
+    let out = command_capture::output(cli_command(bin, path_env).args(args), timeout)
+        .map_err(|e| format!("无法运行 {} ({e})", bin.display()))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     let combined = if stdout.is_empty() {
@@ -1145,12 +1148,8 @@ fn check_host_port(port: u16) -> Result<(), String> {
 }
 
 fn launch_host(cmd: &mut Command, port: u16) -> Result<ManagedHost, String> {
-    let mut group = cmd.group();
-    #[cfg(windows)]
-    group.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
-    let process = group
-        .spawn()
-        .map_err(|e| format!("启动本机 pi-go-host 失败 ({e})"))?;
+    let process =
+        command_capture::spawn_group(cmd).map_err(|e| format!("启动本机 pi-go-host 失败 ({e})"))?;
     let mut host = ManagedHost { process, port };
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
