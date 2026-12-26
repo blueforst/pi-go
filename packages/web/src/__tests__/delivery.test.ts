@@ -11,6 +11,16 @@ describe('ambiguous task delivery', () => {
     expect(lookup).toHaveBeenCalledWith(send.mock.calls[0]![0]);
   });
 
+  it('recovers handled commands without waiting for a model run or resending', async () => {
+    const delivery = new SessionDelivery();
+    const send = vi.fn(async () => { throw new DeliveryUnknownError('offline'); });
+    const lookup = async () => ({ state: 'accepted' as const, sessionId: 's', disposition: 'handled' as const });
+    await expect(delivery.send('command', send, lookup)).resolves.toMatchObject({
+      recovered: true, disposition: 'handled', sessionId: 's'
+    });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('a manual retry only checks status while delivery is unresolved', async () => {
     const delivery = new SessionDelivery();
     const send = vi.fn(async (_id: string) => { throw new DeliveryUnknownError('offline'); });

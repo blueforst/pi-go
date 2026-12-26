@@ -9,4 +9,4 @@ export function operationFingerprint(value: unknown): string {
 export type OperationStatus =
   | { state: 'unknown' | 'pending' }
   | { state: 'failed'; error: string }
-  | { state: 'accepted'; sessionId: string };
+  | { state: 'accepted'; sessionId: string; disposition?: 'handled' };

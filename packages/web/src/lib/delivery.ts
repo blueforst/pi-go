@@ -64,7 +64,10 @@ export class SessionDelivery {
     const status = await lookup(entry.id).catch(() => null);
     if (status?.state === 'accepted') {
       this.forget(entry);
-      return { sessionId: status.sessionId, recovered: true, retried: Boolean(previous) } as T;
+      return {
+        sessionId: status.sessionId, recovered: true, retried: Boolean(previous),
+        ...(status.disposition === 'handled' ? { disposition: 'handled' } : {})
+      } as T;
     }
     if (status?.state === 'failed') {
       this.forget(entry);

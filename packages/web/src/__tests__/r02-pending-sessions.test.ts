@@ -82,6 +82,27 @@ describe('R02: pending session isolation, unique binding, and no pending-* RPCs'
     connectedSpy = null;
   });
 
+  it('returns to idle for commands handled without a run, including a lost acknowledgement', async () => {
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockImplementation(async req => {
+      if (req.method === 'sessions.create') return { sessionId: 'cmd', result: { disposition: 'handled' } };
+      if (req.method === 'sessions.get') return { entries: [], running: false, totalTurns: 0 };
+      return { recovered: true, disposition: 'handled' };
+    });
+    rpcSpy = rpc;
+    const state = useAppStore.getState;
+    const chat = () => state().hosts[0]!.chats[0]!;
+    expect(state().sendMessageOrCommand('/custom-command')).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(chat()).toMatchObject({ id: 'cmd', status: 'idle', totalTurns: 0, turns: [] });
+    expect(state().sendMessageOrCommand('also consumed by extension')).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(chat()).toMatchObject({ status: 'idle', totalTurns: 0, turns: [] });
+    const sent = rpc.mock.calls.find(([request]) => request.method === 'sessions.prompt');
+    expect(sent?.[0]).toEqual({ method: 'sessions.prompt', params: { sessionId: 'cmd', text: 'also consumed by extension' } });
+  });
+
   it('does not overwrite pending-* chats when another session C emits text or rename events', () => {
     const mk = (id: string) => ({
       id,

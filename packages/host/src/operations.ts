@@ -54,7 +54,11 @@ export class OperationLog {
       const sessionId = req.method === 'sessions.create'
         ? (result as { sessionId: string }).sessionId
         : req.params.sessionId;
-      receipt.status = { state: 'accepted', sessionId };
+      // Extensions can consume input without starting a run or emitting a
+      // terminal event. Retain that fact without retaining response content.
+      const reply = req.method === 'sessions.create' ? (result as { result?: unknown }).result : result;
+      const handled = (reply as { disposition?: string } | undefined)?.disposition === 'handled';
+      receipt.status = { state: 'accepted', sessionId, ...(handled ? { disposition: 'handled' } : {}) };
       return result;
     } catch (err) {
       receipt.status = { state: 'failed', error: String(err instanceof Error ? err.message : err).slice(0, 512) };

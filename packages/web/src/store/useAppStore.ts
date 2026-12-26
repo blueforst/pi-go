@@ -1390,15 +1390,37 @@ async function requestSessionAbort(hostId: string, chatId: string) {
   }
 }
 
+// An extension may consume a prompt without adding a user message or
+// starting a model run. Only remove the optimistic turn for that request.
+function finishHandledPrompt(chat: ChatItem, turnId: string): ChatItem {
+  const last = chat.turns.at(-1);
+  if (!last || last.id !== turnId || last.reply || last.thinking || last.streamingStart || last.steps.length) return chat;
+  return {
+    ...chat,
+    status: 'idle', queuedMsg: null, turns: chat.turns.slice(0, -1),
+    ...(chat.totalTurns !== undefined ? { totalTurns: Math.max(0, chat.totalTurns - 1) } : {})
+  };
+}
+
 async function sendFollowUp(hostId: string, sessionId: string, text: string, streamingBehavior: 'steer' | 'followUp') {
   const { getState, setState } = useAppStore;
   const generation = hydrationSeq;
   if (!currentHostConnection(hostId, generation)) return;
   try {
-    const result = await liveTransport.rpc<{ ok?: boolean }>({
+    const result = await liveTransport.rpc<{ ok?: boolean; disposition?: string }>({
       method: 'sessions.prompt', params: { sessionId, text, streamingBehavior }
     });
     if (result?.ok === false) throw new Error('宿主机未确认发送');
+    if (result?.disposition === 'handled') {
+      if (!currentHostConnection(hostId, generation)) return;
+      setState(s => ({
+        hosts: s.hosts.map(h => h.id !== hostId ? h : {
+          ...h, chats: h.chats.map(c => c.id === sessionId && c.queuedMsg === text ? { ...c, queuedMsg: null } : c)
+        })
+      }));
+      if (getState().activeChatId === sessionId) getState().showToast('Pi 扩展已处理这条输入');
+      return;
+    }
     if (currentHostConnection(hostId, generation) && getState().activeChatId === sessionId) {
       getState().showToast(streamingBehavior === 'followUp' ? '已加入发送队列' : '已插话');
     }
@@ -2742,7 +2764,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
 
       void liveTransport
-        .rpc<{ sessionId: string; recovered?: boolean; retried?: boolean }>({
+        .rpc<{
+          sessionId: string; recovered?: boolean; retried?: boolean;
+          disposition?: string; result?: { disposition?: string };
+        }>({
           method: 'sessions.create',
           params: {
             workspaceId: wsId,
@@ -2756,6 +2781,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           rebindComposerDraft(host.id, tempId, realSessionId);
           // Reconnection may have already loaded the real session before
           // the user checked a pending request. Never append a duplicate row.
+          const handled = res.result?.disposition === 'handled' || res.disposition === 'handled';
           const refresh = res.recovered && (res.retried || !earlySessionEvents.has(realSessionId));
           set((cur) => ({
             activeChatId: cur.activeChatId === tempId ? realSessionId : cur.activeChatId,
@@ -2767,7 +2793,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                     chats: h.chats.some(c => c.id === realSessionId)
                       ? h.chats.filter(c => c.id !== tempId)
                       : h.chats.map(c => c.id === tempId
-                        ? { ...c, id: realSessionId, createFailed: false, loaded: !refresh }
+                        ? { ...(handled ? finishHandledPrompt(c, turn.id) : c), id: realSessionId, createFailed: false, loaded: !refresh }
                         : c)
                   }
             )
@@ -2779,6 +2805,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             if (unsent) restoreComposerDraft(host.id, realSessionId, unsent, true);
             return;
           }
+          if (handled && get().activeChatId === realSessionId) get().showToast('Pi 扩展已处理这条输入');
           // Replay any early host events that arrived for realSessionId before sessions.create returned
           const bucket = earlySessionEvents.get(realSessionId);
           if (bucket) {
@@ -3209,9 +3236,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     void liveTransport
-      .rpc<{ retried?: boolean }>({ method: 'sessions.prompt', params: { sessionId: curChat.id, text } })
+      .rpc<{ retried?: boolean; disposition?: string }>({ method: 'sessions.prompt', params: { sessionId: curChat.id, text } })
       .then((result) => {
-        if (!result?.retried || get().activeHostId !== host.id) return;
+        if (!currentHostConnection(host.id, generation)) return;
+        if (result?.disposition === 'handled') {
+          set(cur => ({
+            hosts: cur.hosts.map(h => h.id !== host.id ? h : {
+              ...h, chats: h.chats.map(c => c.id !== curChat.id ? c : finishHandledPrompt(c, nextTurn.id))
+            })
+          }));
+          if (get().activeChatId === curChat.id) get().showToast('Pi 扩展已处理这条输入');
+        }
+        if (!result?.retried) return;
         // A status check succeeded. No new agent events will be emitted.
         set(cur => ({
           hosts: cur.hosts.map(h => h.id !== host.id ? h : {

@@ -59,6 +59,20 @@ describe('Host recovery', () => {
     expect(log.status('A', 'o').state).toBe('unknown');
   });
 
+  it('recovers a handled disposition without retaining the extension output', async () => {
+    const log = new OperationLog();
+    const result = { disposition: 'handled', data: 'not part of the receipt' };
+    await log.execute('A', {
+      id: 'create', operationId: 'one', method: 'sessions.create', params: { workspaceId: 'ws', prompt: '/command' }
+    }, async () => ({ sessionId: 's', result }));
+    await log.execute('A', {
+      id: 'prompt', operationId: 'two', method: 'sessions.prompt', params: { sessionId: 's', text: '/command' }
+    }, async () => result);
+    for (const id of ['one', 'two']) {
+      expect(log.status('A', id)).toEqual({ state: 'accepted', sessionId: 's', disposition: 'handled' });
+    }
+  });
+
   it('blocks reuse and mutation after a watchdog timeout until the old process really exits', async () => {
     vi.useFakeTimers();
     const indexer = new ReadOnlySessionIndexer(path.join(root, 'sessions'));
