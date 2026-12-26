@@ -614,7 +614,7 @@ fn start_local_host(
         let path_env = dependencies::host_path(&desktop_runtime_root(), path_env);
 
         let host = resolve_local_host_binary(&managed_host_dir(), &path_env).ok_or_else(|| {
-            "未检测到本机 pi-go-host，请先在「设置 → 本机 Host 与 Pi 内核」中点击一键安装 Host"
+            "未检测到本机 pi-go-host，请先在「设置 → 本机 Host 与 Pi 内核」中点击「安装内置 Host」"
                 .to_string()
         })?;
 

@@ -91,7 +91,10 @@ export function createConnections(transport: ConnectionTransport, bridge: Bridge
       onDisconnected: (reason, intentional) => {
         if (!current()) return;
         if (!attempt.target) attempt.pair?.finish(intentional ? undefined : reason || '配对连接已断开');
-        else disconnected(reason);
+        else {
+          disconnected(reason);
+          if (!intentional && isLocalHostRoute(attempt.relay)) void get().checkDesktopHostExit(current);
+        }
       },
       onError: message => {
         if (!current()) return;

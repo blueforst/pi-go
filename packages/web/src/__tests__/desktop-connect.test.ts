@@ -521,6 +521,56 @@ describe('Desktop routing', () => {
     }
   });
 
+  it('only pauses retries for a confirmed local exit on the same disconnected attempt', async () => {
+    const { liveTransport, useAppStore } = await import('../store/useAppStore');
+    const initial = useAppStore.getState();
+    const direct = 'ws://127.0.0.1:8912/ws/direct';
+    const route = vi.spyOn(liveTransport, 'activeRelayUrl', 'get').mockReturnValue(direct);
+    const state = vi.spyOn(liveTransport, 'state', 'get').mockReturnValue('disconnected');
+    const disconnect = vi.spyOn(liveTransport, 'disconnect').mockImplementation(() => {});
+    const localHostStatus = vi.fn().mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ running: true }).mockResolvedValue({ running: false });
+    const bridge = {
+      kind: 'desktop-tauri', localHostStatus,
+      getDesktopEnvStatus: vi.fn().mockResolvedValue({
+        hostRunning: true, hostPid: 12, hostDirectUrl: 'http://127.0.0.1:8912', piVersion: '1.12.0'
+      }),
+      startLocalHost: vi.fn().mockResolvedValue({ running: true, pid: 13, directUrl: 'http://127.0.0.1:8912' })
+    };
+    vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: bridge });
+    useAppStore.setState({ showToast: vi.fn(), hosts: [], activeHostId: '' });
+    try {
+      const actions = useAppStore.getState();
+      const check = () => actions.checkDesktopHostExit(() => true);
+      await actions.fetchDesktopEnvStatus();
+      await check(); // native status unavailable
+      await check(); // process still running
+      await actions.checkDesktopHostExit(() => false); // manual reconnect
+      const switched = check();
+      route.mockReturnValue('http://127.0.0.1:8912');
+      await switched;
+      await check(); // local Relay
+      expect(localHostStatus).toHaveBeenCalledTimes(4);
+      route.mockReturnValue(direct);
+      const recovered = check();
+      state.mockReturnValue('ready');
+      await recovered;
+      state.mockReturnValue('disconnected');
+      const stale = check();
+      await actions.startDesktopLocalHost();
+      await stale;
+      expect(disconnect).not.toHaveBeenCalled();
+      expect(useAppStore.getState().desktopEnv?.hostPid).toBe(13);
+      await check();
+      expect(disconnect).toHaveBeenCalledWith('本机 Host 已停止', { notify: false });
+      expect(useAppStore.getState().desktopEnv).toMatchObject({ hostRunning: false, piVersion: '1.12.0' });
+      expect(useAppStore.getState().desktopEnv?.hostPid).toBeUndefined();
+      expect(bridge.getDesktopEnvStatus).toHaveBeenCalledOnce();
+    } finally {
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('ignores an outdated environment probe that finishes after startup', async () => {
     const { useAppStore } = await import('../store/useAppStore');
     let finish!: (result: { hostRunning: boolean }) => void;

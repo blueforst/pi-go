@@ -7,7 +7,7 @@ import type { HostActionContext } from './actionContext';
 import type { AppState } from './types';
 
 type Actions = Pick<AppState, 'fetchDesktopEnvStatus' | 'repairDesktopDependencies' | 'installDesktopLocalHost' |
-  'installOrUpdateDesktopPi' | 'startDesktopLocalHost' | 'stopDesktopLocalHost'>;
+  'installOrUpdateDesktopPi' | 'startDesktopLocalHost' | 'stopDesktopLocalHost' | 'checkDesktopHostExit'>;
 
 type RuntimeTask = NonNullable<AppState['desktopRuntimeTask']>;
 const installMessages = {
@@ -19,7 +19,7 @@ const installMessages = {
 
 interface DesktopContext extends Pick<HostActionContext, 'get' | 'set'> {
   bridge: Pick<PlatformBridge, 'getDesktopEnvStatus' | 'getDesktopPiLatestVersion' | 'installLocalHost' | 'installOrUpdateLocalPi' |
-    'repairLocalDependencies' | 'startLocalHost' | 'stopLocalHost'>;
+    'repairLocalDependencies' | 'startLocalHost' | 'stopLocalHost' | 'localHostStatus'>;
   transport: Pick<PiGoTransport, 'activeRelayUrl' | 'state' | 'disconnect'>;
 }
 
@@ -169,12 +169,14 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
     });
   }
 
-  async function recordHostStatus(status: LocalHostStatus) {
+  function recordHostStatus(status: LocalHostStatus) {
     // Starting and stopping change process state only. The native result
     // already includes it, so preserve dependency and registry information.
     const env = get().desktopEnv;
     if (!env) {
-      await fetchDesktopEnvStatus({ silent: true });
+      // A cold start from the welcome screen has no cached tool versions.
+      // Read them in parallel with the already-ready trusted connection.
+      void fetchDesktopEnvStatus({ silent: true });
       return;
     }
     set({ desktopEnv: {
@@ -240,7 +242,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
           get().showToast(`启动本机 Host 失败：${message}`);
           return;
         }
-        await recordHostStatus(status);
+        recordHostStatus(status);
         if (!status.running) {
           set({ desktopHostStartError: '本机 Host 未能启动' });
           get().showToast('本机 Host 未能启动');
@@ -261,6 +263,28 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
       });
     },
 
+    checkDesktopHostExit: async isCurrent => {
+      const route = transport.activeRelayUrl;
+      const inspect = bridge.localHostStatus;
+      if (!inspect || !localHostPort(route) || busy()) return;
+      const seq = probeId;
+      const status = await inspect().catch(() => null);
+      // Leave retries alone on a transient socket failure. A new launch,
+      // manual reconnect or Host switch also supersedes this observation.
+      if (status?.running !== false || seq !== probeId || !isCurrent() ||
+          transport.state !== 'disconnected' || transport.activeRelayUrl !== route) return;
+      const reason = '本机 Host 已停止';
+      transport.disconnect(reason, { notify: false });
+      ++probeId;
+      localProbe = undefined;
+      set(s => ({
+        desktopEnvLoading: false,
+        desktopEnv: s.desktopEnv && { ...s.desktopEnv, hostRunning: false, hostPid: undefined, hostDirectUrl: undefined },
+        hosts: s.hosts.map(h => h.id === s.activeHostId && h.relayUrl === route
+          ? { ...h, status: 'offline' as const, shortStatus: reason } : h)
+      }));
+    },
+
     stopDesktopLocalHost: async () => {
       const stopHost = bridge.stopLocalHost;
       if (!stopHost) return;
@@ -270,7 +294,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
           const port = localHostPort(route);
           const managedUrl = get().desktopEnv?.hostDirectUrl;
           const status = await stopHost();
-          await recordHostStatus(status);
+          recordHostStatus(status);
           if (!status.running && port && (!managedUrl || managedUrl === `http://127.0.0.1:${port}`) &&
               transport.activeRelayUrl === route) {
             transport.disconnect('本机 Host 已停止');

@@ -208,7 +208,15 @@ impl LocalHostState {
 fn check_host_port(port: u16) -> Result<(), String> {
     TcpListener::bind(("127.0.0.1", port))
         .map(|_| ())
-        .map_err(|e| format!("本机端口 {port} 已被占用或无法监听，请更换端口 ({e})"))
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AddrInUse => {
+                format!("本机端口 {port} 已被占用。请释放端口后重试，或在「高级安装与启动选项」中更换端口。")
+            }
+            std::io::ErrorKind::PermissionDenied => {
+                format!("没有权限监听本机端口 {port}，请在「高级安装与启动选项」中更换端口。")
+            }
+            _ => format!("无法监听本机端口 {port} ({e})"),
+        })
 }
 
 // HTTP/1.0 with Connection: close keeps these small loopback responses unchunked.
@@ -353,7 +361,9 @@ setTimeout(() => process.exit(1), 10000);
     fn refuses_an_occupied_port_and_unrelated_http_response() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        assert!(check_host_port(port).is_err());
+        let message = check_host_port(port).unwrap_err();
+        assert!(message.contains(&port.to_string()));
+        assert!(message.contains("更换端口"));
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = [0; 256];

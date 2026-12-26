@@ -299,6 +299,7 @@ export interface AppState {
     hostName?: string;
   }) => Promise<void>;
   stopDesktopLocalHost: () => Promise<void>;
+  checkDesktopHostExit: (isCurrent: () => boolean) => Promise<void>;
   fetchHostPiInfo: (opts?: {
     checkLatest?: boolean;
     packageName?: string;

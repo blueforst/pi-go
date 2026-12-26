@@ -187,6 +187,7 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
       let first = true;
       let stopped = sessionStorage.getItem('testHostStopped') === '1';
       let registryChecked = false;
+      window.reportLocalExit = () => { stopped = true; };
       window.__TAURI_INTERNALS__ = {
         transformCallback() { return 1; },
         unregisterCallback() {},
@@ -211,6 +212,9 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
             return { running: true, directUrl: base };
           }
           if (stopped && command === 'desktop_env_status') throw new Error('probe unavailable');
+          if (command === 'desktop_env_status' && window.startPorts?.length === 2) {
+            await new Promise(resolve => { window.finishPostStartProbe = resolve; });
+          }
           if (command === 'desktop_pi_latest_version' && !registryChecked) {
             registryChecked = true;
             return new Promise(resolve => { window.finishVersionCheck = resolve; });
@@ -324,8 +328,24 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
     await page.evaluate(() => window.finishStart());
     await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
     assert.deepEqual(sockets, [directUrl, directUrl]);
-    assert.deepEqual(errors, []);
+    await page.evaluate(() => window.finishPostStartProbe());
     console.log('PASS desktop welcome starts the saved port on demand and reconnects without pairing again');
+    const dropChannel = () => {
+      assert.equal(host.directWss.clients.size, 1);
+      [...host.directWss.clients][0].terminate();
+    };
+    // A transient socket failure should still recover without user action.
+    dropChannel();
+    await button('重新连接').waitFor();
+    await button('重新连接').waitFor({ state: 'hidden' });
+    assert.equal(sockets.length, 3);
+    await page.evaluate(() => window.reportLocalExit());
+    dropChannel();
+    await button('启动并重连').waitFor();
+    await page.waitForTimeout(1200); // Longer than the first retry delay.
+    assert.equal(sockets.length, 3, 'repeated connection attempts after confirmed process exit');
+    assert.deepEqual(errors, []);
+    console.log('PASS desktop retries transient socket failures and pauses after the managed process exits');
   } finally {
     host.runRpc = original;
     await context.close();
