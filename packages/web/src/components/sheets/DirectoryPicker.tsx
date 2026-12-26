@@ -1,3 +1,4 @@
+import { isImeKey } from '../../lib/keyboard';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Check, FolderPlus, FolderSimple, X } from '@phosphor-icons/react';
 import { workspaceName, workspacePathKey } from '../../lib/workspacePath';
@@ -168,7 +169,8 @@ export function DirectoryPicker({ closing, close }: SheetProps) {
             value={newDirName}
             onChange={(e) => setNewDirName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if (isImeKey(e.nativeEvent)) return;
+              if (e.key === 'Enter') {
                 e.preventDefault();
                 void createRemoteSubdir();
               } else if (e.key === 'Escape') {

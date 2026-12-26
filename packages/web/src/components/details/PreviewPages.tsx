@@ -1,3 +1,4 @@
+import { isImeKey } from '../../lib/keyboard';
 import { useMemo, useState, type ReactNode } from 'react';
 import { CaretLeft, CaretRight } from '@phosphor-icons/react';
 
@@ -27,7 +28,7 @@ export function PageNav({ label, total, offset, limit, onChange }: PageNavProps)
           className="w-10 text-center rounded-md py-0.5 font-mono bg-[var(--dsh-pill-bg)]"
           onFocus={e => e.currentTarget.select()}
           onKeyDown={e => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) {
               jump(e.currentTarget.value);
               e.currentTarget.blur();
             }

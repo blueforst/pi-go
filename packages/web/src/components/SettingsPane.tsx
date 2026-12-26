@@ -1,3 +1,4 @@
+import { isImeKey } from '../lib/keyboard';
 import { useCallback, useRef, useState, useLayoutEffect } from 'react';
 import { ArrowCounterClockwise, ArrowLeft, Check } from '@phosphor-icons/react';
 import { useAppStore } from '../store/useAppStore';
@@ -81,7 +82,7 @@ export function SettingsPane() {
   // when Escape immediately follows the host's save acknowledgement.
   useLayoutEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || isImeKey(e)) return;
       const st = useAppStore.getState();
       if (st.activeSheet || st.pendingUiRequests.length > 0) return;
 

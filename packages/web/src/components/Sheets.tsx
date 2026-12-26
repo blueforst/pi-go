@@ -1,3 +1,4 @@
+import { isImeKey } from '../lib/keyboard';
 import { useEffect, useState } from 'react';
 import { useAppFields } from '../store/useAppFields';
 import { DirectoryPicker } from './sheets/DirectoryPicker';
@@ -38,7 +39,7 @@ export function Sheets() {
   useEffect(() => {
     if (!activeSheet && !activeExtReq) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !isImeKey(e)) {
         e.preventDefault();
         if (activeExtReq && !activeSheet) {
           void respondExtensionUi(activeExtReq, { cancelled: true });

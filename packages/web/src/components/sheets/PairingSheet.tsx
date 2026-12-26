@@ -1,3 +1,4 @@
+import { isImeKey } from '../../lib/keyboard';
 import { useEffect, useState } from 'react';
 import { X } from '@phosphor-icons/react';
 import { relayAddress } from '../../lib/connectionAddress';
@@ -137,7 +138,7 @@ export function PairingSheet({ closing, close }: SheetProps) {
               if (pairError) setPairError(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void startPair();
+              if (e.key === 'Enter' && !e.repeat && !isImeKey(e.nativeEvent)) void startPair();
             }}
             placeholder="例如 A7K9-M2QX"
             aria-invalid={pairError ? 'true' : 'false'}

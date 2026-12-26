@@ -42,7 +42,7 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     }
     const result = await original.call(this, req, device);
     if (req.method === 'attachments.begin') replies.push(result);
-    if (gate && req.method === 'attachments.write') {
+    if (gate && req.method === gate.method) {
       gate.ready = true;
       await gate.wait;
     }
@@ -52,10 +52,10 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     if (payload.type === 'prompt') sent.push({ sid, cwd, ...payload });
     return originalSend.call(this, sid, cwd, payload, ...rest);
   };
-  const hold = () => {
+  const hold = (method = 'attachments.write') => {
     let release;
     const wait = new Promise(resolve => { release = resolve; });
-    gate = { release, wait, ready: false };
+    gate = { release, wait, ready: false, method };
   };
   const free = () => { gate?.release(); gate = null; };
   try {
@@ -94,6 +94,32 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     await button('连接并绑定宿主机').click();
     await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
     await selectWorkspace(workspace);
+    await editor.fill('输入法确认');
+    const ignored = await editor.evaluate(input => {
+      const enter = props => input.dispatchEvent(new KeyboardEvent('keydown', {
+        bubbles: true, cancelable: true, key: 'Enter', ...props
+      }));
+      return [enter({ isComposing: true }), enter({ keyCode: 229 })];
+    });
+    assert.deepEqual(ignored, [true, true], 'IME confirmation was intercepted');
+    await editor.dispatchEvent('keydown', { key: 'Enter', repeat: true });
+    assert.equal(await editor.inputValue(), '输入法确认', 'held Enter sent another message');
+    await editor.press('End');
+    await editor.press('Shift+Enter');
+    assert.equal(await editor.inputValue(), '输入法确认\n');
+    await editor.fill('');
+    const offTargetDrop = await page.evaluate(() => {
+      const files = new DataTransfer();
+      files.items.add(new File(['local'], '不要打开.txt'));
+      const text = new DataTransfer();
+      text.setData('text/plain', 'normal text drag');
+      return [files, text].flatMap(dataTransfer => ['dragover', 'drop'].map(type => {
+        const event = new DragEvent(type, { dataTransfer, cancelable: true, bubbles: true });
+        document.body.dispatchEvent(event);
+        return event.defaultPrevented;
+      }));
+    });
+    assert.deepEqual(offTargetDrop, [true, true, false, false], 'only file navigation should be blocked off target');
     const file = { name: '随机 & 100%.bin', mimeType: 'application/octet-stream', buffer: randomBytes(401_235) };
     await choose([file, { name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) }]);
     await button('移除附件 empty.txt').click();
@@ -153,7 +179,19 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       assert.equal(sent.length, 0);
       assert.equal(await editor.inputValue(), '核对附件');
     }
+    hold('sessions.create');
     await button('发送').click();
+    await until(() => gate.ready, 'new chat receipt blocked');
+    await button('停止生成').waitFor();
+    await editor.press('Enter');
+    assert.equal(await page.getByText('新对话创建完成后将请求中止').count(), 0,
+      'an empty Enter must not cancel a pending reply');
+    await editor.fill('/compact');
+    await editor.press('Enter');
+    await page.getByText(/请稍候再执行压缩/).first().waitFor();
+    assert.equal(await editor.inputValue(), '/compact', 'a rejected slash command discarded the draft');
+    await editor.fill('');
+    free();
     await until(() => sent.length === 1, 'new chat with attachments');
     await button('复制附件路径 粘贴图片.png').waitFor();
     await tray.waitFor({ state: 'hidden' });

@@ -1,3 +1,4 @@
+import { isImeKey } from '../lib/keyboard';
 import { ActionMenu } from './ui/ActionMenu';
 import { useSessionListHosts } from '../store/useAppFields';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -132,7 +133,7 @@ export function Sidebar({
   useEffect(() => {
     if (!hostPopoverOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+      if (e.key === 'Escape' && !isImeKey(e)) {
         e.preventDefault();
         e.stopPropagation();
         setHostPopoverOpen(false);
@@ -160,7 +161,7 @@ export function Sidebar({
   useEffect(() => {
     if (!wsPopoverOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+      if (e.key === 'Escape' && !isImeKey(e)) {
         e.preventDefault();
         e.stopPropagation();
         setWsPopoverOpen(false);
@@ -617,6 +618,7 @@ export function Sidebar({
                     onChange={(e) => setRenameDraft(e.target.value)}
                     onBlur={() => commitRename(c.id)}
                     onKeyDown={(e) => {
+                      if (isImeKey(e.nativeEvent)) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         commitRename(c.id);

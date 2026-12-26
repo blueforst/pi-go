@@ -53,7 +53,16 @@ export async function checkChatHistory(browser, host, width) {
     await more.click();
     await menu.getByText('删除会话', { exact: true }).waitFor();
     await menu.getByText('重命名').click();
-    await page.locator('.dsh-session-tile input').first().press('Escape');
+    const rename = page.locator('.dsh-session-tile input').first();
+    await rename.fill('候选词');
+    const composing = await rename.evaluate(input => ['Enter', 'Escape'].flatMap(key =>
+      [{ isComposing: true }, { keyCode: 229 }].map(props => input.dispatchEvent(new KeyboardEvent('keydown', {
+        key, bubbles: true, cancelable: true, ...props
+      })))
+    ));
+    assert(composing.every(Boolean), 'renaming must not interpret IME confirmation or cancellation');
+    assert.equal(await rename.inputValue(), '候选词');
+    await rename.press('Escape');
     await tile.getByText(/聊天记录回归/).first().click();
 
     const scroll = page.locator('[data-chat-scroll]');

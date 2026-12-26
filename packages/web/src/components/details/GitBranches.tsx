@@ -1,3 +1,4 @@
+import { isImeKey } from '../../lib/keyboard';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, CaretRight, GitBranch, GitCommit, MagnifyingGlass, Plus } from '@phosphor-icons/react';
 import type { WorkspaceGitBranchesResult } from '@pi-go/protocol';
@@ -106,7 +107,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
               value={newBranchName}
               onChange={(e) => setNewBranchName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing && newBranchName.trim()) {
+                if (e.key === 'Enter' && !isImeKey(e.nativeEvent) && newBranchName.trim()) {
                   void handleCheckoutBranch(newBranchName, true);
                 }
               }}

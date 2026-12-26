@@ -1,3 +1,4 @@
+import { isImeKey } from '../lib/keyboard';
 import { AttachmentPicker, AttachmentTray, DropHint, UserMessage } from './composer/Attachments';
 import { useAttachmentComposer } from './composer/useAttachmentComposer';
 import { useHostInfo } from '../store/useAppFields';
@@ -175,7 +176,7 @@ export function ChatPane({
   useEffect(() => {
     if (!turnActionConfirm) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !turnActionConfirm.busy) {
+      if (e.key === 'Escape' && !isImeKey(e) && !turnActionConfirm.busy) {
         e.preventDefault();
         setTurnActionConfirm(null);
       }
@@ -206,7 +207,7 @@ export function ChatPane({
   useEffect(() => {
     if (!modelPopOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setModelPopOpen(false);
+      if (e.key === 'Escape' && !isImeKey(e)) setModelPopOpen(false);
     };
     const onPointer = (e: PointerEvent) => {
       if (modelPopRef.current && !modelPopRef.current.contains(e.target as Node)) setModelPopOpen(false);
@@ -223,7 +224,7 @@ export function ChatPane({
   useEffect(() => {
     if (!wsPopOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setWsPopOpen(false);
+      if (e.key === 'Escape' && !isImeKey(e)) setWsPopOpen(false);
     };
     const onPointer = (e: PointerEvent) => {
       if (wsPopRef.current && !wsPopRef.current.contains(e.target as Node)) setWsPopOpen(false);
@@ -553,10 +554,6 @@ export function ChatPane({
   };
 
   const handleSubmit = () => {
-    if (showStop) {
-      abortActiveChat();
-      return;
-    }
     const text = inputText.trim();
     if (uploading || (!text && !hasAttachments)) return;
     if (!hasAttachments && text === '/model') {
@@ -580,9 +577,23 @@ export function ChatPane({
     }
   };
 
+  const selectSlashCommand = (name: string) => {
+    if (name === '/name') setInputText('/name ');
+    else if (name === '/model') {
+      setInputText('');
+      setModelPopOpen(true);
+    } else if (sendMessageOrCommand(name) !== false) {
+      setInputText('');
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Respect IME composition (Chinese/Japanese/Korean input methods)
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (isImeKey(e.nativeEvent)) return;
+    if (e.key === 'Enter' && !e.shiftKey && e.repeat) {
+      e.preventDefault();
+      return;
+    }
 
     if (slashMatches.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -609,17 +620,7 @@ export function ChatPane({
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         const picked = slashMatches[slashIdx];
-        if (picked) {
-          if (picked.name === '/name') {
-            setInputText('/name ');
-          } else if (picked.name === '/model') {
-            setInputText('');
-            setModelPopOpen(true);
-          } else {
-            sendMessageOrCommand(picked.name);
-            setInputText('');
-          }
-        }
+        if (picked) selectSlashCommand(picked.name);
         return;
       }
     }
@@ -1308,14 +1309,7 @@ export function ChatPane({
                 }}
                 type="button"
                 onClick={() => {
-                  if (cmd.name === '/name') setInputText('/name ');
-                  else if (cmd.name === '/model') {
-                    setInputText('');
-                    setModelPopOpen(true);
-                  } else {
-                    sendMessageOrCommand(cmd.name);
-                    setInputText('');
-                  }
+                  selectSlashCommand(cmd.name);
                   inputRef.current?.focus();
                 }}
                 className="w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left pressable hover:bg-[var(--dsh-pill-bg)]"
@@ -1393,7 +1387,7 @@ export function ChatPane({
 
             <button
               type="button"
-              onClick={handleSubmit}
+              onClick={showStop ? () => void abortActiveChat() : handleSubmit}
               disabled={uploading || (!showStop && !inputText.trim() && !hasAttachments)}
               className={`w-8 h-8 rounded-full dsh-accent-btn flex items-center justify-center shrink-0 ${showStop ? 'dsh-running-ring' : ''}`}
               title={showStop ? '停止生成' : '发送'}

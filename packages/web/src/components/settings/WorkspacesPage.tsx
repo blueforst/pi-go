@@ -1,3 +1,4 @@
+import { isImeKey } from '../../lib/keyboard';
 import { useAppFields, useSessionListHosts } from '../../store/useAppFields';
 import { selectActiveHost } from '../../store/sessionSelectors';
 import React, { useEffect, useState } from 'react';
@@ -25,7 +26,7 @@ export function WorkspacesPage() {
   useEffect(() => {
     if (!renamingWsId) return;
     const cancel = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || useAppStore.getState().activeSheet) return;
+      if (e.key !== 'Escape' || isImeKey(e) || e.defaultPrevented || useAppStore.getState().activeSheet) return;
       e.preventDefault();
       setRenamingWsId(null);
     };
@@ -143,6 +144,7 @@ export function WorkspacesPage() {
                               autoFocus
                               onChange={(e) => setRenameWsDraft(e.target.value)}
                               onKeyDown={(e) => {
+                                if (isImeKey(e.nativeEvent)) return;
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
                                   void commitWsRename();

@@ -1,3 +1,4 @@
+import { isImeKey } from '../../lib/keyboard';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SheetFrame } from '../sheets/SheetFrame';
@@ -34,7 +35,7 @@ export function ConfirmRemoval({ title, description, remove }: Props) {
       </button>
       {open && createPortal(
         <div onKeyDown={event => {
-          if (event.nativeEvent.isComposing) return;
+          if (isImeKey(event.nativeEvent)) return;
           if (event.key === 'Escape') {
             event.preventDefault();
             if (!busy) setOpen(false);

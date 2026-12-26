@@ -72,6 +72,22 @@ export function App() {
   );
 
   useEffect(() => {
+    // Outside the chat drop target a browser may navigate to the file,
+    // losing both the current connection and all in-memory drafts.
+    const preventFileNavigation = (event: DragEvent) => {
+      if (event.defaultPrevented || !event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      if (event.type === 'dragover') event.dataTransfer.dropEffect = 'none';
+    };
+    window.addEventListener('dragover', preventFileNavigation);
+    window.addEventListener('drop', preventFileNavigation);
+    return () => {
+      window.removeEventListener('dragover', preventFileNavigation);
+      window.removeEventListener('drop', preventFileNavigation);
+    };
+  }, []);
+
+  useEffect(() => {
     void bootstrapConnection();
     let lastUpdateCheckAt = Date.now();
     const resume = () => {

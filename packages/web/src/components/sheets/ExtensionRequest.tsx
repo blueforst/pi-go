@@ -1,3 +1,4 @@
+import { isImeKey } from '../../lib/keyboard';
 import { useState } from 'react';
 import { X } from '@phosphor-icons/react';
 import { selectActiveHost } from '../../store/sessionSelectors';
@@ -80,7 +81,7 @@ export function ExtensionRequest({ activeExtReq }: { activeExtReq: ExtensionUiRe
             onChange={(e) => setExtDraft(e.target.value)}
             placeholder={placeholder}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+              if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) {
                 e.preventDefault();
                 void respondExtensionUi(activeExtReq, { value: extDraft });
               }

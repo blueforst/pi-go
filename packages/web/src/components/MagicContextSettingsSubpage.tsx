@@ -1,3 +1,4 @@
+import { isImeKey } from '../lib/keyboard';
 import { ToggleSwitch } from './ui/ToggleSwitch';
 import React, { useContext, useMemo, useState } from 'react';
 import {
@@ -628,7 +629,7 @@ function ModelSpecBlock({
               value={fallbackDraft}
               onChange={(e) => setFallbackDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' && !e.repeat && !isImeKey(e.nativeEvent)) {
                   e.preventDefault();
                   addFallback(fallbackDraft);
                 }

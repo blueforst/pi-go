@@ -1,3 +1,4 @@
+import { isImeKey } from '../../lib/keyboard';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -35,7 +36,7 @@ export function ActionMenu({ anchor, label, align = 'start', onDismiss, children
     };
     const close = () => dismiss.current();
     const keydown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (isImeKey(e)) return;
       if (e.key === 'Escape' || e.key === 'Tab') {
         if (e.key === 'Escape') {
           e.preventDefault();
