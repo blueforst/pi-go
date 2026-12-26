@@ -123,6 +123,10 @@ async function checkViewport(browser, relay, host, config, width) {
     await until(() => JSON.parse(readFileSync(config.authPath, 'utf8'))['ui-check'].key === 'second-draft', 'provider save');
     await button('修改').waitFor();
     assert.equal(await key.inputValue(), '');
+    assert.equal(await key.evaluate(el => {
+      el.focus();
+      return document.activeElement === el;
+    }), false, 'Collapsed credential fields must not receive focus');
     await page.reload();
     await page.getByText(/已连接宿主机/).first().waitFor();
     await openSettings();

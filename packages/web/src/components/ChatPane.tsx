@@ -1,3 +1,4 @@
+import { Collapse } from './ui/Collapse';
 import { restoreComposerDraft, useComposerDraft } from '../store/composerDrafts';
 import { selectHostInfo, selectActiveChat } from '../store/sessionSelectors';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -280,15 +281,13 @@ const ChatTurnRow = memo(function ChatTurnRow({
                   <CaretRight size={13} className={`dsh-text-ter dsh-chevron shrink-0 ${thinkingOpen ? 'rotate-90' : ''}`} />
                 </button>
                 {thinkingMounted && (
-                  <div className="dsh-collapse" data-open={thinkingOpen ? 'true' : 'false'}>
-                    <div className="dsh-collapse-inner">
-                      <div className="dsh-stream-guide pt-0.5 pb-1.5">
-                        <div className="text-[12.5px] dsh-text-sec leading-relaxed select-text whitespace-pre-wrap break-words">
-                          {turn.thinking}
-                        </div>
+                  <Collapse open={thinkingOpen}>
+                    <div className="dsh-stream-guide pt-0.5 pb-1.5">
+                      <div className="text-[12.5px] dsh-text-sec leading-relaxed select-text whitespace-pre-wrap break-words">
+                        {turn.thinking}
                       </div>
                     </div>
-                  </div>
+                  </Collapse>
                 )}
               </div>
             )}
@@ -313,79 +312,75 @@ const ChatTurnRow = memo(function ChatTurnRow({
             )}
 
             {turn.steps.length > 0 && traceMounted && (
-              <div className="dsh-collapse" data-open={shouldShowTrace ? 'true' : 'false'}>
-                <div className="dsh-collapse-inner space-y-0.5">
-                  {hiddenStepCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setStepWindow((w) => w + STEP_WINDOW_STEP)}
-                      className="dsh-stream-row inline-flex items-center gap-1.5 text-left text-[11.5px] font-medium"
-                      style={{ color: 'var(--dsh-accent)' }}
-                    >
-                      <span className="w-5 h-5 flex items-center justify-center shrink-0">
-                        <ArrowUp size={12} />
-                      </span>
-                      <span>
-                        展开更早 {Math.min(STEP_WINDOW_STEP, hiddenStepCount)} 步（上方还有 {hiddenStepCount} 步）
-                      </span>
-                    </button>
-                  )}
-                  <div className="dsh-step-list space-y-0.5">
-                  {visibleSteps.map((st, offset) => {
-                    const idx = hiddenStepCount + offset;
-                    const key = `${chatId}:${turn.id}:${idx}`;
-                    const open = Boolean(openSteps[idx]);
-                    const detailMounted = Boolean(mountedSteps[idx]);
-                    const [addPart, delPart] = (st.diff ?? '').split(' ');
-                    return (
-                      <div key={key} className="dsh-step-item min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMountedSteps((m) => (m[idx] ? m : { ...m, [idx]: true }));
-                            setOpenSteps((m) => ({ ...m, [idx]: !m[idx] }));
-                          }}
-                          aria-expanded={st.detail ? open : undefined}
-                          className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
-                        >
-                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                            <span className="w-5 h-5 flex items-center justify-center shrink-0">
-                              {st.isError ? <WarningCircle size={15} style={{ color: 'var(--dsh-err)' }} /> : renderStepIcon(st.kind)}
-                            </span>
-                            <span className="text-[12.5px] dsh-text-sec shrink-0">{STEP_LABELS[st.kind]}</span>
-                            <span className="text-[11.5px] dsh-text-ter font-mono truncate">{st.text}</span>
-                          </div>
-                          <span className="flex items-center gap-1.5 shrink-0">
-                            {st.running ? (
-                              <span className="quiet-arc shrink-0" />
-                            ) : st.diff ? (
-                              <span className="text-[11.5px] font-mono tabular">
-                                <span style={{ color: 'var(--dsh-ok)' }}>{addPart}</span>
-                                {delPart && delPart !== '-0' && (
-                                  <span style={{ color: 'var(--dsh-err)' }} className="ml-1">{delPart.replace('-', '−')}</span>
-                                )}
-                              </span>
-                            ) : !st.running && typeof st.durationMs === 'number' && st.durationMs >= 1000 ? (
-                              <span className="text-[10.5px] tabular dsh-text-ter">{(st.durationMs / 1000).toFixed(1)}s</span>
-                            ) : null}
-                            {st.detail && (
-                              <CaretRight size={11} className={`dsh-text-ter dsh-chevron opacity-60 ${open ? 'rotate-90' : ''}`} />
-                            )}
+              <Collapse open={shouldShowTrace} contentClassName="space-y-0.5">
+                {hiddenStepCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setStepWindow((w) => w + STEP_WINDOW_STEP)}
+                    className="dsh-stream-row inline-flex items-center gap-1.5 text-left text-[11.5px] font-medium"
+                    style={{ color: 'var(--dsh-accent)' }}
+                  >
+                    <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                      <ArrowUp size={12} />
+                    </span>
+                    <span>
+                      展开更早 {Math.min(STEP_WINDOW_STEP, hiddenStepCount)} 步（上方还有 {hiddenStepCount} 步）
+                    </span>
+                  </button>
+                )}
+                <div className="dsh-step-list space-y-0.5">
+                {visibleSteps.map((st, offset) => {
+                  const idx = hiddenStepCount + offset;
+                  const key = `${chatId}:${turn.id}:${idx}`;
+                  const open = Boolean(openSteps[idx]);
+                  const detailMounted = Boolean(mountedSteps[idx]);
+                  const [addPart, delPart] = (st.diff ?? '').split(' ');
+                  return (
+                    <div key={key} className="dsh-step-item min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMountedSteps((m) => (m[idx] ? m : { ...m, [idx]: true }));
+                          setOpenSteps((m) => ({ ...m, [idx]: !m[idx] }));
+                        }}
+                        aria-expanded={st.detail ? open : undefined}
+                        className="dsh-stream-row w-full flex items-center justify-between gap-2 text-left"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                            {st.isError ? <WarningCircle size={15} style={{ color: 'var(--dsh-err)' }} /> : renderStepIcon(st.kind)}
                           </span>
-                        </button>
-                        {st.detail && detailMounted && (
-                          <div className="dsh-collapse" data-open={open ? 'true' : 'false'}>
-                            <div className="dsh-collapse-inner">
-                              <ToolStepDetail step={st} />
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                  </div>
+                          <span className="text-[12.5px] dsh-text-sec shrink-0">{STEP_LABELS[st.kind]}</span>
+                          <span className="text-[11.5px] dsh-text-ter font-mono truncate">{st.text}</span>
+                        </div>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          {st.running ? (
+                            <span className="quiet-arc shrink-0" />
+                          ) : st.diff ? (
+                            <span className="text-[11.5px] font-mono tabular">
+                              <span style={{ color: 'var(--dsh-ok)' }}>{addPart}</span>
+                              {delPart && delPart !== '-0' && (
+                                <span style={{ color: 'var(--dsh-err)' }} className="ml-1">{delPart.replace('-', '−')}</span>
+                              )}
+                            </span>
+                          ) : !st.running && typeof st.durationMs === 'number' && st.durationMs >= 1000 ? (
+                            <span className="text-[10.5px] tabular dsh-text-ter">{(st.durationMs / 1000).toFixed(1)}s</span>
+                          ) : null}
+                          {st.detail && (
+                            <CaretRight size={11} className={`dsh-text-ter dsh-chevron opacity-60 ${open ? 'rotate-90' : ''}`} />
+                          )}
+                        </span>
+                      </button>
+                      {st.detail && detailMounted && (
+                        <Collapse open={open}>
+                          <ToolStepDetail step={st} />
+                        </Collapse>
+                      )}
+                    </div>
+                  );
+                })}
                 </div>
-              </div>
+              </Collapse>
             )}
           </div>
         )}

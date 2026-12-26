@@ -1,3 +1,4 @@
+import { ToggleSwitch } from './ui/ToggleSwitch';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowClockwise,
@@ -25,21 +26,7 @@ import {
   type PiSettingsState,
   type PiTransportMode
 } from '@pi-go/protocol';
-import type { SettingsHeaderSaveState } from './settingsSave';
-
-function ToggleSwitch({ on }: { on: boolean }) {
-  return (
-    <span
-      className="dsh-toggle-track w-[42px] h-[25px] rounded-full p-[2.5px] inline-flex items-center shrink-0"
-      style={{ background: on ? 'var(--dsh-accent)' : 'var(--dsh-pill-bg)' }}
-    >
-      <span
-        className="dsh-toggle-knob w-5 h-5 rounded-full bg-white shadow-sm"
-        style={{ transform: `translateX(${on ? '17px' : '0px'})` }}
-      />
-    </span>
-  );
-}
+import { useSettingsSave, type SettingsHeaderSaveState } from './settingsSave';
 
 interface ToolMeta {
   id: PiBuiltinToolName;
@@ -232,27 +219,18 @@ export function PiSettingsSubpage({
   };
 
   const headerVisible = Boolean(connected && piSettings && !isHostInheriting);
-  const saveActionRef = useRef<() => Promise<boolean>>(async () => false);
-  const revertActionRef = useRef<() => void>(() => {});
-  saveActionRef.current = handleSave;
-  revertActionRef.current = () => {
-    setDraft(clonePiRuntimeProfile(serverBaseline));
-    setExcludeInput(serverBaseline.excludeTools.join(', '));
-  };
-
-  useEffect(() => {
-    onHeaderSaveStateChange?.({
-      visible: headerVisible,
-      dirty: isDirty,
-      saving,
-      disabled: controlsDisabled,
-      label: isHostScope ? '保存' : piSettings?.relaySynced ? '保存并同步' : '保存',
-      onSave: () => saveActionRef.current(),
-      onRevert: () => revertActionRef.current()
-    });
-  }, [onHeaderSaveStateChange, headerVisible, isDirty, saving, controlsDisabled, isHostScope, piSettings?.relaySynced]);
-
-  useEffect(() => () => onHeaderSaveStateChange?.(null), [onHeaderSaveStateChange]);
+  useSettingsSave(onHeaderSaveStateChange, {
+    visible: headerVisible,
+    dirty: isDirty,
+    saving,
+    disabled: controlsDisabled,
+    label: isHostScope ? '保存' : piSettings?.relaySynced ? '保存并同步' : '保存',
+    onSave: handleSave,
+    onRevert: () => {
+      setDraft(clonePiRuntimeProfile(serverBaseline));
+      setExcludeInput(serverBaseline.excludeTools.join(', '));
+    }
+  });
 
   if (!connected) {
     return (
@@ -458,6 +436,7 @@ export function PiSettingsSubpage({
       ) : (
         <div className="dsh-glass-card rounded-[14px] p-3.5 space-y-2.5">
           <button
+            aria-pressed={piSettings.overrideEnabled}
             type="button"
             disabled={saving}
             onClick={() => void handleToggleHostOverride()}
@@ -523,6 +502,7 @@ export function PiSettingsSubpage({
 
           <div className="dsh-glass-card rounded-[14px] overflow-hidden">
             <button
+              aria-pressed={draft.toolsEnabled}
               type="button"
               disabled={controlsDisabled}
               onClick={() => updateDraft((p) => ({ ...p, toolsEnabled: !p.toolsEnabled }))}
@@ -582,6 +562,7 @@ export function PiSettingsSubpage({
                     <React.Fragment key={tool.id}>
                       <div className="dsh-settings-divider" />
                       <button
+                        aria-pressed={enabled}
                         type="button"
                         disabled={controlsDisabled}
                         onClick={() => toggleTool(tool.id)}
@@ -654,6 +635,7 @@ export function PiSettingsSubpage({
 
           <div className="dsh-glass-card rounded-[14px] overflow-hidden">
             <button
+              aria-pressed={draft.extensionsEnabled}
               type="button"
               disabled={controlsDisabled}
               onClick={() => updateDraft((p) => ({ ...p, extensionsEnabled: !p.extensionsEnabled }))}
@@ -674,6 +656,7 @@ export function PiSettingsSubpage({
                   <React.Fragment key={ext.id}>
                     <div className="dsh-settings-divider" />
                     <button
+                      aria-pressed={draft.builtinExtensions[ext.id]}
                       type="button"
                       disabled={controlsDisabled}
                       onClick={() =>
@@ -725,6 +708,7 @@ export function PiSettingsSubpage({
 
             <div className="dsh-settings-divider" />
             <button
+              aria-pressed={draft.skillsEnabled}
               type="button"
               disabled={controlsDisabled}
               onClick={() => updateDraft((p) => ({ ...p, skillsEnabled: !p.skillsEnabled }))}
@@ -741,6 +725,7 @@ export function PiSettingsSubpage({
               <>
                 <div className="dsh-settings-divider" />
                 <button
+                  aria-pressed={draft.enableSkillCommands}
                   type="button"
                   disabled={controlsDisabled}
                   onClick={() => updateDraft((p) => ({ ...p, enableSkillCommands: !p.enableSkillCommands }))}
@@ -757,6 +742,7 @@ export function PiSettingsSubpage({
 
             <div className="dsh-settings-divider" />
             <button
+              aria-pressed={draft.promptTemplatesEnabled}
               type="button"
               disabled={controlsDisabled}
               onClick={() =>
@@ -773,6 +759,7 @@ export function PiSettingsSubpage({
 
             <div className="dsh-settings-divider" />
             <button
+              aria-pressed={draft.contextFilesEnabled}
               type="button"
               disabled={controlsDisabled}
               onClick={() => updateDraft((p) => ({ ...p, contextFilesEnabled: !p.contextFilesEnabled }))}
@@ -796,6 +783,7 @@ export function PiSettingsSubpage({
 
           <div className="dsh-glass-card rounded-[14px] overflow-hidden">
             <button
+              aria-pressed={draft.autoCompaction}
               type="button"
               disabled={controlsDisabled}
               onClick={() => updateDraft((p) => ({ ...p, autoCompaction: !p.autoCompaction }))}
@@ -814,6 +802,7 @@ export function PiSettingsSubpage({
 
             <div className="dsh-settings-divider" />
             <button
+              aria-pressed={draft.autoRetry}
               type="button"
               disabled={controlsDisabled}
               onClick={() => updateDraft((p) => ({ ...p, autoRetry: !p.autoRetry }))}
@@ -888,6 +877,7 @@ export function PiSettingsSubpage({
 
             <div className="dsh-settings-divider" />
             <button
+              aria-pressed={draft.offline}
               type="button"
               disabled={controlsDisabled}
               onClick={() => updateDraft((p) => ({ ...p, offline: !p.offline }))}
@@ -925,6 +915,7 @@ export function PiSettingsSubpage({
 
             <div className="dsh-settings-divider" />
             <button
+              aria-pressed={draft.autoResizeImages}
               type="button"
               disabled={controlsDisabled}
               onClick={() => updateDraft((p) => ({ ...p, autoResizeImages: !p.autoResizeImages }))}
@@ -939,6 +930,7 @@ export function PiSettingsSubpage({
 
             <div className="dsh-settings-divider" />
             <button
+              aria-pressed={draft.blockImages}
               type="button"
               disabled={controlsDisabled}
               onClick={() => updateDraft((p) => ({ ...p, blockImages: !p.blockImages }))}

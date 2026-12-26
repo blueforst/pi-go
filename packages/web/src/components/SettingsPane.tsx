@@ -1,3 +1,5 @@
+import { Collapse } from './ui/Collapse';
+import { ToggleSwitch } from './ui/ToggleSwitch';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -65,20 +67,6 @@ function maskHeaderVal(key: string, val: string): string {
     return val.length > 10 ? `${val.slice(0, 4)}…${val.slice(-3)}` : '••••••';
   }
   return val;
-}
-
-function ToggleSwitch({ on }: { on: boolean }) {
-  return (
-    <span
-      className="dsh-toggle-track w-[42px] h-[25px] rounded-full p-[2.5px] inline-flex items-center shrink-0"
-      style={{ background: on ? 'var(--dsh-accent)' : 'var(--dsh-pill-bg)' }}
-    >
-      <span
-        className="dsh-toggle-knob w-5 h-5 rounded-full bg-white shadow-sm"
-        style={{ transform: `translateX(${on ? '17px' : '0px'})` }}
-      />
-    </span>
-  );
 }
 
 function HeadersEditor({
@@ -1303,6 +1291,7 @@ export function SettingsPane() {
                         <React.Fragment key={r.title}>
                           {ri > 0 && <div className="dsh-settings-divider" />}
                           <button
+                            aria-pressed={r.toggle}
                             type="button"
                             onClick={r.onClick}
                             className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable dsh-row"
@@ -1638,64 +1627,62 @@ export function SettingsPane() {
                   </button>
                 </div>
 
-                <div className="dsh-collapse" data-open={addingProvider ? 'true' : 'false'}>
-                  <div className="dsh-collapse-inner">
-                    <div className="pt-2">
-                      <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold">添加自定义供应商</span>
-                          <span className="text-[11px] font-mono dsh-text-ter">~/.pi/agent/models.json</span>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                          <input value={newProvName} onChange={(e) => setNewProvName(e.target.value)} placeholder="显示名称（如 My Proxy）" className="rounded-xl px-3 py-2 text-xs focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                          <input value={newProvId} onChange={(e) => setNewProvId(e.target.value)} placeholder="Provider ID（如 my-proxy）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                          <select value={newProvApi} onChange={(e) => setNewProvApi(e.target.value)} className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }}>
-                            <option value="openai-completions">openai-completions</option>
-                            <option value="openai-responses">openai-responses</option>
-                            <option value="anthropic-messages">anthropic-messages</option>
-                          </select>
-                          <input value={newProvUrl} onChange={(e) => setNewProvUrl(e.target.value)} placeholder="Base URL（https://.../v1）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                        </div>
-                        <input type="password" value={newProvKey} onChange={(e) => setNewProvKey(e.target.value)} placeholder="API Key（可选）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                        <HeadersEditor rows={newProvHeaders} onChange={setNewProvHeaders} />
-                        <div className="flex justify-end gap-2 pt-1">
-                          <button type="button" onClick={() => setAddingProvider(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (!newProvName.trim() || !newProvUrl.trim()) {
-                                showToast('请至少填写名称和 Base URL');
-                                return;
-                              }
-                              const id = await addCustomProvider({
-                                name: newProvName,
-                                id: newProvId,
-                                api: newProvApi,
-                                baseUrl: newProvUrl,
-                                apiKey: newProvKey,
-                                headers: newProvHeaders.filter((h) => h.key.trim())
-                              });
-                              if (!id) return;
-                              setAddingProvider(false);
-                              setNewProvName('');
-                              setNewProvId('');
-                              setNewProvUrl('');
-                              setNewProvKey('');
-                              setNewProvHeaders([]);
-                              openProvider(id);
-                              setAddingModel(true);
-                            }}
-                            className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
-                          >
-                            创建并进入
-                          </button>
-                        </div>
+                <Collapse open={addingProvider}>
+                  <div className="pt-2">
+                    <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold">添加自定义供应商</span>
+                        <span className="text-[11px] font-mono dsh-text-ter">~/.pi/agent/models.json</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        <input value={newProvName} onChange={(e) => setNewProvName(e.target.value)} placeholder="显示名称（如 My Proxy）" className="rounded-xl px-3 py-2 text-xs focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                        <input value={newProvId} onChange={(e) => setNewProvId(e.target.value)} placeholder="Provider ID（如 my-proxy）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        <select value={newProvApi} onChange={(e) => setNewProvApi(e.target.value)} className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }}>
+                          <option value="openai-completions">openai-completions</option>
+                          <option value="openai-responses">openai-responses</option>
+                          <option value="anthropic-messages">anthropic-messages</option>
+                        </select>
+                        <input value={newProvUrl} onChange={(e) => setNewProvUrl(e.target.value)} placeholder="Base URL（https://.../v1）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      </div>
+                      <input type="password" value={newProvKey} onChange={(e) => setNewProvKey(e.target.value)} placeholder="API Key（可选）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      <HeadersEditor rows={newProvHeaders} onChange={setNewProvHeaders} />
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button type="button" onClick={() => setAddingProvider(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!newProvName.trim() || !newProvUrl.trim()) {
+                              showToast('请至少填写名称和 Base URL');
+                              return;
+                            }
+                            const id = await addCustomProvider({
+                              name: newProvName,
+                              id: newProvId,
+                              api: newProvApi,
+                              baseUrl: newProvUrl,
+                              apiKey: newProvKey,
+                              headers: newProvHeaders.filter((h) => h.key.trim())
+                            });
+                            if (!id) return;
+                            setAddingProvider(false);
+                            setNewProvName('');
+                            setNewProvId('');
+                            setNewProvUrl('');
+                            setNewProvKey('');
+                            setNewProvHeaders([]);
+                            openProvider(id);
+                            setAddingModel(true);
+                          }}
+                          className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                        >
+                          创建并进入
+                        </button>
                       </div>
                     </div>
                   </div>
-                </div>
+                </Collapse>
               </div>
 
               {!pq && pinnedModels.length > 0 && (
@@ -1914,69 +1901,67 @@ export function SettingsPane() {
                     </div>
                   )}
 
-                  <div className="dsh-collapse" data-open={editingAuth ? 'true' : 'false'}>
-                    <div className="dsh-collapse-inner">
-                      <div className="px-3 py-2 dsh-hair-t space-y-2" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 4%, transparent)' }}>
-                        <input value={editUrl} onChange={(e) => setEditUrl(e.target.value)} placeholder="Base URL（内置供应商可保持默认）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                        <input type="password" value={editKey} onChange={(e) => setEditKey(e.target.value)} placeholder="输入 API Key（留空保持原密钥）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                        {(activeProv.builtinHeaders?.length ?? 0) > 0 && (
-                          <div className="rounded-xl p-2.5 space-y-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
-                            <div className="text-[11px] dsh-text-ter">Pi 内置默认请求头（未覆盖时自动生效）</div>
-                            {activeProv.builtinHeaders!.map((h, i) => {
-                              const alreadyAdded = editHeaders.some((u) => u.key.trim().toLowerCase() === h.key.toLowerCase());
-                              return (
-                                <div key={i} className="flex items-center justify-between gap-2 text-[11.5px] font-mono">
-                                  <span className="truncate dsh-text-sec">{h.key}: <span className="dsh-text-ter">{h.value}</span></span>
-                                  <button
-                                    type="button"
-                                    disabled={alreadyAdded}
-                                    onClick={() => setEditHeaders([...editHeaders, { key: h.key, value: h.value }])}
-                                    className="px-2 py-0.5 rounded-full text-[10.5px] font-sans font-medium shrink-0 pressable disabled:opacity-45"
-                                    style={{ background: 'var(--dsh-glass-bg)', color: 'var(--dsh-accent)' }}
-                                  >
-                                    {alreadyAdded ? '已覆盖' : '覆盖'}
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                        <HeadersEditor rows={editHeaders} onChange={setEditHeaders} />
-                        <div className="flex items-center justify-between gap-2">
+                  <Collapse open={editingAuth}>
+                    <div className="px-3 py-2 dsh-hair-t space-y-2" style={{ background: 'color-mix(in srgb, var(--dsh-accent) 4%, transparent)' }}>
+                      <input value={editUrl} onChange={(e) => setEditUrl(e.target.value)} placeholder="Base URL（内置供应商可保持默认）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      <input type="password" value={editKey} onChange={(e) => setEditKey(e.target.value)} placeholder="输入 API Key（留空保持原密钥）" className="w-full rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                      {(activeProv.builtinHeaders?.length ?? 0) > 0 && (
+                        <div className="rounded-xl p-2.5 space-y-1.5" style={{ background: 'var(--dsh-pill-bg)' }}>
+                          <div className="text-[11px] dsh-text-ter">Pi 内置默认请求头（未覆盖时自动生效）</div>
+                          {activeProv.builtinHeaders!.map((h, i) => {
+                            const alreadyAdded = editHeaders.some((u) => u.key.trim().toLowerCase() === h.key.toLowerCase());
+                            return (
+                              <div key={i} className="flex items-center justify-between gap-2 text-[11.5px] font-mono">
+                                <span className="truncate dsh-text-sec">{h.key}: <span className="dsh-text-ter">{h.value}</span></span>
+                                <button
+                                  type="button"
+                                  disabled={alreadyAdded}
+                                  onClick={() => setEditHeaders([...editHeaders, { key: h.key, value: h.value }])}
+                                  className="px-2 py-0.5 rounded-full text-[10.5px] font-sans font-medium shrink-0 pressable disabled:opacity-45"
+                                  style={{ background: 'var(--dsh-glass-bg)', color: 'var(--dsh-accent)' }}
+                                >
+                                  {alreadyAdded ? '已覆盖' : '覆盖'}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <HeadersEditor rows={editHeaders} onChange={setEditHeaders} />
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={providerTests[activeProv.id]?.loading}
+                          onClick={() =>
+                            void runProviderTest({
+                              providerId: activeProv.id,
+                              baseUrl: editUrl || undefined,
+                              apiKey: editKey || undefined,
+                              headers: editHeaders.filter((h) => h.key.trim())
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-full text-xs font-medium pressable inline-flex items-center gap-1.5 disabled:opacity-60"
+                          style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-accent)' }}
+                        >
+                          {providerTests[activeProv.id]?.loading ? <span className="quiet-arc" /> : null}
+                          <span>{providerTests[activeProv.id]?.loading ? '测试中…' : '测试密钥'}</span>
+                        </button>
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            disabled={providerTests[activeProv.id]?.loading}
-                            onClick={() =>
-                              void runProviderTest({
-                                providerId: activeProv.id,
-                                baseUrl: editUrl || undefined,
-                                apiKey: editKey || undefined,
-                                headers: editHeaders.filter((h) => h.key.trim())
-                              })
-                            }
-                            className="px-2.5 py-1.5 rounded-full text-xs font-medium pressable inline-flex items-center gap-1.5 disabled:opacity-60"
-                            style={{ background: 'var(--dsh-pill-bg)', color: 'var(--dsh-accent)' }}
+                            onClick={() => {
+                              handleRevertProviderAuth();
+                              setEditingAuth(false);
+                            }}
+                            className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable"
+                            style={{ background: 'var(--dsh-pill-bg)' }}
                           >
-                            {providerTests[activeProv.id]?.loading ? <span className="quiet-arc" /> : null}
-                            <span>{providerTests[activeProv.id]?.loading ? '测试中…' : '测试密钥'}</span>
+                            取消
                           </button>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleRevertProviderAuth();
-                                setEditingAuth(false);
-                              }}
-                              className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable"
-                              style={{ background: 'var(--dsh-pill-bg)' }}
-                            >
-                              取消
-                            </button>
-                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  </Collapse>
                 </div>
               </div>
 
@@ -2015,63 +2000,61 @@ export function SettingsPane() {
                     </button>
                   </div>
 
-                  <div className="dsh-collapse" data-open={addingModel ? 'true' : 'false'}>
-                    <div className="dsh-collapse-inner">
-                      <div className="pt-2">
-                        <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
-                          <div className="text-xs font-semibold">向「{activeProv.name}」添加自定义模型</div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                            <input value={newModelId} onChange={(e) => setNewModelId(e.target.value)} placeholder="Model ID（如 claude-sonnet-4-5）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                            <input value={newModelName} onChange={(e) => setNewModelName(e.target.value)} placeholder="显示名称（选填）" className="rounded-xl px-3 py-2 text-xs focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <label className="flex items-center gap-1.5">
-                              <span className="dsh-text-sec">上下文</span>
-                              <input value={newModelCtx} onChange={(e) => setNewModelCtx(e.target.value)} className="w-20 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-                            </label>
-                            <label className="flex items-center gap-1.5 cursor-pointer">
-                              <input type="checkbox" checked={newModelReasoning} onChange={(e) => setNewModelReasoning(e.target.checked)} />
-                              <span>支持推理</span>
-                            </label>
-                            <label className="flex items-center gap-1.5 cursor-pointer">
-                              <input type="checkbox" checked={newModelVision} onChange={(e) => setNewModelVision(e.target.checked)} />
-                              <span>支持视觉</span>
-                            </label>
-                          </div>
-                          <div className="flex justify-end gap-2">
-                            <button type="button" onClick={() => setAddingModel(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (!newModelId.trim()) {
-                                  showToast('请填写 Model ID');
-                                  return;
-                                }
-                                const name = newModelName.trim() || newModelId.trim();
-                                const saved = await addCustomModel(activeProv.id, {
-                                  id: newModelId.trim(),
-                                  name,
-                                  shortName: name.slice(0, 16),
-                                  contextWindow: parseInt(newModelCtx, 10) * 1000 || 128_000,
-                                  reasoning: newModelReasoning,
-                                  thinkingLevels: newModelReasoning ? [...DEFAULT_REASONING_THINKING_LEVELS] : ['off'],
-                                  vision: newModelVision
-                                });
-                                if (!saved) return;
-                                setNewModelId('');
-                                setNewModelName('');
-                                setAddingModel(false);
-                                setModelQuery('');
-                              }}
-                              className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
-                            >
-                              添加并勾选
-                            </button>
-                          </div>
+                  <Collapse open={addingModel}>
+                    <div className="pt-2">
+                      <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
+                        <div className="text-xs font-semibold">向「{activeProv.name}」添加自定义模型</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          <input value={newModelId} onChange={(e) => setNewModelId(e.target.value)} placeholder="Model ID（如 claude-sonnet-4-5）" className="rounded-xl px-3 py-2 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                          <input value={newModelName} onChange={(e) => setNewModelName(e.target.value)} placeholder="显示名称（选填）" className="rounded-xl px-3 py-2 text-xs focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <label className="flex items-center gap-1.5">
+                            <span className="dsh-text-sec">上下文</span>
+                            <input value={newModelCtx} onChange={(e) => setNewModelCtx(e.target.value)} className="w-20 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={newModelReasoning} onChange={(e) => setNewModelReasoning(e.target.checked)} />
+                            <span>支持推理</span>
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={newModelVision} onChange={(e) => setNewModelVision(e.target.checked)} />
+                            <span>支持视觉</span>
+                          </label>
+                        </div>
+                        <div className="flex justify-end gap-2">
+                          <button type="button" onClick={() => setAddingModel(false)} className="px-2.5 py-1.5 rounded-full text-xs dsh-text-sec pressable" style={{ background: 'var(--dsh-pill-bg)' }}>取消</button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!newModelId.trim()) {
+                                showToast('请填写 Model ID');
+                                return;
+                              }
+                              const name = newModelName.trim() || newModelId.trim();
+                              const saved = await addCustomModel(activeProv.id, {
+                                id: newModelId.trim(),
+                                name,
+                                shortName: name.slice(0, 16),
+                                contextWindow: parseInt(newModelCtx, 10) * 1000 || 128_000,
+                                reasoning: newModelReasoning,
+                                thinkingLevels: newModelReasoning ? [...DEFAULT_REASONING_THINKING_LEVELS] : ['off'],
+                                vision: newModelVision
+                              });
+                              if (!saved) return;
+                              setNewModelId('');
+                              setNewModelName('');
+                              setAddingModel(false);
+                              setModelQuery('');
+                            }}
+                            className="px-3 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold"
+                          >
+                            添加并勾选
+                          </button>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  </Collapse>
                 </div>
 
                 <div className="dsh-glass-card rounded-[14px] overflow-hidden">
@@ -2299,6 +2282,7 @@ export function SettingsPane() {
                   <div className="px-3 pb-1 text-[13px] font-medium dsh-text-sec">快捷切换</div>
                   <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                     <button
+                      aria-pressed={Boolean(activeModel.pinned && configured)}
                       type="button"
                       onClick={() => togglePinModel(activeProv.id, activeModel.id)}
                       className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left pressable dsh-row"
@@ -2415,6 +2399,7 @@ export function SettingsPane() {
                       <div className="text-xs dsh-text-sec font-medium">模型多模态能力</div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <button
+                          aria-pressed={editModelVision}
                           type="button"
                           onClick={() => setEditModelVision((v) => !v)}
                           className="px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left pressable"
@@ -2427,6 +2412,7 @@ export function SettingsPane() {
                           <ToggleSwitch on={editModelVision} />
                         </button>
                         <button
+                          aria-pressed={editModelVideo}
                           type="button"
                           onClick={() => setEditModelVideo((v) => !v)}
                           className="px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left pressable"
@@ -2922,6 +2908,7 @@ export function SettingsPane() {
                           </div>
                         </div>
                         <button
+                          aria-pressed={desktopPiGlobal}
                           type="button"
                           onClick={() => setDesktopPiGlobal((v) => !v)}
                           className="w-full flex items-center justify-between gap-2 py-1 text-left"
@@ -2929,7 +2916,7 @@ export function SettingsPane() {
                           <span className="dsh-text-sec">使用 npm 全局安装（-g，默认免 sudo 安装到用户托管目录）</span>
                           <ToggleSwitch on={desktopPiGlobal} />
                         </button>
-                        <button type="button" onClick={() => setHostFromRelay(v => !v)}
+                        <button aria-pressed={hostFromRelay} type="button" onClick={() => setHostFromRelay(v => !v)}
                           className="w-full flex items-center justify-between gap-2 py-1 text-left">
                           <span className="dsh-text-sec">从自托管 Relay 安装 Host（未发布时使用内置包）</span>
                           <ToggleSwitch on={hostFromRelay} />
@@ -3436,6 +3423,7 @@ export function SettingsPane() {
                     </div>
                   </div>
                   <button
+                    aria-pressed={hostFleetDeviceSync}
                     type="button"
                     disabled={!connectedHostId || hostFleetSyncSaving}
                     onClick={() => void setHostFleetDeviceSync(!hostFleetDeviceSync)}
@@ -3527,6 +3515,7 @@ export function SettingsPane() {
                     </button>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
+                        aria-pressed={Boolean(enabledPlugins.magicContext)}
                         type="button"
                         onClick={() => togglePlugin('magicContext')}
                         aria-label="开关 Magic Context 插件"
@@ -3571,6 +3560,7 @@ export function SettingsPane() {
                     <React.Fragment key={p.key}>
                       {i > 0 && <div className="dsh-settings-divider" />}
                       <button
+                        aria-pressed={Boolean(enabledPlugins[p.key])}
                         type="button"
                         onClick={() => togglePlugin(p.key)}
                         className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable dsh-row"
@@ -3606,6 +3596,7 @@ export function SettingsPane() {
             <>
               <div className="dsh-glass-card rounded-[14px] overflow-hidden">
                 <button
+                  aria-pressed={titleSummaryEnabled}
                   type="button"
                   onClick={() => {
                     const next = !titleSummaryEnabled;
@@ -4227,6 +4218,7 @@ export function SettingsPane() {
                           </button>
                         ) : (
                           <button
+                            aria-pressed={hostUpdate.autoUpdate}
                             type="button"
                             onClick={() => void setHostAutoUpdate(!hostUpdate.autoUpdate)}
                             className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left pressable dsh-row"

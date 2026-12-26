@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ToggleSwitch } from './ui/ToggleSwitch';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
@@ -37,7 +38,7 @@ import {
   type MagicContextRerankProvider,
   type MagicContextSettings
 } from '@pi-go/protocol';
-import type { SettingsHeaderSaveState } from './settingsSave';
+import { useSettingsSave, type SettingsHeaderSaveState } from './settingsSave';
 
 type McTab = 'historian' | 'compaction' | 'dreamer' | 'memory' | 'system' | 'jsonc';
 
@@ -158,20 +159,6 @@ const THINKING_SHORT_LABELS: Record<MagicContextPiThinkingLevel | '', string> = 
   max: '最大'
 };
 
-function ToggleSwitch({ on }: { on: boolean }) {
-  return (
-    <span
-      className="dsh-toggle-track w-[42px] h-[25px] rounded-full p-[2.5px] inline-flex items-center shrink-0"
-      style={{ background: on ? 'var(--dsh-accent)' : 'var(--dsh-pill-bg)' }}
-    >
-      <span
-        className="dsh-toggle-knob w-5 h-5 rounded-full bg-white shadow-sm"
-        style={{ transform: `translateX(${on ? '17px' : '0px'})` }}
-      />
-    </span>
-  );
-}
-
 function ReloadBadge({ mode }: { mode: 'live' | 'restart' }) {
   return (
     <span
@@ -244,6 +231,7 @@ function ToggleRow({
 }) {
   return (
     <button
+      aria-pressed={checked}
       type="button"
       disabled={disabled}
       onClick={() => onChange(!checked)}
@@ -872,28 +860,19 @@ export function MagicContextSettingsSubpage({
   const headerSaveLabel = preferRawSave ? '保存 JSONC' : '保存';
   const headerSaveDisabled = controlsDisabled || (preferRawSave && !rawValidation.ok);
 
-  const saveActionRef = useRef<() => Promise<boolean>>(async () => false);
-  const revertActionRef = useRef<() => void>(() => {});
-  saveActionRef.current = () => (preferRawSave ? handleSaveRawJsonc() : handleSaveStructured());
-  revertActionRef.current = () => {
-    setDraft(cloneMagicContextSettings(serverBaseline));
-    setSkipSigDraft(serverBaseline.systemPromptInjection.skipSignatures.join('\n'));
-    setRawJsoncDraft(config?.rawJsonc ?? '{}');
-  };
-
-  useEffect(() => {
-    onHeaderSaveStateChange?.({
-      visible: true,
-      dirty: activeDirty,
-      saving,
-      disabled: headerSaveDisabled,
-      label: headerSaveLabel,
-      onSave: () => saveActionRef.current(),
-      onRevert: () => revertActionRef.current()
-    });
-  }, [onHeaderSaveStateChange, activeDirty, saving, headerSaveDisabled, headerSaveLabel]);
-
-  useEffect(() => () => onHeaderSaveStateChange?.(null), [onHeaderSaveStateChange]);
+  useSettingsSave(onHeaderSaveStateChange, {
+    visible: true,
+    dirty: activeDirty,
+    saving,
+    disabled: headerSaveDisabled,
+    label: headerSaveLabel,
+    onSave: () => preferRawSave ? handleSaveRawJsonc() : handleSaveStructured(),
+    onRevert: () => {
+      setDraft(cloneMagicContextSettings(serverBaseline));
+      setSkipSigDraft(serverBaseline.systemPromptInjection.skipSignatures.join('\n'));
+      setRawJsoncDraft(config?.rawJsonc ?? '{}');
+    }
+  });
 
   const enabledDreamerTaskCount = MAGIC_CONTEXT_DREAMER_TASK_IDS.filter(
     (id) => Boolean(draft.dreamer.tasks[id]?.schedule?.trim())
@@ -958,6 +937,7 @@ export function MagicContextSettingsSubpage({
         <div className="dsh-settings-divider" />
         <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[var(--dsh-hairline)]">
           <button
+            aria-pressed={pluginUiEnabled}
             type="button"
             onClick={onTogglePluginUi}
             className="px-3.5 py-2 flex items-center justify-between gap-2 text-left pressable dsh-row"
@@ -970,6 +950,7 @@ export function MagicContextSettingsSubpage({
           </button>
 
           <button
+            aria-pressed={draft.enabled}
             type="button"
             disabled={controlsDisabled}
             onClick={() => updateDraft((p) => ({ ...p, enabled: !p.enabled }))}
@@ -1509,6 +1490,7 @@ export function MagicContextSettingsSubpage({
                         <div className="text-[11px] dsh-text-ter mt-0.5 leading-relaxed">{meta.desc}</div>
                       </div>
                       <button
+                        aria-pressed={taskEnabled}
                         type="button"
                         disabled={controlsDisabled}
                         onClick={() => {
