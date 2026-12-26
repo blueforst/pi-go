@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { pairWithRunningHost, pairingTtl, printPairWindow } from './cli-pairing.js';
 import { PiGoHostDaemon } from './daemon.js';
 import { HostStore } from './store.js';
 import { runHostSupervisor } from './supervisor.js';
@@ -173,6 +174,14 @@ WantedBy=default.target
   }
 
   if (cmd === 'daemon' || cmd === 'pair') {
+    let ttl: number | undefined;
+    if (cmd === 'pair') {
+      ttl = pairingTtl(args.includes('--ttl') ? getArg(args, '--ttl') ?? '' : undefined);
+      const existing = store.readConfig();
+      const port = Number(process.env.PI_GO_LISTEN_PORT || (existing?.listenPort ?? 7788));
+      const window = await pairWithRunningHost(port, existing?.identity, ttl);
+      if (window) return printPairWindow(window);
+    }
     const rawFleetSync = process.env.PI_GO_FLEET_DEVICE_SYNC?.trim().toLowerCase();
     const fleetDeviceSync =
       rawFleetSync === 'false' || rawFleetSync === '0'
@@ -195,34 +204,6 @@ WantedBy=default.target
         if (p && !existingPaths.has(path.resolve(p))) {
           store.addWorkspace(p);
         }
-      }
-    }
-
-    if (cmd === 'pair') {
-      const localBase = `http://127.0.0.1:${cfg.listenPort}`;
-      let daemonRunning = false;
-      let degraded = false;
-      try {
-        const res = await fetch(`${localBase}/healthz`);
-        daemonRunning = res.ok;
-        degraded = res.status === 503;
-      } catch {
-        daemonRunning = false;
-      }
-
-      if (degraded) throw new Error('Host registry unavailable. Check the running daemon logs before pairing.');
-      if (daemonRunning) {
-        const ttlArg = Number(getArg(args, '--ttl') || 180);
-        const startRes = await fetch(`${localBase}/__local/pair/start`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ttlSec: Number.isFinite(ttlArg) ? ttlArg : 180 })
-        });
-        const win = (await startRes.json()) as { code: string; expiresAt: number; pairLink: string };
-        console.log(`[pi-go] One-Time Pairing Code (${Math.round((win.expiresAt - Date.now()) / 1000)}s) : ${win.code}`);
-        console.log(`[pi-go] One-Click Pair Link        : ${win.pairLink}`);
-        console.log(`[pi-go] Valid code auto-approves immediately and is consumed after single use.`);
-        return;
       }
     }
 
@@ -257,9 +238,7 @@ WantedBy=default.target
     );
 
     if (cmd === 'pair') {
-      const win = daemon.startPairWindow(60);
-      console.log(`[pi-go] 60s Rolling Pairing Code : ${win.code}`);
-      console.log(`[pi-go] One-Click Pair Link      : ${win.pairLink}`);
+      printPairWindow(daemon.startPairWindow(ttl));
     }
 
     for (const sig of ['SIGINT', 'SIGTERM'] as const) {
@@ -274,4 +253,7 @@ WantedBy=default.target
   console.log('Usage: pi-go <init|supervisor|daemon|pair|status|update|devices|workspaces|service install>');
 }
 
-void main();
+void main().catch(error => {
+  console.error('[pi-go]', error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});

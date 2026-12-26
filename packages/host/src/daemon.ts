@@ -17,7 +17,9 @@ import {
   E2EEChannel,
   generateShortCode,
   hashShortCode,
+  MAX_PAIR_TTL_SEC,
   MAX_WIRE_FRAME_BYTES,
+  MIN_PAIR_TTL_SEC,
   normalizePiProfileEnvelope,
   normalizePiRuntimeProfile,
   PAIR_APPROVAL_TIMEOUT_MS,
@@ -328,6 +330,9 @@ export class PiGoHostDaemon {
   }
 
   startPairWindow(ttlSec = 60): { code: string; expiresAt: number; pairLink: string } {
+    if (!Number.isInteger(ttlSec) || ttlSec < MIN_PAIR_TTL_SEC || ttlSec > MAX_PAIR_TTL_SEC) {
+      throw new Error('Invalid pairing code lifetime');
+    }
     const code = generateShortCode();
     const codeHash = hashShortCode(code);
     const expiresAt = Date.now() + ttlSec * 1000;
@@ -860,21 +865,20 @@ export class PiGoHostDaemon {
     return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
   }
 
-  private readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-    return new Promise((resolve) => {
-      let body = '';
-      req.on('data', (c) => {
-        if (body.length < 16384) body += String(c);
-      });
-      req.on('end', () => {
-        try {
-          const parsed = body ? JSON.parse(body) : null;
-          resolve(parsed && typeof parsed === 'object' ? parsed : {});
-        } catch {
-          resolve({});
-        }
-      });
-    });
+  private async readJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    try {
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size <= 16_384) chunks.push(chunk);
+      }
+      if (size > 16_384) return;
+      const value = size ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+    } catch {
+      // Interrupted and malformed requests must never open a pairing window.
+    }
   }
 
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
@@ -900,7 +904,7 @@ export class PiGoHostDaemon {
     }
 
     if (url.pathname.startsWith('/__local/pair/')) {
-      if (!this.isLoopback(req)) {
+      if (!this.isLoopback(req) || req.headers.origin !== undefined) {
         res.writeHead(403, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'Loopback only' }));
         return;
@@ -908,7 +912,7 @@ export class PiGoHostDaemon {
       // The native shell uses a separate endpoint so an older Host cannot
       // accidentally register a desktop code with the Relay as a CLI code.
       if (req.method === 'POST' && url.pathname === '/__local/pair/desktop') {
-        if (req.headers.origin !== undefined || req.headers.host !== '127.0.0.1:' + this.getBoundPort()) {
+        if (req.headers.host !== '127.0.0.1:' + this.getBoundPort()) {
           res.writeHead(403).end();
           return;
         }
@@ -920,11 +924,18 @@ export class PiGoHostDaemon {
       }
       if (req.method === 'POST' && url.pathname === '/__local/pair/start') {
         void this.readJsonBody(req).then((body) => {
-          const ttlSec = typeof body.ttlSec === 'number' ? body.ttlSec : 60;
-          const win = this.startPairWindow(ttlSec);
-          res.writeHead(200, { 'content-type': 'application/json' });
+          if (!body || (body.ttlSec !== undefined && typeof body.ttlSec !== 'number')) {
+            res.writeHead(400).end();
+            return;
+          }
+          if (body.hostId !== undefined && body.hostId !== this.config.identity.id) {
+            res.writeHead(409).end();
+            return;
+          }
+          const win = this.startPairWindow(body.ttlSec);
+          res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
           res.end(JSON.stringify(win));
-        });
+        }).catch(() => res.writeHead(400).end());
         return;
       }
       if (req.method === 'GET' && url.pathname === '/__local/pair/pending') {
@@ -944,7 +955,11 @@ export class PiGoHostDaemon {
       }
       if (req.method === 'POST' && url.pathname === '/__local/pair/decide') {
         void this.readJsonBody(req).then((body) => {
-          const handled = this.decidePair(String(body.pendingId || ''), Boolean(body.approve));
+          if (typeof body?.pendingId !== 'string' || typeof body.approve !== 'boolean') {
+            res.writeHead(400).end();
+            return;
+          }
+          const handled = this.decidePair(body.pendingId, body.approve);
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ handled }));
         }).catch(err => {

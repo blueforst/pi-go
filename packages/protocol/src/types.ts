@@ -16,6 +16,8 @@ import type {
 // ============================================================================
 /** Deadline for an already initiated manual pairing, independent of short code TTL. */
 export const PAIR_APPROVAL_TIMEOUT_MS = 120_000;
+export const MIN_PAIR_TTL_SEC = 15;
+export const MAX_PAIR_TTL_SEC = 300;
 
 export interface PairingLinkPayload {
   v: 1;
@@ -24,7 +26,7 @@ export interface PairingLinkPayload {
   hostSignPub: string;
   relayUrl?: string;
   lanUrls?: string[];
-  /** Optional 8-char Crockford Base32 short code (60s TTL) */
+  /** Optional 8-char Crockford Base32 one-time short code */
   code?: string;
 }
 

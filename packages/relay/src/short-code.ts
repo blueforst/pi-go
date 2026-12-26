@@ -1,3 +1,5 @@
+import { MAX_PAIR_TTL_SEC, MIN_PAIR_TTL_SEC } from '@pi-go/protocol';
+
 export interface PairCodeEntry {
   hostId: string;
   codeHash: string;
@@ -25,7 +27,7 @@ export class ShortCodeGuard {
 
   register(hostId: string, codeHash: string, ttlSec = 60): void {
     this.clearHost(hostId);
-    const clampedTtl = Math.max(15, Math.min(300, ttlSec));
+    const clampedTtl = Math.max(MIN_PAIR_TTL_SEC, Math.min(MAX_PAIR_TTL_SEC, Number.isFinite(ttlSec) ? ttlSec : 60));
     const entry: PairCodeEntry = {
       hostId,
       codeHash,

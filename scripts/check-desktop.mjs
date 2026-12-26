@@ -2,11 +2,14 @@
 // REQUIRE_REAL_PI=1 also verifies offline RPC against the installed Pi CLI.
 // Real local Host, WebSockets and private Relay. No account, model or external service needed.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 async function until(check, label) {
   const end = Date.now() + 10000;
@@ -71,7 +74,21 @@ async function checkDesktop() {
     const direct = 'ws://127.0.0.1:' + listenPort + '/ws/direct';
     const endpoint = base + '/__local/pair/desktop';
     await until(() => relay.getHubSnapshot().hosts.length === 1, 'Relay registration');
-    const cli = host.startPairWindow();
+    const cliEntry = fileURLToPath(new URL('../packages/host/dist/cli.js', import.meta.url));
+    const pair = configDir => promisify(execFile)(process.execPath, [cliEntry, 'pair', '--ttl', '75'], {
+      timeout: 10_000,
+      env: { ...process.env, PIGO_CONFIG_DIR: configDir, PI_GO_LISTEN_PORT: String(listenPort), PI_GO_HOST_NAME: 'ignored' }
+    });
+    const other = new HostStore(join(root, 'different-host'));
+    other.loadOrCreateConfig({ listenPort });
+    const before = readFileSync(store.configPath, 'utf8');
+    await assert.rejects(pair(other.configDir), e => e.stderr.includes('HOST_ID_MISMATCH'));
+    assert.equal(relay.shortCodes.codes.size, 0, 'another Host was asked to issue a pairing code');
+    const { stdout } = await pair(store.configDir);
+    assert.equal(readFileSync(store.configPath, 'utf8'), before, 'pair rewrote the running Host configuration');
+    const code = /Pairing Code \(\d+s\)\s*:\s*([A-Z\d]{4}-[A-Z\d]{4})/.exec(stdout)?.[1];
+    assert(code, 'the CLI did not report a usable code');
+    const cli = { code };
     await until(() => relay.shortCodes.codes.has(hashShortCode(cli.code)), 'CLI pairing code registration');
     const browser = await fetch(endpoint, { method: 'POST', headers: { Origin: 'http://localhost' } });
     assert.equal(browser.status, 403);

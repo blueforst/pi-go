@@ -32,6 +32,24 @@ describe('Host connection lifecycle', () => {
     return { host, open, listenPort };
   }
 
+  it('checks the target and body before issuing local CLI codes', async () => {
+    const { host, listenPort } = await start();
+    const url = 'http://127.0.0.1:' + listenPort + '/__local/pair/start';
+    const post = (body: string, headers?: Record<string, string>) => fetch(url, { method: 'POST', body, headers });
+    const opened = vi.spyOn(host, 'startPairWindow');
+    expect((await post('{}', { Origin: 'http://localhost' })).status).toBe(403);
+    expect((await post(JSON.stringify({ hostId: 'other' }))).status).toBe(409);
+    for (const body of ['{', '[]', ' '.repeat(16385) + '{}', '{"ttlSec":1}', '{"ttlSec":301}', '{"ttlSec":"75"}']) {
+      expect((await post(body)).status).toBe(400);
+    }
+    const response = await post(JSON.stringify({ hostId: host.config.identity.id, ttlSec: 75 }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const { expiresAt } = await response.json() as { expiresAt: number };
+    expect(expiresAt - Date.now()).toBeGreaterThan(70_000);
+    expect(opened).toHaveReturnedTimes(1);
+  });
+
   it('reaps a stale direct connection without dropping an active client', async () => {
     const { host, open } = await start({ heartbeatMs: 250 });
     const connect = async (autoPong: boolean) => {
