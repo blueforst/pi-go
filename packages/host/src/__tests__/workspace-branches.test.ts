@@ -9,6 +9,7 @@ import { SessionPool } from '../session-pool.js';
 import { checkoutWorkspaceGitBranch, getWorkspaceGitBranches, GitBranchCache } from '../workspace-inspect.js';
 import { GitCommand } from '../workspace/git-command.js';
 import { makeRepo } from './helpers/git.js';
+import { expectListenerClosed, listenerScript } from './helpers/listener.js';
 
 describe('workspace branches', () => {
   const cleanups = new TestCleanup();
@@ -188,17 +189,24 @@ describe('workspace branches', () => {
     expect((await change()).currentBranch).toBe('added');
   });
 
-  it.runIf(process.platform !== 'win32')('times out a stalled Git command without blocking the event loop', async () => {
-    const { root, cwd } = repo();
-    fs.writeFileSync(path.join(root, 'git'), '#!/bin/sh\nexec sleep 5\n', { mode: 0o700 });
-    vi.stubEnv('PATH', root + path.delimiter + process.env.PATH);
+  it.each(['records', 'run'])('times out Git %s without blocking or leaving a helper running', async method => {
+    const { cwd } = repo();
+    fs.writeFileSync(path.join(cwd, 'helper.cjs'), listenerScript);
+    vi.stubEnv('PATH', path.dirname(process.execPath) + path.delimiter + process.env.PATH);
+    const args = ['-c', 'alias.pigo-wait=!node helper.cjs port', 'pigo-wait'];
+    const timeout = process.platform === 'win32' ? 2200 : 800;
     let ticked = false;
     const heartbeat = setTimeout(() => { ticked = true; }, 10);
     try {
-      await expect(new GitCommand(cwd, 180).root()).rejects.toThrow(/超时/);
+      const started = performance.now();
+      const git = new GitCommand(cwd, timeout);
+      const pending = method === 'run' ? git.run(args) : git.records(args, '\n', () => {});
+      await expect(pending).rejects.toThrow(/超时/);
       expect(ticked).toBe(true);
+      expect(performance.now() - started).toBeLessThan(timeout + 3500);
+      await expectListenerClosed(Number(fs.readFileSync(path.join(cwd, 'port'), 'utf8')));
     } finally {
       clearTimeout(heartbeat);
     }
-  });
+  }, 15_000);
 });

@@ -1,9 +1,9 @@
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { runRuntimeCommand } from '../runtime-command.js';
+import { expectListenerClosed, listenerScript } from './helpers/listener.js';
 
 describe('Pi probe and installer processes', () => {
   it('keeps both ends of large output and closes stdin', async () => {
@@ -33,11 +33,7 @@ describe('Pi probe and installer processes', () => {
     const script = path.join(root, 'installer.cjs');
     fs.writeFileSync(script, `
       if (process.argv[2] === 'helper') {
-        const server = require('node:net').createServer(socket => socket.end());
-        server.listen(0, '127.0.0.1', () => {
-          require('node:fs').writeFileSync(process.argv[3], String(server.address().port));
-        });
-        setTimeout(() => server.close(), 12000);
+        ${listenerScript}
       } else {
         require('node:child_process').spawn(process.execPath, [__filename, 'helper', process.argv[2]], { stdio: 'inherit' });
       }
@@ -50,14 +46,7 @@ describe('Pi probe and installer processes', () => {
       const port = Number(fs.readFileSync(file, 'utf8'));
       cancel.abort();
       await result;
-      await vi.waitFor(async () => {
-        const alive = await new Promise<boolean>(resolve => {
-          const socket = net.connect(port, '127.0.0.1');
-          socket.once('connect', () => { socket.destroy(); resolve(true); });
-          socket.once('error', () => resolve(false));
-        });
-        expect(alive).toBe(false);
-      }, { timeout: 1500 });
+      await expectListenerClosed(port);
     } finally {
       cancel.abort();
       await result;
