@@ -1,7 +1,7 @@
 import { useAppFields, useHostInfo, useSessionListHosts } from '../../store/useAppFields';
 import React from 'react';
 import { CaretRight, Cpu, Desktop } from '@phosphor-icons/react';
-import { platformBridge } from '../../store/useAppStore';
+import { platformBridge } from '../../lib/runtime';
 import { useSettingsColors } from './selectors';
 
 export function HostsPage() {

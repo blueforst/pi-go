@@ -41,13 +41,10 @@ import { useShallow } from 'zustand/react/shallow';
 import { clampThinkingLevel } from '@pi-go/protocol';
 import type { AdaptiveLayoutPlan } from '../lib/layout';
 import { pluginRegistry } from '../lib/plugins';
-import {
-  BUILTIN_SLASH_COMMANDS,
-  THINKING_LABELS,
-  useAppStore,
-  type ChatStep,
-  type ChatTurn
-} from '../store/useAppStore';
+import type { ChatStep, ChatTurn } from '../store/types';
+import { BUILTIN_SLASH_COMMANDS } from '../lib/commands';
+import { THINKING_LABELS } from '../store/modelSelection';
+import { useAppStore } from '../store/useAppStore';
 import {
   captureVisibleTurnAnchor,
   createTurnObserver,

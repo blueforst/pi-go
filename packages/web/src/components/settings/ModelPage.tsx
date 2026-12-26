@@ -9,7 +9,7 @@ import {
   type PiProviderEntry,
   type PiModelEntry
 } from '@pi-go/protocol';
-import { THINKING_LABELS } from '../../store/useAppStore';
+import { THINKING_LABELS } from '../../store/modelSelection';
 import { useSettingsSave, type SettingsSaveListener } from '../settingsSave';
 import { formatTokenLimit, parseTokenInput } from '../../lib/format';
 

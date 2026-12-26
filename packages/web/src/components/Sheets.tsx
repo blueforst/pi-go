@@ -3,7 +3,8 @@ import { ArrowUp, Check, FolderPlus, FolderSimple, X } from '@phosphor-icons/rea
 import { useShallow } from 'zustand/react/shallow';
 import { relayAddress } from '../lib/connectionAddress';
 import { workspaceName, workspacePathKey } from '../lib/workspacePath';
-import { liveTransport, platformBridge, useAppStore } from '../store/useAppStore';
+import { liveTransport, platformBridge } from '../lib/runtime';
+import { useAppStore } from '../store/useAppStore';
 
 export function Sheets() {
   const {

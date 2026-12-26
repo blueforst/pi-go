@@ -1,4 +1,4 @@
-import type { ChatItem, ChatTurn } from './useAppStore';
+import type { ChatItem, ChatTurn } from './types';
 
 export const MAX_LOADED_TURNS_IN_MEMORY = 120;
 export const MAX_LOADED_STEPS_IN_MEMORY = 480;
@@ -74,10 +74,7 @@ export function trimInactiveHistories(
 
 export const MAX_LOADED_CHARS = 12 * 1024 * 1024;
 
-export interface HistoryRequest {
-  kind: 'open' | 'older' | 'newer' | 'latest' | 'resume';
-  generation: number;
-}
+export type { HistoryRequest } from './types';
 
 export interface HistoryDelta {
   mode: 'delta';

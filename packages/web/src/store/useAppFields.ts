@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import { createSidebarSelector, selectHostInfo } from './sessionSelectors';
 import { useShallow } from 'zustand/react/shallow';
-import { useAppStore, type AppState } from './useAppStore';
+import type { AppState } from './types';
+import { useAppStore } from './useAppStore';
 
 /** Subscribe only to the named fields and actions of the shared Zustand store. */
 export function useAppFields<Key extends keyof AppState>(...keys: Key[]): Pick<AppState, Key> {

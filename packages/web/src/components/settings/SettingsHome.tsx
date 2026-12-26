@@ -21,7 +21,8 @@ import {
   TextAa
 } from '@phosphor-icons/react';
 import { DSH_PRESETS, resolveThemeMode } from '../../lib/theme';
-import { platformBridge, useAppStore } from '../../store/useAppStore';
+import { platformBridge } from '../../lib/runtime';
+import { useAppStore } from '../../store/useAppStore';
 import { PiGoLogo } from '../PiGoLogo';
 import { usePinnedModels, useSettingsColors } from './selectors';
 import { formatBytes } from '../../lib/format';

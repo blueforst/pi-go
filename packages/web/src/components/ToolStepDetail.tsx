@@ -1,6 +1,6 @@
 import React, { memo, useMemo } from 'react';
 import { Code, FileText, PencilSimple, TerminalWindow, WarningCircle } from '@phosphor-icons/react';
-import type { ChatStep } from '../store/useAppStore';
+import type { ChatStep } from '../store/types';
 import { tokenizeCode } from '../lib/markdown';
 import { extractJsonStringField, langFromPath, parseStepDetail } from '../lib/toolSteps';
 

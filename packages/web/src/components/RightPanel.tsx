@@ -17,7 +17,9 @@ import { clampThinkingLevel } from '@pi-go/protocol';
 import type { AdaptiveLayoutPlan } from '../lib/layout';
 import { BUILTIN_OVERVIEW_WIDGETS, resolveOrderedOverviewWidgets } from '../lib/overviewWidgets';
 import { pluginRegistry, type OverviewWidgetContext } from '../lib/plugins';
-import { BUILTIN_SLASH_COMMANDS, type SettingsPage, useAppStore } from '../store/useAppStore';
+import type { SettingsPage } from '../store/types';
+import { BUILTIN_SLASH_COMMANDS } from '../lib/commands';
+import { useAppStore } from '../store/useAppStore';
 import { ConversationDetail } from './ConversationDetail';
 
 const BUILTIN_TABS = [

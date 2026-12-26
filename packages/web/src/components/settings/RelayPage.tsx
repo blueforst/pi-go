@@ -8,7 +8,7 @@ import {
   type RelayRolloutStrategy
 } from '@pi-go/protocol';
 import { isLocalHostRoute, relayAddress } from '../../lib/connectionAddress';
-import { platformBridge } from '../../store/useAppStore';
+import { platformBridge } from '../../lib/runtime';
 import { useSettingsSave, type SettingsSaveListener } from '../settingsSave';
 
 export function RelayPage({ onSaveState, openAdmin }: { onSaveState: SettingsSaveListener; openAdmin: boolean }) {

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { ChatItem } from '../store/useAppStore';
+import type { ChatItem } from '../store/types';
 
 export interface SidebarGroup {
   key: string;

@@ -14,7 +14,7 @@ import {
 import { compareSemver, DEFAULT_PI_PACKAGE } from '@pi-go/protocol';
 import { DEFAULT_HOST_LISTEN_PORT } from '../../lib/platform';
 import { isLocalHostRoute, localHostPort } from '../../lib/connectionAddress';
-import { platformBridge } from '../../store/useAppStore';
+import { platformBridge } from '../../lib/runtime';
 
 export function LocalRuntimePage() {
   const {

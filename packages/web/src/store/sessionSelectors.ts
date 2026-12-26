@@ -1,4 +1,4 @@
-import type { AppState, ChatItem, HostItem } from './useAppStore';
+import type { AppState, ChatItem, HostItem } from './types';
 
 type SessionState = Pick<AppState, 'hosts' | 'activeHostId' | 'activeChatId' | 'sidebarSearch'>;
 

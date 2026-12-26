@@ -18,7 +18,7 @@ import {
   type PiGoFrontendPlugin,
   type RightPanelTabRenderContext
 } from '../lib/plugins';
-import { liveTransport } from '../store/useAppStore';
+import { liveTransport } from '../lib/runtime';
 
 export const MAGIC_CONTEXT_PLUGIN_ID = 'magic-context';
 export const MAGIC_CONTEXT_OVERVIEW_ID = 'magic-context-overview';

@@ -29,7 +29,9 @@ import type {
   WorkspaceGitChangesResult
 } from '@pi-go/protocol';
 import { tokenizeCode } from '../lib/markdown';
-import { liveTransport, type ChatItem, type HostItem, type WorkspaceItem, useAppStore } from '../store/useAppStore';
+import type { ChatItem, HostItem, WorkspaceItem } from '../store/types';
+import { liveTransport } from '../lib/runtime';
+import { useAppStore } from '../store/useAppStore';
 
 function inferLang(filePath: string): string {
   const ext = filePath.split('.').pop()?.toLowerCase() || '';

@@ -1,4 +1,4 @@
-import type { ChangedFileItem, ChatStep } from '../store/useAppStore';
+import type { ChangedFileItem, ChatStep } from '../store/types';
 
 /**
  * Pure helpers that turn raw Pi tool-call arguments / step details into

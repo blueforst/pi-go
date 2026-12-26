@@ -1,4 +1,4 @@
-import type { SettingsPage } from '../../store/useAppStore';
+import type { SettingsPage } from '../../store/types';
 
 interface SettingsRoute {
   title: string;
