@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { ImageBlocks, ImageLength } from './jsonl-images.js';
 import { piSessionStorage } from './pi-directories.js';
 import { workspaceLookup } from './workspace/paths.js';
 import { scanFiles } from './file-scan.js';
@@ -55,32 +56,58 @@ function decodeLine(bytes: Buffer): string {
 
 // Byte offsets refer to the original file, even for CRLF, multibyte UTF-8 and
 // non-JSON lines. Decode only after assembling the complete 0x0A-delimited line.
-function* jsonlLines(file: string, start = 0, end = Infinity, blockSize = 128 * 1024) {
+function* jsonlLines(
+  file: string, start = 0, end = Infinity, { blockSize = 128 * 1024, skipImages = false } = {}
+) {
   if (end <= start) return;
   const fd = fs.openSync(file, 'r');
   try {
     const buf = Buffer.allocUnsafe(Math.min(blockSize, end - start));
     let offset = start;
     let parts: Buffer[] = [];
-    for (let pos = start; pos < end;) {
+    let images: ImageBlocks | undefined;
+    function finish(part: Buffer, stop: number) {
+      let line = decodeLine(parts.length ? Buffer.concat([...parts, part]) : part);
+      if (parts.length) parts = [];
+      const blocks = images;
+      images = undefined;
+      if (blocks?.changed) {
+        const projected = parseEntry(line);
+        if (blocks.restoreLengths(projected)) return { offset, line, projected };
+        // An unfamiliar shape, duplicate key or split escape. Re-read only
+        // this record using its original byte offsets in the same open file.
+        const raw = Buffer.allocUnsafe(stop - offset);
+        for (let pos = 0; pos < raw.length;) {
+          const n = fs.readSync(fd, raw, pos, raw.length - pos, offset + pos);
+          if (!n) throw new Error('Session changed during read');
+          pos += n;
+        }
+        line = decodeLine(raw);
+      }
+      return { offset, line, projected: undefined };
+    }
+    let pos = start;
+    while (pos < end) {
       const n = fs.readSync(fd, buf, 0, Math.min(buf.length, end - pos), pos);
       if (!n) break;
       const chunk = buf.subarray(0, n);
       let i = 0;
       for (let j = chunk.indexOf(0x0a); j !== -1; j = chunk.indexOf(0x0a, i)) {
-        const part = chunk.subarray(i, j);
-        const line = decodeLine(parts.length ? Buffer.concat([...parts, part]) : part);
-        if (parts.length) parts = [];
-        if (line) yield { offset, line };
+        const record = finish(chunk.subarray(i, j), pos + j);
+        if (record.line) yield record;
         i = j + 1;
         offset = pos + i;
       }
-      if (i < n) parts.push(Buffer.from(chunk.subarray(i)));
+      if (i < n) {
+        const tail = chunk.subarray(i);
+        if (skipImages) (images ??= new ImageBlocks()).push(parts, tail);
+        else parts.push(Buffer.from(tail));
+      }
       pos += n;
     }
     if (parts.length) {
-      const line = decodeLine(Buffer.concat(parts));
-      if (line) yield { offset, line };
+      const record = finish(Buffer.alloc(0), pos);
+      if (record.line) yield record;
     }
   } finally {
     fs.closeSync(fd);
@@ -476,13 +503,14 @@ function compactBinaryPart(p: Record<string, unknown>): Record<string, unknown> 
   // Browser clients use the text and attachment metadata. Even small images
   // would otherwise be retransmitted in every replay and history response.
   const limit = p.type === 'image' ? 0 : COMPACT_BINARY_DATA_LIMIT;
-  if (typeof p.data === 'string' && p.data.length > limit) {
+  if ((typeof p.data === 'string' || p.data instanceof ImageLength) && p.data.length > limit) {
     nextP = { ...p, data: `[omitted binary payload: ${p.data.length} chars]` };
   }
   const src = p.source;
   if (src && typeof src === 'object') {
     const srcObj = src as Record<string, unknown>;
-    if (typeof srcObj.data === 'string' && srcObj.data.length > (srcObj.type === 'base64' ? 0 : limit)) {
+    if ((typeof srcObj.data === 'string' || srcObj.data instanceof ImageLength) &&
+        srcObj.data.length > (srcObj.type === 'base64' ? 0 : limit)) {
       nextP = {
         ...(nextP ?? p),
         source: { ...srcObj, data: `[omitted binary payload: ${srcObj.data.length} chars]` }
@@ -722,13 +750,13 @@ export class ReadOnlySessionIndexer {
     // reads must never expose a partly updated index to subsequent requests.
     this.dropSummary(file);
     let paused = false;
-    for (const { offset, line } of jsonlLines(file, prev?.sizeBytes ?? 0, stat.size)) {
+    for (const { offset, line, projected } of jsonlLines(file, prev?.sizeBytes ?? 0, stat.size, { skipImages: true })) {
       const entryIndex = result.totalEntries++;
       if (pause && (entryIndex % 64 === 0 || line.length > 128 * 1024) && pause()) {
         paused = true;
         yield;
       }
-      const entry = parseEntry(line);
+      const entry = projected ?? parseEntry(line);
       if (!entry) continue;
       result.validEntries++;
       if (entry.type === 'session') {
@@ -955,7 +983,7 @@ export class ReadOnlySessionIndexer {
     // Stop at the first header instead of waiting for eight potentially huge tool lines.
     const header: CachedHeaderInfo = { sig, isSubagent: false };
     let inspected = 0;
-    for (const { line } of jsonlLines(file, 0, 256 * 1024, 8192)) {
+    for (const { line } of jsonlLines(file, 0, 256 * 1024, { blockSize: 8192 })) {
       if (inspected++ >= 8) break;
       const entry = parseEntry(line);
       if (entry?.type !== 'session') continue;
@@ -1127,7 +1155,7 @@ export class ReadOnlySessionIndexer {
     let match: MatchedUserEntry | null = null;
     const target = turns[index];
     if (target) {
-      const lines = jsonlLines(filePath, target.offset, info.sizeBytes, 8192);
+      const lines = jsonlLines(filePath, target.offset, info.sizeBytes, { blockSize: 8192 });
       for (const { line, offset } of lines) {
         const entry = parseEntry(line);
         if (!entry) throw new Error('SESSION_CHANGED: 消息已变化，请刷新后重试');
@@ -1340,11 +1368,12 @@ export class ReadOnlySessionIndexer {
             : undefined;
       const entries: ParsedSessionEntry[] = [];
       let index = seekTurn?.entry ?? 0;
-      for (const { line } of opts?.rangesOnly ? [] : jsonlLines(match, seekTurn?.offset ?? 0, endOffset)) {
+      const lines = opts?.rangesOnly ? [] : jsonlLines(match, seekTurn?.offset ?? 0, endOffset, { skipImages: compact });
+      for (const { line, projected } of lines) {
         const curIdx = index++;
         if (curIdx < rawStart) continue;
         if (curIdx >= rawEnd) break;
-        const parsed = parseEntry(line);
+        const parsed = projected ?? parseEntry(line);
         if (parsed) entries.push(compact ? compactSessionEntry(parsed) : parsed);
       }
 
@@ -1410,9 +1439,10 @@ export class ReadOnlySessionIndexer {
     const startEntryIndex = start?.entry ?? 0;
     const entries: ParsedSessionEntry[] = [];
     let index = startEntryIndex;
-    for (const { line } of opts?.rangesOnly ? [] : jsonlLines(match, start?.offset ?? 0, endOffset)) {
+    const lines = opts?.rangesOnly ? [] : jsonlLines(match, start?.offset ?? 0, endOffset, { skipImages: compact });
+    for (const { line, projected } of lines) {
       if (index++ >= rawEnd) break;
-      const parsed = parseEntry(line);
+      const parsed = projected ?? parseEntry(line);
       if (parsed) entries.push(compact ? compactSessionEntry(parsed) : parsed);
     }
 
@@ -1559,8 +1589,8 @@ export class ReadOnlySessionIndexer {
 
     const readStart = prev?.sizeBytes ?? 0;
     const readEnd = stat ? stat.size : Infinity;
-    for (const { line } of jsonlLines(absPath, readStart, readEnd)) {
-      const e = parseEntry(line);
+    for (const { line, projected } of jsonlLines(absPath, readStart, readEnd, { skipImages: true })) {
+      const e = projected ?? parseEntry(line);
       if (!e) continue;
       const entryIdx = validEntries++;
       if (e.type === 'session' || e.type === 'session_info') continue;

@@ -482,6 +482,69 @@ describe('Long session resource bounds', () => {
     expect(Buffer.byteLength(JSON.stringify(page.entries))).toBeLessThan(2048);
   });
 
+  it('indexes multi-block images without decoding them, preserving Unicode, original offsets and raw exports', () => {
+    const data = 'SW1hZ2UrLw=='.repeat(128 * 1024);
+    const text = '截图🐈\u2028\u2029';
+    const entry = {
+      type: 'message', id: 'pictures', message: { role: 'user', content: [
+        { type: 'text', text }, { type: 'image', mimeType: 'image/png', data },
+        { type: 'image', source: { type: 'base64', data } }, { type: 'text', text: 'end' }
+      ] }
+    };
+    const prefix = [header, user('first'), ''].join('\r\n');
+    const record = JSON.stringify(entry);
+    fs.writeFileSync(file, prefix + record);
+    const sizes: number[] = [];
+    const parse = JSON.parse;
+    const watch = vi.spyOn(JSON, 'parse').mockImplementation((line, reviver) => {
+      sizes.push(line.length);
+      return parse(line, reviver);
+    });
+    try {
+      expect(indexer.listSessions([], new Set())[0]).toMatchObject({ id: 's', messageCount: 2 });
+      expect(indexer.buildSessionTree('s').usage.turnCount).toBe(2);
+      const opts = { tailTurns: 1, compactToolResults: true };
+      const page = indexer.readSessionPage('s', opts);
+      const omitted = `[omitted binary payload: ${data.length} chars]`;
+      expect(page.entries).toMatchObject([{ id: 'pictures', message: { content: [
+        { text }, { data: omitted, mimeType: 'image/png' }, { source: { data: omitted } }, { text: 'end' }
+      ] } }]);
+      expect(indexer.readSessionPage('s', { ...opts, afterEntryIndex: 2 }).entries).toEqual(page.entries);
+      expect(Math.max(...sizes)).toBeLessThan(600 * 1024);
+    } finally {
+      watch.mockRestore();
+    }
+    expect(indexer.readSessionEntries('s').at(-1)).toEqual(entry);
+    expect(indexer.readSessionPage('s', { tailTurns: 1 }).entries).toEqual([entry]);
+    fs.appendFileSync(file, '\r\n' + user('last') + '\r\n');
+    expect(indexer.findUserMessageEntry('s', { entryId: 'last' })?.offset).toBe(Buffer.byteLength(prefix + record + '\r\n'));
+    indexer.rewindSessionFile('s', { entryId: 'last' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(prefix + record + '\r\n');
+  });
+
+  it('never shortens plugin data or repairs invalid records by skipping a block of image bytes', () => {
+    const huge = 'x'.repeat(650_000);
+    const plugin = { type: 'custom', id: 'plugin', payload: { type: 'image', data: huge } };
+    const mixed = { type: 'message', id: 'mixed', message: { role: 'user', content: [
+      { type: 'image', data: huge }, { type: 'text', text: 'caption', plugin: { data: huge } }
+    ] } };
+    const original = [header, JSON.stringify(plugin), JSON.stringify(mixed)].join('\n');
+    fs.writeFileSync(file, original);
+    const opts = { tailTurns: 5, compactToolResults: true };
+    const page = indexer.readSessionPage('s', opts);
+    expect(page.entries[1]).toEqual(plugin);
+    expect(page.entries[2]?.message?.content).toMatchObject([
+      { data: '[omitted binary payload: 650000 chars]' }, { text: 'caption', plugin: { data: huge } }
+    ]);
+    for (const bad of ['\x01', '\t', '\\q', '"']) {
+      const invalid = JSON.stringify(mixed).replace(huge, huge + bad + huge);
+      fs.writeFileSync(file, [header, user('first'), invalid, user('second')].join('\n'));
+      const check = new ReadOnlySessionIndexer(dir);
+      expect(check.readSessionPage('s', opts)).toMatchObject({ totalEntries: 4, totalTurns: 2 });
+      expect(() => check.prepareRewind('s', { entryId: 'second' })).toThrow('REWIND_INVALID_JSONL');
+    }
+  });
+
   it('budgets readSessionPage by maxEntries (agent steps) and supports bidirectional afterEntryIndex round-trip', () => {
     const agentFile = path.join(dir, 'agent.jsonl');
     const lines: string[] = [JSON.stringify({ type: 'session', id: 'agent' })];
