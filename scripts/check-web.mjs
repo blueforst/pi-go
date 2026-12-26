@@ -117,7 +117,7 @@ async function checkViewport(browser, relay, host, config, width) {
     const startup = await page.evaluate(() => performance.getEntriesByType('resource')
       .filter(item => item.name.endsWith('.js'))
       .map(item => ({ path: new URL(item.name).pathname, size: item.decodedBodySize })));
-    assert(!startup.some(item => /mermaid|SettingsPane/i.test(item.path)), 'Unexpected eager JS dependency');
+    assert(!startup.some(item => /mermaid|SettingsPane|ConversationDetail/i.test(item.path)), 'Unexpected eager JS dependency');
     const firstSocket = [...relay.clients][0].ws;
     // A module preload can retry automatically. Simulate the entire outage
     // until the user explicitly requests a retry.
@@ -139,6 +139,18 @@ async function checkViewport(browser, relay, host, config, width) {
     assert.equal(await main.locator('.usage-view').evaluate(el => getComputedStyle(el).containerType), 'inline-size');
     await page.keyboard.press('Escape');
     await text('模型与供应商').waitFor();
+    assert.equal([...relay.clients][0].ws, firstSocket);
+
+    assert.equal(await page.evaluate(() => performance.getEntriesByType('resource')
+      .some(item => /\/(MagicContextPage|PiSettingsPage|CatalogPage)-.*\.js$/.test(item.name))), false,
+      'unrelated settings editors were loaded while checking usage');
+    const piChunk = '**/assets/PiSettingsPage-*.js';
+    await page.route(piChunk, route => route.fulfill({ status: 503, contentType: 'text/plain', body: 'Offline' }));
+    await text('Pi 配置').click();
+    await main.getByText(/暂时无法打开Pi 配置/).waitFor();
+    await button('返回上一页').click();
+    await text('模型与供应商').waitFor();
+    await page.unroute(piChunk);
     assert.equal([...relay.clients][0].ws, firstSocket);
 
     for (const name of ['Pi 配置', '标题总结模型', '工作区目录', '插件', '主题', '远程主机',

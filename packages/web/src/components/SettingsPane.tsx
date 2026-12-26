@@ -1,3 +1,4 @@
+import { deferredView } from './deferredView';
 import { isImeKey } from '../lib/keyboard';
 import { useCallback, useRef, useState, useLayoutEffect } from 'react';
 import { ArrowCounterClockwise, ArrowLeft, Check } from '@phosphor-icons/react';
@@ -7,12 +8,9 @@ import { SettingsNavigation, shouldConfirmUnsavedBack, type SettingsHeaderSaveSt
 import { useAppFields } from '../store/useAppFields';
 import { settingsRoutes, settingsDepth } from './settings/navigation';
 import { AppearancePage } from './settings/AppearancePage';
-import { CatalogPage } from './settings/CatalogPage';
 import { DevicesPage } from './settings/DevicesPage';
 import { HostsPage } from './settings/HostsPage';
 import { LocalRuntimePage } from './settings/LocalRuntimePage';
-import { MagicContextPage } from './settings/MagicContextPage';
-import { PiSettingsPage } from './settings/PiSettingsPage';
 import { PluginsPage } from './settings/PluginsPage';
 import { RelayPage } from './settings/RelayPage';
 import { SettingsHome } from './settings/SettingsHome';
@@ -21,6 +19,10 @@ import { StoragePage } from './settings/StoragePage';
 import { TitleSummaryPage } from './settings/TitleSummaryPage';
 import { UpdatesPage } from './settings/UpdatesPage';
 import { WorkspacesPage } from './settings/WorkspacesPage';
+
+const CatalogPage = deferredView('模型与供应商', async () => (await import('./settings/CatalogPage')).CatalogPage);
+const MagicContextPage = deferredView('Magic Context 设置', async () => (await import('./settings/MagicContextPage')).MagicContextPage);
+const PiSettingsPage = deferredView('Pi 配置', async () => (await import('./settings/PiSettingsPage')).PiSettingsPage);
 
 export function SettingsPane() {
   const {

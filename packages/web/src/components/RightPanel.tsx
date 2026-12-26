@@ -1,3 +1,4 @@
+import { deferredView } from './deferredView';
 import { cacheRate, summarizeTurns } from '../store/turnUsage';
 import { useHostInfo } from '../store/useAppFields';
 import { Collapse } from './ui/Collapse';
@@ -21,7 +22,8 @@ import { pluginRegistry, type OverviewWidgetContext } from '../lib/plugins';
 import type { SettingsPage } from '../store/types';
 import { BUILTIN_SLASH_COMMANDS } from '../lib/commands';
 import { useAppStore } from '../store/useAppStore';
-import { ConversationDetail } from './ConversationDetail';
+
+const ConversationDetail = deferredView('对话详情', async () => (await import('./ConversationDetail')).ConversationDetail);
 
 const BUILTIN_TABS = [
   { id: 'trajectory', label: '轨迹' },
