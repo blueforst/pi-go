@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -93,6 +94,31 @@ describe('R06: never fall back to mock responses after Pi exit, missing binary, 
     await new Promise((r) => setTimeout(r, 50));
     expect(pool.hasWorker(id)).toBe(false);
     expect(fs.readFileSync(file, 'utf8')).toBe(beforeContent);
+  });
+
+  it.each([false, true])('drains a final Pi response without a newline before removing the worker (truncated=%s)', async truncated => {
+    const root = makeTempDir('pigo-r06-last-');
+    cleanups.removeDirectories(root);
+    const piCommand = path.join(root, 'final.mjs');
+    fs.writeFileSync(piCommand, `#!/usr/bin/env node
+process.stdin.once('data', input => {
+  const { id } = JSON.parse(String(input));
+  const reply = JSON.stringify({ type: 'response', id, success: true, data: { value: '完成🐈' } });
+  process.stdout.write(${truncated ? 'reply.slice(0, -1)' : 'reply'}, () => process.exit(0));
+});
+`, { mode: 0o755 });
+    const pool = new SessionPool({
+      indexer: new ReadOnlySessionIndexer(path.join(root, 'sessions')), piCommand, forceMock: false, onEvent() {}
+    });
+    cleanups.push(() => pool.stopAll());
+    const worker = pool.ensureWorker('final', root, { create: true });
+    const closed = once(worker.proc!, 'close');
+    const response = pool.sendRpc('final', root, { type: 'get_state' });
+    if (truncated) await expect(response).rejects.toThrow('PI_PROCESS_EXITED');
+    else await expect(response).resolves.toEqual({ value: '完成🐈' });
+    await closed;
+    expect(worker.pendingRpc.size).toBe(0);
+    expect(pool.hasWorker('final')).toBe(false);
   });
 
   it('settles in-flight RPC once on stopWorkerGracefully and prevents late exit from evicting a newly spawned worker', async () => {

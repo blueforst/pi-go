@@ -42,6 +42,10 @@ interface PendingUiEntry {
   timeoutTimer?: ReturnType<typeof setTimeout>;
 }
 
+function canSend(proc: ChildProcessWithoutNullStreams | null): proc is ChildProcessWithoutNullStreams {
+  return !!proc && proc.exitCode === null && proc.signalCode === null && !proc.killed;
+}
+
 interface WorkerEntry {
   sessionId: string;
   streamId: string;
@@ -177,7 +181,7 @@ export class SessionPool {
   getActiveWorkerInfo(sessionId: string): ActiveWorkerInfo | null {
     const w = this.workers.get(sessionId);
     if (!w || w.terminated) return null;
-    if (!w.mockMode && (!w.proc || w.proc.exitCode !== null || w.proc.killed)) {
+    if (!w.mockMode && !canSend(w.proc)) {
       return null;
     }
     return {
@@ -206,7 +210,7 @@ export class SessionPool {
     const items: Array<ExtensionUiDialogRequest & { createdAt: number }> = [];
     for (const w of this.workers.values()) {
       if (w.terminated) continue;
-      if (!w.mockMode && (!w.proc || w.proc.exitCode !== null || w.proc.killed)) continue;
+      if (!w.mockMode && !canSend(w.proc)) continue;
       if (sessionId && w.sessionId !== sessionId) continue;
       for (const [requestId, entry] of w.pendingUiRequests.entries()) {
         items.push({
@@ -232,7 +236,7 @@ export class SessionPool {
     const findWorkspace = workspaceLookup(workspaces);
     for (const w of this.workers.values()) {
       if (w.terminated) continue;
-      if (!w.mockMode && (!w.proc || w.proc.exitCode !== null || w.proc.killed)) continue;
+      if (!w.mockMode && !canSend(w.proc)) continue;
       const ws = findWorkspace(w.cwd);
       out.push({
         id: w.sessionId,
@@ -514,9 +518,7 @@ export class SessionPool {
     const existing = this.workers.get(sessionId);
     this.requireStableWorktree(existing?.cwd ?? cwd);
     if (existing) {
-      const deadReal =
-        !existing.mockMode &&
-        (existing.terminated || !existing.proc || existing.proc.exitCode !== null || existing.proc.killed);
+      const deadReal = !existing.mockMode && (existing.terminated || !canSend(existing.proc));
       if (deadReal) {
         this.failAndRemoveWorker(existing, 'PI_PROCESS_EXITED: Pi 进程已退出', { emitError: false });
         if (this.isStoppingForFileChange(sessionId)) throw new Error('SESSION_BUSY: 正在等待 Pi 会话进程退出');
@@ -644,18 +646,38 @@ export class SessionPool {
           this.handleWorkerLine(worker, line);
         }
       });
+      proc.stdout.once('end', () => {
+        if (worker.terminated) return;
+        for (const line of worker.splitter.flush()) this.handleWorkerLine(worker, line);
+      });
       proc.on('error', (err) => {
         this.failAndRemoveWorker(worker, `PI_SPAWN_FAILED: Pi 进程启动或运行出错 (${err.message})`, {
           emitError: true
         });
       });
-      proc.on('exit', (code, signal) => {
+      // Node may emit exit while the final stdout response is still in
+      // transit. Drain the pipes, but don't wait forever on inherited handles.
+      let drain: NodeJS.Timeout | undefined;
+      const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+        clearTimeout(drain);
+        if (worker.terminated) return;
         const wasRunning = worker.running;
         const errDetail =
           stderrBuf.trim() || `PI_PROCESS_EXITED: Pi RPC 进程已退出 (code=${code ?? 'unknown'}, signal=${signal ?? 'none'})`;
         this.failAndRemoveWorker(worker, errDetail, {
           emitError: wasRunning || Boolean(code && code !== 0)
         });
+      };
+      proc.once('close', finish);
+      proc.once('exit', (code, signal) => {
+        if (proc.stdout.readableEnded && proc.stderr.readableEnded) return finish(code, signal);
+        const release = () => {
+          proc.stdout.destroy();
+          proc.stderr.destroy();
+          finish(code, signal);
+        };
+        if (worker.terminated) return release();
+        drain = setTimeout(release, 500).unref();
       });
     }
 
@@ -933,7 +955,7 @@ export class SessionPool {
 
     if (!this.forceMock) {
       const proc = worker.proc;
-      if (!proc || proc.exitCode !== null || proc.killed) {
+      if (!canSend(proc)) {
         this.onUiRequestResolved?.({ sessionId, requestId });
         throw new Error(`PI_PROCESS_UNAVAILABLE: Pi 进程已退出，无法写入扩展对话框回复 (${sessionId})`);
       }
@@ -1118,7 +1140,7 @@ export class SessionPool {
     }
 
     const proc = worker.proc;
-    if (!proc || worker.terminated || proc.exitCode !== null || proc.killed) {
+    if (worker.terminated || !canSend(proc)) {
       this.failAndRemoveWorker(worker, 'PI_PROCESS_UNAVAILABLE: Pi 进程未运行或已退出', { emitError: false });
       throw new Error('PI_PROCESS_UNAVAILABLE: Pi 进程未运行或已退出');
     }
