@@ -1,5 +1,5 @@
 use super::{
-    background_command, compute_file_sha256, resolve_relay_url, runtime_install::stage_runtime,
+    compute_file_sha256, download::Download, resolve_relay_url, runtime_install::stage_runtime,
     DesktopInstallResult,
 };
 use flate2::read::GzDecoder;
@@ -84,25 +84,7 @@ struct Manifest {
 fn download(relay: &str, dir: &Path) -> Result<Option<(fs::File, Release)>, String> {
     let url = resolve_relay_url(relay, "/updates/host/manifest.json");
     let manifest = dir.join("manifest.json");
-    let output = background_command("curl")
-        .args([
-            "--disable",
-            "-sSL",
-            "--proto",
-            "=http,https",
-            "--max-time",
-            "20",
-            "--max-filesize",
-            "1048576",
-            "-w",
-            "%{http_code}",
-            "-o",
-        ])
-        .arg(&manifest)
-        .arg("--")
-        .arg(url)
-        .output()
-        .map_err(|e| format!("无法运行 curl，请检查系统环境 ({e})"))?;
+    let output = Download::HostManifest.fetch(&url, &manifest, 1024 * 1024)?;
     let status = String::from_utf8_lossy(&output.stdout);
     if output.status.success() && status == "404" {
         return Ok(None);
@@ -127,23 +109,10 @@ fn download(relay: &str, dir: &Path) -> Result<Option<(fs::File, Release)>, Stri
         return Err("无效的 Host 更新清单".into());
     }
     let path = dir.join("host.tar.gz");
-    let status = background_command("curl")
-        .args([
-            "--disable",
-            "-fsSL",
-            "--proto",
-            "=http,https",
-            "--max-time",
-            "180",
-            "--max-filesize",
-        ])
-        .arg(artifact.size.to_string())
-        .arg("-o")
-        .arg(&path)
-        .arg("--")
-        .arg(resolve_relay_url(relay, &artifact.url))
-        .status()
-        .map_err(|e| format!("下载 Host 失败 ({e})"))?;
+    let url = resolve_relay_url(relay, &artifact.url);
+    let status = Download::HostBundle
+        .fetch(&url, &path, artifact.size)?
+        .status;
     if !status.success() || fs::metadata(&path).map_err(|e| e.to_string())?.len() != artifact.size {
         return Err("Host 下载失败或文件大小不符".into());
     }
@@ -328,11 +297,11 @@ mod tests {
         let serve = |build_id: &str| {
             let manifest = serde_json::json!({"payload": {
                 "schemaVersion": 1, "target": "host", "version": release.version, "buildId": build_id,
-                "artifact": { "url": "/updates/host/private.tar.gz", "size": bytes.len(), "sha256": checksum }
+                "artifact": { "url": "/updates/host/private[42].tar.gz", "size": bytes.len(), "sha256": checksum }
             }});
             relay(vec![
                 ("manifest.json", "200 OK", manifest.to_string().into_bytes()),
-                ("private.tar.gz", "200 OK", bytes.to_vec()),
+                ("private[42].tar.gz", "200 OK", bytes.to_vec()),
             ])
         };
         let old = root.path().join("host/old");
@@ -354,5 +323,14 @@ mod tests {
         let result = install(root.path(), Some(&url)).unwrap();
         assert_eq!(result.source, "bundled");
         assert!(Path::new(&result.path.unwrap()).is_file());
+    }
+
+    #[test]
+    fn relay_error_is_not_treated_as_a_missing_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let url = relay(vec![("manifest.json", "503 Service Unavailable", vec![])]);
+        let err = install(root.path(), Some(&url)).unwrap_err();
+        assert!(err.contains("HTTP 503"), "{err}");
+        assert!(!root.path().join("host").exists());
     }
 }

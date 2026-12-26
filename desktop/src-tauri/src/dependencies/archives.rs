@@ -1,8 +1,7 @@
-use crate::{background_command, command_capture, compute_file_sha256};
+use crate::{compute_file_sha256, download::Download};
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 // Only the compiled catalog can select a URL or checksum. Offline packages
 // sitting alongside the desktop app are subject to the same verification.
@@ -31,35 +30,7 @@ pub(super) fn fixture_path(dir: &Path, component: &str) -> PathBuf {
 }
 
 fn download(url: &str, dest: &Path) -> Result<(), String> {
-    let response = command_capture::output(
-        background_command(if cfg!(windows) { "curl.exe" } else { "curl" })
-            .args([
-                "-q",
-                "--fail",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--max-redirs",
-                "6",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "180",
-                "--retry",
-                "1",
-                "--max-filesize",
-                &MAX_DOWNLOAD.to_string(),
-                "--output",
-            ])
-            .arg(dest)
-            .arg(url),
-        Duration::from_secs(380),
-    )
-    .map_err(|e| format!("无法运行 curl ({e})"))?;
+    let response = Download::Dependency.fetch(url, dest, MAX_DOWNLOAD)?;
     if !response.status.success() {
         return Err(format!(
             "下载失败 ({})",

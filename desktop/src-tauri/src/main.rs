@@ -3,6 +3,7 @@
 mod command_capture;
 mod dependencies;
 mod desktop_env;
+mod download;
 mod host_bundle;
 mod install_recovery;
 mod local_host;
@@ -674,22 +675,9 @@ fn download_app_update(
         .join(format!("pi-go-{safe_ver}-{filename}"));
     let tmp = updates_dir.path().join("download.part");
 
-    let status = background_command("curl")
-        .args([
-            "--disable",
-            "-fsSL",
-            "--proto",
-            "=http,https",
-            "--max-time",
-            "300",
-            "--max-filesize",
-        ])
-        .arg(expected_size.to_string())
-        .arg("-o")
-        .arg(&tmp)
-        .arg(clean_url)
-        .status()
-        .map_err(|e| format!("Failed to launch curl for update download: {e}"))?;
+    let status = download::Download::AppUpdate
+        .fetch(clean_url, &tmp, expected_size)?
+        .status;
     if !status.success() {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("Update download failed with status: {status}"));
