@@ -39,14 +39,15 @@ fn latest_pi_version(path: &str, package: &str) -> Option<String> {
     let npm = find_command_in_path("npm", path)?;
     let output = run_command_capture(
         &npm,
-        &[
+        &crate::runtime_install::project_npm_args(
             "view",
-            package,
-            "version",
-            "--fetch-retries=0",
-            "--fetch-timeout=10000",
-            "--no-update-notifier",
-        ],
+            &[
+                package,
+                "version",
+                "--fetch-retries=0",
+                "--fetch-timeout=10000",
+            ],
+        ),
         path,
     )
     .ok()?;

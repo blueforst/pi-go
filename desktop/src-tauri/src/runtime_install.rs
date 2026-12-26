@@ -69,6 +69,30 @@ pub(super) enum Runtime {
     OfflinePi,
 }
 
+// Managed packages always live in a standalone project with a local
+// executable. Preserve the user's registry, proxy and script policy.
+pub(super) fn project_npm_args<'a>(command: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        command,
+        "--no-global",
+        "--location=project",
+        "--no-workspaces",
+        "--no-update-notifier",
+        "--no-json",
+    ];
+    if matches!(command, "install" | "ci") {
+        args.extend([
+            "--bin-links",
+            "--no-package-lock-only",
+            "--no-dry-run",
+            "--no-audit",
+            "--no-fund",
+        ]);
+    }
+    args.extend_from_slice(extra);
+    args
+}
+
 pub(super) fn install_npm(
     runtime: Runtime,
     root: &Path,
@@ -93,15 +117,7 @@ pub(super) fn install_npm(
             .map_err(|e| e.to_string())?;
             run_cancellable(
                 npm,
-                &[
-                    "install",
-                    "--no-audit",
-                    "--no-fund",
-                    "--no-update-notifier",
-                    "--prefix",
-                    &stage.to_string_lossy(),
-                    spec,
-                ],
+                &project_npm_args("install", &["--prefix", &stage.to_string_lossy(), spec]),
                 path_env,
                 cancel,
             )?

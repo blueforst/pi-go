@@ -1,7 +1,7 @@
 //! Optional installation media consists only of the original npm archives.
 //! The package list, versions and integrity values come from this build.
 use super::{first_verified, Sources};
-use crate::{run_cancellable, CancelToken, DEFAULT_PI_PACKAGE};
+use crate::{run_cancellable, runtime_install::project_npm_args, CancelToken, DEFAULT_PI_PACKAGE};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
@@ -98,18 +98,17 @@ pub(crate) fn install(
     prepare(root, temp, stage, cancel)?;
     let log = run_cancellable(
         npm,
-        &[
+        &project_npm_args(
             "ci",
-            "--offline",
-            "--ignore-scripts",
-            "--no-audit",
-            "--no-fund",
-            "--no-update-notifier",
-            "--cache",
-            &temp.join("cache").to_string_lossy(),
-            "--prefix",
-            &stage.to_string_lossy(),
-        ],
+            &[
+                "--offline",
+                "--ignore-scripts",
+                "--cache",
+                &temp.join("cache").to_string_lossy(),
+                "--prefix",
+                &stage.to_string_lossy(),
+            ],
+        ),
         path,
         cancel,
     )?;

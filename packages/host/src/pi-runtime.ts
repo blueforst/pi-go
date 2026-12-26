@@ -16,6 +16,11 @@ import {
 
 export type { ExecRunner, ExecRunnerResult } from './runtime-command.js';
 
+// The managed runtime is one local npm project, including when a user's
+// .npmrc defaults to global packages or workspaces. Keep registry, proxy
+// and script policy from their existing environment.
+const localProject = ['--no-global', '--location=project', '--no-workspaces'];
+
 export interface PiRuntimeManagerOptions {
   configDir: string;
   desktopRuntimeDir?: string;
@@ -146,7 +151,10 @@ export class PiRuntimeManager {
     if (opts.checkLatest) {
       const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
       try {
-        const { stdout } = await this.exec(npmBin, ['view', packageName, 'version'], { timeoutMs: 15_000 });
+        const { stdout } = await this.exec(npmBin, [
+          'view', packageName, 'version', ...localProject, '--no-json', '--no-update-notifier',
+          '--fetch-retries=0', '--fetch-timeout=10000'
+        ], { timeoutMs: 15_000 });
         latestVersion = extractSemverToken(stdout);
         if (!latestVersion) error = '未能识别 npm 返回的最新 Pi 版本';
       } catch (err) {
@@ -207,7 +215,10 @@ export class PiRuntimeManager {
         fs.writeFileSync(path.join(stage, 'package.json'), '{"name":"pi-go-managed-pi","private":true}\n');
         const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
         const res = await this.exec(
-          npm, ['install', '--no-audit', '--no-fund', '--no-update-notifier', '--prefix', stage, packageSpec],
+          npm, [
+            'install', ...localProject, '--bin-links', '--no-package-lock-only', '--no-dry-run',
+            '--no-audit', '--no-fund', '--no-update-notifier', '--no-json', '--prefix', stage, packageSpec
+          ],
           { timeoutMs: 180_000, cwd: stage }
         );
         output = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n').slice(-4000);

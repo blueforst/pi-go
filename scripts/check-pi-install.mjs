@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -53,7 +53,14 @@ try {
     if (/^npm_config_/i.test(key)) delete process.env[key];
   }
   const config = join(root, 'user.npmrc');
-  writeFileSync(config, 'registry=' + registry + '\n@earendil-works:registry=' + registry + '\n');
+  const globalPrefix = join(root, 'global-install');
+  const registrySettings = ['registry=' + registry, '@earendil-works:registry=' + registry];
+  const preferences = [
+    ...registrySettings, 'prefix=' + globalPrefix,
+    'global=true', 'location=global', 'bin-links=false', 'workspaces=true',
+    'package-lock-only=true', 'dry-run=true', 'json=true', ''
+  ].join('\n');
+  writeFileSync(config, preferences);
   Object.assign(process.env, {
     PI_BIN: process.execPath,
     npm_config_userconfig: config, npm_config_globalconfig: join(root, 'global.npmrc'),
@@ -73,7 +80,13 @@ try {
   };
   const first = await install('1.1.0');
   assert(first.ok, first.error);
+  assert.equal(readFileSync(config, 'utf8'), preferences, 'managed install changed user npm settings');
+  const status = await manager.inspect('pi', { checkLatest: true });
+  assert.equal(status.latestVersion, '1.3.0', status.error);
   await checkActive('1.1.0');
+  assert(!existsSync(join(globalPrefix, 'node_modules')) && !existsSync(join(globalPrefix, 'lib', 'node_modules')));
+  console.log('PASS', process.platform, 'managed Pi install and version query with non-default npm settings');
+  writeFileSync(config, registrySettings.join('\n') + '\n');
   const broken = await install('1.2.0');
   assert(!broken.ok && broken.error.includes('无法启动'), broken.error);
   await checkActive('1.1.0');
