@@ -52,9 +52,11 @@ export function GitPatch({ hostId, workspaceId, file, offset, snapshotId, showCo
   const { data, error, run, loading } = useHostRequest<WorkspaceGitChangesResult>(hostId);
   const load = useCallback(() => {
     if (file.diffDeferred) {
-      void run({ method: 'workspaces.gitChanges', params: { workspaceId, file: file.path, offset, snapshotId } });
+      void run({ method: 'workspaces.gitChanges', params: {
+        workspaceId, file: file.path, fileStatus: file.status, offset, snapshotId
+      } });
     }
-  }, [run, workspaceId, file.path, file.diffDeferred, offset, snapshotId]);
+  }, [run, workspaceId, file.path, file.status, file.diffDeferred, offset, snapshotId]);
   useEffect(load, [load]);
 
   if (error) return (

@@ -35,9 +35,15 @@ describe('workspace file previews', () => {
   it('handles hidden files, binary bytes and a truncated multibyte UTF-8 character', async () => {
     const { cwd, write } = setup();
     write('..config', '中文');
-    expect((await readWorkspaceFile(cwd, '..config')).content).toBe('中文');
+    expect(await readWorkspaceFile(cwd, '..config')).toMatchObject({ content: '中文', lineCount: 1 });
+    write('crlf', '第一行\r\n第二行\r\n');
+    expect((await readWorkspaceFile(cwd, 'crlf')).lineCount).toBe(3);
+    write('empty', '');
+    expect((await readWorkspaceFile(cwd, 'empty')).lineCount).toBe(0);
+    write('dense', '\n'.repeat(200_000));
+    expect(await readWorkspaceFile(cwd, 'dense')).toMatchObject({ lineCount: 131_073, truncated: true });
     write('binary', 'a'.repeat(5000) + '\0not previewable');
-    expect(await readWorkspaceFile(cwd, 'binary')).toMatchObject({ content: '', binary: true });
+    expect(await readWorkspaceFile(cwd, 'binary')).toMatchObject({ content: '', binary: true, lineCount: 0 });
     const prefix = 'a'.repeat(128 * 1024 - 1);
     write('long', prefix + '文');
     expect(await readWorkspaceFile(cwd, 'long')).toMatchObject({ content: prefix, truncated: true, binary: false });

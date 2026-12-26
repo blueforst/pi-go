@@ -153,6 +153,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert(lists().at(-1).params.deferCounts);
     const patches = () => calls.filter(req => req.method === 'workspaces.gitChanges' && req.params.file);
     assert.equal(patches().at(-1).params.file, 'beta.txt');
+    assert.equal(patches().at(-1).params.fileStatus, 'M');
     assert(patches().at(-1).params.snapshotId);
     await label('beta.txt').click();
     const before = patches().length;
@@ -175,6 +176,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await label('+added-67').waitFor();
     assert.equal(patches().length, before + 1);
     assert.equal(patches().at(-1).params.file, 'item-67');
+    assert.equal(patches().at(-1).params.fileStatus, '?');
     assert.equal(patches().at(-1).params.offset, 60);
     assert.equal(patches().at(-1).params.snapshotId, secondPage.snapshotId);
     await label('统计本页行数').click();

@@ -76,6 +76,7 @@ export class GitCommand {
     });
     const exit = new Promise<number | null>((resolve, reject) => {
       child.once('error', reject);
+      child.stderr.once('error', reject);
       child.once('close', resolve);
     });
     async function read() {

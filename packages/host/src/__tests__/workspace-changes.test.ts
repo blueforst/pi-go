@@ -90,7 +90,7 @@ describe('workspace Git changes', () => {
     expect(file('new')).toMatchObject({ status: '?', added: 1, diff: expect.stringContaining('+one') });
     expect(file('empty')).toMatchObject({ added: 0, diff: '' });
     expect(file('binary')).toMatchObject({ added: 0, diff: '' });
-    expect(file('huge')).toMatchObject({ diffTruncated: true, countsPartial: true });
+    expect(file('huge')).toMatchObject({ diffTruncated: true, countsPartial: true, added: 65_536 });
     expect(file('huge')!.diff.split('\n')).toHaveLength(123);
   });
 

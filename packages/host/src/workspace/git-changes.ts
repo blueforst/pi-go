@@ -25,15 +25,13 @@ async function untracked(cwd: string, file: WorkspaceGitChange) {
     }
     const read = await readWorkspaceFile(cwd, file.path);
     if (read.binary) return;
-    const lines = read.content ? read.content.split('\n') : [];
-    if (lines.at(-1) === '') lines.pop();
-    file.added = lines.length;
+    file.added = read.lineCount - Number(read.content.endsWith('\n'));
     if (read.truncated) file.countsPartial = true;
-    if (file.diffDeferred || !lines.length) return;
-    const shown = lines.slice(0, 120);
+    if (file.diffDeferred || !file.added) return;
+    const shown = read.content.split('\n', Math.min(file.added, 120));
     preview(file, ['--- /dev/null', '+++ b/' + file.path, `@@ -0,0 +1,${shown.length} @@`,
       ...shown.map(line => '+' + line)].join('\n'));
-    if (read.truncated || shown.length < lines.length) file.diffTruncated = true;
+    if (read.truncated || shown.length < file.added) file.diffTruncated = true;
   } catch {
     file.diffWarning = '文件已变化或不可读，请刷新后重试';
   }

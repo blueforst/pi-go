@@ -75,9 +75,15 @@ export async function readWorkspaceFile(workspaceRoot: string, relativePath: str
     const truncated = !binary && st.size > length;
     // Streaming decode leaves an incomplete final UTF-8 character out of a truncated preview.
     const content = binary ? '' : new TextDecoder('utf-8', { ignoreBOM: true }).decode(data, { stream: truncated });
+    // Count line feeds without allocating one array entry per line. A
+    // trailing newline leaves an empty row in the file viewer.
+    let lineCount = content ? 1 : 0;
+    if (content) {
+      for (let i = 0; i < data.length; ++i) if (data[i] === 10) lineCount++;
+    }
     return {
       relativePath: resolved.relativePath, content, binary, truncated, size: st.size,
-      lineCount: content ? content.split('\n').length : 0
+      lineCount
     };
   } finally {
     await file.close();

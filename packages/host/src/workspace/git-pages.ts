@@ -32,9 +32,15 @@ function pageOffset(offset = 0, total = Infinity) {
   return Math.max(0, Math.floor(Math.min(Number(offset) || 0, total - 1) / PAGE) * PAGE);
 }
 
+function matchesFile(change: Change, options: WorkspaceGitOptions) {
+  return change.path === options.file && (options.fileStatus === undefined || change.status === options.fileStatus);
+}
+
 // Keep the requested page (or the last one if the listing shrinks) even if
 // the index exceeds our cache budget. No need to retain the raw Git stream.
-async function scan(root: string, offset: number, file?: string, retain?: (index: Snapshot) => string): Promise<Page | null> {
+async function scan(
+  root: string, offset: number, options: WorkspaceGitOptions = {}, retain?: (index: Snapshot) => string
+): Promise<Page | null> {
   const location = await new GitCommand(root).statusLocation();
   if (!location) return null;
   const { git, prefix } = location;
@@ -51,8 +57,8 @@ async function scan(root: string, offset: number, file?: string, retain?: (index
     else pages = [];
   }
   const head = await readStatus(git, prefix, [], change => {
-    if (file !== undefined) {
-      if (change.path === file) selected.push(change);
+    if (options.file !== undefined) {
+      if (matchesFile(change, options)) selected.push(change);
     } else {
       if (totalFiles % PAGE === 0) {
         save();
@@ -77,7 +83,7 @@ async function fromSnapshot(index: Snapshot, snapshotId: string, offset: number,
   const git = new GitCommand(cwd);
   offset = pageOffset(offset, totalFiles);
   const page: Change[] = JSON.parse(index.pages[offset / PAGE]!.toString());
-  const selected = options.file === undefined ? page : page.filter(change => change.path === options.file);
+  const selected = options.file === undefined ? page : page.filter(change => matchesFile(change, options));
   const result = { git, branch, oid, totalFiles, selected, offset, snapshotId };
   if (options.summaryOnly && options.deferCounts) return result;
 
@@ -142,9 +148,9 @@ export class GitChangeCache {
       this.remove(id);
     }
     if (options.file !== undefined) {
-      if (!id) return scan(root, offset, options.file);
+      if (!id) return scan(root, offset, options);
       const page = await this.fresh(root, offset, options.snapshotId);
-      return page && { ...page, selected: page.selected.filter(change => change.path === options.file) };
+      return page && { ...page, selected: page.selected.filter(change => matchesFile(change, options)) };
     }
     if (!options.summaryOnly) return scan(root, offset);
     return this.fresh(root, offset);
@@ -166,5 +172,5 @@ export class GitChangeCache {
 }
 
 export function gitPage(root: string, options: WorkspaceGitOptions, cache?: GitChangeCache) {
-  return cache ? cache.load(root, options) : scan(root, pageOffset(options.offset), options.file);
+  return cache ? cache.load(root, options) : scan(root, pageOffset(options.offset), options);
 }

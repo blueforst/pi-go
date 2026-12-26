@@ -338,6 +338,8 @@ export type WorkspaceGitOptions = {
   /** Reuse a short-lived listing. Send the displayed offset when expanding a file. */
   snapshotId?: string;
   file?: string;
+  /** A staged deletion and an untracked replacement can share a path. */
+  fileStatus?: WorkspaceGitChange['status'];
   offset?: number;
 };
 

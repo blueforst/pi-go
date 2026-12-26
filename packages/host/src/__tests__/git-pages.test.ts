@@ -80,6 +80,31 @@ describe('demand-loaded Git pages', () => {
     expect(stats()[1]?.slice(-2)).toEqual(['old', 'a [renamed]']);
   });
 
+  it('separates a staged deletion from an untracked replacement at the same path', async () => {
+    const { cwd, git, write, commit } = setup();
+    const file = 'same [文件]';
+    write(file, 'old\n');
+    commit();
+    git('rm', '--', file);
+    write(file, 'replacement\n');
+    const page = await getWorkspaceGitChanges(cwd, list, cache);
+    expect(page.files.map(f => f.status)).toEqual(['D', '?']);
+    const open = vi.spyOn(fs.promises, 'open');
+    const run = vi.spyOn(GitCommand.prototype, 'run');
+    const request = { file, snapshotId: page.snapshotId };
+    const old = await getWorkspaceGitChanges(cwd, { ...request, fileStatus: 'D' }, cache);
+    expect(old.files).toMatchObject([{ status: 'D', diff: expect.stringContaining('-old') }]);
+    expect(open).not.toHaveBeenCalled();
+    run.mockClear();
+    const added = await getWorkspaceGitChanges(cwd, { ...request, fileStatus: '?' }, cache);
+    expect(added.files).toMatchObject([{ status: '?', diff: expect.stringContaining('+replacement') }]);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    fs.unlinkSync(path.join(cwd, file));
+    expect((await getWorkspaceGitChanges(cwd, { ...request, fileStatus: '?' }, cache)).files).toEqual([]);
+    expect((await getWorkspaceGitChanges(cwd, { ...request, fileStatus: 'D' }, cache)).files).toHaveLength(1);
+  });
+
   it('rejects stale and foreign file names and never uses a client-supplied pathspec', async () => {
     const { cwd, write } = setup();
     const other = setup();
