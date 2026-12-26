@@ -105,6 +105,21 @@ fn managed_pi_dir() -> PathBuf {
     desktop_runtime_root().join("pi")
 }
 
+#[cfg(unix)]
+const LOGIN_PATH_PROBE: &str = r#"printf '\000%s\000' "$PATH""#;
+
+#[cfg(unix)]
+fn login_path_value(output: &[u8]) -> Option<String> {
+    // Startup scripts can print banners to stdout. NUL cannot occur in an
+    // environment value and keeps even a leading space in the first path.
+    let mut fields = output.split(|&b| b == 0);
+    fields.next()?;
+    let value = fields.next()?;
+    fields.next()?;
+    let path = std::str::from_utf8(value).ok()?;
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
 /// Resolves the user's login-shell PATH on macOS/Linux so GUI-launched
 /// Desktop instances can locate `node`, `npm`, `pi`, and `pi-go-host`
 /// installed via nvm, fnm, mise, volta, or Homebrew.
@@ -113,16 +128,13 @@ fn resolve_login_shell_path() -> Option<String> {
     {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
         let output = command_capture::output(
-            Command::new(shell).args(["-lc", "printf %s \"$PATH\""]),
+            Command::new(shell).args(["-lc", LOGIN_PATH_PROBE]),
             Duration::from_secs(5),
             &CancelToken::default(),
         )
         .ok()?;
         if output.status.success() {
-            let s = String::from_utf8(output.stdout).ok()?;
-            if !s.trim().is_empty() {
-                return Some(s.trim().to_string());
-            }
+            return login_path_value(&output.stdout);
         }
         std::env::var("PATH").ok()
     }
@@ -159,6 +171,10 @@ fn find_bin_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
     for ext in exts {
         let candidate = dir.join(format!("{name}{ext}"));
         if candidate.is_file() {
+            #[cfg(unix)]
+            if rustix::fs::access(&candidate, rustix::fs::Access::EXEC_OK).is_err() {
+                continue;
+            }
             return Some(candidate);
         }
     }
@@ -672,6 +688,43 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn isolates_login_path_from_startup_and_logout_output() {
+        let path = "/home/test/用户 tools/bin:/usr/bin:/path with space ";
+        let probe = format!("printf 'Welcome: login\\n'; {LOGIN_PATH_PROBE}; printf 'bye'");
+        let output = Command::new("/bin/sh")
+            .args(["-c", &probe])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(login_path_value(&output.stdout).as_deref(), Some(path));
+        for data in [b"Welcome".as_slice(), b"\0\0", b"\0/truncated"] {
+            assert_eq!(login_path_value(data), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_nonexecutables_before_an_installed_tool() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let temp = tempfile::tempdir().unwrap();
+        let shadow = temp.path().join("old install");
+        let active = temp.path().join("实际 Node");
+        std::fs::create_dir_all(&shadow).unwrap();
+        std::fs::create_dir_all(&active).unwrap();
+        let blocked = shadow.join("npm");
+        std::fs::write(&blocked, b"not a command").unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink("/bin/sh", active.join("npm")).unwrap();
+        let path = std::env::join_paths([&shadow, &active]).unwrap();
+        assert_eq!(
+            find_command_in_path("npm", path.to_str().unwrap()),
+            Some(active.join("npm"))
+        );
+    }
 
     #[test]
     fn hashes_files_without_external_programs() {

@@ -231,6 +231,13 @@ mod tests {
         };
         fs::create_dir_all(bin.parent().unwrap()).unwrap();
         fs::write(&bin, b"pi").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(global_pi_paths(&reported).is_err());
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let (command, root) = global_pi_paths(&reported).unwrap();
         assert_eq!(command, bin);
         assert_eq!(
