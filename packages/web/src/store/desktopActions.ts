@@ -89,8 +89,8 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
 
   const busy = () => Boolean(get().desktopRuntimeTask);
 
-  // Both installers and the local Host operate on the same runtime directory.
-  // Hold the UI lock through the follow-up probe, even if the page is remounted.
+  // Installs and Host startup operate on the same runtime directory. Hold
+  // the UI lock through installation verification even across remounts.
   async function run<T>(target: RuntimeTask, work: () => Promise<T>): Promise<T | null> {
     if (busy()) return null;
     ++probeId;
@@ -166,10 +166,15 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
     });
   }
 
-  function recordHostStatus(status: LocalHostStatus) {
-    // Keep the start/stop response usable if the more expensive probe fails.
+  async function recordHostStatus(status: LocalHostStatus) {
+    // Starting and stopping change process state only. The native result
+    // already includes it, so preserve dependency and registry information.
     const env = get().desktopEnv;
-    if (env) set({ desktopEnv: {
+    if (!env) {
+      await fetchDesktopEnvStatus({ silent: true });
+      return;
+    }
+    set({ desktopEnv: {
       ...env, hostRunning: status.running, hostPid: status.pid, hostDirectUrl: status.directUrl
     } });
   }
@@ -224,7 +229,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
           const relay = optionalRelay(opts?.relayUrl);
           if (opts?.relaySecret && !relay) throw new Error('请同时填写本机 Host 连接的 Relay 地址');
           const status = await startHost(relay, opts?.port, { relaySecret: opts?.relaySecret, hostName: opts?.hostName });
-          recordHostStatus(status);
+          await recordHostStatus(status);
           get().showToast(status.running ? `本机 Host 已启动 (${status.directUrl || '7788'})` : '本机 Host 未能启动');
           const current = get();
           const active = current.hosts.find(h => h.id === current.activeHostId);
@@ -233,7 +238,6 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
               transport.state === 'disconnected' && (!transport.activeRelayUrl || transport.activeRelayUrl === active.relayUrl)) {
             await current.connectSavedHost(active.id);
           }
-          await fetchDesktopEnvStatus({ silent: true });
         } catch (err) {
           get().showToast(`启动本机 Host 失败：${err instanceof Error ? err.message : String(err)}`);
         }
@@ -249,13 +253,12 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
           const port = localHostPort(route);
           const managedUrl = get().desktopEnv?.hostDirectUrl;
           const status = await stopHost();
-          recordHostStatus(status);
+          await recordHostStatus(status);
           if (!status.running && port && (!managedUrl || managedUrl === `http://127.0.0.1:${port}`) &&
               transport.activeRelayUrl === route) {
             transport.disconnect('本机 Host 已停止');
           }
           get().showToast(status.running ? '本机 Host 未能停止' : '已停止本机 Host');
-          await fetchDesktopEnvStatus({ silent: true });
         } catch (err) {
           get().showToast(`停止本机 Host 失败：${err instanceof Error ? err.message : String(err)}`);
         }

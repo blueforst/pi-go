@@ -419,14 +419,16 @@ describe('Desktop routing', () => {
     }
   });
 
-  it('uses the command result even when refreshing environment metadata fails', async () => {
+  it('uses native start and stop results without rechecking installed tools or dropping version info', async () => {
     const { useAppStore } = await import('../store/useAppStore');
     const initial = useAppStore.getState();
     const bridge = {
       kind: 'desktop-tauri',
       startLocalHost: vi.fn().mockResolvedValue({ running: true, pid: 123, directUrl: 'http://127.0.0.1:8899' }),
       stopLocalHost: vi.fn().mockResolvedValue({ running: false }),
-      getDesktopEnvStatus: vi.fn().mockResolvedValueOnce({ hostRunning: false }).mockRejectedValue(new Error('probe failed'))
+      getDesktopEnvStatus: vi.fn().mockResolvedValue({
+        hostRunning: false, hostInstalled: true, piVersion: '1.12.0', piLatestVersion: '1.13.0', piUpdateAvailable: true
+      })
     };
     vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: bridge });
     useAppStore.setState({ showToast: vi.fn() });
@@ -438,7 +440,10 @@ describe('Desktop routing', () => {
         hostRunning: true, hostPid: 123, hostDirectUrl: 'http://127.0.0.1:8899'
       });
       await actions.stopDesktopLocalHost();
-      expect(useAppStore.getState().desktopEnv?.hostRunning).toBe(false);
+      expect(useAppStore.getState().desktopEnv).toMatchObject({
+        hostRunning: false, piVersion: '1.12.0', piLatestVersion: '1.13.0', piUpdateAvailable: true
+      });
+      expect(bridge.getDesktopEnvStatus).toHaveBeenCalledOnce();
       expect(useAppStore.getState().desktopEnv?.hostDirectUrl).toBeUndefined();
       expect(useAppStore.getState().desktopRuntimeTask).toBeNull();
       expect(useAppStore.getState().desktopEnvLoading).toBe(false);
