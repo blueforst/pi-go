@@ -309,6 +309,8 @@ export interface WorkspaceFileEntry {
 }
 
 export type WorkspaceListOptions = {
+  /** Only pagination and filtering should reuse the current directory listing. */
+  snapshotId?: string;
   offset?: number;
   limit?: number;
   query?: string;
@@ -318,6 +320,7 @@ export interface WorkspaceFileListing {
   path: string;
   relativePath: string;
   entries: WorkspaceFileEntry[];
+  snapshotId?: string;
   offset?: number;
   totalEntries?: number;
 }

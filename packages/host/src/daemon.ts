@@ -67,7 +67,8 @@ import {
   GitBranchCache,
   GitChangeCache,
   listWorkspaceFiles,
-  readWorkspaceFile
+  readWorkspaceFile,
+  WorkspaceDirectoryCache
 } from './workspace-inspect.js';
 import {
   HOST_UPDATE_EXIT_CODE,
@@ -131,6 +132,7 @@ export class PiGoHostDaemon {
   private readonly attachments: AttachmentStore;
   private readonly usageIndex: UsageReader;
   private shutdown = new AbortController();
+  private readonly directories = new WorkspaceDirectoryCache();
   private git = this.createGitListings();
   readonly pool: SessionPool;
   readonly updater: HostUpdater;
@@ -323,7 +325,8 @@ export class PiGoHostDaemon {
     return { reads, changes: new GitChangeCache(undefined, reads), branches: new GitBranchCache(reads) };
   }
 
-  private clearGitListings() {
+  private clearWorkspaceListings() {
+    this.directories.clear();
     this.git.changes.clear();
     this.git.branches.clear();
   }
@@ -335,7 +338,7 @@ export class PiGoHostDaemon {
     this.activePairCode = null;
     this.desktopPairCode = null;
     this.attachments.stop();
-    this.clearGitListings();
+    this.clearWorkspaceListings();
     this.updater.stop();
     if (this.relayReconnectTimer) {
       clearTimeout(this.relayReconnectTimer);
@@ -1428,13 +1431,13 @@ export class PiGoHostDaemon {
         return { workspace: this.store.renameWorkspace(req.params.id, req.params.name) };
 
       case 'workspaces.remove':
-        this.clearGitListings();
+        this.clearWorkspaceListings();
         return { removed: this.store.removeWorkspace(req.params.id) };
 
       case 'workspaces.files': {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
         if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
-        return listWorkspaceFiles(ws.path, req.params.subPath, req.params);
+        return listWorkspaceFiles(ws.path, req.params.subPath, req.params, this.directories);
       }
 
       case 'workspaces.readFile': {
@@ -1460,7 +1463,7 @@ export class PiGoHostDaemon {
         if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
         return checkoutWorkspaceGitBranch(ws.path, req.params.branch, Boolean(req.params.create),
           (root, change) => this.pool.withWorktreeChange(root, change), req.params.refreshSeparately === true)
-          .finally(() => this.clearGitListings());
+          .finally(() => this.clearWorkspaceListings());
       }
 
       case 'directoryPicker.list':

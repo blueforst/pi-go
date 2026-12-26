@@ -215,11 +215,18 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await panel.getByRole('button', { name: '返回' }).click();
     await label('many').click();
     const pages = panel.getByRole('navigation', { name: '目录文件' });
+    const lastDirectory = () => calls.findLast(req => req.method === 'workspaces.files').params;
     await pages.getByRole('button', { name: '下一页' }).click();
     await label('entry-120').waitFor();
+    const directoryToken = lastDirectory().snapshotId;
+    assert(directoryToken && lastDirectory().offset === 120);
     assert(await panel.getByRole('button').count() < 150, 'directory must be paginated');
     const filter = panel.getByPlaceholder('过滤当前目录文件…');
-    await filter.fill('日志');
+    await filter.pressSequentially('日志', { delay: 15 });
+    await label('日志.txt').waitFor();
+    assert.equal(lastDirectory().snapshotId, directoryToken, 'the search should reuse the directory index');
+    await panel.getByTitle('刷新目录').click();
+    await until(() => !lastDirectory().snapshotId, 'manual directory refresh');
     await label('日志.txt').click();
     const linePages = panel.getByRole('navigation', { name: '预览行' });
     await linePages.waitFor();
@@ -234,6 +241,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await panel.getByRole('button', { name: '返回' }).click();
     await filter.fill('numbers');
     await label('numbers.js').click();
+    assert(lastDirectory().snapshotId && lastDirectory().snapshotId !== directoryToken);
     await panel.getByTitle('复制文件内容').waitFor();
     assert(await panel.locator('span').count() < 150, 'minified input generated too many tokens');
 

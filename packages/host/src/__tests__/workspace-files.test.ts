@@ -1,13 +1,18 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { listWorkspaceFiles, readWorkspaceFile } from '../workspace-inspect.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { listWorkspaceFiles, readWorkspaceFile, WorkspaceDirectoryCache } from '../workspace-inspect.js';
 import { makeRepo } from './helpers/git.js';
 
 describe('workspace file previews', () => {
   const cleanups: Array<() => void> = [];
-  afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
+  const cache = new WorkspaceDirectoryCache();
+  afterEach(() => {
+    cache.clear();
+    vi.restoreAllMocks();
+    while (cleanups.length) cleanups.pop()!();
+  });
   function setup() {
     const dir = makeRepo();
     cleanups.push(dir.cleanup);
@@ -30,6 +35,71 @@ describe('workspace file previews', () => {
     const search = await listWorkspaceFiles(cwd, '', { limit: 80, offset: 320, query: ' ITEM-324 ' });
     expect(search).toMatchObject({ offset: 0, totalEntries: 1, entries: [{ name: 'item-324' }] });
     await expect(listWorkspaceFiles(cwd, 'removed')).rejects.toThrow(/ENOENT/);
+  });
+
+  it('reuses directory blocks across page sizes and searches, and only reads metadata for the visible rows', async () => {
+    const { cwd, write } = setup();
+    for (let i = 0; i < 373; i++) write('文档🐱-' + String(i).padStart(3, '0'), 'test');
+    const reads = vi.spyOn(fs.promises, 'readdir');
+    const stats = vi.spyOn(fs.promises, 'lstat');
+    const first = await listWorkspaceFiles(cwd, '', { limit: 120 }, cache);
+    const { snapshotId } = first;
+    expect(snapshotId).toBeTruthy();
+    expect(first.totalEntries).toBe(373);
+    expect(stats).toHaveBeenCalledTimes(121);
+    const middle = await listWorkspaceFiles(cwd, '', { limit: 91, offset: 96, snapshotId }, cache);
+    expect(middle.offset).toBe(91);
+    expect(middle.entries[0]?.name).toBe('文档🐱-091');
+    expect(middle.entries.at(-1)?.name).toBe('文档🐱-181');
+    const last = await listWorkspaceFiles(cwd, '', { limit: 200, offset: 500, snapshotId }, cache);
+    expect(last.entries).toHaveLength(173);
+    expect(last.entries.at(-1)?.name).toBe('文档🐱-372');
+    const search = await listWorkspaceFiles(cwd, '', { limit: 9, query: '🐱-1', offset: 91, snapshotId }, cache);
+    expect(search).toMatchObject({ snapshotId, totalEntries: 100, offset: 90 });
+    expect(search.entries.at(-1)?.name).toBe('文档🐱-198');
+    expect(reads).toHaveBeenCalledTimes(1);
+    const fresh = await listWorkspaceFiles(cwd, '', { limit: 120 }, cache);
+    expect(fresh.snapshotId).not.toBe(snapshotId);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates changed directories, isolates foreign tokens and reads updated file sizes', async () => {
+    const { cwd, write } = setup();
+    for (let i = 0; i < 121; i++) write('item-' + i, 'a');
+    write('nested/b', 'b');
+    const options = { limit: 20 };
+    const { snapshotId } = await listWorkspaceFiles(cwd, '', options, cache);
+    expect(snapshotId).toBeTruthy();
+    const nested = await listWorkspaceFiles(cwd, 'nested', { ...options, snapshotId }, cache);
+    expect(nested.entries).toMatchObject([{ relativePath: 'nested/b' }]);
+    write('item-0', 'changed');
+    const edited = await listWorkspaceFiles(cwd, '', { ...options, snapshotId, query: 'item-0' }, cache);
+    expect(edited.entries).toMatchObject([{ name: 'item-0', size: 7 }]);
+    fs.unlinkSync(path.join(cwd, 'item-0'));
+    write('new.txt', 'new');
+    // Also exercise filesystems with coarse directory timestamps.
+    fs.utimesSync(cwd, 1710000000, 1710000000);
+    const changed = await listWorkspaceFiles(cwd, '', { ...options, snapshotId, query: 'new' }, cache);
+    expect(changed.snapshotId).not.toBe(snapshotId);
+    expect(changed.entries).toMatchObject([{ name: 'new.txt', size: 3 }]);
+    cache.clear();
+    const next = await listWorkspaceFiles(cwd, '', { ...options, snapshotId: changed.snapshotId }, cache);
+    expect(next.snapshotId).not.toBe(changed.snapshotId);
+  });
+
+  it('still pages a directory over budget and keeps legacy clients working without snapshots', async () => {
+    const { cwd, write } = setup();
+    for (let i = 0; i < 310; i++) write('text-' + i, '1');
+    const tiny = new WorkspaceDirectoryCache(32);
+    const page = await listWorkspaceFiles(cwd, '', { limit: 120, offset: 240 }, tiny);
+    expect(page.snapshotId).toBeUndefined();
+    expect(page.totalEntries).toBe(310);
+    expect(page.entries).toHaveLength(70);
+    const legacy = await listWorkspaceFiles(cwd, '', {}, cache);
+    expect(legacy.snapshotId).toBeUndefined();
+    expect(legacy.entries).toHaveLength(310);
+    expect(legacy.entries[240]?.name).toBe(page.entries[0]?.name);
+    expect(legacy.entries[240]?.size).toBeUndefined();
   });
 
   it('handles hidden files, binary bytes and a truncated multibyte UTF-8 character', async () => {
@@ -68,6 +138,12 @@ describe('workspace file previews', () => {
     await expect(listWorkspaceFiles(cwd, 'external')).rejects.toThrow(/escapes workspace/);
     expect((await readWorkspaceFile(cwd, 'internal/file')).content).toBe('inside');
     expect((await listWorkspaceFiles(cwd, 'internal')).entries[0]?.relativePath).toBe('internal/file');
+    for (let i = 0; i < 121; i++) write('internal/name-' + i, 'test');
+    const { snapshotId } = await listWorkspaceFiles(cwd, 'internal', { limit: 30 }, cache);
+    expect(snapshotId).toBeTruthy();
+    fs.unlinkSync(path.join(cwd, 'internal'));
+    fs.symlinkSync(outside, path.join(cwd, 'internal'), kind);
+    await expect(listWorkspaceFiles(cwd, 'internal', { limit: 30, snapshotId }, cache)).rejects.toThrow(/escapes workspace/);
   });
 
   it.runIf(process.platform !== 'win32')('skips FIFOs before opening them', async () => {

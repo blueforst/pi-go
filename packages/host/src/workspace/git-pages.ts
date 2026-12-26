@@ -1,9 +1,10 @@
 import path from 'node:path';
 import { WORKSPACE_GIT_PAGE_SIZE as PAGE, type WorkspaceGitOptions } from '@pi-go/protocol';
-import { GitSnapshots } from './git-snapshots.js';
+import { ListingSnapshots } from './listing-snapshots.js';
 import { GitCommand, type GitReads } from './git-command.js';
-import { changePageCodec, GIT_INDEX_BUDGET, GitPageIndex, matchesPath, pageOffset, pathQuery } from './git-page-index.js';
+import { changePageCodec, GIT_INDEX_BUDGET, matchesPath, pathQuery } from './git-page-index.js';
 import { pathBatches, readStatus, type Change } from './git-status.js';
+import { PageIndex, pageOffset } from './page-index.js';
 
 interface Listing {
   branch: string;
@@ -23,7 +24,7 @@ interface Snapshot extends Listing {
   root: string;
   cwd: string;
   prefix: string;
-  rows: GitPageIndex<Change>;
+  rows: PageIndex<Change>;
 }
 
 interface PendingScan {
@@ -45,7 +46,7 @@ async function scan(
   if (!location) return null;
   const { git, prefix } = location;
   const query = pathQuery(options.query);
-  const rows = retain && new GitPageIndex(matchesPath, PAGE, GIT_INDEX_BUDGET, changePageCodec);
+  const rows = retain && new PageIndex(matchesPath, PAGE, GIT_INDEX_BUDGET, changePageCodec);
   let totalFiles = 0;
   let matchedFiles = 0;
   let selected: Change[] = [];
@@ -63,7 +64,7 @@ async function scan(
   });
   const listing = { ...head, totalFiles };
   const snapshotId = totalFiles && rows?.finish() ? retain?.({ ...listing, root, cwd: git.cwd, prefix, rows }) : undefined;
-  return { ...listing, git, selected, matchedFiles, offset: pageOffset(offset, matchedFiles), snapshotId };
+  return { ...listing, git, selected, matchedFiles, offset: pageOffset(offset, PAGE, matchedFiles), snapshotId };
 }
 
 // A snapshot authorizes only names on the page the user saw. Re-check these
@@ -91,11 +92,11 @@ async function fromSnapshot(
 /** Owned by the daemon. Only an explicit token can reuse a completed scan.
  * Concurrent opens can share a scan. Refresh always requests a new listing. */
 export class GitChangeCache {
-  private readonly snapshots: GitSnapshots<Snapshot>;
+  private readonly snapshots: ListingSnapshots<Snapshot>;
   private readonly pending = new Map<string, PendingScan>();
 
   constructor(ttlMs = 90_000, private readonly reads?: GitReads) {
-    this.snapshots = new GitSnapshots(GIT_INDEX_BUDGET, ttlMs);
+    this.snapshots = new ListingSnapshots(GIT_INDEX_BUDGET, ttlMs);
   }
 
   clear() {
@@ -105,7 +106,7 @@ export class GitChangeCache {
 
   async load(root: string, options: WorkspaceGitOptions) {
     root = path.resolve(root);
-    const offset = pageOffset(options.offset);
+    const offset = pageOffset(options.offset, PAGE);
     const id = options.snapshotId;
     const entry = this.snapshots.get(root, id);
     if (entry) {
@@ -158,5 +159,5 @@ export class GitChangeCache {
 }
 
 export function gitPage(root: string, options: WorkspaceGitOptions, cache?: GitChangeCache) {
-  return cache ? cache.load(root, options) : scan(root, pageOffset(options.offset), options);
+  return cache ? cache.load(root, options) : scan(root, pageOffset(options.offset, PAGE), options);
 }

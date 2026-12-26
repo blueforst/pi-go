@@ -10,7 +10,7 @@ interface Entry<T> {
 
 /** A token can only reuse a listing of the same workspace. A request
  * without a token always gets a fresh scan, even before expiry. */
-export class GitSnapshots<T extends { root: string }> {
+export class ListingSnapshots<T extends { root: string }> {
   private readonly entries = new Map<string, Entry<T>>();
   private bytes = 0;
 

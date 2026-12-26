@@ -3,6 +3,9 @@ import path from 'node:path';
 import type { WorkspaceFileEntry, WorkspaceFileListing, WorkspaceFileReadResult, WorkspaceListOptions } from '@pi-go/protocol';
 import { containsPath } from './paths.js';
 import { mapBatches } from './batches.js';
+import { directoryPage, type WorkspaceDirectoryCache } from './directory-pages.js';
+
+export { WorkspaceDirectoryCache } from './directory-pages.js';
 
 const MAX_READ_BYTES = 128 * 1024;
 
@@ -17,26 +20,17 @@ async function resolveEntry(workspaceRoot: string, subPath = '') {
 }
 
 export async function listWorkspaceFiles(
-  workspaceRoot: string, subPath?: string, options: WorkspaceListOptions = {}
+  workspaceRoot: string, subPath?: string, options: WorkspaceListOptions = {}, cache?: WorkspaceDirectoryCache
 ): Promise<WorkspaceFileListing> {
   const { real, relativePath } = await resolveEntry(workspaceRoot, subPath);
-  const query = (options.query ?? '').trim().toLowerCase();
-  const matching = (await fs.readdir(real, { withFileTypes: true }))
-    .filter(d => d.name !== '.git' && (d.isFile() || d.isDirectory() || d.isSymbolicLink()) &&
-      (!query || d.name.toLowerCase().includes(query)));
-  matching.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
-  // Old clients request the whole directory. Avoid statting every file in
-  // very large listings, even if the client has no pagination support.
-  const limit = options.limit === undefined ? Math.max(matching.length, 1)
-    : Math.max(1, Math.min(300, Math.trunc(options.limit) || 1));
-  const last = Math.max(Math.floor((matching.length - 1) / limit), 0) * limit;
-  const offset = Math.max(0, Math.min(last, Math.floor((options.offset || 0) / limit) * limit));
-  const entries = await mapBatches(matching.slice(offset, offset + limit), 16, async d => {
+  const { items, total, offset, snapshotId } = await directoryPage(path.resolve(workspaceRoot), real, options, cache);
+  const entries = await mapBatches(items, 16, async d => {
     const child = relativePath ? relativePath + '/' + d.name : d.name;
-    const entry: WorkspaceFileEntry = { name: d.name, relativePath: child, isDir: d.isDirectory() };
-    if (!d.isSymbolicLink() && limit > 300) return entry;
+    const entry: WorkspaceFileEntry = { name: d.name, relativePath: child, isDir: d.kind === 'd' };
+    // Legacy clients request the entire directory. Skip bulk metadata reads.
+    if (d.kind !== 'l' && items.length > 300) return entry;
     try {
-      const childPath = d.isSymbolicLink() ? (await resolveEntry(workspaceRoot, child)).real : path.join(real, d.name);
+      const childPath = d.kind === 'l' ? (await resolveEntry(workspaceRoot, child)).real : path.join(real, d.name);
       const st = await fs.lstat(childPath);
       if (!st.isFile() && !st.isDirectory()) return { ...entry, unavailable: true };
       entry.isDir = st.isDirectory();
@@ -48,7 +42,7 @@ export async function listWorkspaceFiles(
     }
     return entry;
   });
-  return { path: path.resolve(workspaceRoot, relativePath), relativePath, entries, offset, totalEntries: matching.length };
+  return { path: path.resolve(workspaceRoot, relativePath), relativePath, entries, offset, totalEntries: total, ...(snapshotId && { snapshotId }) };
 }
 
 export async function readWorkspaceFile(workspaceRoot: string, relativePath: string): Promise<WorkspaceFileReadResult> {

@@ -10,27 +10,32 @@ import { useHostRequest } from '../useHostRequest';
 import type { WorkspaceViewProps } from './workspace';
 
 const pageSize = 120;
+type Location = { subPath: string; query: string; offset: number; debounce: boolean; snapshotId?: string };
 
 export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
   const { data, loading: filesLoading, error: filesError, run: list, reset } = useHostRequest<WorkspaceFileListing>(hostId);
   const { data: previewFile, loading: previewLoading, run: preview, reset: closePreview } = useHostRequest<WorkspaceFileReadResult>(hostId);
-  const [location, setLocation] = useState({ subPath: '', query: '', offset: 0, debounce: false });
+  const [location, setLocation] = useState<Location>({ subPath: '', query: '', offset: 0, debounce: false });
   const { showToast } = useAppFields('showToast');
   const workspaceId = workspace?.id;
   const isConnected = Boolean(hostId && workspaceId);
   const { subPath: fileDir, query: fileSearch } = location;
   const segments = fileDir ? fileDir.split('/') : [];
 
-  function loadFiles(subPath: string, query = '', offset = 0, debounce = false) {
+  function loadFiles(subPath: string, query = '', offset = 0, mode?: 'filter' | 'page') {
     closePreview();
     reset();
-    setLocation({ subPath, query, offset, debounce });
+    // Retain the token across consecutive keystrokes while data is reset.
+    const snapshotId = mode ? (data ? data.snapshotId : location.snapshotId) : undefined;
+    setLocation({ subPath, query, offset, debounce: mode === 'filter', snapshotId });
   }
 
   useEffect(() => {
     if (!workspaceId) return;
-    const { subPath, query, offset, debounce } = location;
-    const load = () => { void list({ method: 'workspaces.files', params: { workspaceId, subPath, query, offset, limit: pageSize } }); };
+    const { subPath, query, offset, debounce, snapshotId } = location;
+    const load = () => {
+      void list({ method: 'workspaces.files', params: { workspaceId, subPath, query, offset, limit: pageSize, snapshotId } });
+    };
     if (!debounce) return load();
     const timer = window.setTimeout(load, 160);
     return () => window.clearTimeout(timer);
@@ -91,7 +96,8 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
           </button>
         </div>
         {isConnected && workspace && (
-          <ListFilter label="过滤当前目录文件" value={fileSearch} onChange={query => loadFiles(fileDir, query, 0, true)} />
+          <ListFilter label="过滤当前目录文件" maxLength={512} value={fileSearch}
+            onChange={query => loadFiles(fileDir, query, 0, 'filter')} />
         )}
       </div>
 
@@ -116,7 +122,7 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
       ) : (
         <div className="dsh-glass-card rounded-[14px] overflow-hidden">
           <PageNav label="目录文件" total={total} offset={offset} limit={pageSize}
-            onChange={next => loadFiles(fileDir, fileSearch, next)} />
+            onChange={next => loadFiles(fileDir, fileSearch, next, 'page')} />
           {fileDir && (
             <>
               <button

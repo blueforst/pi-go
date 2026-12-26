@@ -4,13 +4,13 @@ import {
   type WorkspaceGitBranchItem as Branch, type WorkspaceGitBranchPage as Request,
   type WorkspaceGitBranchesResult as Result
 } from '@pi-go/protocol';
-import { GitPageIndex, pageOffset } from './git-page-index.js';
+import { PageIndex, pageOffset } from './page-index.js';
 import type { GitReads } from './git-command.js';
-import { GitSnapshots } from './git-snapshots.js';
+import { ListingSnapshots } from './listing-snapshots.js';
 
 const INDEX_BYTES = 12 * 1024 * 1024;
 type Summary = Omit<Result, 'local' | 'remote' | 'page'>;
-type Index = GitPageIndex<Branch>;
+type Index = PageIndex<Branch>;
 interface Page {
   items: Branch[];
   total: number;
@@ -36,13 +36,13 @@ function matches(row: Branch, query: string) {
 }
 
 function offsetOf(offset?: number, total?: number) {
-  return pageOffset(offset, total, PAGE);
+  return pageOffset(offset, PAGE, total);
 }
 
 // Keep only the requested rows as Git streams them, even if the full
 // listing is too big to keep for subsequent page requests.
 function selection(requested: number | undefined, query: string, retain: boolean) {
-  const index = retain ? new GitPageIndex(matches, PAGE, INDEX_BYTES) : undefined;
+  const index = retain ? new PageIndex(matches, PAGE, INDEX_BYTES) : undefined;
   const offset = offsetOf(requested);
   const items: Branch[] = [];
   let total = 0;
@@ -102,7 +102,7 @@ export function collectBranches(root: string, request: Request, retain?: RetainB
 }
 
 export class GitBranchCache {
-  private readonly snapshots = new GitSnapshots<Snapshot>(INDEX_BYTES);
+  private readonly snapshots = new ListingSnapshots<Snapshot>(INDEX_BYTES);
   private readonly pending = new Map<string, Promise<Result>>();
 
   constructor(readonly reads?: GitReads) {}
