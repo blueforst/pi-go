@@ -265,6 +265,84 @@ describe('R02: pending session isolation, unique binding, and no pending-* RPCs'
     expect(followUpCall).toBeTruthy();
   });
 
+  async function overflow(sessionId: string) {
+    const sync = deferred<Record<string, unknown>>();
+    const creates = deferred<{ sessionId: string }>();
+    const state = useAppStore.getState;
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation(req => {
+      rpcCalls.push(req);
+      return (req.method === 'sessions.create' ? creates.promise :
+        req.method === 'sessions.get' ? sync.promise : Promise.resolve({})) as Promise<never>;
+    });
+    expect(state().sendMessageOrCommand('new prompt')).toBe(true);
+    const delta = (seq: number, text: string) => ({
+      type: 'session_event' as const, sessionId, streamId: 'old-stream', seq,
+      event: { type: 'message_delta', delta: text }
+    });
+    for (let seq = 1; seq <= 201; seq++) state().handleLiveHostEvent(delta(seq, 'a'));
+    creates.resolve({ sessionId });
+    await creates.promise;
+    expect(rpcCalls.filter(r => r.method === 'sessions.get')).toHaveLength(1);
+    return { sync, delta, state };
+  }
+
+  it.each(['resolve', 'reject'] as const)('ignores late overflow responses after changing hosts (%s)', async outcome => {
+    const id = 'switch-overflow-' + outcome;
+    const { state, sync, delta } = await overflow(id);
+    state().handleLiveHostEvent(delta(202, 'queued on first host'));
+    const host = state().hosts[0]!;
+    const old = host.chats[0]!;
+    const second = {
+      ...old, lastEventSeq: undefined, lastEventStreamId: undefined,
+      turns: [{ ...old.turns[0]!, reply: 'second host' }]
+    };
+    useAppStore.setState({
+      hosts: [host, { ...host, id: 'h2', chats: [second] }], activeHostId: 'h2', connectedHostId: 'h2'
+    });
+    if (outcome === 'resolve') {
+      sync.resolve({ mode: 'delta', events: [delta(201, 'only on first host')] });
+    } else sync.reject(new Error('interrupted'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const turn = () => state().hosts[1]!.chats[0]!.turns[0]!;
+    expect(turn().reply).toBe('second host');
+    state().handleLiveHostEvent({ ...delta(1, ' ok'), streamId: 'second-stream' });
+    expect(turn().reply).toBe('second host ok');
+  });
+
+  it('does not resurrect a rewound session from a late overflow snapshot', async () => {
+    const id = 'rewind-overflow';
+    const { state, sync } = await overflow(id);
+    useAppStore.setState({ activeChatId: null });
+    state().handleLiveHostEvent({
+      type: 'session_event', sessionId: id, seq: 0, event: { type: 'session_rewound', remainingTurns: 0 }
+    });
+    sync.resolve({
+      mode: 'snapshot', maxSeq: 201, totalTurns: 1, running: true,
+      entries: [{ type: 'message', message: { role: 'user', content: 'removed' } }]
+    });
+    await sync.promise;
+    expect(state().hosts[0]!.chats[0]).toMatchObject({ status: 'idle', loaded: false, turns: [], totalTurns: 0 });
+  });
+
+  it('commits replayed frame deltas before calculating gaps in the queued stream', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 99);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    try {
+      const id = 'frames-overflow';
+      const { state, sync, delta } = await overflow(id);
+      state().handleLiveHostEvent(delta(202, 'c'));
+      state().handleLiveHostEvent({ type: 'session_event', sessionId: id, seq: 203, event: { type: 'agent_end' } });
+      sync.resolve({ mode: 'delta', events: [delta(201, 'b')], running: true });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(rpcCalls.filter(req => req.method === 'sessions.get')).toHaveLength(1);
+      const chat = state().hosts[0]!.chats[0]!;
+      expect(chat.status).toBe('idle');
+      expect(chat.turns[0]!.reply).toBe('a'.repeat(200) + 'bc');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([199, 200, 203])(
     'recovers full content and idle terminal state when %i early text deltas + agent_end arrive before sessions.create returns',
     async (deltaCount) => {

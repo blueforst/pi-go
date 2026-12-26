@@ -849,6 +849,10 @@ let hydrationSeq = 0;
 let hydrationTimer: ReturnType<typeof setTimeout> | undefined;
 
 function cancelHydration() {
+  // These buffers belong to a single connection. Another host can use
+  // exactly the same session ID before its own hydration completes.
+  earlySessionEvents.clear();
+  resyncingSessions.clear();
   clearTimeout(hydrationTimer);
   activeUiHydrateTracker = null;
   hydrationSeq++;
@@ -2866,7 +2870,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   ?.chats.find((c) => c.id === realSessionId);
 
               const applyTerminalFallback = (terminalEv?: SessionEventMessage) => {
-                if (!terminalEv) return;
+                if (!terminalEv || !currentHostConnection(host.id, generation)) return;
                 const curChatItem = getCurChat();
                 if (curChatItem && curChatItem.status === 'running') {
                   get().handleLiveHostEvent(terminalEv);
@@ -2880,10 +2884,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 attempt: number;
                 forceSnapshot?: boolean;
               }): void => {
-                if (!liveTransport.isConnected) {
-                  applyTerminalFallback(opts.fallbackTerminal);
-                  return;
-                }
+                if (!currentHostConnection(host.id, generation) || !getCurChat()) return;
                 const resyncState: ResyncSessionState = {
                   events: [],
                   overflowed: false,
@@ -2891,6 +2892,13 @@ export const useAppStore = create<AppState>((set, get) => ({
                   ...(opts.expectedStreamId ? { streamId: opts.expectedStreamId } : {})
                 };
                 resyncingSessions.set(realSessionId, resyncState);
+                // A rewind, deletion or another connection may have removed or
+                // replaced our buffer. A stale reply must not drain its successor.
+                const takeBuffer = (): boolean => {
+                  if (resyncingSessions.get(realSessionId) !== resyncState) return false;
+                  resyncingSessions.delete(realSessionId);
+                  return currentHostConnection(host.id, generation) && Boolean(getCurChat());
+                };
 
                 const syncParams: {
                   sessionId: string;
@@ -2931,7 +2939,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                     params: syncParams
                   })
                   .then((syncRes) => {
-                    resyncingSessions.delete(realSessionId);
+                    if (!takeBuffer()) return;
                     flushPendingStreamDeltas(realSessionId);
                     const chatBeforeApply = getCurChat();
                     const resStreamId =
@@ -3014,6 +3022,9 @@ export const useAppStore = create<AppState>((set, get) => ({
                       }
                     }
 
+                    // In a browser the last batch can still be waiting for rAF.
+                    // Commit its sequence before deciding whether there is a gap.
+                    flushPendingStreamDeltas(realSessionId);
                     const chatAfterSync = getCurChat();
                     const curSeqAfterSync = chatAfterSync?.lastEventSeq ?? 0;
                     const curStreamAfterSync = chatAfterSync?.lastEventStreamId;
@@ -3037,6 +3048,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                       }
                     }
 
+                    flushPendingStreamDeltas(realSessionId);
                     const chatAfterDrain = getCurChat();
                     const curSeqAfterDrain = chatAfterDrain?.lastEventSeq ?? 0;
                     const curStreamAfterDrain = chatAfterDrain?.lastEventStreamId ?? resyncState.streamId;
@@ -3065,7 +3077,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                     applyTerminalFallback(combinedTerminal);
                   })
                   .catch(() => {
-                    resyncingSessions.delete(realSessionId);
+                    if (!takeBuffer()) return;
                     for (const liveEv of resyncState.events) {
                       get().handleLiveHostEvent(liveEv);
                     }
