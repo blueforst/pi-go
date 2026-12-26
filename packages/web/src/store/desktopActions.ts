@@ -5,12 +5,19 @@ import type { PiGoTransport } from '../lib/transport';
 import type { HostActionContext } from './actionContext';
 import type { AppState } from './types';
 
-type Actions = Pick<AppState, 'fetchDesktopEnvStatus' | 'installDesktopLocalHost' |
+type Actions = Pick<AppState, 'fetchDesktopEnvStatus' | 'repairDesktopDependencies' | 'installDesktopLocalHost' |
   'installOrUpdateDesktopPi' | 'startDesktopLocalHost' | 'stopDesktopLocalHost'>;
+
+type RuntimeTask = NonNullable<AppState['desktopRuntimeTask']>;
+const installMessages = {
+  host: { success: '本机 Host 安装成功', failure: '安装本机 Host 失败' },
+  pi: { success: 'Pi 内核已就绪', failure: '安装/更新 Pi 内核失败' },
+  dependencies: { success: '本机依赖已就绪', failure: '补齐本机依赖失败' }
+};
 
 interface DesktopContext extends Pick<HostActionContext, 'get' | 'set'> {
   bridge: Pick<PlatformBridge, 'getDesktopEnvStatus' | 'getDesktopPiLatestVersion' | 'installLocalHost' | 'installOrUpdateLocalPi' |
-    'startLocalHost' | 'stopLocalHost'>;
+    'repairLocalDependencies' | 'startLocalHost' | 'stopLocalHost'>;
   transport: Pick<PiGoTransport, 'activeRelayUrl' | 'state' | 'disconnect'>;
 }
 
@@ -78,25 +85,25 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
     }
   };
 
-  const busy = () => get().desktopHostBusy || get().desktopPiBusy;
+  const busy = () => Boolean(get().desktopRuntimeTask);
 
   // Both installers and the local Host operate on the same runtime directory.
   // Hold the UI lock through the follow-up probe, even if the page is remounted.
-  async function run<T>(target: 'host' | 'pi', work: () => Promise<T>): Promise<T | null> {
+  async function run<T>(target: RuntimeTask, work: () => Promise<T>): Promise<T | null> {
     if (busy()) return null;
     ++probeId;
     localProbe = undefined;
-    set({ desktopEnvLoading: false, desktopHostBusy: target === 'host', desktopPiBusy: target === 'pi' });
+    set({ desktopEnvLoading: false, desktopRuntimeTask: target });
     try {
       return await work();
     } finally {
-      set({ desktopHostBusy: false, desktopPiBusy: false });
+      set({ desktopRuntimeTask: null });
     }
   }
 
-  function install(target: 'host' | 'pi', command: (progress?: InstallProgress) => Promise<DesktopInstallResult>, piPackage?: string) {
+  function install(target: keyof typeof installMessages, command: (progress?: InstallProgress) => Promise<DesktopInstallResult>, piPackage?: string) {
     return run(target, async () => {
-      const failure = target === 'host' ? '安装本机 Host 失败' : '安装/更新 Pi 内核失败';
+      const { failure, success } = installMessages[target];
       const showFailure = (message?: string) => {
         const text = message?.trim() || failure;
         get().showToast(text.length > 90 || text.includes('\n') ? `${failure}，请查看安装输出` : text);
@@ -112,10 +119,9 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         acceptingProgress = false;
         set({ desktopInstallLog: result.output || result.error || '' });
         if (result.ok) {
-          const message = target === 'host' ? '本机 Host 安装成功' : 'Pi 内核已就绪';
           get().showToast(result.warning
             ? '安装已完成，部分依赖尚未配置，请查看安装输出'
-            : message + (result.version ? ` (v${result.version})` : ''));
+            : success + (result.version ? ` (v${result.version})` : ''));
         } else {
           showFailure(result.error);
         }
@@ -148,6 +154,12 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
   return {
     fetchDesktopEnvStatus: opts => busy() ? Promise.resolve(null) : fetchDesktopEnvStatus(opts),
 
+    repairDesktopDependencies: async () => {
+      const repair = bridge.repairLocalDependencies;
+      if (!repair || !get().desktopEnv?.canRepairDependencies) return null;
+      return install('dependencies', repair);
+    },
+
     installDesktopLocalHost: async opts => {
       const installHost = bridge.installLocalHost;
       if (!installHost) {
@@ -175,7 +187,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         get().showToast('仅桌面端支持启动本机 Host');
         return;
       }
-      await run('host', async () => {
+      await run('start', async () => {
         const originalHost = get().activeHostId;
         try {
           const relay = optionalRelay(opts?.relayUrl);
@@ -200,7 +212,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
     stopDesktopLocalHost: async () => {
       const stopHost = bridge.stopLocalHost;
       if (!stopHost) return;
-      await run('host', async () => {
+      await run('stop', async () => {
         try {
           const route = transport.activeRelayUrl;
           const port = localHostPort(route);

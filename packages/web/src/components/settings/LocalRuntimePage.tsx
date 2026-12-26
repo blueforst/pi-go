@@ -41,11 +41,11 @@ function HostBuildInfo({ installed, bundled }: { installed?: string | null; bund
 
 export function LocalRuntimePage() {
   const {
-    hosts, relayUrl, desktopEnv, desktopEnvLoading, desktopHostBusy, desktopPiBusy,
+    hosts, relayUrl, desktopEnv, desktopEnvLoading, desktopRuntimeTask, repairDesktopDependencies,
     desktopInstallLog, desktopInstallProgress, fetchDesktopEnvStatus, installDesktopLocalHost, installOrUpdateDesktopPi,
     pairHostWithShortCode, startDesktopLocalHost, stopDesktopLocalHost, showToast
   } = useAppFields(
-    'hosts', 'relayUrl', 'desktopEnv', 'desktopEnvLoading', 'desktopHostBusy', 'desktopPiBusy',
+    'hosts', 'relayUrl', 'desktopEnv', 'desktopEnvLoading', 'desktopRuntimeTask', 'repairDesktopDependencies',
     'desktopInstallLog', 'desktopInstallProgress', 'fetchDesktopEnvStatus', 'installDesktopLocalHost',
     'installOrUpdateDesktopPi', 'pairHostWithShortCode', 'startDesktopLocalHost',
     'stopDesktopLocalHost', 'showToast'
@@ -63,7 +63,10 @@ export function LocalRuntimePage() {
   const [desktopAdvancedOpen, setDesktopAdvancedOpen] = useState(false);
   const { begin } = usePairingAttempt();
   const [pairingLocal, setPairingLocal] = useState(false);
-  const runtimeBusy = desktopHostBusy || desktopPiBusy || pairingLocal;
+  const runtimeBusy = Boolean(desktopRuntimeTask) || pairingLocal;
+  const installingHost = desktopRuntimeTask === 'host';
+  const installingPi = desktopRuntimeTask === 'pi';
+  const switchingHost = desktopRuntimeTask === 'start' || desktopRuntimeTask === 'stop';
   const [hostFromRelay, setHostFromRelay] = useState(false);
   const [hostDownloadRelay, setHostDownloadRelay] = useState('');
   const nodeTooOld = Boolean(desktopEnv?.nodeVersion && compareSemver(desktopEnv.nodeVersion, '22.0.0') < 0);
@@ -139,6 +142,8 @@ export function LocalRuntimePage() {
         ) : (
           <RuntimeDependencies
             env={desktopEnv}
+            busy={runtimeBusy}
+            onRepair={() => void repairDesktopDependencies()}
             progress={desktopInstallProgress || (desktopEnvLoading && !desktopEnv ? '正在检测本机环境…' : '')}
           />
         )}
@@ -202,10 +207,10 @@ export function LocalRuntimePage() {
                 className="flex-1 min-w-[140px] h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
                 style={{ background: 'var(--dsh-accent)' }}
               >
-                <DownloadSimple size={14} className={desktopHostBusy ? 'animate-pulse' : ''} />
+                <DownloadSimple size={14} className={installingHost ? 'animate-pulse' : ''} />
                 <span>
-                  {desktopHostBusy
-                    ? '正在处理 Host…'
+                  {installingHost
+                    ? '正在安装 Host…'
                     : hostFromRelay ? '从 Relay 安装 Host'
                       : desktopHostSpecDraft.trim() ? '安装自定义 Host'
                       : desktopEnv?.hostInstalled ? '重新安装内置 Host' : '安装内置 Host'}
@@ -215,6 +220,7 @@ export function LocalRuntimePage() {
               {desktopEnv?.hostInstalled && (
                 <button
                   type="button"
+                  aria-busy={switchingHost}
                   disabled={runtimeBusy || (!desktopEnv.hostRunning && (nodeTooOld || !desktopEnv.nodeInstalled))}
                   onClick={() => {
                     if (desktopEnv.hostRunning) {
@@ -244,7 +250,9 @@ export function LocalRuntimePage() {
                       : 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
                   }}
                 >
-                  {desktopEnv.hostRunning ? <Stop size={13} weight="fill" /> : <Play size={13} weight="fill" />}
+                  {switchingHost ? (
+                    <span aria-hidden="true" className="quiet-arc" style={{ width: 13, height: 13 }} />
+                  ) : desktopEnv.hostRunning ? <Stop size={13} weight="fill" /> : <Play size={13} weight="fill" />}
                   <span>{desktopEnv.hostRunning ? '停止 Host' : '启动本机 Host'}</span>
                 </button>
               )}
@@ -313,7 +321,7 @@ export function LocalRuntimePage() {
               </button>
             </div>
 
-            {(desktopPiBusy || !desktopEnv?.piInstalled || desktopEnv.piUpdateAvailable) && (
+            {(installingPi || !desktopEnv?.piInstalled || desktopEnv.piUpdateAvailable) && (
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
@@ -328,12 +336,12 @@ export function LocalRuntimePage() {
                   style={{ background: 'var(--dsh-accent)' }}
                 >
                   {desktopEnv?.piInstalled ? (
-                    <ArrowCircleUp size={15} weight="fill" className={desktopPiBusy ? 'animate-pulse' : ''} />
+                    <ArrowCircleUp size={15} weight="fill" className={installingPi ? 'animate-pulse' : ''} />
                   ) : (
-                    <DownloadSimple size={14} className={desktopPiBusy ? 'animate-pulse' : ''} />
+                    <DownloadSimple size={14} className={installingPi ? 'animate-pulse' : ''} />
                   )}
                   <span>
-                    {desktopPiBusy
+                    {installingPi
                       ? '正在安装/更新 Pi 内核…'
                       : desktopEnv?.piInstalled && desktopEnv.piLatestVersion
                         ? `更新 Pi 内核至 v${desktopEnv.piLatestVersion}`

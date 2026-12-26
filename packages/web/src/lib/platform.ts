@@ -10,6 +10,7 @@ import {
   type DesktopInstallResult,
   type DesktopPiVersionCheck,
   type InstallProgress,
+  type LocalDependencyInstaller,
   type LocalHostInstaller,
   type LocalHostStatus,
   type LocalPairing,
@@ -58,6 +59,7 @@ export interface PlatformBridge {
   localHostStatus?: () => Promise<LocalHostStatus>;
   getDesktopEnvStatus?: DesktopEnvProbe;
   getDesktopPiLatestVersion?: DesktopPiVersionCheck;
+  repairLocalDependencies?: LocalDependencyInstaller;
   installLocalHost?: LocalHostInstaller;
   installOrUpdateLocalPi?: LocalPiInstaller;
   checkAppUpdate?: (relayUrl: string) => Promise<NativeAppUpdateInfo | null>;
@@ -146,6 +148,8 @@ export function initNativeBridge(): void {
           ...(opts?.piPackage ? { piPackage: opts.piPackage } : {})
         }),
       getDesktopPiLatestVersion: piPackage => tauriInvoke<string | null>('desktop_pi_latest_version', { piPackage }),
+      repairLocalDependencies: async onProgress =>
+        tauriInvoke<DesktopInstallResult>('repair_local_dependencies', await progressArgs(onProgress)),
       installLocalHost: async (opts, onProgress) =>
         tauriInvoke<DesktopInstallResult>('install_local_host', {
           ...await progressArgs(onProgress),
@@ -364,6 +368,10 @@ export function detectPlatformBridge(): PlatformBridge {
 
     get getDesktopPiLatestVersion(): DesktopPiVersionCheck | undefined {
       return resolveNative()?.getDesktopPiLatestVersion;
+    },
+
+    get repairLocalDependencies(): LocalDependencyInstaller | undefined {
+      return resolveNative()?.repairLocalDependencies;
     },
 
     get installLocalHost(): LocalHostInstaller | undefined {

@@ -1,3 +1,4 @@
+import { DownloadSimple } from '@phosphor-icons/react';
 import { compareSemver, type DesktopEnvStatus } from '@pi-go/protocol';
 
 function Tool({ name, version, path, managed, minimum, automatic }: {
@@ -21,10 +22,12 @@ function Tool({ name, version, path, managed, minimum, automatic }: {
   );
 }
 
-export function RuntimeDependencies({ env, progress }: {
-  env: DesktopEnvStatus | null; progress: string;
+export function RuntimeDependencies({ env, progress, busy, onRepair }: {
+  env: DesktopEnvStatus | null; progress: string; busy: boolean; onRepair: () => void;
 }) {
   const automatic = env?.dependenciesReady !== undefined;
+  const canRepair = env?.canRepairDependencies && (env.hostInstalled || env.piInstalled ||
+    env.hostPath || env.piPath || env.nodeManaged || env.gitManaged);
   return (
     <>
       {env && (
@@ -48,6 +51,22 @@ export function RuntimeDependencies({ env, progress }: {
           <span aria-hidden="true" className="quiet-arc shrink-0" style={{ width: 12, height: 12 }} />
           {progress}
         </p>
+      ) : canRepair && !env?.dependenciesReady ? (
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-xs leading-relaxed dsh-text-sec">
+            将补齐缺少或版本过低的工具，保留现有 Host 和 Pi。
+          </p>
+          <button
+            type="button"
+            className="dsh-key-btn h-8 px-2.5 text-xs font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+            style={{ color: 'var(--dsh-accent)', background: 'color-mix(in srgb, var(--dsh-accent) 10%, transparent)' }}
+            disabled={busy}
+            onClick={onRepair}
+          >
+            <DownloadSimple size={14} aria-hidden="true" />
+            <span>补齐依赖</span>
+          </button>
+        </div>
       ) : env && automatic && !env.dependenciesReady ? (
         <p className="text-xs leading-relaxed dsh-text-sec">
           安装 Host 或 Pi 时会自动补齐依赖。缺少的工具会下载到托管目录，仅供 Pi-Go 使用，无需修改系统环境变量。

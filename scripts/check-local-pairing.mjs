@@ -16,7 +16,8 @@ async function checkRuntimeSetup(browser, origin) {
       const callbacks = new Map();
       const env = {
         runtimeDir: 'C:\\测试账号\\.pi-go\\runtime', nodeInstalled: false, npmInstalled: false,
-        dependenciesReady: false, hostInstalled: false, hostRunning: false, piInstalled: false
+        dependenciesReady: false, canRepairDependencies: true,
+        hostInstalled: false, hostRunning: false, piInstalled: false
       };
       let id = 0;
       window.callbackCount = () => callbacks.size;
@@ -32,11 +33,20 @@ async function checkRuntimeSetup(browser, origin) {
             progress({ index: 1, end: true });
             Object.assign(env, {
               nodeInstalled: true, nodeManaged: true, nodeVersion: '24.22.3',
-              npmInstalled: true, npmVersion: '11.19.1', gitManaged: true,
-              gitVersion: '2.56.1', bashVersion: '5.3.20', dependenciesReady: true,
+              npmInstalled: true, npmVersion: '11.19.1',
               hostInstalled: true, hostManaged: true
             });
-            return { ok: true, source: 'host', output: '本机运行环境已就绪' };
+            return { ok: true, source: 'host', output: 'Git 下载失败', warning: 'Git 下载失败' };
+          }
+          if (command === 'repair_local_dependencies') {
+            const progress = callbacks.get(args.progress.id);
+            progress({ index: 0, message: '正在验证 Git 和 Bash' });
+            await new Promise(resolve => { window.finishRepair = resolve; });
+            progress({ index: 1, end: true });
+            Object.assign(env, {
+              gitManaged: true, gitVersion: '2.56.1', bashVersion: '5.3.20', dependenciesReady: true
+            });
+            return { ok: true, source: 'dependencies', output: '已自动配置 Git 和 Bash' };
           }
           return null;
         }
@@ -50,6 +60,7 @@ async function checkRuntimeSetup(browser, origin) {
     await button('设置').click();
     await runtime.click();
     await tools.getByText('Node 待配置').waitFor();
+    assert.equal(await button('补齐依赖').count(), 0);
     assert(await button('一键安装 Pi 内核').isEnabled());
     await button('安装内置 Host').click();
     const progress = page.getByText('正在校验 node-test.zip', { exact: true });
@@ -61,8 +72,15 @@ async function checkRuntimeSetup(browser, origin) {
     assert(await button('重新检测').isDisabled());
     await page.evaluate(() => window.finishInstall());
     await tools.getByText(/Node v24\.22\.3.*托管/).waitFor();
+    await button('补齐依赖').click();
+    await page.getByText('正在验证 Git 和 Bash', { exact: true }).waitFor();
+    assert(await button('启动本机 Host').isDisabled());
+    assert(await button('一键安装 Pi 内核').isDisabled());
+    assert(await button('重新安装内置 Host').isDisabled());
+    await page.evaluate(() => window.finishRepair());
     await tools.getByText(/Git v2\.56\.1.*托管/).waitFor();
     await tools.getByText('Bash v5.3.20').waitFor();
+    assert.equal(await button('补齐依赖').count(), 0);
     assert(await button('启动本机 Host').isEnabled());
     assert(await button('一键安装 Pi 内核').isEnabled());
     assert.equal(await page.evaluate(() => window.callbackCount()), 0);
@@ -163,6 +181,7 @@ export async function checkLocalPairing(browser, origin, listenPort) {
     await page.waitForFunction(() => !!window.finishStop);
     assert(await button('直连本机').isDisabled());
     assert(await button('停止 Host').isDisabled());
+    assert.equal(await button('停止 Host').getAttribute('aria-busy'), 'true');
     await page.evaluate(() => window.finishStop());
     await button('启动本机 Host').waitFor();
     assert(await button('启动本机 Host').isEnabled(), 'a failed probe blocked restart');

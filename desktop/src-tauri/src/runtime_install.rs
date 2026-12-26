@@ -1,5 +1,6 @@
 use super::{
-    extract_semver, find_bin_in_dir, install_recovery, run_command_capture, DesktopInstallResult,
+    build_effective_path, extract_semver, find_bin_in_dir, install_recovery,
+    resolve_local_pi_binary, run_command_capture, DesktopInstallResult,
 };
 use std::fs;
 use std::path::Path;
@@ -84,6 +85,7 @@ pub(super) fn install_npm(
                 "install",
                 "--no-audit",
                 "--no-fund",
+                "--no-update-notifier",
                 "--prefix",
                 &stage.to_string_lossy(),
                 spec,
@@ -113,5 +115,39 @@ pub(super) fn install_npm(
             error: None,
             warning: None,
         })
+    })
+}
+
+pub(super) fn install_global_pi(
+    npm: &Path,
+    path: &str,
+    spec: &str,
+) -> Result<DesktopInstallResult, String> {
+    let output = run_command_capture(
+        npm,
+        &[
+            "install",
+            "-g",
+            "--no-audit",
+            "--no-fund",
+            "--no-update-notifier",
+            spec,
+        ],
+        path,
+    )?;
+    let next_path = build_effective_path();
+    let bin = resolve_local_pi_binary(&next_path).map(|(bin, _)| bin);
+    let version = bin
+        .as_ref()
+        .and_then(|b| run_command_capture(b, &["--version"], &next_path).ok())
+        .and_then(|s| extract_semver(&s));
+    Ok(DesktopInstallResult {
+        ok: true,
+        source: "npm-global".to_string(),
+        version,
+        path: bin.map(|p| p.to_string_lossy().into_owned()),
+        output,
+        error: None,
+        warning: None,
     })
 }

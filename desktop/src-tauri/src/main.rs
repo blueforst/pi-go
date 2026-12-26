@@ -8,6 +8,7 @@ mod host_bundle;
 mod install_recovery;
 mod local_host;
 mod runtime_install;
+mod runtime_setup;
 
 use local_host::{LocalHostState, LocalHostStatus, LocalPairing};
 use serde::Serialize;
@@ -285,55 +286,6 @@ fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
     ))
 }
 
-fn is_valid_pi_package_spec(spec: &str) -> bool {
-    let trimmed = spec.trim();
-    let prefix = if let Some(rest) = trimmed.strip_prefix("@earendil-works/pi-coding-agent") {
-        rest
-    } else if let Some(rest) = trimmed.strip_prefix("@mariozechner/pi-coding-agent") {
-        rest
-    } else {
-        return false;
-    };
-    if prefix.is_empty() {
-        return true;
-    }
-    let Some(tag) = prefix.strip_prefix('@') else {
-        return false;
-    };
-    !tag.is_empty()
-        && tag.len() <= 64
-        && tag
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
-}
-
-fn is_valid_npm_host_spec(spec: &str) -> bool {
-    // Only a package name and optional version/tag, never a path, URL or npm option.
-    fn valid(s: &str) -> bool {
-        s.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-    }
-    if spec.len() > 160 {
-        return false;
-    }
-    let name = if let Some(scoped) = spec.strip_prefix('@') {
-        let Some((scope, name)) = scoped.split_once('/') else {
-            return false;
-        };
-        if !valid(scope) {
-            return false;
-        }
-        name
-    } else {
-        spec
-    };
-    match name.split_once('@') {
-        Some((name, version)) => valid(name) && valid(version),
-        None => valid(name),
-    }
-}
-
 fn normalize_relay_http_base(relay_url: &str) -> String {
     let mut s = relay_url.trim().to_string();
     if let Some(rest) = s.strip_prefix("wss://") {
@@ -475,150 +427,6 @@ fn compute_file_sha256(path: &Path) -> Result<String, String> {
         write!(&mut hex, "{byte:02x}").unwrap();
     }
     Ok(hex)
-}
-
-type InstallProgress = tauri::ipc::Channel<String>;
-
-fn install_with_dependencies(
-    target: &str,
-    source: &str,
-    needs_npm: bool,
-    progress: Option<InstallProgress>,
-    install: impl FnOnce(&Path, &str) -> Result<DesktopInstallResult, String>,
-) -> DesktopInstallResult {
-    let announce = |message: &str| {
-        if let Some(channel) = &progress {
-            let _ = channel.send(message.to_owned());
-        }
-    };
-    let root = desktop_runtime_root();
-    let _lock = match install_recovery::begin(&root) {
-        Ok(lock) => lock,
-        Err(e) => return DesktopInstallResult::failure(source, e),
-    };
-    let path = build_effective_path();
-    let report =
-        match dependencies::ensure(&root, &root.join("downloads"), &path, needs_npm, announce) {
-            Ok(report) => report,
-            Err(e) => return DesktopInstallResult::failure("dependencies", e),
-        };
-    announce(&format!("正在安装 {target}"));
-    let mut result =
-        install(&root, &path).unwrap_or_else(|e| DesktopInstallResult::failure(source, e));
-    let mut log = report.log;
-    result.warning = report.warning;
-    if let Some(warning) = &result.warning {
-        log.push(warning.clone());
-    }
-    if let Some(error) = &result.error {
-        log.push(error.clone());
-    } else if !result.output.is_empty() {
-        log.push(result.output);
-    }
-    result.output = log.join("\n");
-    result
-}
-
-#[tauri::command(async)]
-fn install_local_host(
-    state: State<'_, LocalHostState>,
-    relay_url: Option<String>,
-    package_spec: Option<String>,
-    webview: tauri::Webview,
-    progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> DesktopInstallResult {
-    let progress = progress.map(|id| id.channel_on(webview));
-    let Ok(_installing) = state.installing.try_lock() else {
-        return DesktopInstallResult::failure("host", "正在安装或启动 Host");
-    };
-    if state.status().running {
-        return DesktopInstallResult::failure("host", "请先停止本机 Host 再安装");
-    }
-    let custom = package_spec
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if custom.is_some_and(|spec| !is_valid_npm_host_spec(spec)) {
-        return DesktopInstallResult::failure("npm", "请填写有效的 Host npm 包名或版本");
-    }
-    let source = if custom.is_some() { "npm" } else { "host" };
-    install_with_dependencies(
-        "本机 Host",
-        source,
-        custom.is_some(),
-        progress,
-        |root, path| {
-            if let Some(spec) = custom {
-                let npm = find_command_in_path("npm", path).ok_or("未能找到 npm")?;
-                runtime_install::install_npm(runtime_install::Runtime::Host, root, &npm, path, spec)
-            } else {
-                let relay = relay_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                host_bundle::install(root, relay)
-            }
-        },
-    )
-}
-
-#[tauri::command(async)]
-fn install_or_update_local_pi(
-    state: State<'_, LocalHostState>,
-    package_spec: Option<String>,
-    global_install: Option<bool>,
-    webview: tauri::Webview,
-    progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> DesktopInstallResult {
-    let progress = progress.map(|id| id.channel_on(webview));
-    let Ok(_installing) = state.installing.try_lock() else {
-        return DesktopInstallResult::failure("npm", "正在安装运行环境或启动 Host");
-    };
-    let default_spec = format!("{DEFAULT_PI_PACKAGE}@latest");
-    let spec = package_spec
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&default_spec);
-    if !is_valid_pi_package_spec(spec) {
-        return DesktopInstallResult::failure("npm", format!(
-            "不允许的 Pi 内核包名：{spec}（仅允许 @earendil-works/pi-coding-agent 或 @mariozechner/pi-coding-agent）"
-        ));
-    }
-    let global = global_install.unwrap_or(false);
-    let source = if global { "npm" } else { "npm-managed" };
-    install_with_dependencies("Pi 内核", source, true, progress, |root, path| {
-        let npm = find_command_in_path("npm", path).ok_or("未能找到 npm")?;
-        if !global {
-            return runtime_install::install_npm(
-                runtime_install::Runtime::Pi,
-                root,
-                &npm,
-                path,
-                spec,
-            );
-        }
-        let output = run_command_capture(
-            &npm,
-            &["install", "-g", "--no-audit", "--no-fund", spec],
-            path,
-        )?;
-        let next_path = build_effective_path();
-        let bin = resolve_local_pi_binary(&next_path).map(|(bin, _)| bin);
-        let version = bin
-            .as_ref()
-            .and_then(|b| run_command_capture(b, &["--version"], &next_path).ok())
-            .and_then(|s| extract_semver(&s));
-        Ok(DesktopInstallResult {
-            ok: true,
-            source: "npm-global".to_string(),
-            version,
-            path: bin.map(|p| p.to_string_lossy().into_owned()),
-            output,
-            error: None,
-            warning: None,
-        })
-    })
 }
 
 #[tauri::command(async)]
@@ -864,8 +672,9 @@ fn main() {
             install_app_update_and_restart,
             desktop_env::desktop_env_status,
             desktop_env::desktop_pi_latest_version,
-            install_local_host,
-            install_or_update_local_pi
+            runtime_setup::install_local_host,
+            runtime_setup::install_or_update_local_pi,
+            runtime_setup::repair_local_dependencies
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {

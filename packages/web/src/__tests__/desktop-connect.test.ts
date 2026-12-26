@@ -252,6 +252,47 @@ describe('Desktop routing', () => {
     }
   });
 
+  it('repairs only missing dependencies and refreshes after both failed and successful repairs', async () => {
+    const { useAppStore } = await import('../store/useAppStore');
+    const initial = useAppStore.getState();
+    const env = { hostInstalled: true, piInstalled: true, dependenciesReady: false };
+    const bridge = {
+      kind: 'desktop-tauri',
+      installLocalHost: vi.fn(),
+      installOrUpdateLocalPi: vi.fn(),
+      repairLocalDependencies: vi.fn()
+        .mockResolvedValueOnce({ ok: false, error: 'Git 下载失败', output: '已沿用 Node，Git 下载失败' })
+        .mockResolvedValue({ ok: true, output: '已自动配置 Git 和 Bash' }),
+      getDesktopEnvStatus: vi.fn().mockResolvedValueOnce(env)
+        .mockResolvedValueOnce({ ...env, canRepairDependencies: true })
+        .mockResolvedValueOnce({ ...env, canRepairDependencies: true })
+        .mockResolvedValue({ ...env, canRepairDependencies: true, dependenciesReady: true })
+    };
+    vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: bridge });
+    useAppStore.setState({ showToast: vi.fn() });
+    try {
+      const actions = useAppStore.getState();
+      await actions.fetchDesktopEnvStatus();
+      expect(await actions.repairDesktopDependencies()).toBeNull();
+      expect(bridge.repairLocalDependencies).not.toHaveBeenCalled();
+      await actions.fetchDesktopEnvStatus();
+      const first = actions.repairDesktopDependencies();
+      expect(useAppStore.getState().desktopRuntimeTask).toBe('dependencies');
+      const conflicting = [actions.installDesktopLocalHost(), actions.installOrUpdateDesktopPi()];
+      expect((await first)?.ok).toBe(false);
+      expect(await Promise.all(conflicting)).toEqual([null, null]);
+      expect(useAppStore.getState().desktopInstallLog).toContain('Git 下载失败');
+      expect((await actions.repairDesktopDependencies())?.ok).toBe(true);
+      expect(useAppStore.getState().desktopEnv?.dependenciesReady).toBe(true);
+      expect(useAppStore.getState().desktopRuntimeTask).toBeNull();
+      expect(bridge.installLocalHost).not.toHaveBeenCalled();
+      expect(bridge.installOrUpdateLocalPi).not.toHaveBeenCalled();
+      expect(bridge.repairLocalDependencies).toHaveBeenCalledTimes(2);
+    } finally {
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('serializes Host/Pi changes and keeps pending refresh tied to the completed command', async () => {
     const { useAppStore } = await import('../store/useAppStore');
     const initial = useAppStore.getState();
@@ -284,7 +325,7 @@ describe('Desktop routing', () => {
       const stop = actions.stopDesktopLocalHost();
       const overwrite = actions.installDesktopLocalHost();
       pending.push(first, duplicate, start, stop, overwrite);
-      expect(useAppStore.getState().desktopPiBusy).toBe(true);
+      expect(useAppStore.getState().desktopRuntimeTask).toBe('pi');
       const staleProbe = actions.fetchDesktopEnvStatus();
       expect(bridge.getDesktopEnvStatus).not.toHaveBeenCalled();
       expect(await staleProbe).toBeNull();
@@ -294,11 +335,11 @@ describe('Desktop routing', () => {
       expect(bridge.stopLocalHost).not.toHaveBeenCalled();
       complete();
       await vi.waitFor(() => expect(bridge.getDesktopEnvStatus).toHaveBeenCalledOnce());
-      expect(useAppStore.getState().desktopPiBusy).toBe(true);
+      expect(useAppStore.getState().desktopRuntimeTask).toBe('pi');
       probe();
       await Promise.all(pending);
       expect(useAppStore.getState().desktopInstallLog).toBe('Installed Pi');
-      expect(useAppStore.getState().desktopPiBusy).toBe(false);
+      expect(useAppStore.getState().desktopRuntimeTask).toBeNull();
       expect(useAppStore.getState().desktopEnv?.piInstalled).toBe(true);
     } finally {
       complete();
@@ -325,7 +366,7 @@ describe('Desktop routing', () => {
       await useAppStore.getState().stopDesktopLocalHost();
       expect(disconnect).not.toHaveBeenCalled();
       expect(showToast).toHaveBeenCalledWith(expect.stringContaining('未能停止'));
-      expect(useAppStore.getState().desktopHostBusy).toBe(false);
+      expect(useAppStore.getState().desktopRuntimeTask).toBeNull();
     } finally {
       useAppStore.setState(initial, true);
     }
@@ -352,7 +393,7 @@ describe('Desktop routing', () => {
       await actions.stopDesktopLocalHost();
       expect(useAppStore.getState().desktopEnv?.hostRunning).toBe(false);
       expect(useAppStore.getState().desktopEnv?.hostDirectUrl).toBeUndefined();
-      expect(useAppStore.getState().desktopHostBusy).toBe(false);
+      expect(useAppStore.getState().desktopRuntimeTask).toBeNull();
       expect(useAppStore.getState().desktopEnvLoading).toBe(false);
     } finally {
       useAppStore.setState(initial, true);

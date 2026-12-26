@@ -27,6 +27,8 @@ export interface DesktopEnvStatus {
   bashPath?: string;
   /** Absent in older desktop builds which cannot provision dependencies. */
   dependenciesReady?: boolean;
+  /** Desktop can retry dependency setup without replacing Host or Pi. */
+  canRepairDependencies?: boolean;
   hostInstalled: boolean;
   hostManaged: boolean;
   hostVersion?: string;
@@ -57,6 +59,7 @@ export interface DesktopInstallResult {
 }
 
 export type InstallProgress = (message: string) => void;
+export type LocalDependencyInstaller = (onProgress?: InstallProgress) => Promise<DesktopInstallResult>;
 export type DesktopEnvProbe = (opts?: { checkLatest?: boolean; piPackage?: string }) => Promise<DesktopEnvStatus>;
 export type DesktopPiVersionCheck = (piPackage: string) => Promise<string | null>;
 export type LocalHostInstaller = (

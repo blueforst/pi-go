@@ -13,6 +13,7 @@ pub(super) struct DesktopEnvStatus {
     runtime_dir: String,
     #[serde(flatten)]
     dependencies: dependencies::Status,
+    can_repair_dependencies: bool,
     host_installed: bool,
     host_managed: bool,
     host_version: Option<String>,
@@ -155,6 +156,7 @@ pub(super) fn desktop_env_status(
     DesktopEnvStatus {
         runtime_dir: root.to_string_lossy().into_owned(),
         dependencies,
+        can_repair_dependencies: true,
         host_installed,
         host_managed,
         host_version,
