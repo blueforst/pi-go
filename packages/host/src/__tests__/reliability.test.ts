@@ -132,7 +132,7 @@ describe('Host recovery', () => {
   });
 
   it('probes a silent process before releasing the worker slot and settling its RPCs', async () => {
-    const piCommand = path.join(root, 'silent');
+    const piCommand = path.join(root, 'silent.mjs');
     fs.writeFileSync(piCommand, '#!/usr/bin/env node\nprocess.stdin.resume()\n', { mode: 0o755 });
     const pool = new SessionPool({
       piCommand, maxWorkers: 1, rpcIdleMs: 100, probeMs: 100, forceMock: false,

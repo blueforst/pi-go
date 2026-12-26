@@ -84,16 +84,28 @@ function createJsonReader<T>(ws: WebSocket): {
   return { next, nextWhere, drain: () => queue.splice(0) };
 }
 
-function nextBinary(ws: WebSocket, timeoutMs = 4000): Promise<Uint8Array> {
+function nextRpcResponse(
+  ws: WebSocket, channel: ReturnType<typeof completeClientHandshake>, id: string, timeoutMs = 4000
+): Promise<HostRpcMessage> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup();
-      reject(new Error(`Timed out after ${timeoutMs}ms waiting for binary message`));
+      reject(new Error('Timed out waiting for RPC ' + id));
     }, timeoutMs);
     const onMsg = (raw: WebSocket.RawData, isBinary: boolean) => {
       if (!isBinary) return;
-      cleanup();
-      resolve(raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer));
+      // A devices_updated push may arrive between the handshake and the
+      // reply. Process each frame in order and match the requested RPC.
+      try {
+        const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer);
+        const msg = channel.decryptJson<HostRpcMessage>(unwrapRelayBinary(bytes).e2eeFrame);
+        if (msg?.type !== 'rpc_response' || msg.id !== id) return;
+        cleanup();
+        resolve(msg);
+      } catch (err) {
+        cleanup();
+        reject(err);
+      }
     };
     const onErr = (err: Error) => {
       cleanup();
@@ -336,12 +348,11 @@ describe('Fleet trusted-device sync & authenticated Relay host auto-discovery', 
       ack: ackB.payload,
       expectedHostSignPub: discoveredB!.hostSignPub
     });
-    const infoBinP = nextBinary(clientConn.ws);
+    const infoReply = nextRpcResponse(clientConn.ws, chB, 'rpc-b-info');
     for (const f of chB.encryptJson({ id: 'rpc-b-info', method: 'host.info' })) {
       clientConn.ws.send(wrapRelayBinary(connB, f), { binary: true });
     }
-    const infoResp = chB.decryptJson<HostRpcMessage>(unwrapRelayBinary(await infoBinP).e2eeFrame);
-    expect(infoResp).toMatchObject({
+    expect(await infoReply).toMatchObject({
       type: 'rpc_response',
       id: 'rpc-b-info',
       ok: true,

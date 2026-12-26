@@ -21,6 +21,33 @@ describe('R04 (Host): safe session deletion distinguishes deleted, not_found, io
     }
   });
 
+  function denyRead(target: string) {
+    const stat = fs.statSync(target);
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      fs.chmodSync(target, 0);
+      cleanups.push(() => {
+        if (fs.existsSync(target)) fs.chmodSync(target, stat.mode & 0o777);
+      });
+      return;
+    }
+    // Windows chmod only affects writes, and root can still read mode 000.
+    // Inject the same read error for this path, leaving all writes real.
+    const denied = Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+    if (stat.isDirectory()) {
+      const readdir = fs.readdirSync;
+      vi.spyOn(fs, 'readdirSync').mockImplementation((...args) => {
+        if (args[0] === target) throw denied;
+        return readdir(...args);
+      });
+    } else {
+      const open = fs.openSync;
+      vi.spyOn(fs, 'openSync').mockImplementation((...args) => {
+        if (args[0] === target) throw denied;
+        return open(...args);
+      });
+    }
+  }
+
   function setupHost() {
     const cfgDir = makeTempDir('pigo-r04-cfg-');
     const agentDir = makeTempDir('pigo-r04-agent-');
@@ -172,14 +199,7 @@ describe('R04 (Host): safe session deletion distinguishes deleted, not_found, io
     const file = indexer.createSessionFile('sess-unreadable-one', ws.path);
     store.setSessionMeta('sess-unreadable-one', { pinned: true });
 
-    fs.chmodSync(file, 0o000);
-    cleanups.push(() => {
-      try {
-        fs.chmodSync(file, 0o644);
-      } catch {
-        // ignore
-      }
-    });
+    denyRead(file);
 
     const lookup = indexer.resolveSessionFile('sess-unreadable-one');
     expect(lookup.status).toBe('unreadable');
@@ -213,14 +233,7 @@ describe('R04 (Host): safe session deletion distinguishes deleted, not_found, io
     fs.writeFileSync(fLocked, header + '\n');
     store.setSessionMeta('sess-half-locked', { pinned: true });
 
-    fs.chmodSync(fLocked, 0o000);
-    cleanups.push(() => {
-      try {
-        fs.chmodSync(fLocked, 0o644);
-      } catch {
-        // ignore
-      }
-    });
+    denyRead(fLocked);
 
     const lookup = indexer.resolveSessionFile('sess-half-locked');
     expect(lookup.status).toBe('unreadable');
@@ -246,14 +259,7 @@ describe('R04 (Host): safe session deletion distinguishes deleted, not_found, io
     );
     store.setSessionMeta('sess-in-locked-dir', { pinned: true });
 
-    fs.chmodSync(lockedDir, 0o000);
-    cleanups.push(() => {
-      try {
-        fs.chmodSync(lockedDir, 0o755);
-      } catch {
-        // ignore
-      }
-    });
+    denyRead(lockedDir);
 
     expect(indexer.resolveSessionFile('sess-in-locked-dir').status).toBe('unreadable');
 

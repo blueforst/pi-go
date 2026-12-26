@@ -17,12 +17,14 @@ beforeEach(() => {
   for (const name of ['PI_SESSIONS_DIR', 'PI_CODING_AGENT_SESSION_DIR', 'PI_CODING_AGENT_DIR', 'PI_AGENT_DIR']) {
     vi.stubEnv(name, undefined);
   }
-  vi.stubEnv('HOME', root);
-  vi.stubEnv('USERPROFILE', root);
+  // A Windows worker thread has its own process.env, while os.homedir()
+  // can still read the parent process's user profile.
+  vi.spyOn(os, 'homedir').mockReturnValue(root);
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true });
 });
 

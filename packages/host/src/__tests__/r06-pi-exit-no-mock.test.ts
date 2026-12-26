@@ -75,8 +75,8 @@ describe('R06: never fall back to mock responses after Pi exit, missing binary, 
   it('rejects cleanly and removes worker on spawn/immediate-exit failure without writing mock replies', async () => {
     const root = makeTempDir('pigo-r06-fail-');
     const ws = makeTempDir('pigo-r06-ws-');
-    const fakeScript = path.join(root, 'broken-pi.sh');
-    fs.writeFileSync(fakeScript, '#!/bin/sh\necho "fatal pi boot error" >&2\nexit 1\n', { mode: 0o755 });
+    const fakeScript = path.join(root, 'broken-pi.mjs');
+    fs.writeFileSync(fakeScript, '#!/usr/bin/env node\nconsole.error("fatal pi boot error"); process.exit(1);\n', { mode: 0o755 });
     cleanups.push(() => {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(ws, { recursive: true, force: true });
