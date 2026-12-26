@@ -50,6 +50,39 @@ describe('Host connection lifecycle', () => {
     expect(opened).toHaveReturnedTimes(1);
   });
 
+  it('applies an external revocation to every matching direct connection and keeps other devices online', async () => {
+    const { host, open } = await start();
+    const store = new HostStore(host.store.configDir);
+    const first = generateIdentityKeyPair();
+    const second = generateIdentityKeyPair();
+    for (const identity of [first, second]) {
+      store.addOrUpdateDevice({ id: identity.id, publicKey: identity.publicKey, name: 'test', platform: 'web' });
+    }
+    async function connect(identity: typeof first) {
+      const { hello } = createClientHello({
+        connId: generateIdentityKeyPair().id, hostId: host.config.identity.id, identity
+      });
+      const ws = await open();
+      ws.send(JSON.stringify(hello));
+      await once(ws, 'message');
+      return ws;
+    }
+    const [tabA, tabB, other] = await Promise.all([connect(first), connect(first), connect(second)]);
+    const registry = fs.readFileSync(store.devicesPath);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fs.writeFileSync(store.devicesPath, '{broken');
+    await vi.waitFor(() => expect(warning).toHaveBeenCalledWith('[pi-go] Cannot reload device registry', expect.any(String)),
+      { timeout: 3000 });
+    expect(host['peers'].size).toBe(3);
+    fs.writeFileSync(store.devicesPath, registry);
+    const codes: number[] = [];
+    for (const ws of [tabA, tabB]) ws.once('close', code => codes.push(code));
+    expect(store.revokeDevice(first.id)).toBe(true);
+    await vi.waitFor(() => expect(codes).toEqual([4003, 4003]), { timeout: 3000 });
+    expect(other.readyState).toBe(WebSocket.OPEN);
+    expect(host['peers'].size).toBe(1);
+  });
+
   it('reaps a stale direct connection without dropping an active client', async () => {
     const { host, open } = await start({ heartbeatMs: 250 });
     const connect = async (autoPong: boolean) => {

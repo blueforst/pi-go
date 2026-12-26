@@ -134,13 +134,19 @@ async function checkDesktop() {
     peer.disconnect();
     await host.stop();
     await until(() => !desktop.isConnected, 'desktop disconnect');
-    store.loadOrCreateConfig({ listenPort });
+    store.loadOrCreateConfig({ listenPort, fleetDeviceSync: false });
     host = startHost();
     await host.start();
     desktop.checkConnection();
     await until(() => desktop.isConnected, 'trusted local reconnect after Host restart');
     assert.equal((await desktop.rpc({ method: 'workspaces.list' })).workspaces[0].path, workspace);
-    assert(store.revokeDevice(client.id));
+    await promisify(execFile)(process.execPath, [cliEntry, 'devices', 'revoke', client.id], {
+      timeout: 10_000, env: { ...process.env, PIGO_CONFIG_DIR: store.configDir }
+    });
+    await until(() => !desktop.isConnected, 'CLI revocation of a connected desktop without fleet sync');
+    assert(!store.isDeviceTrusted(client.publicKey));
+    desktop.checkConnection();
+    assert.equal(desktop.state, 'disconnected');
     desktop.disconnect();
     rejection = '';
     await desktop.connectTrustedViaRelay({
@@ -151,7 +157,7 @@ async function checkDesktop() {
     assert.match(rejection, /未授权/);
     desktop.checkConnection();
     assert.equal(desktop.state, 'disconnected');
-    console.log('PASS trusted local reconnect and rejection after revocation');
+    console.log('PASS trusted reconnect, CLI removal of a live desktop and rejection after revocation');
   } finally {
     for (const wire of [desktop, peer, stranger]) wire.disconnect();
     await host?.stop();

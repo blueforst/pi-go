@@ -293,6 +293,7 @@ export class PiGoHostDaemon {
       this.connectRelay();
     }
     this.attachments.start();
+    fs.watchFile(this.store.devicesPath, { persistent: false, interval: 500 }, this.onDevicesChanged);
     this.updater.start();
     if (process.env.PI_GO_SUPERVISED === '1' && typeof process.send === 'function') {
       const st = this.updater.getStatus();
@@ -308,6 +309,7 @@ export class PiGoHostDaemon {
   async stop(): Promise<void> {
     this.stopping = true;
     this.shutdown.abort();
+    fs.unwatchFile(this.store.devicesPath, this.onDevicesChanged);
     this.activePairCode = null;
     this.desktopPairCode = null;
     this.attachments.stop();
@@ -477,6 +479,26 @@ export class PiGoHostDaemon {
       }
     }
   }
+
+  // The CLI can remove a device in a separate process, including on a
+  // direct-only Host. Poll the path because config edits replace the file.
+  private readonly onDevicesChanged = (stat: fs.Stats) => {
+    if (this.stopping || !stat.isFile()) return;
+    let allowed: Set<string>;
+    try {
+      allowed = new Set(this.store.listDevices().map(d => d.publicKey));
+    } catch (error) {
+      // A transient registry error is not an instruction to revoke everyone.
+      console.warn('[pi-go] Cannot reload device registry', String(error));
+      return;
+    }
+    for (const peer of this.peers.values()) {
+      if (!allowed.has(peer.clientPubKey)) this.evictPeersByPublicKey(peer.clientPubKey);
+    }
+    this.syncWhitelistToRelay();
+    this.flushPendingRevocations();
+    this.broadcastDevicesUpdated();
+  };
 
   private pushTrustedDeviceToRelay(device: TrustedDeviceSummary): void {
     if (!this.isFleetDeviceSyncEnabled() || !this.relayFleetSyncEnabled) return;
@@ -1181,6 +1203,8 @@ export class PiGoHostDaemon {
   }
 
   private sendToPeer(peer: ActivePeer, msg: HostRpcMessage): void {
+    // A long-running RPC may finish after the peer was revoked or replaced.
+    if (this.peers.get(peer.connId) !== peer) return;
     const MAX_DIRECT_WS_BUFFERED_BYTES = 32 * 1024 * 1024;
     const MAX_RELAY_WS_BUFFERED_BYTES = 64 * 1024 * 1024;
     if (peer.via === 'direct') {
