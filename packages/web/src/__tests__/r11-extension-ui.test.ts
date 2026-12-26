@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DeliveryUnknownError } from '../lib/delivery';
 import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
 
 let liveTransport!: typeof LiveTransportType;
@@ -45,6 +46,64 @@ describe('R11 (Web): queues extension_ui_request dialogs, sends extensionUi.resp
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('routes same-ID dialogs by session and ignores a click on an obsolete dialog', async () => {
+    const app = useAppStore.getState;
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ handled: true });
+    for (const id of ['one', 'two']) {
+      app().handleLiveHostEvent({ type: 'extension_ui_request', sessionId: id, requestId: 'q', kind: 'confirm', payload: {} });
+    }
+    await app().respondExtensionUi('q', { confirmed: true });
+    expect(app().pendingUiRequests).toHaveLength(2);
+    expect(rpc).not.toHaveBeenCalled();
+    const second = app().pendingUiRequests[1]!;
+    await app().respondExtensionUi(second, { confirmed: true });
+    await app().respondExtensionUi(second, { confirmed: true });
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(rpc).toHaveBeenCalledWith({
+      method: 'extensionUi.respond', params: { sessionId: 'two', requestId: 'q', confirmed: true, cancelled: false }
+    });
+    expect(app().pendingUiRequests.map(r => r.sessionId)).toEqual(['one']);
+  });
+
+  it('keeps the dialog retryable on rejection and sends a double click only once', async () => {
+    const app = useAppStore.getState;
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockRejectedValueOnce(new Error('busy')).mockResolvedValue({ handled: true });
+    app().handleLiveHostEvent({ type: 'extension_ui_request', sessionId: 'one', requestId: 'q', kind: 'input', payload: {} });
+    const send = () => app().respondExtensionUi('q', { value: 'input' });
+    await Promise.all([send(), send()]);
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(app().pendingUiRequests).toHaveLength(1);
+    await send();
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(app().pendingUiRequests).toHaveLength(0);
+  });
+
+  it('does not revive a dialog resolved by another device or dismiss a newer one on late failure', async () => {
+    const app = useAppStore.getState;
+    let fail!: (error: Error) => void;
+    vi.spyOn(liveTransport, 'rpc').mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    const dialog = { sessionId: 'one', requestId: 'q', kind: 'input', payload: {} } as const;
+    app().handleLiveHostEvent({ type: 'extension_ui_request', ...dialog });
+    const sending = app().respondExtensionUi('q', { value: 'first' });
+    app().handleLiveHostEvent({ type: 'ui_request_resolved', sessionId: 'one', requestId: 'q' });
+    app().handleLiveHostEvent({ type: 'extension_ui_request', ...dialog, payload: { title: 'second' } });
+    fail(new Error('busy'));
+    await sending;
+    expect(app().pendingUiRequests).toEqual([{ ...dialog, payload: { title: 'second' } }]);
+  });
+
+  it.each([true, false])('reconciles an uncertain reply using the pending list, still pending %s', async stillPending => {
+    const app = useAppStore.getState;
+    const dialog = { sessionId: 'one', requestId: 'q', kind: 'confirm', payload: {} } as const;
+    const rpc = vi.spyOn(liveTransport, 'rpc')
+      .mockRejectedValueOnce(new DeliveryUnknownError('timeout'))
+      .mockResolvedValueOnce({ requests: stillPending ? [dialog] : [] });
+    app().handleLiveHostEvent({ type: 'extension_ui_request', ...dialog });
+    await app().respondExtensionUi('q', { confirmed: false });
+    expect(rpc.mock.calls.map(([req]) => req.method)).toEqual(['extensionUi.respond', 'extensionUi.list']);
+    expect(app().pendingUiRequests).toEqual(stillPending ? [dialog] : []);
   });
 
   it('handles extension_ui_request, responds via extensionUi.respond, ignores notify, and dismisses on ui_request_resolved', async () => {

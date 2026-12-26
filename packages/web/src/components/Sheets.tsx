@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { ArrowUp, Check, FolderPlus, FolderSimple, X } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
 import { relayAddress } from '../lib/connectionAddress';
@@ -75,14 +75,10 @@ export function Sheets() {
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
   const hostWorkspaces = activeHost?.workspaces ?? [];
   const activeExtReq = pendingUiRequests[0] ?? null;
-  useEffect(() => {
-    if (!activeExtReq) return;
-    if (activeExtReq.kind === 'editor') {
-      setExtDraft(typeof activeExtReq.payload.prefill === 'string' ? activeExtReq.payload.prefill : '');
-    } else if (activeExtReq.kind === 'input') {
-      setExtDraft('');
-    }
-  }, [activeExtReq?.requestId]);
+  useLayoutEffect(() => {
+    setExtDraft(activeExtReq?.kind === 'editor' && typeof activeExtReq.payload.prefill === 'string'
+      ? activeExtReq.payload.prefill : '');
+  }, [activeHostId, activeExtReq?.sessionId, activeExtReq?.requestId, activeExtReq?.payload]);
 
   useEffect(() => {
     if (activeSheet) {
@@ -139,7 +135,7 @@ export function Sheets() {
       if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         if (activeExtReq && !activeSheet) {
-          void respondExtensionUi(activeExtReq.requestId, { cancelled: true });
+          void respondExtensionUi(activeExtReq, { cancelled: true });
           return;
         }
         setPairSas(null);
@@ -148,7 +144,7 @@ export function Sheets() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSheet, setActiveSheet, activeExtReq?.requestId, respondExtensionUi]);
+  }, [activeSheet, setActiveSheet, activeExtReq, respondExtensionUi]);
 
   // Initialize picker path to active workspace when opening
   useEffect(() => {
@@ -195,6 +191,7 @@ export function Sheets() {
   }, [activeSheet, pickerPath]);
 
   if (!renderedSheet && activeExtReq) {
+    const sessionTitle = activeHost?.chats.find(c => c.id === activeExtReq.sessionId)?.title || activeExtReq.sessionId;
     const title = typeof activeExtReq.payload.title === 'string' ? activeExtReq.payload.title : '扩展请求';
     const message = typeof activeExtReq.payload.message === 'string' ? activeExtReq.payload.message : '';
     const options = Array.isArray(activeExtReq.payload.options)
@@ -208,18 +205,21 @@ export function Sheets() {
         className="dsh-modal-backdrop absolute inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-3"
         style={{ background: 'rgba(16, 22, 36, 0.34)', backdropFilter: 'blur(4px)' }}
       >
-        <div className="dsh-modal-sheet dsh-composer rounded-t-[20px] sm:rounded-[20px] w-full max-w-md p-4 space-y-3">
+        <fieldset disabled={activeExtReq.sending} aria-busy={Boolean(activeExtReq.sending)} className="min-w-0 dsh-modal-sheet dsh-composer rounded-t-[20px] sm:rounded-[20px] w-full max-w-md p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[14px] font-semibold truncate">{title}</span>
             <button
               type="button"
-              onClick={() => void respondExtensionUi(activeExtReq.requestId, { cancelled: true })}
+              onClick={() => void respondExtensionUi(activeExtReq, { cancelled: true })}
               className="w-7 h-7 rounded-full flex items-center justify-center pressable"
               style={{ background: 'var(--dsh-pill-bg)' }}
               aria-label="取消"
             >
               <X size={14} />
             </button>
+          </div>
+          <div className="text-[11.5px] dsh-text-ter truncate" aria-live="polite">
+            {activeExtReq.sending ? '正在提交…' : sessionTitle}
           </div>
           {message && <div className="text-[12.5px] dsh-text-sec whitespace-pre-wrap">{message}</div>}
 
@@ -229,7 +229,7 @@ export function Sheets() {
                 <button
                   key={opt}
                   type="button"
-                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { value: opt })}
+                  onClick={() => void respondExtensionUi(activeExtReq, { value: opt })}
                   className="w-full text-left px-3 py-2 rounded-xl text-[13px] hover:bg-[var(--dsh-pill-bg)] border pressable"
                   style={{ borderColor: 'var(--dsh-border)' }}
                 >
@@ -243,7 +243,7 @@ export function Sheets() {
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => void respondExtensionUi(activeExtReq.requestId, { confirmed: false })}
+                onClick={() => void respondExtensionUi(activeExtReq, { confirmed: false })}
                 className="px-3.5 py-1.5 rounded-full text-xs dsh-text-sec pressable"
                 style={{ background: 'var(--dsh-pill-bg)' }}
               >
@@ -251,7 +251,7 @@ export function Sheets() {
               </button>
               <button
                 type="button"
-                onClick={() => void respondExtensionUi(activeExtReq.requestId, { confirmed: true })}
+                onClick={() => void respondExtensionUi(activeExtReq, { confirmed: true })}
                 className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold pressable"
               >
                 确认
@@ -266,9 +266,9 @@ export function Sheets() {
                 onChange={(e) => setExtDraft(e.target.value)}
                 placeholder={placeholder}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault();
-                    void respondExtensionUi(activeExtReq.requestId, { value: extDraft });
+                    void respondExtensionUi(activeExtReq, { value: extDraft });
                   }
                 }}
                 className="w-full rounded-xl px-3 py-2 text-[13px] focus:outline-none"
@@ -277,7 +277,7 @@ export function Sheets() {
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { cancelled: true })}
+                  onClick={() => void respondExtensionUi(activeExtReq, { cancelled: true })}
                   className="px-3 py-1.5 rounded-full text-xs dsh-text-sec pressable"
                   style={{ background: 'var(--dsh-pill-bg)' }}
                 >
@@ -285,7 +285,7 @@ export function Sheets() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { value: extDraft })}
+                  onClick={() => void respondExtensionUi(activeExtReq, { value: extDraft })}
                   className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold pressable"
                 >
                   提交
@@ -306,7 +306,7 @@ export function Sheets() {
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { cancelled: true })}
+                  onClick={() => void respondExtensionUi(activeExtReq, { cancelled: true })}
                   className="px-3 py-1.5 rounded-full text-xs dsh-text-sec pressable"
                   style={{ background: 'var(--dsh-pill-bg)' }}
                 >
@@ -314,7 +314,7 @@ export function Sheets() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void respondExtensionUi(activeExtReq.requestId, { value: extDraft })}
+                  onClick={() => void respondExtensionUi(activeExtReq, { value: extDraft })}
                   className="px-3.5 py-1.5 rounded-full dsh-accent-btn text-xs font-semibold pressable"
                 >
                   提交
@@ -322,7 +322,7 @@ export function Sheets() {
               </div>
             </div>
           )}
-        </div>
+        </fieldset>
       </div>
     );
   }

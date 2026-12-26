@@ -144,6 +144,7 @@ export interface ChatItem {
 
 type SessionEventMessage = Extract<HostRpcMessage, { type: 'session_event' }>;
 type ExtensionUiRequestItem = {
+  sending?: boolean;
   sessionId: string;
   requestId: string;
   kind: 'select' | 'confirm' | 'input' | 'editor';
@@ -217,7 +218,7 @@ let activeUiHydrateTracker: {
 } | null = null;
 
 function uiRequestKey(sessionId: string, requestId: string): string {
-  return `${sessionId}::${requestId}`;
+  return JSON.stringify([sessionId, requestId]);
 }
 
 interface PendingCreateControl {
@@ -936,12 +937,7 @@ export interface AppState {
   activeSheet: null | 'features' | 'pair' | 'picker' | 'mermaid';
   mermaidModalSvg: string;
   toastText: string | null;
-  pendingUiRequests: Array<{
-    sessionId: string;
-    requestId: string;
-    kind: 'select' | 'confirm' | 'input' | 'editor';
-    payload: Record<string, unknown>;
-  }>;
+  pendingUiRequests: ExtensionUiRequestItem[];
 
   // Actions
   bootstrapConnection: () => Promise<void>;
@@ -985,7 +981,7 @@ export interface AppState {
     onError?: (message: string) => void;
   }) => Promise<void>;
   respondExtensionUi: (
-    requestId: string,
+    request: ExtensionUiRequestItem | string,
     response: { value?: unknown; confirmed?: boolean; cancelled?: boolean }
   ) => Promise<void>;
   showToast: (msg: string) => void;
@@ -2353,18 +2349,29 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  respondExtensionUi: async (requestId, response) => {
-    const req = get().pendingUiRequests.find((r) => r.requestId === requestId);
-    if (!req) return;
-    set((s) => ({
-      pendingUiRequests: s.pendingUiRequests.filter((r) => r.requestId !== requestId)
-    }));
-    if (!liveTransport.isConnected) {
-      get().showToast('连接已断开，扩展请求已取消');
+  respondExtensionUi: async (request, response) => {
+    const { pendingUiRequests, activeHostId } = get();
+    // Independent Pi processes may reuse a request ID. Old callers can
+    // still pass the ID alone if it unambiguously identifies one dialog.
+    const matches = pendingUiRequests.filter(r =>
+      typeof request === 'string' ? r.requestId === request : r === request
+    );
+    const req = matches[0];
+    if (matches.length !== 1 || !req || req.sending) return;
+    const generation = hydrationSeq;
+    if (!currentHostConnection(activeHostId, generation)) {
+      get().showToast('连接已断开，请重连后确认扩展请求');
       return;
     }
+
+    const sending = { ...req, sending: true };
+    set({ pendingUiRequests: pendingUiRequests.map(r => r === req ? sending : r) });
+    const current = () => currentHostConnection(activeHostId, generation) && get().pendingUiRequests.includes(sending);
+    const finish = () => {
+      if (current()) set(s => ({ pendingUiRequests: s.pendingUiRequests.filter(r => r !== sending) }));
+    };
     try {
-      await liveTransport.rpc({
+      const result = await liveTransport.rpc<{ handled: boolean; alreadyResolved?: boolean }>({
         method: 'extensionUi.respond',
         params: {
           sessionId: req.sessionId,
@@ -2374,8 +2381,26 @@ export const useAppStore = create<AppState>((set, get) => ({
           cancelled: Boolean(response.cancelled)
         }
       });
+      if (!result?.handled && !result?.alreadyResolved) throw new Error('未收到扩展确认');
+      finish();
     } catch (err) {
-      get().showToast(`扩展回复失败：${err instanceof Error ? err.message : String(err)}`);
+      if (!current()) return;
+      // An ACK can be lost after confirmation. Check the Host without
+      // replaying the answer or dismissing a newer instance of the dialog.
+      if (err instanceof DeliveryUnknownError) {
+        const list = await liveTransport.rpc<{ requests: ExtensionUiRequestItem[] }>({
+          method: 'extensionUi.list', params: { sessionId: req.sessionId }
+        }, { timeoutMs: 4000 }).catch(() => null);
+        if (!current()) return;
+        if (Array.isArray(list?.requests) && !list.requests.some(r =>
+          r.sessionId === req.sessionId && r.requestId === req.requestId
+        )) {
+          finish();
+          return;
+        }
+      }
+      set(s => ({ pendingUiRequests: s.pendingUiRequests.map(r => r === sending ? req : r) }));
+      get().showToast(`扩展回复未确认，请核对后重试：${err instanceof Error ? err.message : String(err)}`);
     }
   },
 
