@@ -1,3 +1,4 @@
+use super::Sources;
 use crate::{compute_file_sha256, download::Download, CancelToken};
 use serde::Deserialize;
 use std::fs::{self, File};
@@ -43,33 +44,27 @@ fn download(url: &str, dest: &Path, cancel: &CancelToken) -> Result<(), String> 
 fn acquire(
     source: &Package,
     name: &str,
-    offline: &Path,
+    sources: Sources<'_>,
     temp: &Path,
     progress: &impl Fn(&str),
     cancel: &CancelToken,
 ) -> Result<PathBuf, String> {
     let dest = temp.join("archive");
-    let local = offline.join(name);
-    let bundled = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("dependencies").join(name)));
-    if let Some(path) = [Some(local), bundled]
-        .into_iter()
-        .flatten()
-        .find(|f| f.is_file())
-    {
+    if let Some(path) = sources.local(name).find(|f| f.is_file()) {
         progress(&format!("正在读取离线依赖包 {name}"));
         if path.metadata().map_err(|e| e.to_string())?.len() > MAX_DOWNLOAD {
             return Err(format!("离线依赖包体积异常 ({})", path.display()));
         }
         fs::copy(path, &dest).map_err(|e| e.to_string())?;
+    } else if sources.offline_only {
+        return Err(format!("离线安装缺少 {name}，请补齐依赖包"));
     } else {
         progress(&format!("正在下载 {name}"));
         download(&source.url, &dest, cancel).map_err(|e| {
             format!(
                 "{e}。也可从 {} 下载原始文件，放入 {} 后重试",
                 source.url,
-                offline.display()
+                sources.downloads.display()
             )
         })?;
     }
@@ -87,7 +82,7 @@ fn acquire(
 
 pub(super) fn unpack(
     component: &str,
-    offline: &Path,
+    sources: Sources<'_>,
     temp: &Path,
     stage: &Path,
     progress: &impl Fn(&str),
@@ -95,7 +90,7 @@ pub(super) fn unpack(
 ) -> Result<(), String> {
     let source = package(component)?;
     let file = source.url.rsplit('/').next().ok_or("依赖包名无效")?;
-    let archive = acquire(&source, file, offline, temp, progress, cancel)?;
+    let archive = acquire(&source, file, sources, temp, progress, cancel)?;
     progress(&format!("正在解压 {file}"));
     let contents = temp.join("unpacked");
     fs::create_dir(&contents).map_err(|e| e.to_string())?;
@@ -258,7 +253,7 @@ mod tests {
         let result = super::super::provision(
             super::super::Tool::Node,
             root,
-            root,
+            super::super::offline(root),
             "",
             &|_| {},
             &CancelToken::default(),

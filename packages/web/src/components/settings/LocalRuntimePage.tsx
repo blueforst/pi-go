@@ -15,7 +15,7 @@ import {
   TerminalWindow,
   WarningCircle
 } from '@phosphor-icons/react';
-import { compareSemver } from '@pi-go/protocol';
+import { compareSemver, DEFAULT_PI_PACKAGE } from '@pi-go/protocol';
 import { DEFAULT_HOST_LISTEN_PORT } from '../../lib/platform';
 import { isLocalHostRoute, localHostPort } from '../../lib/connectionAddress';
 import { platformBridge } from '../../lib/runtime';
@@ -59,6 +59,13 @@ export function LocalRuntimePage() {
   const pi = usePiPackage(desktopEnv?.piPackage);
   const [desktopPiGlobal, setDesktopPiGlobal] = useState(false);
   const installPi = () => void installOrUpdateDesktopPi({ packageSpec: pi.spec, globalInstall: desktopPiGlobal });
+  const media = desktopEnv?.offlinePiVersion;
+  const offlineVersion = media && !desktopPiGlobal && pi.latest === `${DEFAULT_PI_PACKAGE}@latest` &&
+    (!pi.explicit || pi.spec === `${DEFAULT_PI_PACKAGE}@${media}`) ? media : undefined;
+  const installOffline = () => void installOrUpdateDesktopPi({
+    packageSpec: `${DEFAULT_PI_PACKAGE}@${offlineVersion}`, offline: true
+  });
+  const preferOffline = Boolean(offlineVersion && !desktopEnv?.piInstalled);
   const [desktopHostSpecDraft, setDesktopHostSpecDraft] = useState('');
   const [desktopHostPortDraft, setDesktopHostPortDraft] = useState('');
   const [desktopHostRelayDraft, setDesktopHostRelayDraft] = useState('');
@@ -331,7 +338,7 @@ export function LocalRuntimePage() {
                 <button
                   type="button"
                   disabled={runtimeBusy || !pi.valid || (!automatic && !desktopEnv?.npmInstalled)}
-                  onClick={installPi}
+                  onClick={preferOffline ? installOffline : installPi}
                   className="flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
                   style={{ background: 'var(--dsh-accent)' }}
                 >
@@ -342,6 +349,7 @@ export function LocalRuntimePage() {
                   )}
                   <span>
                     {installingPi ? '正在安装/更新 Pi 内核…'
+                      : preferOffline ? `离线安装 Pi 内核 v${offlineVersion}`
                       : desktopPiGlobal ? '全局安装 Pi 内核'
                       : pi.spec !== pi.latest ? '按指定版本安装 Pi 内核'
                       : !desktopEnv?.piInstalled ? '一键安装 Pi 内核'
@@ -350,6 +358,13 @@ export function LocalRuntimePage() {
                   </span>
                 </button>
               </div>
+            )}
+
+            {offlineVersion && !installingPi && (
+              <p className="text-[11.5px] dsh-text-sec leading-relaxed">
+                {preferOffline ? '已找到本地安装包。可在高级选项中通过 npm 安装指定版本。'
+                  : `本地安装包 v${offlineVersion} 可用。点击「检查」可联网查询新版本。`}
+              </p>
             )}
 
             {/* Advanced options toggle */}
@@ -378,6 +393,15 @@ export function LocalRuntimePage() {
                     </button>
                   </div>
                 </div>
+                {offlineVersion && desktopEnv?.piInstalled && desktopEnv.piVersion &&
+                  compareSemver(offlineVersion, desktopEnv.piVersion) >= 0 && (
+                    <button
+                      type="button" disabled={runtimeBusy} onClick={installOffline}
+                      className="dsh-key-btn h-8 px-2.5 text-xs font-medium disabled:opacity-50"
+                    >
+                      离线安装 Pi 内核 v{offlineVersion}
+                    </button>
+                  )}
                 <button
                   aria-pressed={desktopPiGlobal}
                   disabled={runtimeBusy}

@@ -1,6 +1,7 @@
 // Desktop-owned tools live next to the managed Host and Pi installations.
 // No global PATH changes, package-manager elevation or writes to Pi settings.
 mod archives;
+pub(super) mod offline_pi;
 mod search;
 #[cfg(windows)]
 mod windows_path;
@@ -16,6 +17,29 @@ use std::path::{Path, PathBuf};
 
 const NODE_MIN: (u64, u64, u64) = (22, 19, 0);
 const GIT_MIN: (u64, u64, u64) = (2, 23, 0);
+
+#[derive(Clone, Copy)]
+pub(super) struct Sources<'a> {
+    pub downloads: &'a Path,
+    pub offline_only: bool,
+}
+
+impl Sources<'_> {
+    fn local(&self, name: &str) -> impl Iterator<Item = PathBuf> {
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("dependencies").join(name)));
+        std::iter::once(self.downloads.join(name)).chain(bundled)
+    }
+}
+
+#[cfg(test)]
+fn offline(downloads: &Path) -> Sources<'_> {
+    Sources {
+        downloads,
+        offline_only: true,
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,13 +213,13 @@ fn required(status: &Status) -> impl Iterator<Item = Tool> + '_ {
 fn provision(
     tool: Tool,
     root: &Path,
-    offline: &Path,
+    sources: Sources<'_>,
     path: &str,
     progress: &impl Fn(&str),
     cancel: &CancelToken,
 ) -> Result<(), String> {
     stage_directory(&root.join("deps"), tool.key(), cancel, |temp, stage| {
-        archives::unpack(tool.key(), offline, temp, stage, progress, cancel)?;
+        archives::unpack(tool.key(), sources, temp, stage, progress, cancel)?;
         #[cfg(windows)]
         if matches!(tool, Tool::Git) {
             // The pinned non-BusyBox MinGit distribution ships GNU Bash as
@@ -239,7 +263,7 @@ pub(super) struct Report {
 
 pub(super) fn ensure(
     root: &Path,
-    offline: &Path,
+    sources: Sources<'_>,
     path: &str,
     needs_npm: bool,
     cancel: &CancelToken,
@@ -268,7 +292,7 @@ pub(super) fn ensure(
             ));
             continue;
         }
-        match provision(tool, root, offline, path, &progress, cancel) {
+        match provision(tool, root, sources, path, &progress, cancel) {
             Ok(()) => log.push(format!("已自动配置 {name}")),
             Err(e) => {
                 cancel.check()?;
@@ -337,7 +361,7 @@ mod tests {
             provision(
                 Tool::Search(tool.name),
                 root,
-                &offline,
+                super::offline(&offline),
                 &path,
                 &|msg| eprintln!("{msg}"),
                 &cancel,
@@ -401,15 +425,20 @@ mod tests {
                 std::fs::write(to, b"truncated").unwrap();
             }
         }
-        let first = ensure(root, &partial, &path, true, &CancelToken::default(), |s| {
-            eprintln!("{s}")
-        })
+        let first = ensure(
+            root,
+            super::offline(&partial),
+            &path,
+            true,
+            &CancelToken::default(),
+            |s| eprintln!("{s}"),
+        )
         .unwrap();
         assert!(first.warning.unwrap().contains("SHA-256"));
         assert!(!root.join("deps/git").exists());
         let report = ensure(
             root,
-            &offline,
+            super::offline(&offline),
             &path,
             true,
             &CancelToken::default(),
@@ -440,7 +469,7 @@ mod tests {
         .contains("bash-5."));
         let report = ensure(
             root,
-            &offline,
+            super::offline(&offline),
             &path,
             true,
             &CancelToken::default(),

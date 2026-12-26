@@ -27,6 +27,8 @@ pub(super) struct DesktopEnvStatus {
     pi_managed: bool,
     pi_package: String,
     pi_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offline_pi_version: Option<&'static str>,
     pi_latest_version: Option<String>,
     pi_update_available: bool,
     pi_path: Option<String>,
@@ -167,6 +169,7 @@ pub(super) fn desktop_env_status(
         pi_managed: pi.as_ref().is_some_and(|(_, managed)| *managed),
         pi_package: pi_pkg,
         pi_version,
+        offline_pi_version: dependencies::offline_pi::available(&root),
         pi_latest_version,
         pi_update_available,
         pi_path: pi.map(|(bin, _)| bin.to_string_lossy().into_owned()),

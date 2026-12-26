@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
+    "prepare:offline": "node ../scripts/prepare-desktop-offline.mjs",
     "prepare:host": "pnpm --filter @pi-go/host... --workspace-concurrency=1 build && node ../scripts/release-update.mjs bundle-host",
     "prepare:dev": "pnpm run prepare:host && pnpm --filter @pi-go/web dev --strictPort",
     "prepare:build": "pnpm run prepare:host && pnpm --filter @pi-go/web build",

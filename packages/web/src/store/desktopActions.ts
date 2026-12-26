@@ -53,7 +53,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         if (localProbe?.result === result) localProbe = undefined;
       }
       if (seq !== probeId) return null;
-      if (opts?.checkLatest && checkVersion && status.npmInstalled && (status.piInstalled || !opts.silent)) {
+      if (opts?.checkLatest && checkVersion && status.npmInstalled && (!opts.silent || (status.piInstalled && !status.offlinePiVersion))) {
         // A slow or unreachable registry must not hide local controls. A
         // later start/stop/install supersedes both halves of this request.
         set({ desktopEnv: status });
@@ -199,7 +199,9 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         return null;
       }
       const packageSpec = opts?.packageSpec?.trim() || undefined;
-      return install('pi', progress => installPi({ packageSpec, globalInstall: Boolean(opts?.globalInstall) }, progress));
+      return install('pi', progress => installPi({
+        packageSpec, globalInstall: Boolean(opts?.globalInstall), ...(opts?.offline ? { offline: true } : {})
+      }, progress));
     },
 
     startDesktopLocalHost: async opts => {

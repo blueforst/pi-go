@@ -70,6 +70,7 @@ enum Task<'a> {
     Host { relay: Option<&'a str> },
     NpmHost(&'a str),
     Pi { spec: &'a str, global: bool },
+    OfflinePi(&'a str),
 }
 
 impl Task<'_> {
@@ -79,6 +80,7 @@ impl Task<'_> {
             Self::Host { .. } => "host",
             Self::NpmHost(_) | Self::Pi { global: true, .. } => "npm",
             Self::Pi { global: false, .. } => "npm-managed",
+            Self::OfflinePi(_) => "npm-offline",
         }
     }
 
@@ -101,6 +103,9 @@ impl Task<'_> {
             } => runtime_install::install_npm(Runtime::Pi, root, &npm()?, path, spec, cancel),
             Self::Pi { spec, global: true } => {
                 runtime_install::install_global_pi(&npm()?, path, spec)
+            }
+            Self::OfflinePi(spec) => {
+                runtime_install::install_npm(Runtime::OfflinePi, root, &npm()?, path, spec, cancel)
             }
             Self::Dependencies => Ok(DesktopInstallResult {
                 ok: true,
@@ -150,7 +155,10 @@ fn setup(
     let needs_npm = !matches!(task, Task::Host { .. });
     let report = match dependencies::ensure(
         &root,
-        &root.join("downloads"),
+        dependencies::Sources {
+            downloads: &root.join("downloads"),
+            offline_only: matches!(task, Task::OfflinePi(_)),
+        },
         &path,
         needs_npm,
         &cancel,
@@ -160,6 +168,7 @@ fn setup(
         Err(e) => return DesktopInstallResult::failure("dependencies", e),
     };
     match task {
+        Task::OfflinePi(_) => announce("正在校验并离线安装 Pi 内核"),
         Task::Pi { global: true, .. } => announce("正在全局安装 Pi 内核"),
         Task::Pi { global: false, .. } => announce("正在安装 Pi 内核"),
         Task::Host { .. } | Task::NpmHost(_) => announce("正在安装本机 Host"),
@@ -227,6 +236,7 @@ pub(super) fn install_or_update_local_pi(
     state: State<'_, LocalHostState>,
     package_spec: Option<String>,
     global_install: Option<bool>,
+    offline: Option<bool>,
     webview: tauri::Webview,
     progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> DesktopInstallResult {
@@ -240,6 +250,15 @@ pub(super) fn install_or_update_local_pi(
         return DesktopInstallResult::failure("npm", format!(
             "不允许的 Pi 内核包名：{spec}（仅允许 @earendil-works/pi-coding-agent 或 @mariozechner/pi-coding-agent）"
         ));
+    }
+    if offline.unwrap_or(false) {
+        if global_install.unwrap_or(false) || !dependencies::offline_pi::matches(spec) {
+            return DesktopInstallResult::failure(
+                "npm-offline",
+                "离线包仅支持安装对应版本的托管 Pi",
+            );
+        }
+        return setup(&state, Task::OfflinePi(spec), webview, progress);
     }
     let task = Task::Pi {
         spec,

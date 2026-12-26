@@ -22,6 +22,7 @@ async function checkRuntimeSetup(browser, origin) {
       let id = 0;
       let currentRepair;
       window.callbackCount = () => callbacks.size;
+      window.mountOfflinePi = () => { env.offlinePiVersion = '1.12.0'; };
       window.__TAURI_INTERNALS__ = {
         transformCallback(fn) { callbacks.set(++id, fn); return id; },
         unregisterCallback(id) { callbacks.delete(id); },
@@ -57,6 +58,12 @@ async function checkRuntimeSetup(browser, origin) {
               searchTools: [{ name: 'rg', managed: true, version: '16.0.0' }, { name: 'fd', managed: false, version: '10.5.2' }]
             });
             return { ok: true, source: 'dependencies', output: '已自动配置 Git 和 Bash' };
+          }
+          if (command === 'install_or_update_local_pi' && args.offline) {
+            const progress = callbacks.get(args.progress.id);
+            window.localPiRequest = [args.packageSpec, args.globalInstall];
+            progress({ index: 0, end: true });
+            return { ok: false, source: 'npm-offline', error: 'Pi 离线包校验失败' };
           }
           if (command === 'install_or_update_local_pi' && args.globalInstall) {
             const progress = callbacks.get(args.progress.id);
@@ -112,8 +119,17 @@ async function checkRuntimeSetup(browser, origin) {
     assert.equal(await button('补齐依赖').count(), 0);
     assert(await button('启动本机 Host').isEnabled());
     assert(await button('一键安装 Pi 内核').isEnabled());
+    await page.evaluate(() => window.mountOfflinePi());
+    await button('重新检测').click();
+    const offlineInstall = button('离线安装 Pi 内核 v1.12.0');
+    await offlineInstall.click();
+    await page.getByText('Pi 离线包校验失败', { exact: true }).first().waitFor();
+    assert.deepEqual(await page.evaluate(() => window.localPiRequest), ['@earendil-works/pi-coding-agent@1.12.0', false]);
     await page.getByText(/高级安装与启动选项/).first().click();
     const spec = page.getByLabel('Pi 内核包与版本', { exact: true }).first();
+    await spec.fill('@earendil-works/pi-coding-agent@1.11.0');
+    assert.equal(await offlineInstall.count(), 0);
+    assert(await button('按指定版本安装 Pi 内核').isEnabled());
     await spec.fill('file:///tmp/not-a-package');
     assert(await button('安装指定版本').isDisabled());
     assert(await page.getByText(/仅支持 @earendil-works/).isVisible());

@@ -130,6 +130,7 @@ export function createDesktopBridge(
     async installOrUpdateLocalPi(params, onProgress) {
       return invoke<DesktopInstallResult>('install_or_update_local_pi', {
         ...(onProgress ? { progress: new Channel<string>(onProgress) } : {}),
+        ...(params?.offline ? { offline: true } : {}),
         packageSpec: params?.packageSpec ?? null,
         globalInstall: Boolean(params?.globalInstall)
       });

@@ -4,6 +4,7 @@ import type {
   HostDiskUsageResult,
   HostRpcMessage,
   HostUpdateStatus,
+  LocalPiInstallOptions,
   MagicContextConfigResult,
   MagicContextConfigUpdateParams,
   PiModelEntry,
@@ -293,10 +294,7 @@ export interface AppState {
   }) => Promise<DesktopEnvStatus | null>;
   repairDesktopDependencies: () => Promise<DesktopInstallResult | null>;
   installDesktopLocalHost: (opts?: { relayUrl?: string; packageSpec?: string }) => Promise<DesktopInstallResult | null>;
-  installOrUpdateDesktopPi: (opts?: {
-    packageSpec?: string;
-    globalInstall?: boolean;
-  }) => Promise<DesktopInstallResult | null>;
+  installOrUpdateDesktopPi: (opts?: LocalPiInstallOptions) => Promise<DesktopInstallResult | null>;
   startDesktopLocalHost: (opts?: {
     relayUrl?: string;
     port?: number;

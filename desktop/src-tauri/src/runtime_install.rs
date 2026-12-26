@@ -66,6 +66,7 @@ pub(super) fn stage_directory<T>(
 pub(super) enum Runtime {
     Host,
     Pi,
+    OfflinePi,
 }
 
 pub(super) fn install_npm(
@@ -79,30 +80,35 @@ pub(super) fn install_npm(
     let (name, executable, source) = match runtime {
         Runtime::Host => ("host", "pi-go-host", "npm"),
         Runtime::Pi => ("pi", "pi", "npm-managed"),
+        Runtime::OfflinePi => ("pi", "pi", "npm-offline"),
     };
-    stage_runtime(root, name, cancel, |_, stage| {
-        fs::write(
-            stage.join("package.json"),
-            format!(r#"{{"name":"pi-go-desktop-{name}","private":true}}"#),
-        )
-        .map_err(|e| e.to_string())?;
-        let output = run_cancellable(
-            npm,
-            &[
-                "install",
-                "--no-audit",
-                "--no-fund",
-                "--no-update-notifier",
-                "--prefix",
-                &stage.to_string_lossy(),
-                spec,
-            ],
-            path_env,
-            cancel,
-        )?;
+    stage_runtime(root, name, cancel, |temp, stage| {
+        let output = if matches!(runtime, Runtime::OfflinePi) {
+            crate::dependencies::offline_pi::install(root, temp, stage, npm, path_env, cancel)?
+        } else {
+            fs::write(
+                stage.join("package.json"),
+                format!(r#"{{"name":"pi-go-desktop-{name}","private":true}}"#),
+            )
+            .map_err(|e| e.to_string())?;
+            run_cancellable(
+                npm,
+                &[
+                    "install",
+                    "--no-audit",
+                    "--no-fund",
+                    "--no-update-notifier",
+                    "--prefix",
+                    &stage.to_string_lossy(),
+                    spec,
+                ],
+                path_env,
+                cancel,
+            )?
+        };
         let bin = find_bin_in_dir(&stage.join("node_modules/.bin"), executable)
             .ok_or_else(|| format!("此 npm 包没有提供 {executable} 命令，已保留原安装"))?;
-        let version = if matches!(runtime, Runtime::Pi) {
+        let version = if matches!(runtime, Runtime::Pi | Runtime::OfflinePi) {
             let out = run_cancellable(&bin, &["--version"], path_env, cancel)
                 .map_err(|e| format!("Pi 启动验证失败，已保留原安装 ({e})"))?;
             Some(versions::verify_pi(stage, spec, &out).map_err(|e| format!("{e}，已保留原安装"))?)

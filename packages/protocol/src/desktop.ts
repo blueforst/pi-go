@@ -50,6 +50,8 @@ export interface DesktopEnvStatus {
   hostDirectUrl?: string;
   piInstalled: boolean;
   piManaged: boolean;
+  /** Version available from optional local installation media. */
+  offlinePiVersion?: string;
   piPackage: string;
   piVersion?: string;
   piLatestVersion?: string;
@@ -75,6 +77,11 @@ export type DesktopPiVersionCheck = (piPackage: string) => Promise<string | null
 export type LocalHostInstaller = (
   opts?: { relayUrl?: string; packageSpec?: string }, onProgress?: InstallProgress
 ) => Promise<DesktopInstallResult>;
+export interface LocalPiInstallOptions {
+  packageSpec?: string;
+  globalInstall?: boolean;
+  offline?: boolean;
+}
 export type LocalPiInstaller = (
-  opts?: { packageSpec?: string; globalInstall?: boolean }, onProgress?: InstallProgress
+  opts?: LocalPiInstallOptions, onProgress?: InstallProgress
 ) => Promise<DesktopInstallResult>;

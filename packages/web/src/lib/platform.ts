@@ -161,6 +161,7 @@ export function initNativeBridge(): void {
         }),
       installOrUpdateLocalPi: async (opts, onProgress) =>
         tauriInvoke<DesktopInstallResult>('install_or_update_local_pi', {
+          ...(opts?.offline ? { offline: true } : {}),
           ...await progressArgs(onProgress, !opts?.globalInstall),
           packageSpec: opts?.packageSpec ?? null,
           globalInstall: Boolean(opts?.globalInstall)

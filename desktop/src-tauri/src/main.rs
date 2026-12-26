@@ -241,7 +241,7 @@ fn run_cancellable(
     cancel: &CancelToken,
 ) -> Result<String, String> {
     let timeout = match args.first().copied() {
-        Some("install") => Duration::from_secs(15 * 60),
+        Some("install" | "ci") => Duration::from_secs(15 * 60),
         Some("view") => Duration::from_secs(20),
         _ => Duration::from_secs(15),
     };
