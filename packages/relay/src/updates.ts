@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { sendFile } from './send-file.js';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -444,48 +445,6 @@ export class RelayUpdateStore {
       return true;
     }
 
-    // Native Tauri v2 updater endpoint: serve explicit latest.json or synthesize from desktop manifest
-    if (rawTarget === 'desktop' && filename === 'latest.json') {
-      const explicitFile = this.updatesDir ? path.join(this.updatesDir, 'desktop', 'latest.json') : null;
-      if (explicitFile && fs.existsSync(explicitFile) && fs.statSync(explicitFile).isFile()) {
-        const body = fs.readFileSync(explicitFile);
-        this.writeCorsHeaders(res, {
-          'content-type': 'application/json; charset=utf-8',
-          'cache-control': 'no-store',
-          'content-length': body.byteLength
-        });
-        res.end(method === 'HEAD' ? undefined : body);
-        return true;
-      }
-      const entry = this.readManifest('desktop');
-      if (!entry || !entry.manifest.payload.platforms) {
-        this.writeJsonError(res, 404, 'Desktop update manifest not available');
-        return true;
-      }
-      const baseUrl = this.getRequestBaseUrl(req);
-      const tauriPlatforms: Record<string, { signature: string; url: string }> = {};
-      for (const [plat, platEntry] of Object.entries(entry.manifest.payload.platforms)) {
-        tauriPlatforms[plat] = {
-          signature: platEntry.nativeSignature ?? '',
-          url: resolveRelayUpdateUrl(baseUrl, platEntry.url)
-        };
-      }
-      const latest = {
-        version: entry.manifest.payload.version,
-        notes: entry.manifest.payload.notes ?? '',
-        pub_date: entry.manifest.payload.publishedAt,
-        platforms: tauriPlatforms
-      };
-      const body = JSON.stringify(latest);
-      this.writeCorsHeaders(res, {
-        'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'no-store',
-        'content-length': Buffer.byteLength(body)
-      });
-      res.end(method === 'HEAD' ? undefined : body);
-      return true;
-    }
-
     if (!this.updatesDir) {
       this.writeJsonError(res, 404, 'Updates directory not configured');
       return true;
@@ -498,30 +457,51 @@ export class RelayUpdateStore {
       return true;
     }
 
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(resolvedFile);
-    } catch {
-      this.writeJsonError(res, 404, 'Update artifact not found');
-      return true;
-    }
-    if (!stat.isFile()) {
-      this.writeJsonError(res, 404, 'Update artifact not found');
-      return true;
-    }
-
     const ext = path.extname(resolvedFile);
     const isManifest = filename === 'manifest.json' || filename === 'latest.json' || filename === 'version.json';
-    this.writeCorsHeaders(res, {
-      'content-type': UPDATE_MIME_TYPES[ext] ?? 'application/octet-stream',
-      'cache-control': isManifest ? 'no-store' : 'public, max-age=31536000, immutable',
-      'content-length': stat.size
+    void sendFile(req, res, resolvedFile, size => {
+      this.writeCorsHeaders(res, {
+        'content-type': UPDATE_MIME_TYPES[ext] ?? 'application/octet-stream',
+        'cache-control': isManifest ? 'no-store' : 'public, max-age=31536000, immutable',
+        'content-length': size
+      });
+    }, status => {
+      // Fall back to the desktop manifest only when latest.json is absent.
+      if (status === 404 && rawTarget === 'desktop' && filename === 'latest.json') {
+        this.writeDesktopLatest(req, res);
+        return;
+      }
+      this.writeJsonError(res, status, status === 404 ? 'Update artifact not found' : 'Update artifact temporarily unavailable');
     });
-    if (method === 'HEAD') {
-      res.end();
-      return true;
-    }
-    fs.createReadStream(resolvedFile).pipe(res);
     return true;
+  }
+
+  private writeDesktopLatest(req: IncomingMessage, res: ServerResponse): void {
+    const entry = this.readManifest('desktop');
+    if (!entry || !entry.manifest.payload.platforms) {
+      this.writeJsonError(res, 404, 'Desktop update manifest not available');
+      return;
+    }
+    const baseUrl = this.getRequestBaseUrl(req);
+    const tauriPlatforms: Record<string, { signature: string; url: string }> = {};
+    for (const [plat, platEntry] of Object.entries(entry.manifest.payload.platforms)) {
+      tauriPlatforms[plat] = {
+        signature: platEntry.nativeSignature ?? '',
+        url: resolveRelayUpdateUrl(baseUrl, platEntry.url)
+      };
+    }
+    const latest = {
+      version: entry.manifest.payload.version,
+      notes: entry.manifest.payload.notes ?? '',
+      pub_date: entry.manifest.payload.publishedAt,
+      platforms: tauriPlatforms
+    };
+    const body = JSON.stringify(latest);
+    this.writeCorsHeaders(res, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-length': Buffer.byteLength(body)
+    });
+    res.end(req.method === 'HEAD' ? undefined : body);
   }
 }

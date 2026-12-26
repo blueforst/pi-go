@@ -25,6 +25,7 @@ import {
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
 import { ShortCodeGuard } from './short-code.js';
+import { sendFile } from './send-file.js';
 import { RelayUpdateStore, type UpdateChangeEvent } from './updates.js';
 import { RelayHostHub, type HubDispatchIntent, type HubHostView, type RelayHubPolicyPatch } from './hub.js';
 
@@ -604,22 +605,27 @@ export class PiGoRelayServer {
       return;
     }
 
-    const targetFile = fs.existsSync(resolved) && fs.statSync(resolved).isFile()
-      ? resolved
-      : path.join(distDir, 'index.html');
-
-    if (!fs.existsSync(targetFile)) {
-      res.writeHead(404);
-      res.end('Not Found');
-      return;
-    }
-
-    const ext = path.extname(targetFile);
-    res.writeHead(200, {
-      'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
-      'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable'
-    });
-    fs.createReadStream(targetFile).pipe(res);
+    const index = path.resolve(distDir, 'index.html');
+    const serve = (filename: string): void => {
+      const ext = path.extname(filename);
+      void sendFile(req, res, filename, size => {
+        res.writeHead(200, {
+          'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
+          'content-length': size,
+          'cache-control': reqPath.startsWith('/assets/') && ext !== '.html'
+            ? 'public, max-age=31536000, immutable' : 'no-cache'
+        });
+      }, status => {
+        // Keep SPA deep links working, but never return HTML as a missing JS chunk.
+        if (status === 404 && filename !== index && !reqPath.startsWith('/assets/') &&
+            (!ext || req.headers.accept?.includes('text/html'))) {
+          return serve(index);
+        }
+        res.writeHead(status, { 'cache-control': 'no-store' });
+        res.end(status === 404 ? 'Not Found' : 'Web asset temporarily unavailable');
+      });
+    };
+    serve(resolved);
   }
 
   private onHostSocket(ws: WebSocket): void {
