@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WORKSPACE_GIT_PAGE_SIZE as PAGE } from '@pi-go/protocol';
+import { WORKSPACE_GIT_PAGE_SIZE as PAGE, type WorkspaceGitOptions } from '@pi-go/protocol';
 import { GitCommand } from '../workspace/git-command.js';
 import { getWorkspaceGitChanges, GitChangeCache } from '../workspace/git-changes.js';
 import { pathBatches, type Change } from '../workspace/git-status.js';
@@ -73,6 +73,59 @@ describe('demand-loaded Git pages', () => {
     expect(counts.countsDeferred).toBeUndefined();
     expect(open).toHaveBeenCalledTimes(4);
     expect(status.mock.calls.at(-1)?.[0]).toEqual(end.files.map(f => f.path));
+  });
+
+  it('shares one in-flight listing across clients on different pages and filters', async () => {
+    const { cwd, write } = setup();
+    for (let i = 0; i < PAGE * 2 + 3; i++) write(doc(i), 'new');
+    const status = vi.spyOn(GitCommand.prototype, 'status');
+    const load = (options: WorkspaceGitOptions = {}) => getWorkspaceGitChanges(cwd, { ...list, ...options }, cache);
+    const [last, first, search, same, empty] = await Promise.all([
+      load({ offset: PAGE * 2 }), load(), load({ query: '[12' }), load({ query: ' [12 ' }), load({ query: 'absent' })
+    ]);
+    expect(last.files.map(f => f.path)).toEqual([doc(120), doc(121), doc(122)]);
+    expect(first.files[0]?.path).toBe(doc(0));
+    expect(search).toMatchObject({ offset: 0, matchedFiles: 3, totalFiles: 123 });
+    expect(search.files).toEqual(last.files);
+    expect(same).toEqual(search);
+    expect(empty).toMatchObject({ files: [], matchedFiles: 0, totalFiles: 123 });
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(last.snapshotId).toBeTruthy();
+    for (const page of [first, search, empty]) expect(page.snapshotId).toBe(last.snapshotId);
+
+    // A manual refresh after the original scan finishes must still read Git.
+    write(doc(123), 'newer');
+    const refresh = await getWorkspaceGitChanges(cwd, list, cache);
+    expect(refresh.totalFiles).toBe(124);
+    expect(refresh.snapshotId).not.toBe(last!.snapshotId);
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+
+  it('never lets a cleared scan replace a newer one or cross workspace boundaries', async () => {
+    const a = setup();
+    const b = setup();
+    a.write('alpha', 'new');
+    b.write('beta', 'new');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const status = vi.spyOn(GitCommand.prototype, 'status').mockImplementationOnce(async (_, emit) => {
+      emit('? stale');
+      await gate;
+    });
+    const old = getWorkspaceGitChanges(a.cwd, list, cache);
+    await vi.waitFor(() => expect(status).toHaveBeenCalledOnce());
+    cache.clear();
+    const [first, second] = await Promise.all(
+      [a, b].map(repo => getWorkspaceGitChanges(repo.cwd, list, cache))
+    );
+    release();
+    const stale = await old;
+    expect(stale.snapshotId).toBeUndefined();
+    expect(first?.files).toMatchObject([{ path: 'alpha' }]);
+    expect(second?.files).toMatchObject([{ path: 'beta' }]);
+    const again = await getWorkspaceGitChanges(a.cwd, { ...list, snapshotId: first?.snapshotId }, cache);
+    expect(again).toEqual(first);
+    expect(status).toHaveBeenCalledTimes(3);
   });
 
   it('filters every page without Git or file reads, including after a filtered refresh', async () => {
@@ -225,12 +278,19 @@ describe('demand-loaded Git pages', () => {
       for (let i = 0; i < 13_000; i++) emit('? ' + name + i);
     });
     await expect(getWorkspaceGitChanges(cwd, list, cache)).rejects.toThrow('interrupted');
-    const page = await getWorkspaceGitChanges(cwd, { ...list, offset: 12_000 }, cache);
+    const [page, first, shared] = await Promise.all([
+      getWorkspaceGitChanges(cwd, { ...list, offset: 12_000 }, cache),
+      getWorkspaceGitChanges(cwd, list, cache),
+      getWorkspaceGitChanges(cwd, list, cache)
+    ]);
     expect(page).toMatchObject({ totalFiles: 13_000, offset: 12_000 });
     expect(page.files).toHaveLength(PAGE);
     expect(page.files[0]?.path).toBe(name + '12000');
     expect(page.snapshotId).toBeUndefined();
-    expect(status).toHaveBeenCalledTimes(2);
+    expect(first.files[0]?.path).toBe(name + '0');
+    expect(first.snapshotId).toBeUndefined();
+    expect(shared).toEqual(first);
+    expect(status).toHaveBeenCalledTimes(3);
   });
 
   it('fits a full page of long paths into bounded batches without splitting renames', () => {

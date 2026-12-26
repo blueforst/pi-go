@@ -37,12 +37,20 @@ export class GitPageIndex {
 
   private flush() {
     if (!this.current.length) return;
-    const data = Buffer.from(JSON.stringify(this.current));
+    const json = JSON.stringify(this.current);
+    const length = Buffer.byteLength(json);
     // Include space for one optional search result, even before its first use.
-    this.bytes += data.length + this.current.length * Uint32Array.BYTES_PER_ELEMENT;
+    this.bytes += length + this.current.length * Uint32Array.BYTES_PER_ELEMENT;
     this.current = [];
-    if (this.bytes <= GIT_INDEX_BUDGET) this.pages.push(data);
-    else this.pages = [];
+    if (this.bytes > GIT_INDEX_BUDGET) {
+      this.pages = [];
+      return;
+    }
+    // Buffer.from(string) can pin an entire shared Node slab for the life
+    // of this snapshot. Give each retained page exactly its charged bytes.
+    const data = Buffer.alloc(length);
+    data.write(json);
+    this.pages.push(data);
   }
 
   finish() {

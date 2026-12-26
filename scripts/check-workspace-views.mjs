@@ -35,6 +35,25 @@ function largeRepository(host, root) {
   return repo;
 }
 
+async function checkConcurrentListings(root) {
+  const { GitChangeCache, getWorkspaceGitChanges } = await import('../packages/host/dist/workspace-inspect.js');
+  const cache = new GitChangeCache();
+  try {
+    const start = performance.now();
+    const pages = await Promise.all([
+      {}, { offset: 59_940 }, { offset: 480, query: 'group-119' }, { query: '项目 [59999]' }
+    ].map(options => getWorkspaceGitChanges(root, { ...options, summaryOnly: true, deferCounts: true }, cache)));
+    assert(pages[0].snapshotId);
+    assert(pages.every(page => page.snapshotId === pages[0].snapshotId), 'concurrent Git reads built separate indexes');
+    assert(pages.every(page => page.countsDeferred && page.files.every(f => f.diffDeferred && !f.diff)));
+    assert.deepEqual(pages.map(page => [page.matchedFiles, page.files.length]), [[60000, 60], [60000, 60], [500, 20], [1, 1]]);
+    assert.equal(pages[2].files.at(-1).path, pages[3].files[0].path);
+    console.log('PASS four concurrent views shared one 60k Git index. Host ms', Math.round(performance.now() - start));
+  } finally {
+    cache.clear();
+  }
+}
+
 export async function checkWorkspaceViews(browser, host, root, until) {
   const first = repository(host, root, 'alpha');
   const second = repository(host, root, 'beta');
@@ -314,6 +333,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
       assert.equal(lists().at(-1).params.snapshotId, id);
       assert.equal(await rows.count(), 60);
       console.log('PASS cross-page path query, filtered patch, statistics and clear. Host ms', times.slice(5));
+      await checkConcurrentListings(large.path);
     } else {
       // A completed turn refreshes the requested page, even if the previous
       // listing has not yet arrived. Old pages must not replace new data.

@@ -28,6 +28,12 @@ interface Snapshot extends Listing {
   rows: GitPageIndex;
 }
 
+interface PendingScan {
+  first: Promise<Page | null>;
+  pages: Map<string, Promise<Page | null>>;
+  previous?: string;
+}
+
 function matchesFile(change: Change, options: WorkspaceGitOptions) {
   return change.path === options.file && (options.fileStatus === undefined || change.status === options.fileStatus);
 }
@@ -86,7 +92,7 @@ async function fromSnapshot(index: Snapshot, snapshotId: string, offset: number,
  * Concurrent opens can share a scan. Refresh always requests a new listing. */
 export class GitChangeCache {
   private readonly snapshots = new Map<string, { index: Snapshot; timer: NodeJS.Timeout; previous?: string }>();
-  private readonly pending = new Map<string, Promise<Page | null>>();
+  private readonly pending = new Map<string, PendingScan>();
   private bytes = 0;
 
   constructor(private readonly ttlMs = 90_000) {}
@@ -142,16 +148,36 @@ export class GitChangeCache {
   }
 
   private async fresh(root: string, offset: number, query?: string, previous?: string): Promise<Page | null> {
-    const key = JSON.stringify([root, offset, pathQuery(query)]);
-    const pending = this.pending.get(key);
-    if (pending) return pending;
-    const request = scan(root, offset, { query }, index => this.pending.get(key) === request
-      ? this.retain(index, typeof previous === 'string' && previous.length === 36 ? previous : undefined) : '');
-    this.pending.set(key, request);
+    const key = JSON.stringify([offset, pathQuery(query)]);
+    const replaces = typeof previous === 'string' && previous.length === 36 ? previous : undefined;
+    const active = this.pending.get(root);
+    if (active) {
+      active.previous ??= replaces;
+      const same = active.pages.get(key);
+      if (same) return same;
+      // Git reports the same stream for every page and filter. Reuse the
+      // index being built, but never keep a finished scan as a fresh result.
+      const page = active.first.then(result => {
+        if (!result?.totalFiles) return result;
+        const id = result.snapshotId;
+        const entry = id && this.snapshots.get(id);
+        if (id && entry) return fromSnapshot(entry.index, id, offset, { query, summaryOnly: true, deferCounts: true });
+        // An oversized or invalidated index can't supply another page. Stream
+        // just that selection without building another discarded index.
+        return scan(root, offset, { query });
+      });
+      active.pages.set(key, page);
+      return page;
+    }
+    const first: Promise<Page | null> = scan(root, offset, { query }, index => {
+      const pending = this.pending.get(root);
+      return pending?.first === first ? this.retain(index, pending.previous) : '';
+    });
+    this.pending.set(root, { first, pages: new Map([[key, first]]), previous: replaces });
     try {
-      return await request;
+      return await first;
     } finally {
-      if (this.pending.get(key) === request) this.pending.delete(key);
+      if (this.pending.get(root)?.first === first) this.pending.delete(root);
     }
   }
 }
