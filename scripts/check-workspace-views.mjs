@@ -20,6 +20,18 @@ function repository(host, root, name) {
   return host.store.addWorkspace(dir, name);
 }
 
+function seedBranches(cwd, count) {
+  const subject = '跨页查找 ' + 'branch preview '.repeat(32);
+  const tip = git(cwd, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', subject);
+  const refs = Array.from({ length: count }, (_, i) => {
+    const number = String(i + 1).padStart(5, '0');
+    return `create refs/heads/local-${number} ${tip}\ncreate refs/remotes/origin/远程-${number} ${tip}\n`;
+  });
+  execFileSync('git', ['-c', 'core.logAllRefUpdates=false', 'update-ref', '--stdin'],
+    { cwd, input: refs.join(''), timeout: 60_000 });
+  git(cwd, 'pack-refs', '--all');
+}
+
 const gitFile = i => '项目 [' + String(i).padStart(5, '0') + '] & 产品说明.md';
 
 // Enough tracked changes to exceed a 4 MiB porcelain stream. Do the setup
@@ -58,6 +70,8 @@ export async function checkWorkspaceViews(browser, host, root, until) {
   const first = repository(host, root, 'alpha');
   const second = repository(host, root, 'beta');
   const large = process.argv.includes('--workspace') && process.argv.includes('--large') && largeRepository(host, root);
+  const branchCount = large ? 5_003 : 63;
+  seedBranches(second.path, branchCount);
   const many = join(second.path, 'many');
   mkdirSync(many);
   writeFileSync(join(second.path, '.git', 'info', 'exclude'), '/many/\n');
@@ -71,6 +85,8 @@ export async function checkWorkspaceViews(browser, host, root, until) {
   const original = host.runRpc;
   const calls = [];
   const times = [];
+  const branchViews = [];
+  let legacyBranches = false;
   let gate;
   host.runRpc = async function (req, device) {
     calls.push(req);
@@ -79,7 +95,11 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     const result = req.method === 'sessions.ctxStatus' ? {
       installed: true, sessionId: null, fetchedAt: Date.now(), rawText: '', availableCommands: [],
       fields: { warnings: [], historianRunner: 'fixture-' + req.params.workspaceId }
-    } : await original.call(this, req, device);
+    } : await original.call(this, legacyBranches && req.method === 'workspaces.gitBranches'
+      ? { ...req, params: { workspaceId: req.params.workspaceId } } : req, device);
+    if (req.method === 'workspaces.gitBranches' && req.params.workspaceId === second.id) {
+      branchViews.push({ ...result, bytes: Buffer.byteLength(JSON.stringify(result)) });
+    }
     if (large && req.method === 'workspaces.gitChanges' && req.params.workspaceId === large.id) {
       times.push(Number((performance.now() - start).toFixed(2)));
       assert(result.files.length <= 60);
@@ -87,6 +107,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     if (delay) {
       delay.ready = true;
       await delay.wait;
+      if (delay.error) throw new Error(delay.error);
     }
     return result;
   };
@@ -309,11 +330,71 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     await label('branch-beta').waitFor();
     await flush();
     assert(await label('branch-beta').isVisible(), 'a late branch list replaced the active repository');
+    const firstBranches = branchViews.at(-1);
+    const snapshot = firstBranches.page.snapshotId;
+    assert(snapshot && firstBranches.local.length === 30 && firstBranches.remote.length === 0);
+    assert.equal(firstBranches.page.localTotal, branchCount + 1);
+    assert.equal(firstBranches.page.remoteTotal, branchCount);
+    assert.equal(await panel.getByTitle(/^切换到 local-/).count(), 29);
+    const localNav = panel.getByRole('navigation', { name: '本地分支' });
+    const remoteNav = panel.getByRole('navigation', { name: '远程分支' });
+    const next = nav => nav.getByRole('button', { name: '下一页' }).click();
+    const filterBranches = panel.getByPlaceholder('搜索本地或远程分支…');
+    await next(localNav);
+    await label('local-00030').waitFor();
+    await button('远程分支（' + branchCount + '）').click();
+    await label('origin/远程-00001').waitFor();
+    assert(await label('origin/远程-00001').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    await next(remoteNav);
+    await label('origin/远程-00031').waitFor();
+    assert(await label('local-00030').isVisible());
+    const lastBranch = '远程-' + String(branchCount).padStart(5, '0');
+    hold('workspaces.gitBranches', second.id);
+    await filterBranches.fill('跨页查找');
+    await until(() => gate.ready, 'delayed branch search');
+    await filterBranches.fill(lastBranch);
+    await label('origin/' + lastBranch).waitFor();
+    await flush();
+    assert(await label('origin/' + lastBranch).isVisible());
+    assert(!await label('local-00001').isVisible());
+    assert(branchViews.every(view => view.page.snapshotId === snapshot && view.local.length <= 30 && view.remote.length <= 30));
+    await filterBranches.fill('');
+    await label('branch-beta').waitFor();
+    assert(!await label('origin/远程-00001').isVisible());
+    git(second.path, 'branch', 'after-refresh', 'local-00001');
+    await panel.getByTitle('刷新分支').click();
+    await label('after-refresh').waitFor();
+    assert.notEqual(branchViews.at(-1).page.snapshotId, snapshot);
+    if (!large) {
+      legacyBranches = true;
+      await panel.getByTitle('刷新分支').click();
+      await until(() => !branchViews.at(-1).page, 'legacy Host response');
+      await panel.locator('button[title="刷新分支"]:enabled').waitFor();
+      const previous = branchViews.length;
+      await filterBranches.fill('local-00063');
+      await label('local-00063').waitFor();
+      await filterBranches.fill('');
+      await label('branch-beta').waitFor();
+      assert.equal(branchViews.length, previous, 'legacy search should stay local');
+      legacyBranches = false;
+    }
+    console.log('PASS', branchCount * 2 + 1, 'branches, lazy remote pages, search and refresh,', firstBranches.bytes, 'initial bytes');
     await button('新建').click();
     const branch = panel.getByPlaceholder(/新分支名/);
     await branch.fill('feature/only-for-beta');
+    hold('workspaces.gitBranches', second.id);
+    gate.error = '模拟刷新失败';
     await branch.press('Enter');
     await label('feature/only-for-beta').waitFor();
+    await until(() => gate.ready, 'follow-up after checkout');
+    assert(await label('正在读取 Git 分支…').isVisible());
+    assert.equal(await panel.getByTitle(/^切换到 /).count(), 0);
+    await flush();
+    await panel.getByText(/模拟刷新失败/).first().waitFor();
+    assert(await label('feature/only-for-beta').isVisible());
+    await panel.getByTitle('刷新分支').click();
+    await label('local-00001').waitFor();
+    assert.equal(branchViews.at(-1).local[0].name, 'feature/only-for-beta');
     const checkouts = calls.filter(req => req.method === 'workspaces.gitCheckout');
     assert.deepEqual(checkouts.map(req => req.params.workspaceId), [second.id]);
     assert.equal(git(first.path, 'branch', '--show-current'), 'branch-alpha');

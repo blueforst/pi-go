@@ -1,58 +1,38 @@
 import { isImeKey } from '../../lib/keyboard';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowClockwise, CaretRight, GitBranch, GitCommit, MagnifyingGlass, Plus } from '@phosphor-icons/react';
-import type { WorkspaceGitBranchesResult } from '@pi-go/protocol';
-import { useAppFields } from '../../store/useAppFields';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { ArrowClockwise, CaretRight, GitBranch, GitCommit, Plus } from '@phosphor-icons/react';
+import { WORKSPACE_BRANCH_PAGE_SIZE as PAGE } from '@pi-go/protocol';
+import { PageNav } from '../ui/PageNav';
 import { Collapse } from '../ui/Collapse';
 import { useCopyFeedback } from '../useCopyFeedback';
-import { useHostRequest } from '../useHostRequest';
+import { ListFilter } from './ListFilter';
+import { useGitBranches } from './useGitBranches';
 import type { WorkspaceViewProps } from './workspace';
 
 export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps & { running: boolean }) {
-  const { data: branchData, loading: branchLoading, error: branchError, run } = useHostRequest<WorkspaceGitBranchesResult>(hostId);
   const { copiedKey, copyText } = useCopyFeedback();
-  const { showToast } = useAppFields('showToast');
-  const workspaceId = workspace?.id;
-  const isConnected = Boolean(hostId && workspaceId);
-  const checkout = useRef(false);
-  const [branchQuery, setBranchQuery] = useState('');
   const [creatingBranch, setCreatingBranch] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
-  const [switchingBranch, setSwitchingBranch] = useState<string | null>(null);
-  const [showRemoteBranches, setShowRemoteBranches] = useState(false);
+  const isConnected = Boolean(hostId && workspace?.id);
+  const {
+    data: branchData, loading: branchLoading, error: branchError, filter: branchQuery, setFilter: setBranchQuery,
+    remoteOpen, toggleRemote, refresh, switchTo, goLocal, goRemote, page, filtering, busy, switching: switchingBranch
+  } = useGitBranches(hostId, workspace?.id, running);
 
-  const loadGitBranches = useCallback(() => {
-    if (!workspaceId || checkout.current) return;
-    return run({ method: 'workspaces.gitBranches', params: { workspaceId } });
-  }, [workspaceId, run]);
-
-  useEffect(() => { void loadGitBranches(); }, [loadGitBranches, running]);
-
-  async function handleCheckoutBranch(branch: string, create = false) {
-    const clean = branch.trim();
-    if (!hostId || !workspaceId || !clean || checkout.current || running) return;
-    checkout.current = true;
-    setSwitchingBranch(clean);
-    try {
-      await run({ method: 'workspaces.gitCheckout', params: { workspaceId, branch: clean, create } }, () => {
-        setCreatingBranch(false);
-        setNewBranchName('');
-        showToast(create ? `已创建并切换到分支 ${clean}` : `已切换到分支 ${clean}`);
-      }, error => showToast(`分支操作失败：${error}`));
-    } finally {
-      checkout.current = false;
-      setSwitchingBranch(null);
-    }
+  function handleCheckoutBranch(branch: string, create: boolean) {
+    return switchTo(branch, create, () => {
+      setCreatingBranch(false);
+      setNewBranchName('');
+    });
   }
 
-  const q = branchQuery.trim().toLowerCase();
-  const localBranches = (branchData?.local ?? []).filter(
-    (b) => !q || b.name.toLowerCase().includes(q) || b.lastCommitSubject.toLowerCase().includes(q)
-  );
-  const remoteBranches = (branchData?.remote ?? []).filter(
-    (b) => !q || b.name.toLowerCase().includes(q) || b.lastCommitSubject.toLowerCase().includes(q)
-  );
+  const { local: localBranches, remote: remoteBranches, localTotal, remoteTotal } = page;
   const recentCommits = branchData?.recentCommits ?? [];
+  const awaitingList = !branchData || branchData.refreshRequired;
+  const remoteHeader = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (remoteOpen && !branchQuery.trim()) remoteHeader.current?.scrollIntoView({ block: 'start' });
+  }, [remoteOpen, page.remoteOffset, branchQuery]);
 
   return (
     <div className="space-y-2.5">
@@ -89,8 +69,8 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
             )}
             <button
               type="button"
-              disabled={!isConnected || branchLoading}
-              onClick={() => void loadGitBranches()}
+              disabled={!isConnected || branchLoading || switchingBranch !== null}
+              onClick={refresh}
               className="dsh-key-btn w-7 h-7 flex items-center justify-center disabled:opacity-50"
               title="刷新分支"
             >
@@ -117,7 +97,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
             />
             <button
               type="button"
-              disabled={!newBranchName.trim() || running || switchingBranch !== null}
+              disabled={!newBranchName.trim() || running || busy}
               onClick={() => void handleCheckoutBranch(newBranchName, true)}
               className="dsh-accent-btn px-2.5 py-1.5 rounded-full text-[11px] font-medium shrink-0 disabled:opacity-50"
             >
@@ -126,22 +106,17 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
           </div>
         </Collapse>
 
-        {branchData?.isGitRepo && (branchData.local.length > 4 || branchData.remote.length > 0) && (
-          <div className="flex items-center gap-1.5 px-3 h-[34px] rounded-full" style={{ background: 'var(--dsh-pill-bg)' }}>
-            <MagnifyingGlass size={13} className="dsh-text-ter shrink-0" />
-            <input
-              type="text"
-              value={branchQuery}
-              onChange={(e) => setBranchQuery(e.target.value)}
-              placeholder="搜索本地或远程分支…"
-              className="w-full bg-transparent text-xs focus:outline-none placeholder:text-[var(--dsh-text-tertiary)]"
-            />
-          </div>
+        {branchData?.isGitRepo && (branchQuery || filtering || localTotal > 4 || remoteTotal > 0) && (
+          <ListFilter label="搜索本地或远程分支" maxLength={512} value={branchQuery}
+            onChange={setBranchQuery} disabled={switchingBranch !== null} />
         )}
       </div>
 
       {running && branchData?.isGitRepo && (
         <p className="px-2 text-[11.5px] dsh-text-sec">会话运行中，结束后可切换分支</p>
+      )}
+      {branchData && !branchData.page && branchData.remote.length === 40 && (
+        <p className="px-2 text-[11.5px] dsh-text-sec">当前 Host 最多返回 40 个远程分支，更新 Host 可搜索全部分支。</p>
       )}
       {branchError && (
         <div
@@ -156,12 +131,12 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
         <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center text-xs dsh-text-ter">
           连接宿主机并绑定工作区后可管理 Git 分支与查看提交记录
         </div>
-      ) : branchLoading && !branchData ? (
+      ) : (filtering && !branchError) || (branchLoading && awaitingList) ? (
         <div className="dsh-glass-card rounded-[14px] px-4 py-5 flex items-center justify-center gap-1.5 text-xs dsh-text-ter">
           <span className="quiet-arc" />
           <span>正在读取 Git 分支…</span>
         </div>
-      ) : branchError && !branchData ? null : branchData?.isGitRepo === false ? (
+      ) : branchError && (awaitingList || filtering) ? null : branchData?.isGitRepo === false ? (
         <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center space-y-1">
           <div className="text-xs font-medium">未检测到 Git 仓库</div>
           <div className="text-[11.5px] dsh-text-ter font-mono break-all">{workspace.path}</div>
@@ -172,11 +147,12 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
           <div className="dsh-glass-card rounded-[14px] overflow-hidden">
             <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
               <span className="font-semibold">本地分支</span>
-              <span className="text-[11px] dsh-text-ter tabular">{localBranches.length}</span>
+              <span className="text-[11px] dsh-text-ter tabular">{localTotal}</span>
             </div>
+            <PageNav label="本地分支" total={localTotal} limit={PAGE} offset={page.localOffset} onChange={goLocal} disabled={busy} />
             {localBranches.length === 0 ? (
-              <div className="p-2.5 text-center text-xs dsh-text-ter">
-                {q ? `未找到匹配「${branchQuery}」的本地分支` : '暂无本地分支'}
+              <div className="p-2.5 text-center text-xs break-all dsh-text-ter">
+                {branchQuery.trim() ? (remoteTotal ? '本地分支无匹配项' : '本地和远程分支均无匹配项') : '暂无本地分支'}
               </div>
             ) : (
               <div className="divide-y divide-[var(--dsh-hairline)]">
@@ -184,7 +160,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
                   <div key={b.name} className="px-2.5 py-1.5 flex items-start justify-between gap-1.5 text-xs">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className={`font-mono truncate ${b.current ? 'font-semibold' : 'font-medium'}`}>
+                        <span title={b.name} className={`font-mono truncate ${b.current ? 'font-semibold' : 'font-medium'}`}>
                           {b.name}
                         </span>
                         {b.current && (
@@ -217,7 +193,8 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
                     {!b.current && (
                       <button
                         type="button"
-                        disabled={running || switchingBranch !== null}
+                        disabled={running || busy}
+                        title={`切换到 ${b.name}`}
                         onClick={() => void handleCheckoutBranch(b.name, false)}
                         className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0 disabled:opacity-50"
                       >
@@ -231,7 +208,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
           </div>
 
           {/* Recent commits on current branch */}
-          {recentCommits.length > 0 && (
+          {!branchQuery.trim() && recentCommits.length > 0 && (
             <div className="dsh-glass-card rounded-[14px] overflow-hidden">
               <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
                 <span className="font-semibold flex items-center gap-1.5">
@@ -267,29 +244,36 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
           )}
 
           {/* Remote branches (collapsible) */}
-          {remoteBranches.length > 0 && (
+          {remoteTotal > 0 && (
             <div className="dsh-glass-card rounded-[14px] overflow-hidden">
               <button
+                ref={remoteHeader}
                 type="button"
-                onClick={() => setShowRemoteBranches((v) => !v)}
+                aria-expanded={remoteOpen}
+                disabled={busy}
+                onClick={toggleRemote}
                 className="w-full px-2.5 py-1.5 flex items-center justify-between text-xs hover:bg-[var(--dsh-pill-bg)] transition-colors"
               >
-                <span className="font-semibold">远程分支（{remoteBranches.length}）</span>
-                <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${showRemoteBranches ? 'rotate-90' : ''}`} />
+                <span className="font-semibold">远程分支（{remoteTotal}）</span>
+                <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${remoteOpen ? 'rotate-90' : ''}`} />
               </button>
-              <Collapse open={showRemoteBranches}>
-                <div className="dsh-hair-t divide-y divide-[var(--dsh-hairline)]">
-                  {remoteBranches.map((rb) => (
-                    <div key={rb.name} className="px-2.5 py-1.5 space-y-0.5 text-xs">
-                      <div className="font-mono text-[11.5px] truncate">{rb.name}</div>
-                      <div className="text-[10.5px] dsh-text-ter truncate">
-                        <span className="font-mono mr-1.5">{rb.lastCommitHash}</span>
-                        <span>{rb.lastCommitSubject}</span>
+              {remoteOpen && (
+                <>
+                  <PageNav label="远程分支" total={remoteTotal} limit={PAGE} offset={page.remoteOffset ?? 0}
+                    onChange={goRemote} disabled={busy} />
+                  <div className="dsh-hair-t divide-y divide-[var(--dsh-hairline)]">
+                    {remoteBranches.map((rb) => (
+                      <div key={rb.name} className="px-2.5 py-1.5 space-y-0.5 text-xs">
+                        <div title={rb.name} className="font-mono text-[11.5px] truncate">{rb.name}</div>
+                        <div className="text-[10.5px] dsh-text-ter truncate">
+                          <span className="font-mono mr-1.5">{rb.lastCommitHash}</span>
+                          <span>{rb.lastCommitSubject}</span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              </Collapse>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           )}
         </>

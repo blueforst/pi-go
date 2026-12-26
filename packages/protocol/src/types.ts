@@ -390,13 +390,33 @@ export interface WorkspaceGitCommitItem {
   relativeDate: string;
 }
 
+export const WORKSPACE_BRANCH_PAGE_SIZE = 30;
+
+export interface WorkspaceGitBranchPage {
+  localOffset?: number;
+  /** Omit to count matching remote branches without sending their rows. */
+  remoteOffset?: number;
+  query?: string;
+  snapshotId?: string;
+}
+
 export interface WorkspaceGitBranchesResult {
   isGitRepo: boolean;
   currentBranch: string;
   detached?: boolean;
+  /** The switch succeeded. Request a fresh list outside the worktree lock. */
+  refreshRequired?: boolean;
   local: WorkspaceGitBranchItem[];
   remote: WorkspaceGitBranchItem[];
   recentCommits: WorkspaceGitCommitItem[];
+  /** Absent on older Hosts and unpaged requests. Totals include all matches. */
+  page?: {
+    localOffset: number;
+    remoteOffset?: number;
+    localTotal: number;
+    remoteTotal: number;
+    snapshotId?: string;
+  };
 }
 
 export interface SessionTreeNode {
@@ -539,8 +559,8 @@ export type ClientRpcRequest =
   | { id: string; method: 'workspaces.files'; params: { workspaceId: string; subPath?: string } & WorkspaceListOptions }
   | { id: string; method: 'workspaces.readFile'; params: { workspaceId: string; relativePath: string } }
   | { id: string; method: 'workspaces.gitChanges'; params: { workspaceId: string } & WorkspaceGitOptions }
-  | { id: string; method: 'workspaces.gitBranches'; params: { workspaceId: string } }
-  | { id: string; method: 'workspaces.gitCheckout'; params: { workspaceId: string; branch: string; create?: boolean } }
+  | { id: string; method: 'workspaces.gitBranches'; params: { workspaceId: string; page?: WorkspaceGitBranchPage } }
+  | { id: string; method: 'workspaces.gitCheckout'; params: { workspaceId: string; branch: string; create?: boolean; refreshSeparately?: boolean } }
   | { id: string; method: 'directoryPicker.list'; params: { path?: string } }
   | { id: string; method: 'directoryPicker.createDirectory'; params: { parentPath: string; name: string } }
   | { id: string; method: 'sessions.list'; params?: { workspaceId?: string } }

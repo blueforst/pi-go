@@ -3,7 +3,7 @@ import { ArrowClockwise, CaretRight, GitBranch, GitDiff } from '@phosphor-icons/
 import { WORKSPACE_GIT_PAGE_SIZE, type WorkspaceGitChange } from '@pi-go/protocol';
 import { Collapse } from '../ui/Collapse';
 import { GitPatch } from './GitPatch';
-import { PathFilter } from './PathFilter';
+import { ListFilter } from './ListFilter';
 import { PageNav } from '../ui/PageNav';
 import { fileKey, useGitListing } from './useGitListing';
 import { splitFilePath, type WorkspaceViewProps } from './workspace';
@@ -87,7 +87,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
       </div>
 
       {canFilter && (
-        <PathFilter label="筛选改动路径" value={filter} maxLength={512} onChange={search} />
+        <ListFilter label="筛选改动路径" value={filter} maxLength={512} onChange={search} />
       )}
       {counting && error && <p className="px-2 text-xs dsh-text-sec">统计行数失败：{error}</p>}
       {gitError && (

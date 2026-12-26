@@ -4,7 +4,7 @@ import type { WorkspaceFileListing, WorkspaceFileReadResult } from '@pi-go/proto
 import { formatBytes } from '../../lib/format';
 import { FilePreview } from './FilePreview';
 import { useAppFields } from '../../store/useAppFields';
-import { PathFilter } from './PathFilter';
+import { ListFilter } from './ListFilter';
 import { PageNav } from '../ui/PageNav';
 import { useHostRequest } from '../useHostRequest';
 import type { WorkspaceViewProps } from './workspace';
@@ -91,7 +91,7 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
           </button>
         </div>
         {isConnected && workspace && (
-          <PathFilter label="过滤当前目录文件" value={fileSearch} onChange={query => loadFiles(fileDir, query, 0, true)} />
+          <ListFilter label="过滤当前目录文件" value={fileSearch} onChange={query => loadFiles(fileDir, query, 0, true)} />
         )}
       </div>
 
