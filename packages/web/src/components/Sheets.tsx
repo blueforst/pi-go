@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Check, FolderPlus, FolderSimple, X } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
 import { relayAddress } from '../lib/connectionAddress';
@@ -56,6 +56,7 @@ export function Sheets() {
   const [pairRelay, setPairRelay] = useState(relayUrl);
   const [pairCode, setPairCode] = useState('');
   const [pairSas, setPairSas] = useState<string | null>(null);
+  const pairAttempt = useRef<AbortController | null>(null);
   const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
   const [pickerPath, setPickerPath] = useState('~');
@@ -119,10 +120,20 @@ export function Sheets() {
     }
   }, [activeSheet, relayUrl]);
 
-  // Safety net: relay never answered the lookup
+  // Escape, backdrop, navigation and unmount all end a pending pairing.
+  useLayoutEffect(() => {
+    if (activeSheet !== 'pair') return;
+    return () => {
+      pairAttempt.current?.abort();
+      pairAttempt.current = null;
+    };
+  }, [activeSheet]);
+
+  // Includes identity lookup, before the transport starts its own timer.
   useEffect(() => {
     if (!pairBusy) return;
     const timer = window.setTimeout(() => {
+      pairAttempt.current?.abort();
       setPairBusy(false);
       setPairError('连接超时：中继没有响应，请确认配对码未过期、Relay 地址可达');
     }, 20000);
@@ -330,6 +341,7 @@ export function Sheets() {
   if (!renderedSheet) return null;
 
   const close = () => {
+    pairAttempt.current?.abort();
     setPairSas(null);
     setActiveSheet(null);
   };
@@ -403,12 +415,16 @@ export function Sheets() {
         setPairError('请输入宿主机显示的 8 位配对码');
         return;
       }
+      const attempt = new AbortController();
+      pairAttempt.current?.abort();
+      pairAttempt.current = attempt;
       setPairError(null);
       setPairBusy(true);
       try {
         const usedRelayUrl = relayAddress(native ? pairRelay : relayUrl);
         if (!usedRelayUrl) throw new Error('请输入有效的 Relay 地址，例如 https://pi.example.com');
         await pairHostWithShortCode({
+          signal: attempt.signal,
           relayUrl: usedRelayUrl,
           code: pairCode,
           onSasReady: (sas) => {
@@ -427,6 +443,7 @@ export function Sheets() {
           }
         });
       } catch (err) {
+        if (attempt.signal.aborted) return;
         setPairBusy(false);
         setPairError(err instanceof Error ? err.message : '配对码格式错误');
       }

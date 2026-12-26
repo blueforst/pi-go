@@ -204,12 +204,59 @@ describe('R08: multi-host Relay URL isolation and stale hydration guard', () => 
     }
   });
 
+  it.each(['cancel', 'failure'] as const)('restores the original host once on %s and ignores a late approval', async outcome => {
+    useAppStore.setState({ connectedHostId: 'host-a' });
+    const onError = vi.fn();
+    const onPaired = vi.fn();
+    const restore = vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockResolvedValue(undefined);
+    const disconnect = vi.spyOn(liveTransport, 'disconnect').mockImplementation(() => {});
+    const attempt = new AbortController();
+    let callbacks!: Parameters<typeof liveTransport.pairViaShortCode>[0]['callbacks'];
+    vi.spyOn(liveTransport, 'pairViaShortCode').mockImplementation(async p => { callbacks = p.callbacks; });
+    await useAppStore.getState().pairHostWithShortCode({
+      relayUrl: 'https://relay-c.test', code: 'ABCD-2345', signal: attempt.signal, onError, onPaired
+    });
+    expect(useAppStore.getState().connectedHostId).toBeNull();
+    if (outcome === 'cancel') attempt.abort();
+    else {
+      callbacks.onDisconnected?.('配对码已过期', false);
+      callbacks.onError?.('配对码已过期');
+    }
+    attempt.abort();
+    callbacks.onConnected?.('host-c', 'pub-c');
+    await vi.waitFor(() => expect(restore).toHaveBeenCalledOnce());
+    expect(restore.mock.calls[0]![0].hostId).toBe('host-a');
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledTimes(outcome === 'failure' ? 1 : 0);
+    expect(onPaired).not.toHaveBeenCalled();
+    expect(storageBag.get('pigo_paired_hosts_v1')).not.toContain('host-c');
+  });
+
+  it('leaves the working connection intact when cancelled before identity lookup completes', async () => {
+    const attempt = new AbortController();
+    useAppStore.setState({ connectedHostId: 'host-a' });
+    const pair = vi.spyOn(liveTransport, 'pairViaShortCode').mockResolvedValue(undefined);
+    const pending = useAppStore.getState().pairHostWithShortCode({
+      relayUrl: 'https://relay-c.test', code: 'ABCD-2345', signal: attempt.signal
+    });
+    attempt.abort();
+    await pending;
+    expect(pair).not.toHaveBeenCalled();
+    expect(useAppStore.getState().connectedHostId).toBe('host-a');
+  });
+
   it('keeps the binding even when the app closes before first hydration finishes', async () => {
     const hydrate = vi.spyOn(useAppStore.getState(), 'hydrateFromLiveHost').mockResolvedValue(undefined);
     vi.spyOn(liveTransport, 'pairViaShortCode').mockImplementation(async params => {
       params.callbacks.onConnected?.('host-c', 'pub-c');
     });
-    await useAppStore.getState().pairHostWithShortCode({ relayUrl: 'https://relay-c.test', code: 'ABCD-2345' });
+    const attempt = new AbortController();
+    const disconnect = vi.spyOn(liveTransport, 'disconnect').mockImplementation(() => {});
+    await useAppStore.getState().pairHostWithShortCode({
+      relayUrl: 'https://relay-c.test', code: 'ABCD-2345', signal: attempt.signal
+    });
+    attempt.abort();
+    expect(disconnect).not.toHaveBeenCalled();
     expect(hydrate).toHaveBeenCalledOnce();
     expect(JSON.parse(storageBag.get('pigo_paired_hosts_v1')!)[0]).toMatchObject({
       hostId: 'host-c', hostSignPub: 'pub-c', relayUrl: 'https://relay-c.test'

@@ -843,6 +843,7 @@ function findMatchingStepIndex(
 export const platformBridge = detectPlatformBridge();
 export const liveTransport = new PiGoTransport();
 let connectAttemptSeq = 0;
+let pairRequestSeq = 0;
 let desktopEnvRequestSeq = 0;
 let hydrationSeq = 0;
 let hydrationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -973,6 +974,7 @@ export interface AppState {
   updateHostPi: (packageSpec?: string) => Promise<PiUpdateResult | null>;
   connectSavedHost: (hostId: string, newRelayUrl?: string) => Promise<void>;
   pairHostWithShortCode: (params: {
+    signal?: AbortSignal;
     relayUrl: string;
     code: string;
     expectedHostSignPub?: string;
@@ -2209,13 +2211,33 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch {
       throw new Error('请输入有效的 8 位配对码');
     }
+    // Keep the working host (including its event handlers) until we have
+    // an identity. Closing a sheet or selecting a host can supersede this read.
+    if (params.signal?.aborted) return;
+    const previousAttempt = connectAttemptSeq;
+    const ticket = ++pairRequestSeq;
+    const identity = await platformBridge.getOrCreateIdentity();
+    if (ticket !== pairRequestSeq || previousAttempt !== connectAttemptSeq || params.signal?.aborted) return;
+
+    const previousHostId = get().connectedHostId;
+    const savedList = loadSavedHosts();
     cancelHydration();
     const attemptId = ++connectAttemptSeq;
-    const identity = await platformBridge.getOrCreateIdentity();
-    if (attemptId !== connectAttemptSeq) return;
-
-    const savedList = loadSavedHosts();
+    set({ connectedHostId: null, pendingUiRequests: [] });
     let pairedHostId: string | null = null;
+    const cancel = () => finishPair();
+    const finishPair = (message?: string) => {
+      params.signal?.removeEventListener('abort', cancel);
+      if (attemptId !== connectAttemptSeq || pairedHostId) return;
+      // A single failed socket can report both onDisconnected and onError.
+      ++connectAttemptSeq;
+      liveTransport.disconnect('配对已结束', { notify: false });
+      if (previousHostId && get().activeHostId === previousHostId && savedList.some(h => h.hostId === previousHostId)) {
+        void get().connectSavedHost(previousHostId).catch(() => get().showToast('恢复原主机连接失败，请重新连接'));
+      }
+      if (message) params.onError?.(message);
+    };
+    params.signal?.addEventListener('abort', cancel, { once: true });
 
     await liveTransport.pairViaShortCode({
       relayUrl: usedRelayUrl,
@@ -2298,6 +2320,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           const isFirstConnect = pairedHostId === null;
           pairedHostId = hid;
           if (isFirstConnect) {
+            params.signal?.removeEventListener('abort', cancel);
             // A trusted pairing must survive even if an unrelated initial read fails.
             const name = savedList.find(h => h.hostId === hid)?.hostName ?? hid;
             if (!hostSignPub || !savePairedHost({ hostId: hid, hostName: name, hostSignPub, relayUrl: usedRelayUrl })) {
@@ -2309,14 +2332,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
         onDisconnected: (reason, intentional) => {
           if (attemptId !== connectAttemptSeq) return;
-          cancelHydration();
           const targetId = pairedHostId;
           if (!targetId) {
-            if (!intentional) {
-              params.onError?.(reason || '配对连接已断开');
-            }
+            finishPair(intentional ? undefined : reason || '配对连接已断开');
             return;
           }
+          cancelHydration();
           set((s) => ({
             connectedHostId: s.connectedHostId === targetId ? null : s.connectedHostId,
             pendingUiRequests: [],
@@ -2333,7 +2354,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (attemptId !== connectAttemptSeq) return;
           const targetId = pairedHostId;
           if (!targetId) {
-            params.onError?.(msg || '连接中继失败，请检查网络后重试');
+            finishPair(msg || '连接中继失败，请检查网络后重试');
             return;
           }
           set((s) => ({
@@ -2346,7 +2367,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           get().showToast(msg);
         }
       }
-    });
+    }).catch(err => finishPair(err instanceof Error ? err.message : '连接失败，请重试'));
   },
 
   respondExtensionUi: async (request, response) => {
@@ -2634,7 +2655,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!text) return false;
     const s = get();
 
-    if (!liveTransport.isConnected || !s.connectedHostId || s.activeHostId !== s.connectedHostId) {
+    if (!s.connectedHostId || !currentHostConnection(s.activeHostId, hydrationSeq)) {
       s.showToast('请先配对并连接到宿主机');
       set({ activeSheet: 'pair' });
       return false;
@@ -3340,7 +3361,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   rewindTurn: async (turnId, opts) => {
     const s = get();
-    if (!liveTransport.isConnected || !s.connectedHostId || s.activeHostId !== s.connectedHostId) {
+    if (!s.connectedHostId || !currentHostConnection(s.activeHostId, hydrationSeq)) {
       s.showToast('请先连接到宿主机');
       return { ok: false };
     }
@@ -3474,7 +3495,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   forkFromTurn: async (turnId) => {
     const s = get();
-    if (!liveTransport.isConnected || !s.connectedHostId || s.activeHostId !== s.connectedHostId) {
+    if (!s.connectedHostId || !currentHostConnection(s.activeHostId, hydrationSeq)) {
       s.showToast('请先连接到宿主机');
       return false;
     }

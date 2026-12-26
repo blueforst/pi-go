@@ -928,7 +928,7 @@ export class PiGoHostDaemon {
       if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
         this.relayWs.send(JSON.stringify({
           type: 'relay_signal', connId: params.connId,
-          payload: { type: 'pair_rejected', reason: '无法读写设备列表，请检查宿主机存储后重试' }
+          payload: { type: 'pair_rejected', retryable: true, reason: '无法读写设备列表，请检查宿主机存储后重试' }
         }));
       } else {
         params.directWs?.close(1011, 'Device registry unavailable');

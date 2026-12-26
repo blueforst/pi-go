@@ -108,7 +108,7 @@ export type RelayHostToServerMessage =
   | {
       type: 'relay_signal';
       connId: string;
-      payload: HandshakeAckMessage | { type: 'pair_approved' } | { type: 'pair_rejected'; reason?: string };
+      payload: HandshakeAckMessage | { type: 'pair_approved' } | { type: 'pair_rejected'; reason?: string; retryable?: boolean };
     };
 
 export type RelayClientToServerMessage =
@@ -151,7 +151,7 @@ export type RelayServerToClientMessage =
   | { type: 'presence_challenge'; nonce: string }
   | { type: 'presence_snapshot'; onlineHostIds: string[]; hosts?: DiscoveredRelayHost[] }
   | { type: 'host_presence'; hostId: string; online: boolean; host?: DiscoveredRelayHost }
-  | { type: 'relay_signal'; connId: string; payload: HandshakeAckMessage | { type: 'pair_approved' } | { type: 'pair_rejected'; reason?: string } }
+  | { type: 'relay_signal'; connId: string; payload: HandshakeAckMessage | { type: 'pair_approved' } | { type: 'pair_rejected'; reason?: string; retryable?: boolean } }
   | { type: 'relay_error'; connId?: string; code: string; message: string }
   | { type: 'peer_disconnected'; connId: string; reason?: 'host_offline' | 'revoked' | 'host_replaced' }
   | { type: 'update_available'; target: UpdateTarget; version: string; buildId: string };

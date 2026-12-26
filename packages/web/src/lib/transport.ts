@@ -20,6 +20,8 @@ import {
   type UpdateTarget
 } from '@pi-go/protocol';
 
+const PAIR_APPROVAL_TIMEOUT_MS = 120_000;
+
 export type TransportState = 'disconnected' | 'connecting' | 'ready';
 
 export interface PiGoTransportOptions {
@@ -249,15 +251,22 @@ export class PiGoTransport {
     target.callbacks.onError?.(reason);
   }
 
+  private rejectAttempt(ws: WebSocket, callbacks: TransportCallbacks, reported: { value: boolean }, reason: string): void {
+    if (this.ws !== ws) return;
+    this.handleTransportClosed(this.generation, ws, callbacks, reason, reported);
+    try {
+      ws.close();
+    } catch {
+      // The peer may have closed during the callback.
+    }
+  }
+
   private armDeadline(ws: WebSocket, callbacks: TransportCallbacks, reported: { value: boolean }): void {
     this.clearHandshakeTimer();
     this.handshakeTimer = setTimeout(() => {
       if (this.ws !== ws) return;
       if (this.trusted) this.restart('中继连接或握手超时，正在重试');
-      else {
-        this.handleTransportClosed(this.generation, ws, callbacks, '中继连接超时，请重试', reported);
-        ws.close();
-      }
+      else this.rejectAttempt(ws, callbacks, reported, '连接超时，请重试');
     }, this.handshakeTimeoutMs);
   }
 
@@ -283,8 +292,12 @@ export class PiGoTransport {
     if (this.healthTimer !== null) clearTimeout(this.healthTimer);
     this.healthTimer = null;
     this.probing = null;
-    if (retry) this.scheduleRetry();
-    else this.cancelRecovery();
+    if (retry && this.trusted) this.scheduleRetry();
+    else {
+      this.cancelRecovery();
+      this.activeTargetHostId = null;
+      this.currentRelayUrl = '';
+    }
     this.ws = null;
     this.channel = null;
     this.connId = '';
@@ -442,14 +455,13 @@ export class PiGoTransport {
       this.clearHandshakeTimer();
       this.handshakeTimer = setTimeout(() => {
         if (myGen !== this.generation || this.ws !== ws || this.channel) return;
-        this.handleTransportClosed(myGen, ws, params.callbacks, '配对握手超时，请重试', reported);
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
+        this.rejectAttempt(ws, params.callbacks, reported, '配对握手超时，请重试');
       }, this.handshakeTimeoutMs);
-      ws.send(JSON.stringify(direct ? hello : { type: 'client_pair_lookup', connId: pairConnId, codeHash, hello }));
+      try {
+        ws.send(JSON.stringify(direct ? hello : { type: 'client_pair_lookup', connId: pairConnId, codeHash, hello }));
+      } catch {
+        this.rejectAttempt(ws, params.callbacks, reported, '发送配对请求失败，请重试');
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -460,6 +472,13 @@ export class PiGoTransport {
       }
       const msg = readControl(ev.data, direct ? this.connId : undefined);
       if (!msg) return;
+      if (msg.type === 'relay_signal' && activeHandshake && activeHandshake.connId === msg.connId &&
+          msg.payload.type === 'pair_rejected') {
+        const reason = msg.payload.reason || '宿主机拒绝了连接，请重新配对';
+        if (msg.payload.retryable) this.restart(reason);
+        else this.rejectAttempt(ws, params.callbacks, reported, reason);
+        return;
+      }
 
       if (msg.type === 'presence_challenge') {
         const sig = signB64(
@@ -501,12 +520,7 @@ export class PiGoTransport {
 
       if (msg.type === 'relay_error') {
         if (msg.code === 'AUTH_FAILED') {
-          this.handleTransportClosed(myGen, ws, params.callbacks, msg.message || '设备签名校验失败', reported);
-          try {
-            ws.close();
-          } catch {
-            // ignore
-          }
+          this.rejectAttempt(ws, params.callbacks, reported, msg.message || '设备签名校验失败');
           return;
         }
         if (activeHandshake && msg.connId === activeHandshake.connId) {
@@ -514,9 +528,8 @@ export class PiGoTransport {
           return;
         }
         if (!pairedHostId) {
-          reported.value = true;
-          this.clearHandshakeTimer();
-          this.handshakeInFlight = false;
+          this.rejectAttempt(ws, params.callbacks, reported, msg.message || '配对失败，请重试');
+          return;
         }
         params.callbacks.onError?.(msg.message);
         return;
@@ -534,29 +547,23 @@ export class PiGoTransport {
               pairedHostSignPub = msg.payload.hostSignPub;
               this.clearHandshakeTimer();
               if (msg.payload.pairingPending) {
+                this.handshakeTimer = setTimeout(() => {
+                  if (this.channel !== ch || pairedHostId) return;
+                  this.rejectAttempt(ws, params.callbacks, reported, '等待宿主机批准超时，请重新配对');
+                }, PAIR_APPROVAL_TIMEOUT_MS);
                 params.callbacks.onSasReady?.(ch.sasCode, ch.hostId);
               } else {
                 enterTrustedLifecycle(ch.hostId, msg.payload.hostSignPub);
               }
             } catch (err) {
               const reason = err instanceof Error ? err.message : 'E2EE 握手校验失败';
-              this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
-              try {
-                ws.close();
-              } catch {
-                // ignore
-              }
+              this.rejectAttempt(ws, params.callbacks, reported, reason);
             }
           } else if (msg.payload.type === 'pair_approved' && this.channel && pairedHostSignPub) {
             enterTrustedLifecycle(this.channel.hostId, pairedHostSignPub);
           } else if (msg.payload.type === 'pair_rejected') {
             const reason = msg.payload.reason || '配对请求被拒绝';
-            this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
-            try {
-              ws.close();
-            } catch {
-              // ignore
-            }
+            this.rejectAttempt(ws, params.callbacks, reported, reason);
           }
           return;
         }
@@ -581,8 +588,7 @@ export class PiGoTransport {
             this.ready(ch.hostId, pairedHostSignPub, params.callbacks);
           } catch (err) {
             const reason = err instanceof Error ? err.message : 'E2EE 握手验证失败';
-            this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
-            ws.close();
+            this.rejectAttempt(ws, params.callbacks, reported, reason);
           }
         }
         return;
@@ -594,12 +600,7 @@ export class PiGoTransport {
             msg.reason === 'revoked'
               ? '当前设备已被宿主机吊销，请重新配对'
               : '宿主机已断开连接或设备已被吊销';
-          this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
-          try {
-            ws.close();
-          } catch {
-            // ignore
-          }
+          this.rejectAttempt(ws, params.callbacks, reported, reason);
         } else {
           // Trusted host temporarily disconnected/restarted: keep Relay WS open and auto-reconnect on host_presence
           teardownHostChannel('宿主机已离线，等待重连', true);
@@ -725,6 +726,13 @@ export class PiGoTransport {
       }
       const msg = readControl(ev.data, direct ? this.connId : undefined);
       if (!msg) return;
+      if (msg.type === 'relay_signal' && activeHandshake && activeHandshake.connId === msg.connId &&
+          msg.payload.type === 'pair_rejected') {
+        const reason = msg.payload.reason || '宿主机拒绝了连接，请重新配对';
+        if (msg.payload.retryable) this.restart(reason);
+        else this.rejectAttempt(ws, params.callbacks, reported, reason);
+        return;
+      }
       if (msg.type === 'presence_challenge') {
         const sig = signB64(
           utf8ToBytes(`pigo-presence-v1|${msg.nonce}|${params.identity.publicKey}`),
@@ -771,29 +779,18 @@ export class PiGoTransport {
           this.ready(ch.hostId, params.expectedHostSignPub, params.callbacks);
         } catch (err) {
           const reason = err instanceof Error ? err.message : 'E2EE 握手验证失败';
-          this.handleTransportClosed(myGen, ws, params.callbacks, reason, reported);
-          ws.close();
+          this.rejectAttempt(ws, params.callbacks, reported, reason);
         }
       } else if (msg.type === 'peer_disconnected' && (!this.connId || msg.connId === this.connId)) {
         if (msg.reason === 'revoked') {
-          this.handleTransportClosed(myGen, ws, params.callbacks, '当前设备已被宿主机吊销，请重新配对', reported);
-          try {
-            ws.close();
-          } catch {
-            // ignore
-          }
+          this.rejectAttempt(ws, params.callbacks, reported, '当前设备已被宿主机吊销，请重新配对');
         } else {
           // Keep Relay WS open so when the Host comes back online via host_presence we auto-reconnect
           teardownHostChannel('宿主机已离线，等待重连', true);
         }
       } else if (msg.type === 'relay_error') {
         if (msg.code === 'AUTH_FAILED') {
-          this.handleTransportClosed(myGen, ws, params.callbacks, msg.message || '设备签名校验失败', reported);
-          try {
-            ws.close();
-          } catch {
-            // ignore
-          }
+          this.rejectAttempt(ws, params.callbacks, reported, msg.message || '设备签名校验失败');
           return;
         }
         if (msg.connId && activeHandshake && msg.connId === activeHandshake.connId) {

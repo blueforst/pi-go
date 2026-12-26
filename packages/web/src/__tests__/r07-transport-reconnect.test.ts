@@ -208,6 +208,104 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     vi.restoreAllMocks();
   });
 
+  it('closes an unsuccessful lookup immediately without replaying the one-time code', async () => {
+    const transport = new PiGoTransport();
+    const error = vi.fn();
+    try {
+      await transport.pairViaShortCode({
+        relayUrl: 'ws://relay.test', code: 'ABCD-2345', identity: generateIdentityKeyPair(),
+        platform: 'web', deviceName: 'web', callbacks: { onError: error }
+      });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect(error).toHaveBeenCalledOnce();
+      expect(transport.state).toBe('disconnected');
+      expect(FakeRelaySocket.instances[0]?.readyState).toBe(FakeRelaySocket.CLOSED);
+      transport.checkConnection();
+      expect(FakeRelaySocket.instances).toHaveLength(1);
+    } finally {
+      transport.disconnect();
+    }
+  });
+
+  it('sets a separate deadline for a manual confirmation and ignores approval after it expires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const host = generateIdentityKeyPair();
+    FakeRelaySocket.hosts.set(host.id, {
+      identity: host, online: true, channels: new Map(), rpcHandler: () => ({ ok: true, data: {} })
+    });
+    const deliver = FakeRelaySocket.prototype.emitJson;
+    let approve!: () => void;
+    vi.spyOn(FakeRelaySocket.prototype, 'emitJson').mockImplementation(function(this: FakeRelaySocket, data) {
+      if ((data as { payload?: { type: string } }).payload?.type === 'pair_approved') {
+        approve = () => deliver.call(this, data);
+      } else {
+        deliver.call(this, data);
+      }
+    });
+    const transport = new PiGoTransport({ handshakeTimeoutMs: 50 });
+    const sas = vi.fn();
+    const error = vi.fn();
+    const connected = vi.fn();
+    try {
+      await transport.pairViaShortCode({
+        relayUrl: 'ws://relay.test', code: 'ABCD-2345', identity: generateIdentityKeyPair(),
+        platform: 'web', deviceName: 'web', callbacks: { onSasReady: sas, onError: error, onConnected: connected }
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sas).toHaveBeenCalledOnce();
+      expect(error).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(transport.state).toBe('disconnected');
+      expect(error).toHaveBeenCalledOnce();
+      approve();
+      expect(connected).not.toHaveBeenCalled();
+      expect(FakeRelaySocket.instances).toHaveLength(1);
+    } finally {
+      transport.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('only retries a trusted rejection marked temporary (retryable=%s)', async retryable => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const host = generateIdentityKeyPair();
+    FakeRelaySocket.hosts.set(host.id, {
+      identity: host, online: true, channels: new Map(), rpcHandler: () => ({ ok: true, data: {} })
+    });
+    const deliver = FakeRelaySocket.prototype.emitJson;
+    let refused = false;
+    vi.spyOn(FakeRelaySocket.prototype, 'emitJson').mockImplementation(function(this: FakeRelaySocket, data) {
+      const msg = data as { connId: string; payload?: { type: string } };
+      if (!refused && msg.payload?.type === 'e2ee_hello_ack') {
+        refused = true;
+        deliver.call(this, {
+          type: 'relay_signal', connId: msg.connId,
+          payload: { type: 'pair_rejected', retryable, reason: 'refused' }
+        });
+      } else deliver.call(this, data);
+    });
+    const transport = new PiGoTransport();
+    const onError = vi.fn();
+    const onConnected = vi.fn();
+    try {
+      await transport.connectTrustedViaRelay({
+        relayUrl: 'ws://relay.test', hostId: host.id, expectedHostSignPub: host.publicKey,
+        identity: generateIdentityKeyPair(), watchedHostIds: [host.id], callbacks: { onError, onConnected }
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(onError).toHaveBeenCalledWith('refused');
+      expect(transport.state).toBe('disconnected');
+      expect(FakeRelaySocket.instances[0]?.readyState).toBe(FakeRelaySocket.CLOSED);
+      await vi.advanceTimersByTimeAsync(1800);
+      expect(transport.isConnected).toBe(retryable);
+      expect(onConnected).toHaveBeenCalledTimes(retryable ? 1 : 0);
+      expect(FakeRelaySocket.instances).toHaveLength(retryable ? 2 : 1);
+    } finally {
+      transport.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   it('auto-handshakes once when target host transitions offline -> online, and succeeds on host.info + workspaces.list', async () => {
     const hostIdObj = generateIdentityKeyPair();
     const clientIdObj = generateIdentityKeyPair();
