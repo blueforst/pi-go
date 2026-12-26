@@ -95,6 +95,7 @@ describe('Host update and Pi runtime isolation', () => {
     const { reply, rpc } = deferRpc();
     const first = state().updateHostPi();
     const second = state().updateHostPi();
+    expect(rpc.mock.calls[0]?.[1]?.timeoutMs).toBeGreaterThan(204_000);
     app.setState({ activeHostId: 'host-b', connectedHostId: 'host-b', hostPiUpdating: false, hostPiOutput: 'B' });
     reply(updated);
     await Promise.all([first, second]);

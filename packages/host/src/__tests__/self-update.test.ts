@@ -277,12 +277,13 @@ process.exit(1);
           return { stdout: '1.12.0\n', stderr: '' };
         }
         if (args[0] === 'install') {
-          const binDir = path.join(mgr.managedDir, 'node_modules', '.bin');
+          const stage = args[args.indexOf('--prefix') + 1]!;
+          const binDir = path.join(stage, 'node_modules', '.bin');
           fs.mkdirSync(binDir, { recursive: true });
           const binPath = path.join(binDir, process.platform === 'win32' ? 'pi.cmd' : 'pi');
           fs.writeFileSync(binPath, '#!/bin/sh\necho 1.12.0\n', { mode: 0o755 });
           fs.writeFileSync(
-            path.join(mgr.managedDir, 'package.json'),
+            path.join(stage, 'package.json'),
             JSON.stringify({ dependencies: { '@earendil-works/pi-coding-agent': '^1.12.0' } })
           );
           installedVersion = '1.12.0';
@@ -358,7 +359,7 @@ process.exit(1);
         if (args[0] === '--version') return { stdout: `pi ${piVer}\n`, stderr: '' };
         if (args[0] === 'view') return { stdout: '1.12.0\n', stderr: '' };
         if (args[0] === 'install') {
-          const binDir = path.join(hostCfgDir, 'pi-runtime', 'node_modules', '.bin');
+          const binDir = path.join(args[args.indexOf('--prefix') + 1]!, 'node_modules', '.bin');
           fs.mkdirSync(binDir, { recursive: true });
           fs.writeFileSync(
             path.join(binDir, process.platform === 'win32' ? 'pi.cmd' : 'pi'),

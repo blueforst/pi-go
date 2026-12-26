@@ -12,6 +12,7 @@
     "build": "pnpm -r --workspace-concurrency=1 build",
     "test": "pnpm -r --workspace-concurrency=1 test",
     "typecheck": "pnpm -r typecheck",
+    "check:pi-install": "node scripts/check-pi-install.mjs",
     "check:web": "node scripts/check-web.mjs",
     "dev:relay": "pnpm --filter @pi-go/relay dev",
     "dev:host": "pnpm --filter @pi-go/host dev",

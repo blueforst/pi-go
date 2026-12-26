@@ -206,6 +206,13 @@ export const ALLOWED_PI_PACKAGES: readonly string[] = [
   '@mariozechner/pi-coding-agent'
 ] as const;
 
+// Cover the Host's inner deadlines as well as validation and activation.
+// Host downloads allow 15s for metadata + 120s for the archive. Pi allows
+// 180s for npm install, plus probes before, during and after the swap.
+export const HOST_UPDATE_TIMEOUT_MS = 155_000;
+export const PI_UPDATE_TIMEOUT_MS = 240_000;
+export const PI_INSPECT_TIMEOUT_MS = 30_000;
+
 export interface PiRuntimeInfo {
   installed: boolean;
   packageName: string;

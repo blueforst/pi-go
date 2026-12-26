@@ -30,6 +30,7 @@ import {
   type PairingLinkPayload,
   type PiProfileEnvelope,
   type PiRuntimeInfo,
+  type PiUpdateResult,
   type PiRuntimeProfile,
   type PiSettingsApplyResult,
   type PiSettingsState,
@@ -133,6 +134,7 @@ export class PiGoHostDaemon {
   private readonly startedAt = new Date().toISOString();
   private cachedPiInfo: PiRuntimeInfo | null = null;
   private piUpdating = false;
+  private piInfoSequence = 0;
   private lastReportedWorkerCount = -1;
 
   private readonly operations = new OperationLog();
@@ -162,7 +164,8 @@ export class PiGoHostDaemon {
     this.onUpdateExit = opts.onUpdateExit;
     this.piRuntime = new PiRuntimeManager({
       configDir: this.store.configDir,
-      execRunner: opts.piExecRunner
+      execRunner: opts.piExecRunner,
+      canActivate: () => !this.stopping && this.pool.busyWorkerCount === 0
     });
     this.pool = new SessionPool({
       maxWorkers: this.config.maxConcurrentWorkers,
@@ -576,10 +579,33 @@ export class PiGoHostDaemon {
   }
 
   private async refreshPiInfoForTelemetry(options: { checkLatest?: boolean; packageName?: string } = {}): Promise<PiRuntimeInfo> {
+    const request = ++this.piInfoSequence;
     const info = await this.piRuntime.inspect(this.config.piCommand, options);
-    this.cachedPiInfo = info;
-    this.sendRelayTelemetry();
+    if (request === this.piInfoSequence) {
+      this.cachedPiInfo = info;
+      this.sendRelayTelemetry();
+    }
     return info;
+  }
+
+  /** The Hub and authenticated clients operate on the same installed Pi. */
+  private async updatePiRuntime(packageSpec?: string): Promise<PiUpdateResult> {
+    if (this.piUpdating) {
+      return { ok: false, packageSpec: packageSpec ?? '', output: '', error: 'Pi 内核正在更新，请稍后重试' };
+    }
+    this.piUpdating = true;
+    this.sendRelayTelemetry();
+    try {
+      const result = await this.piRuntime.installOrUpdate(this.config.piCommand, { packageSpec });
+      if (result.ok) {
+        const info = await this.refreshPiInfoForTelemetry();
+        await preloadPiBuiltinCatalog({ force: true, piExecutablePath: info.binaryPath });
+      }
+      return result;
+    } finally {
+      this.piUpdating = false;
+      this.sendRelayTelemetry();
+    }
   }
 
   private async handleRelayHubCommand(commandId: string, command: RelayHubCommand, ws: WebSocket): Promise<void> {
@@ -651,27 +677,12 @@ export class PiGoHostDaemon {
           return;
         }
         case 'pi_update': {
-          this.piUpdating = true;
-          this.sendRelayTelemetry();
-          try {
-            const res = await this.piRuntime.installOrUpdate(this.config.piCommand, {
-              packageSpec: command.packageSpec
-            });
-            this.cachedPiInfo = await this.piRuntime.inspect(this.config.piCommand, {
-              checkLatest: false
-            });
-            this.piUpdating = false;
-            sendResult({
-              ok: res.ok,
-              message: res.ok
-                ? `Pi 已更新: ${res.previousVersion || '未安装'} -> ${res.currentVersion || '已安装'}`
-                : undefined,
-              error: res.error
-            });
-          } finally {
-            this.piUpdating = false;
-            this.sendRelayTelemetry();
-          }
+          const res = await this.updatePiRuntime(command.packageSpec);
+          sendResult({
+            ok: res.ok,
+            message: res.ok ? `Pi 已更新: ${res.previousVersion || '未安装'} -> ${res.currentVersion || '已安装'}` : undefined,
+            error: res.error
+          });
           return;
         }
       }
@@ -1293,22 +1304,8 @@ export class PiGoHostDaemon {
           packageName: req.params?.packageName
         });
 
-      case 'host.updatePi': {
-        this.piUpdating = true;
-        this.sendRelayTelemetry();
-        try {
-          const res = await this.piRuntime.installOrUpdate(this.config.piCommand, {
-            packageSpec: req.params?.packageSpec
-          });
-          this.cachedPiInfo = await this.piRuntime.inspect(this.config.piCommand, { checkLatest: false });
-          const resolvedPi = this.piRuntime.resolveExecutable(this.config.piCommand);
-          await preloadPiBuiltinCatalog({ force: true, piExecutablePath: resolvedPi?.path });
-          return res;
-        } finally {
-          this.piUpdating = false;
-          this.sendRelayTelemetry();
-        }
-      }
+      case 'host.updatePi':
+        return this.updatePiRuntime(req.params?.packageSpec);
 
       case 'workspaces.list':
         return { workspaces: this.store.listWorkspaces() };

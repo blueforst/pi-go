@@ -1,0 +1,183 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_PI_PACKAGE, type PiRuntimeInfo, type PiUpdateResult } from '@pi-go/protocol';
+import { PiGoHostDaemon } from '../daemon.js';
+import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
+import { PiConfigManager } from '../pi-config.js';
+import { HostStore } from '../store.js';
+import { PiRuntimeManager, type ExecRunner } from '../pi-runtime.js';
+
+const roots: string[] = [];
+const binName = process.platform === 'win32' ? 'pi.cmd' : 'pi';
+const spec = DEFAULT_PI_PACKAGE + '@1.12.0';
+
+function writePi(root: string, version: string) {
+  const file = path.join(root, 'node_modules', '.bin', binName);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, version, { mode: 0o755 });
+  return file;
+}
+
+function fixture(install: (where: string) => void | Promise<void>, latest = '1.12.0', canActivate?: () => boolean) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-go-runtime-'));
+  roots.push(root);
+  const desktopRuntimeDir = path.join(root, 'desktop');
+  const desktopPi = writePi(desktopRuntimeDir, '1.10.0');
+  const execRunner = vi.fn<ExecRunner>(async (bin, args, opts) => {
+    if (args[0] === 'view') return { stdout: latest, stderr: '' };
+    if (args[0] === '--version') return { stdout: fs.readFileSync(bin, 'utf8'), stderr: '' };
+    const prefix = args[args.indexOf('--prefix') + 1]!;
+    expect(opts?.cwd).toBe(prefix);
+    await install(prefix);
+    return { stdout: 'installed', stderr: '' };
+  });
+  const manager = new PiRuntimeManager({ configDir: root, desktopRuntimeDir, execRunner, canActivate });
+  return { root, manager, desktopPi, execRunner };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('managed Pi activation', () => {
+  it.each(['failed install', 'missing binary', 'broken version', 'wrong version'])(
+    'keeps the live runtime intact after %s', async fault => {
+      const { manager, root } = fixture(where => {
+        if (fault !== 'missing binary') writePi(where, fault === 'wrong version' ? '1.13.0' : 'broken');
+        if (fault === 'failed install') throw new Error('offline');
+      });
+      const old = writePi(manager.managedDir, '1.11.0');
+      const result = await manager.installOrUpdate('pi', { packageSpec: spec });
+      expect(result.ok).toBe(false);
+      expect(result.previousVersion).toBe('1.11.0');
+      expect(fs.readFileSync(old, 'utf8')).toBe('1.11.0');
+      expect(fs.readdirSync(root).sort()).toEqual(['desktop', 'pi-runtime']);
+    }
+  );
+
+  it('does not count an old desktop installation as a successful new install', async () => {
+    const { manager, desktopPi } = fixture(() => {});
+    const result = await manager.installOrUpdate();
+    expect(result.ok).toBe(false);
+    expect(manager.resolveExecutable()?.path).toBe(desktopPi);
+    expect(fs.existsSync(manager.managedDir)).toBe(false);
+  });
+
+  it('restores the prior runtime if activation fails after moving the old directory', async () => {
+    const { manager, root } = fixture(where => { writePi(where, '1.12.0'); });
+    const old = writePi(manager.managedDir, '1.11.0');
+    const original = fs.renameSync;
+    const rename = vi.spyOn(fs, 'renameSync')
+      .mockImplementationOnce(original)
+      .mockImplementationOnce(() => { throw new Error('disk locked'); })
+      .mockImplementation(original);
+    const result = await manager.installOrUpdate();
+    expect(rename).toHaveBeenCalledTimes(3);
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('disk locked') });
+    expect(fs.readFileSync(old, 'utf8')).toBe('1.11.0');
+    expect(fs.readdirSync(root).sort()).toEqual(['desktop', 'pi-runtime']);
+  });
+
+  it('does not attribute an in-flight install to a different version', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let preparing!: () => void;
+    const started = new Promise<void>(resolve => { preparing = resolve; });
+    const { manager } = fixture(async where => {
+      writePi(where, 'v1.12.0');
+      preparing();
+      await gate;
+    });
+    const old = writePi(manager.managedDir, '1.11.0');
+    const first = manager.installOrUpdate('pi', { packageSpec: spec });
+    const second = manager.installOrUpdate('pi', { packageSpec: DEFAULT_PI_PACKAGE + '@1.14.0' });
+    await started;
+    release();
+    expect(fs.readFileSync(old, 'utf8')).toBe('1.11.0');
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toMatchObject({ ok: true, currentVersion: '1.12.0', binaryPath: old });
+    expect(b).toMatchObject({ ok: false, packageSpec: DEFAULT_PI_PACKAGE + '@1.14.0' });
+    expect(fs.readFileSync(old, 'utf8')).toBe('v1.12.0');
+  });
+
+  it('preserves the backup path if the original name cannot be restored', async () => {
+    const { manager, root } = fixture(where => { writePi(where, '1.12.0'); });
+    writePi(manager.managedDir, '1.11.0');
+    const original = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(original)
+      .mockImplementation(() => { throw new Error('locked'); });
+    const result = await manager.installOrUpdate();
+    const temp = fs.readdirSync(root).find(entry => entry.startsWith('.pi-runtime-update-'))!;
+    const backup = path.join(root, temp, 'previous');
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain(backup);
+    expect(fs.readFileSync(path.join(backup, 'node_modules', '.bin', binName), 'utf8')).toBe('1.11.0');
+  });
+
+  it('rechecks busy sessions just before changing the installed directory', async () => {
+    let busy = false;
+    const { manager } = fixture(where => {
+      writePi(where, '1.12.0');
+      busy = true;
+    }, undefined, () => !busy);
+    const old = writePi(manager.managedDir, '1.11.0');
+    const result = await manager.installOrUpdate();
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('会话') });
+    expect(fs.readFileSync(old, 'utf8')).toBe('1.11.0');
+  });
+
+  it('does not claim a managed update can replace an explicit custom command', async () => {
+    const { manager, desktopPi, execRunner } = fixture(() => {});
+    const result = await manager.installOrUpdate(desktopPi);
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('piCommand') });
+    expect(execRunner).not.toHaveBeenCalled();
+  });
+
+  it('does not report an unknown latest version as current', async () => {
+    const { manager } = fixture(() => {}, '<html>gateway unavailable</html>');
+    const info = await manager.inspect('pi', { checkLatest: true });
+    expect(info.latestVersion).toBeUndefined();
+    expect(info.updateAvailable).toBeUndefined();
+    expect(info.error).toBeTruthy();
+  });
+});
+
+it('retains update telemetry through a concurrent command and late inspection', async () => {
+  const { root } = fixture(() => {});
+  const daemon = new PiGoHostDaemon({
+    store: new HostStore(root),
+    piConfig: new PiConfigManager(path.join(root, 'agent')),
+    indexer: new ReadOnlySessionIndexer(path.join(root, 'sessions')),
+    forceMockPi: true
+  });
+  const rpc = (method: string) => (daemon as unknown as {
+    dispatchRpc: (r: { method: string }) => Promise<unknown>
+  }).dispatchRpc({ method });
+  const info: PiRuntimeInfo = { managed: true, installed: true, packageName: DEFAULT_PI_PACKAGE, checkedAt: 'now' };
+  let oldReply!: (value: PiRuntimeInfo) => void;
+  const probe = new Promise<PiRuntimeInfo>(resolve => { oldReply = resolve; });
+  vi.spyOn(daemon.piRuntime, 'inspect').mockReturnValueOnce(probe)
+    .mockResolvedValue({ ...info, currentVersion: '1.12.0' });
+  let finish!: (value: PiUpdateResult) => void;
+  const update = new Promise<PiUpdateResult>(resolve => { finish = resolve; });
+  const install = vi.spyOn(daemon.piRuntime, 'installOrUpdate').mockReturnValue(update);
+  try {
+    const stale = rpc('host.piInfo');
+    const current = rpc('host.updatePi');
+    const other = await rpc('host.updatePi');
+    expect(other).toMatchObject({ ok: false, error: expect.stringContaining('正在更新') });
+    expect(install).toHaveBeenCalledOnce();
+    expect(daemon.buildHubTelemetry().piUpdating).toBe(true);
+    finish({ ok: true, packageSpec: spec, currentVersion: '1.12.0', output: '' });
+    await current;
+    oldReply({ ...info, currentVersion: '1.11.0' });
+    await stale;
+    expect(daemon.buildHubTelemetry().piUpdating).toBeFalsy();
+    expect(daemon.buildHubTelemetry().piVersion).toBe('1.12.0');
+  } finally {
+    await daemon.stop();
+  }
+});

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { cliCommand, findBinInDir, findExecutable, isExecutableFile } from './cli-command.js';
+import { installRuntime } from './runtime-install.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,6 +28,7 @@ export interface PiRuntimeManagerOptions {
   configDir: string;
   desktopRuntimeDir?: string;
   execRunner?: ExecRunner;
+  canActivate?: () => boolean;
 }
 
 function defaultExecRunner(
@@ -58,7 +60,7 @@ function defaultExecRunner(
 }
 
 function extractSemverToken(raw: string): string | undefined {
-  const match = raw.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/);
+  const match = raw.match(/^\s*(?:pi(?: version)?[: ]+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s+\(.*\))?\s*$/im);
   return match?.[1];
 }
 
@@ -66,12 +68,14 @@ export class PiRuntimeManager {
   readonly managedDir: string;
   readonly desktopPiDir: string;
   private readonly exec: ExecRunner;
-  private inFlightUpdate: Promise<PiUpdateResult> | null = null;
+  private readonly canActivate: () => boolean;
+  private inFlightUpdate: { spec: string; result: Promise<PiUpdateResult> } | null = null;
 
   constructor(opts: PiRuntimeManagerOptions) {
     this.managedDir = path.join(opts.configDir, 'pi-runtime');
     this.desktopPiDir = opts.desktopRuntimeDir ?? path.join(os.homedir(), '.pi-go', 'runtime', 'pi');
     this.exec = opts.execRunner ?? defaultExecRunner;
+    this.canActivate = opts.canActivate ?? (() => true);
   }
 
   /**
@@ -150,12 +154,13 @@ export class PiRuntimeManager {
     }
 
     let latestVersion: string | undefined;
-    let error: string | undefined;
+    let error = resolved && !currentVersion ? '无法读取 Pi 版本，请检查内核和 Node.js 环境' : undefined;
     if (opts.checkLatest) {
       const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
       try {
         const { stdout } = await this.exec(npmBin, ['view', packageName, 'version'], { timeoutMs: 15_000 });
-        latestVersion = extractSemverToken(stdout) ?? (stdout.trim() || undefined);
+        latestVersion = extractSemverToken(stdout);
+        if (!latestVersion) error = '未能识别 npm 返回的最新 Pi 版本';
       } catch (err) {
         error = `查询 npm 最新版本失败：${err instanceof Error ? err.message : String(err)}`;
       }
@@ -170,7 +175,7 @@ export class PiRuntimeManager {
       packageName,
       ...(currentVersion ? { currentVersion } : {}),
       ...(latestVersion ? { latestVersion } : {}),
-      ...(opts.checkLatest ? { updateAvailable } : {}),
+      ...(latestVersion && !error ? { updateAvailable } : {}),
       ...(resolved ? { binaryPath: resolved.path } : {}),
       managed: Boolean(resolved?.managed),
       managedDir: this.managedDir,
@@ -183,77 +188,61 @@ export class PiRuntimeManager {
     configuredCommand = 'pi',
     opts: { packageSpec?: string } = {}
   ): Promise<PiUpdateResult> {
-    if (this.inFlightUpdate) return this.inFlightUpdate;
-    this.inFlightUpdate = this.runInstallOrUpdate(configuredCommand, opts).finally(() => {
-      this.inFlightUpdate = null;
-    });
-    return this.inFlightUpdate;
+    const spec = (opts.packageSpec || '').trim() || `${DEFAULT_PI_PACKAGE}@latest`;
+    const failed = (error: string): PiUpdateResult => ({ ok: false, packageSpec: spec, output: '', error });
+    if (!isValidPiPackageSpec(spec)) {
+      return failed(`不允许的 Pi 包名或版本格式：${spec}（仅允许 @earendil-works/pi-coding-agent 或 @mariozechner/pi-coding-agent）`);
+    }
+    const cmd = configuredCommand.trim() || 'pi';
+    if (cmd !== 'pi') {
+      const active = this.resolveExecutable(cmd);
+      const managed = findBinInDir(path.join(this.managedDir, 'node_modules', '.bin'), 'pi');
+      if (!active || !managed || path.resolve(active.path) !== path.resolve(managed)) {
+        return failed('此 Host 配置了自定义 piCommand，请在宿主机更新该命令，或将 piCommand 改回 pi 后重试');
+      }
+    }
+    if (this.inFlightUpdate) {
+      return this.inFlightUpdate.spec === spec ? this.inFlightUpdate.result : failed('正在安装其他版本的 Pi，请稍后重试');
+    }
+    if (!this.canActivate()) return failed('请等待正在运行的会话结束后再更新 Pi');
+    const result = this.runInstallOrUpdate(cmd, spec).finally(() => { this.inFlightUpdate = null; });
+    this.inFlightUpdate = { spec, result };
+    return result;
   }
 
-  private async runInstallOrUpdate(
-    configuredCommand: string,
-    opts: { packageSpec?: string }
-  ): Promise<PiUpdateResult> {
-    const rawSpec = (opts.packageSpec || '').trim() || `${DEFAULT_PI_PACKAGE}@latest`;
-    if (!isValidPiPackageSpec(rawSpec)) {
-      return {
-        ok: false,
-        packageSpec: rawSpec,
-        output: '',
-        error: `不允许的 Pi 包名或版本格式：${rawSpec}（仅允许 @earendil-works/pi-coding-agent 或 @mariozechner/pi-coding-agent）`
-      };
-    }
-
-    const before = await this.inspect(configuredCommand, { checkLatest: false });
-
-    fs.mkdirSync(this.managedDir, { recursive: true, mode: 0o755 });
-    const pkgJsonPath = path.join(this.managedDir, 'package.json');
-    if (!fs.existsSync(pkgJsonPath)) {
-      fs.writeFileSync(
-        pkgJsonPath,
-        JSON.stringify({ name: 'pi-go-managed-pi', private: true }, null, 2) + '\n',
-        { mode: 0o644 }
-      );
-    }
-
-    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  private async runInstallOrUpdate(cmd: string, packageSpec: string): Promise<PiUpdateResult> {
+    const before = await this.inspect(cmd);
+    const previousVersion = before.currentVersion;
     let output = '';
     try {
-      const res = await this.exec(
-        npmBin,
-        ['install', '--no-audit', '--no-fund', '--prefix', this.managedDir, rawSpec],
-        { timeoutMs: 180_000, cwd: this.managedDir }
-      );
-      output = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n').slice(-4000);
+      const installed = await installRuntime(this.managedDir, async stage => {
+        fs.writeFileSync(path.join(stage, 'package.json'), '{"name":"pi-go-managed-pi","private":true}\n');
+        const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+        const res = await this.exec(
+          npm, ['install', '--no-audit', '--no-fund', '--prefix', stage, packageSpec],
+          { timeoutMs: 180_000, cwd: stage }
+        );
+        output = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n').slice(-4000);
+
+        // Never validate through PATH. That could accidentally run the old Pi,
+        // a desktop installation or a global fallback when the new bin is missing.
+        const bin = findBinInDir(path.join(stage, 'node_modules', '.bin'), 'pi');
+        if (!bin) throw new Error('新安装未提供可运行的 pi 命令');
+        const currentVersion = await this.readVersion(bin);
+        if (!currentVersion) throw new Error('新安装的 Pi 无法启动或读取版本，请检查 Node.js 环境');
+        const expected = packageSpec.match(/@v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1];
+        if (expected && expected !== currentVersion) throw new Error(`期望 Pi v${expected}，实际为 v${currentVersion}`);
+        if (!this.canActivate()) throw new Error('有会话开始运行，未切换 Pi，请在会话结束后重试');
+        return { currentVersion, binaryPath: path.join(this.managedDir, path.relative(stage, bin)) };
+      });
+      return { ok: true, packageSpec, previousVersion, output, ...installed };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const message = err instanceof Error ? err.message : String(err);
       return {
-        ok: false,
-        previousVersion: before.currentVersion,
-        packageSpec: rawSpec,
-        output: msg.slice(-4000),
-        error: `安装/更新 Pi 内核失败：${msg.split('\n')[0] || msg}`
+        ok: false, previousVersion, packageSpec,
+        output: [output, message].filter(Boolean).join('\n').slice(-4000),
+        error: `安装/更新 Pi 内核失败：${message.split('\n')[0] || message}`
       };
     }
-
-    const after = await this.inspect(configuredCommand, { checkLatest: false });
-    if (!after.installed) {
-      return {
-        ok: false,
-        previousVersion: before.currentVersion,
-        packageSpec: rawSpec,
-        output,
-        error: 'npm 安装已完成，但未能定位到可执行 pi 文件'
-      };
-    }
-
-    return {
-      ok: true,
-      previousVersion: before.currentVersion,
-      currentVersion: after.currentVersion,
-      packageSpec: rawSpec,
-      binaryPath: after.binaryPath,
-      output
-    };
   }
 }

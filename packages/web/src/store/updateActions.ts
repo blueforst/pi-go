@@ -1,4 +1,7 @@
-import type { HostUpdateStatus, PiRuntimeInfo, PiUpdateResult } from '@pi-go/protocol';
+import {
+  HOST_UPDATE_TIMEOUT_MS, PI_UPDATE_TIMEOUT_MS, PI_INSPECT_TIMEOUT_MS,
+  type HostUpdateStatus, type PiRuntimeInfo, type PiUpdateResult
+} from '@pi-go/protocol';
 import type { HostActionContext, HostRequest } from './actionContext';
 import type { AppState } from './types';
 
@@ -7,10 +10,6 @@ type UpdateActions = Pick<AppState, 'fetchHostUpdateStatus' | 'checkHostUpdate' 
 type UpdateOperation = Extract<HostRequest, { method: 'host.checkUpdate' | 'host.applyUpdate' }>;
 type Guard = () => boolean;
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
-
-// The Host allows 15s for the manifest and 120s for the package before
-// verification. An ordinary 30s RPC deadline can report a false failure.
-const UPDATE_TIMEOUT_MS = 155_000;
 
 function updateNotice(status: HostUpdateStatus): string {
   const version = status.stagedVersion || status.availableVersion;
@@ -49,7 +48,7 @@ export function createUpdateActions({ get, set, transport, captureConnection }: 
     statusRead++;
     const baseline = get().hostUpdate;
     try {
-      const status = await transport.rpc<HostUpdateStatus>(request, { timeoutMs: UPDATE_TIMEOUT_MS });
+      const status = await transport.rpc<HostUpdateStatus>(request, { timeoutMs: HOST_UPDATE_TIMEOUT_MS });
       if (!current()) return null;
       if (!status?.state) throw new Error('宿主机未确认更新状态');
       const pushed = get().hostUpdate;
@@ -123,7 +122,7 @@ export function createUpdateActions({ get, set, transport, captureConnection }: 
         const info = await transport.rpc<PiRuntimeInfo>({
           method: 'host.piInfo',
           params: { checkLatest: Boolean(opts?.checkLatest), ...(opts?.packageName ? { packageName: opts.packageName } : {}) }
-        }, { timeoutMs: 25_000 });
+        }, { timeoutMs: PI_INSPECT_TIMEOUT_MS });
         if (!current() || request !== piRead) return null;
         set({ hostPiInfo: info });
         if (!opts?.silent && opts?.checkLatest) {
@@ -153,7 +152,7 @@ export function createUpdateActions({ get, set, transport, captureConnection }: 
       try {
         result = await transport.rpc<PiUpdateResult>({
           method: 'host.updatePi', params: spec ? { packageSpec: spec } : {}
-        }, { timeoutMs: 185_000 });
+        }, { timeoutMs: PI_UPDATE_TIMEOUT_MS });
         if (!current()) return null;
         set({ hostPiOutput: result.output || result.error || '' });
       } catch (error) {

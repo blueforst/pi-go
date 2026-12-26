@@ -9,6 +9,9 @@ import {
   isUpdateTarget,
   isValidPiPackageSpec,
   MAX_WIRE_FRAME_BYTES,
+  HOST_UPDATE_TIMEOUT_MS,
+  PI_UPDATE_TIMEOUT_MS,
+  PI_INSPECT_TIMEOUT_MS,
   randomBytes,
   unwrapRelayBinary,
   utf8ToBytes,
@@ -346,7 +349,8 @@ export class PiGoRelayServer {
   ): Promise<RelayHubCommandResult[]> {
     const filter = options.hostIds ? new Set(options.hostIds) : null;
     const targets = [...this.hosts.values()].filter((h) => !filter || filter.has(h.hostId));
-    const defaultTimeout = command.action === 'pi_update' ? 180_000 : 25_000;
+    const defaultTimeout = command.action === 'pi_update' ? PI_UPDATE_TIMEOUT_MS
+      : command.action === 'pi_inspect' ? PI_INSPECT_TIMEOUT_MS : HOST_UPDATE_TIMEOUT_MS;
     const timeoutMs = Math.max(2_000, Math.min(300_000, options.timeoutMs ?? defaultTimeout));
 
     const promises: Promise<RelayHubCommandResult>[] = [];
