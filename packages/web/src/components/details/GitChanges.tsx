@@ -4,7 +4,7 @@ import { WORKSPACE_GIT_PAGE_SIZE, type WorkspaceGitChange } from '@pi-go/protoco
 import { Collapse } from '../ui/Collapse';
 import { GitPatch } from './GitPatch';
 import { PathFilter } from './PathFilter';
-import { PageNav } from './PreviewPages';
+import { PageNav } from '../ui/PageNav';
 import { fileKey, useGitListing } from './useGitListing';
 import { splitFilePath, type WorkspaceViewProps } from './workspace';
 

@@ -1,6 +1,7 @@
 // Exercise retained Pi transcripts through the actual browser, Host, and Relay.
 import assert from 'node:assert/strict';
-import { appendFileSync, unlinkSync } from 'node:fs';
+import { appendFileSync, mkdirSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 
 function writeTranscript(file) {
   const rows = [];
@@ -24,10 +25,61 @@ function writeTranscript(file) {
   appendFileSync(file, rows.join('\n') + '\n');
 }
 
+function writeFileChanges(file, count) {
+  const calls = Array.from({ length: count + 1 }, (_, i) => ({
+    type: 'toolCall', id: 'write-' + i, name: 'write',
+    arguments: { path: 'C:\\项目\\src\\file-' + i + '.ts', content: 'export {}' }
+  }));
+  const messages = [
+    { role: 'user', content: '批量改动记录' },
+    { role: 'assistant', content: calls },
+    ...calls.map((call, i) => ({
+      role: 'toolResult', toolName: 'write', toolCallId: call.id, isError: i === count, content: 'finished'
+    })),
+    { role: 'assistant', content: '写入完成' }
+  ];
+  appendFileSync(file, messages.map((message, i) => JSON.stringify({
+    type: 'message', id: 'change-' + i, timestamp: new Date().toISOString(), message
+  })).join('\n') + '\n');
+}
+
+async function checkFileChanges(page, width, count) {
+  const tile = page.locator('.dsh-session-tile').filter({ hasText: '批量改动记录' }).first();
+  const started = Date.now();
+  await tile.getByText(/批量改动记录/).first().click();
+  const row = page.locator('[data-chat-scroll] [data-turn-id]').last();
+  await row.getByText('改动了 ' + count + ' 个文件', { exact: true }).waitFor();
+  const mounted = await row.getByRole('button').filter({ hasText: /file-\d+\.ts/ }).count();
+  console.log(width, 'px', count, 'changes,', mounted, 'file buttons,', Date.now() - started, 'ms');
+  assert(mounted > 0 && mounted <= 8, 'the whole file list was mounted');
+  if (width > 800) {
+    await page.getByTitle('查看改动文件').getByText(String(count), { exact: true }).waitFor();
+    await page.getByText(count + ' 个', { exact: true }).waitFor();
+  }
+  const nav = row.getByRole('navigation', { name: '本轮改动文件' });
+  if (process.env.PI_GO_SCREENSHOTS) {
+    mkdirSync(process.env.PI_GO_SCREENSHOTS, { recursive: true });
+    await nav.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, `conversation-changes-${width}.png`) });
+  }
+  await nav.getByRole('button', { name: '下一页' }).click();
+  await row.getByText('file-8.ts', { exact: true }).waitFor();
+  const jump = nav.getByRole('textbox', { name: '跳转到页码' });
+  await jump.fill(String(Math.ceil(count / 8)));
+  await jump.press('Enter');
+  await row.getByText('file-' + (count - 1) + '.ts', { exact: true }).waitFor();
+  assert(await nav.getByRole('button', { name: '下一页' }).isDisabled());
+  assert.equal(await row.getByText('file-' + count + '.ts', { exact: true }).count(), 0);
+  assert(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+}
+
 export async function checkChatHistory(browser, host, width) {
   const id = 'chat-history-' + width;
   const file = host.indexer.createSessionFile(id, host.store.listWorkspaces()[0].path);
   writeTranscript(file);
+  const changeFile = host.indexer.createSessionFile(id + '-changes', host.store.listWorkspaces()[0].path);
+  const count = process.argv.includes('--large') ? 1603 : 67;
+  writeFileChanges(changeFile, count);
   const context = await browser.newContext({ viewport: { width, height: 810 }, reducedMotion: 'reduce', locale: 'zh-CN' });
   const page = await context.newPage();
   const errors = [];
@@ -40,6 +92,8 @@ export async function checkChatHistory(browser, host, width) {
     await page.goto(pairLink);
     await page.getByRole('button', { name: '连接并绑定宿主机' }).click();
     await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+    if (width < 700) await page.getByTitle('展开侧边栏').first().click();
+    await checkFileChanges(page, width, count);
     if (width < 700) await page.getByTitle('展开侧边栏').first().click();
     const tile = page.locator('.dsh-session-tile').filter({ hasText: '聊天记录回归' }).first();
     await tile.hover();
@@ -102,6 +156,7 @@ export async function checkChatHistory(browser, host, width) {
     throw err;
   } finally {
     await context.close();
+    unlinkSync(changeFile);
     unlinkSync(file);
   }
 }

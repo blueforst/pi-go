@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUUpLeft, CaretRight, Check, Copy, FilePlus, FileText, GitDiff, GitFork } from '@phosphor-icons/react';
+import { memo, useEffect, useRef, useState } from 'react';
+import { ArrowUUpLeft, Check, Copy, GitFork } from '@phosphor-icons/react';
 import { attachmentSummary } from '@pi-go/protocol';
 import type { ChatTurn } from '../../store/types';
 import { AssistantMarkdown } from '../AssistantMarkdown';
@@ -7,6 +7,7 @@ import { UserMessage } from '../composer/Attachments';
 import type { createTurnObserver } from '../turnVisibility';
 import { useCopyFeedback } from '../useCopyFeedback';
 import { ReplyActions, type TurnActions } from './ReplyActions';
+import { TurnChanges } from './TurnChanges';
 import { TurnProcess, type ProcessState } from './TurnProcess';
 
 interface ChatTurnRowProps extends TurnActions {
@@ -35,15 +36,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   const { copiedKey, copyText } = useCopyFeedback();
   const userCopied = copiedKey === 'user';
   const hasProcessBlock = Boolean(turn.thinking || turn.steps.length > 0);
-  const { totalAdd, totalDel } = useMemo(() => {
-    let add = 0;
-    let del = 0;
-    for (const f of turn.changedFiles) {
-      add += parseInt(f.add.replace('+', ''), 10) || 0;
-      del += parseInt(f.del.replace('-', ''), 10) || 0;
-    }
-    return { totalAdd: add, totalDel: del };
-  }, [turn.changedFiles]);
+  const [fileOffset, setFileOffset] = useState(0);
 
   if (!turnRunning && hiddenHeight !== null) {
     return <div ref={row} data-turn-id={turn.id} aria-hidden="true" style={{ height: hiddenHeight }} />;
@@ -117,54 +110,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
         )}
 
         {turn.changedFiles.length > 0 && (
-          <div className="dsh-glass-card rounded-[14px] overflow-hidden mt-2">
-            <div className="px-3 pt-2.5 pb-1.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="w-6 h-6 rounded-[8px] flex items-center justify-center shrink-0" style={{ background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' }}>
-                  <GitDiff size={14} weight="bold" />
-                </span>
-                <span className="text-[12.5px] font-semibold truncate">改动了 {turn.changedFiles.length} 个文件</span>
-              </div>
-              <span className="text-[11.5px] font-mono tabular shrink-0">
-                <span style={{ color: 'var(--dsh-ok)' }}>+{totalAdd}</span>
-                {totalDel > 0 && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">−{totalDel}</span>}
-              </span>
-            </div>
-            <div className="pb-0.5">
-              {turn.changedFiles.map((f) => (
-                <button
-                  key={f.path}
-                  type="button"
-                  onClick={actions.onOpenChanges}
-                  className="w-full h-8 px-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {f.created ? (
-                      <FilePlus size={14} style={{ color: 'var(--dsh-ok)' }} className="shrink-0" />
-                    ) : (
-                      <FileText size={14} className="dsh-text-ter shrink-0" />
-                    )}
-                    <span className="text-[12.5px] font-medium truncate shrink-0">{f.name}</span>
-                    {f.created && <span className="text-[10.5px] font-medium shrink-0" style={{ color: 'var(--dsh-ok)' }}>新建</span>}
-                    <span className="text-[11px] font-mono dsh-text-ter truncate">{f.dir}</span>
-                  </div>
-                  <span className="text-[11.5px] font-mono tabular shrink-0">
-                    <span style={{ color: 'var(--dsh-ok)' }}>{f.add}</span>
-                    {f.del !== '-0' && <span style={{ color: 'var(--dsh-err)' }} className="ml-1.5">{f.del.replace('-', '−')}</span>}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={actions.onOpenChanges}
-              className="w-full h-8 px-3 dsh-hair-t flex items-center justify-between text-xs font-medium hover:bg-[var(--dsh-pill-bg)] transition-colors"
-              style={{ color: 'var(--dsh-accent)' }}
-            >
-              <span>查看改动</span>
-              <CaretRight size={13} />
-            </button>
-          </div>
+          <TurnChanges files={turn.changedFiles} offset={fileOffset} onPage={setFileOffset} onOpenChanges={actions.onOpenChanges} />
         )}
 
         {!turnRunning && turn.reply && <ReplyActions turn={turn} {...actions} />}

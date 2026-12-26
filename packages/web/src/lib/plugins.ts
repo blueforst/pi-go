@@ -30,8 +30,10 @@ export interface OverviewWidgetContext {
     stepCount: number;
     runDurationMs: number;
     compactionCount: number;
+    partialHistory?: boolean;
     changedFileCount: number;
-    changedFiles: Array<{ name: string; path: string; add: string; del: string }>;
+    /** Up to 40 paths, in first-touch order across the loaded turns. */
+    changedFiles: Array<{ name: string; path: string; dir?: string; add: string; del: string }>;
     recentSteps: Array<{ kind: 'read' | 'edit' | 'run' | 'think'; text: string; running?: boolean }>;
     usage: {
       latestInput: number;

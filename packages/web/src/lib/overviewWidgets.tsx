@@ -102,6 +102,9 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                 <div className="text-[10.5px] dsh-text-ter mt-0.5">改动</div>
               </button>
             </div>
+            {ctx.chat?.partialHistory && (
+              <div className="px-2.5 pb-2 text-[10.5px] dsh-text-ter">步数、耗时和改动仅统计已加载的对话</div>
+            )}
           </div>
         </div>
       );
@@ -312,6 +315,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
     ...overviewPresets.changedFiles,
     render: (ctx: OverviewWidgetContext) => {
       const files = ctx.chat?.changedFiles ?? [];
+      const count = ctx.chat?.changedFileCount ?? 0;
       return (
         <div>
           <button
@@ -324,14 +328,14 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
               <span>改动文件</span>
             </span>
             <span className="inline-flex items-center gap-0.5 text-[11px] dsh-text-ter">
-              <span>{files.length > 0 ? `${files.length} 个` : '详情'}</span>
+              <span>{count > 0 ? `${count} 个` : '详情'}</span>
               <CaretRight size={11} />
             </span>
           </button>
           <div className="dsh-glass-card rounded-[14px] overflow-hidden text-xs">
             {files.length === 0 ? (
               <div className="px-3.5 py-3 text-[11.5px] dsh-text-ter">
-                当前对话暂无文件改动
+                {ctx.chat?.partialHistory ? '已加载的对话中暂无文件改动' : '当前对话暂无文件改动'}
               </div>
             ) : (
               <div>
@@ -348,7 +352,7 @@ export const BUILTIN_OVERVIEW_WIDGETS: OverviewCardSlot[] = [
                           {f.name || f.path.split('/').pop()}
                         </span>
                         <span className="font-mono truncate text-[10.5px] dsh-text-ter" title={f.path}>
-                          {f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : ''}
+                          {f.dir ?? f.path.slice(0, Math.max(0, f.path.lastIndexOf('/')))}
                         </span>
                       </span>
                       <span className="font-mono text-[10.5px] shrink-0 tabular">

@@ -1,4 +1,4 @@
-import type { ChangedFileItem, ChatStep } from '../store/types';
+import type { ChangedFileItem, ChatStep, ChatTurn } from '../store/types';
 
 /**
  * Pure helpers that turn raw Pi tool-call arguments / step details into
@@ -103,10 +103,9 @@ function splitPath(p: string): { name: string; dir: string } {
 
 /** Aggregate successful file-mutating steps of a turn into a changed-file list. */
 export function deriveChangedFilesFromSteps(steps: ChatStep[]): ChangedFileItem[] {
-  const byPath = new Map<string, { add: number; del: number; order: number }>();
-  let order = 0;
+  const byPath = new Map<string, { add: number; del: number }>();
   for (const st of steps) {
-    if (st.kind !== 'edit' || st.isError || !st.filePath) continue;
+    if (st.kind !== 'edit' || st.running || st.isError || !st.filePath) continue;
     const m = /^\+(\d+)\s+-(\d+)$/.exec(st.diff ?? '');
     const add = m ? Number(m[1]) : 0;
     const del = m ? Number(m[2]) : 0;
@@ -115,15 +114,36 @@ export function deriveChangedFilesFromSteps(steps: ChatStep[]): ChangedFileItem[
       prev.add += add;
       prev.del += del;
     } else {
-      byPath.set(st.filePath, { add, del, order: order++ });
+      byPath.set(st.filePath, { add, del });
     }
   }
-  return [...byPath.entries()]
-    .sort((a, b) => a[1].order - b[1].order)
-    .map(([path, s]) => {
-      const { name, dir } = splitPath(path);
-      return { name, dir, path, add: `+${s.add}`, del: `-${s.del}` };
-    });
+  return Array.from(byPath, ([path, s]) => ({
+    ...splitPath(path), path, add: `+${s.add}`, del: `-${s.del}`
+  }));
+}
+
+/** Count every distinct path in loaded turns, aggregating line totals only
+ * for the bounded preview exposed to overview widgets. */
+export function summarizeChangedFiles(turns: readonly Pick<ChatTurn, 'changedFiles'>[]) {
+  const paths = new Set<string>();
+  const preview = new Map<string, { name: string; dir: string; add: number; del: number }>();
+  for (const turn of turns) {
+    for (const file of turn.changedFiles) {
+      paths.add(file.path);
+      let item = preview.get(file.path);
+      if (!item) {
+        if (preview.size >= 40) continue;
+        item = { name: file.name, dir: file.dir, add: 0, del: 0 };
+        preview.set(file.path, item);
+      }
+      item.add += Number(file.add) || 0;
+      item.del += Math.abs(Number(file.del)) || 0;
+    }
+  }
+  const changedFiles = Array.from(preview, ([path, file]) => ({
+    path, name: file.name, dir: file.dir, add: `+${file.add}`, del: `-${file.del}`
+  }));
+  return { changedFileCount: paths.size, changedFiles };
 }
 
 export interface ParsedStepDetail {

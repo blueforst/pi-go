@@ -1,3 +1,4 @@
+import { summarizeChangedFiles } from '../lib/toolSteps';
 import { deferredView } from './deferredView';
 import { cacheRate, summarizeTurns } from '../store/turnUsage';
 import { useHostInfo } from '../store/useAppFields';
@@ -112,7 +113,6 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
     if (!chat || rightView !== 'overview') return null;
     const turns = chat.turns;
     let stepCount = 0;
-    let changedFileCount = 0;
     let baseDurationMs = 0;
     let activeTurnStartedAt: number | undefined;
     const { totalInput, totalOutput, cacheRead, cacheWrite, totalTokens, latestInput, latestTps } = summarizeTurns(turns);
@@ -127,24 +127,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
       }
     }
 
-    // Overview widgets only display top changed files and the latest few steps.
-    // The same file may be touched in several turns: merge per path.
-    const fileAgg = new Map<string, { name: string; path: string; add: number; del: number }>();
-    for (let i = 0; i < turns.length; i++) {
-      for (const f of turns[i]!.changedFiles) {
-        const add = parseInt(f.add.replace('+', ''), 10) || 0;
-        const del = parseInt(f.del.replace('-', ''), 10) || 0;
-        const prev = fileAgg.get(f.path);
-        if (prev) {
-          prev.add += add;
-          prev.del += del;
-        } else if (fileAgg.size < 40) {
-          fileAgg.set(f.path, { name: f.name, path: f.path, add, del });
-        }
-      }
-    }
-    const changedFiles = [...fileAgg.values()].map((f) => ({ name: f.name, path: f.path, add: `+${f.add}`, del: `-${f.del}` }));
-    changedFileCount = fileAgg.size;
+    const { changedFileCount, changedFiles } = summarizeChangedFiles(turns);
 
     const recentStepsRev: Array<{ kind: 'read' | 'edit' | 'run' | 'think'; text: string; running?: boolean }> = [];
     for (let i = turns.length - 1; i >= 0 && recentStepsRev.length < 20; i--) {
@@ -168,6 +151,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
       baseDurationMs,
       activeTurnStartedAt,
       compactionCount: chat.compactionCount ?? 0,
+      partialHistory: Boolean(chat.hasOlderTurns || chat.hasNewerTurns),
       changedFileCount,
       changedFiles,
       recentSteps,
@@ -278,6 +262,7 @@ export function RightPanel({ plan }: { plan: AdaptiveLayoutPlan }) {
               chatOverviewBase.baseDurationMs +
               (chatOverviewBase.activeTurnStartedAt ? Math.max(0, nowTs - chatOverviewBase.activeTurnStartedAt) : 0),
             compactionCount: chatOverviewBase.compactionCount,
+            partialHistory: chatOverviewBase.partialHistory,
             changedFileCount: chatOverviewBase.changedFileCount,
             changedFiles: chatOverviewBase.changedFiles,
             recentSteps: chatOverviewBase.recentSteps,

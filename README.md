@@ -160,6 +160,7 @@ Run `pnpm check:web` after a build for desktop and mobile browser smoke tests. I
 | Optional check | Coverage |
 | --- | --- |
 | `node scripts/check-web.mjs --usage` | Usage charts in desktop, mobile and dark layouts |
+| `node scripts/check-web.mjs --history --large` | A 1,603-file turn on desktop and mobile, bounded file rows, page jumps and conversation totals |
 | `pnpm check:large-history --large` | Concurrent lists, pagination and usage over 81,000 synthetic turns |
 | `pnpm check:large-git` | Browser pagination, lazy patches and rendered row count with 48,000 modified and 12,000 untracked files in a temporary repository |
 | `pnpm check:pi-install` | Pi upgrade and rollback using a temporary local npm registry and test packages |

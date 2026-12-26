@@ -5,7 +5,8 @@ import {
   deriveChangedFilesFromSteps,
   extractJsonStringField,
   langFromPath,
-  parseStepDetail
+  parseStepDetail,
+  summarizeChangedFiles
 } from '../lib/toolSteps';
 import type { ChatStep } from '../store/useAppStore';
 
@@ -47,12 +48,26 @@ describe('deriveChangedFilesFromSteps', () => {
       { kind: 'edit', text: 'edit', filePath: 'src/b.ts', diff: '+2 -1' },
       { kind: 'edit', text: 'write', filePath: 'a.py', diff: '+5 -0' },
       { kind: 'edit', text: 'edit', filePath: 'src/b.ts', diff: '+1 -0' },
+      { kind: 'edit', text: 'edit', filePath: 'pending.ts', diff: '+1 -0', running: true },
       { kind: 'edit', text: 'edit', filePath: 'c.md', diff: '+9 -9', isError: true }
     ];
     expect(deriveChangedFilesFromSteps(steps)).toEqual([
       { name: 'b.ts', dir: 'src', path: 'src/b.ts', add: '+3', del: '-1' },
       { name: 'a.py', dir: '', path: 'a.py', add: '+5', del: '-0' }
     ]);
+  });
+
+  it('counts all unique paths and merges later edits to the bounded overview preview', () => {
+    const changedFiles = deriveChangedFilesFromSteps(Array.from({ length: 1_000 }, (_, i) => ({
+      kind: 'edit', text: 'write', filePath: `C:\\目录\\${i}.ts`, diff: '+5 -2'
+    })));
+    const summary = summarizeChangedFiles([{ changedFiles }, { changedFiles: [changedFiles[0]!, changedFiles[999]!] }]);
+    expect(summary.changedFileCount).toBe(1_000);
+    expect(summary.changedFiles).toHaveLength(40);
+    expect(summary.changedFiles[0]).toEqual({
+      name: '0.ts', dir: 'C:/目录', path: 'C:\\目录\\0.ts', add: '+10', del: '-4'
+    });
+    expect(summary.changedFiles.at(-1)?.name).toBe('39.ts');
   });
 });
 
