@@ -39,7 +39,7 @@ import {
   X
 } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
-import { clampThinkingLevel } from '@pi-go/protocol';
+import { attachmentSummary, clampThinkingLevel } from '@pi-go/protocol';
 import type { AdaptiveLayoutPlan } from '../lib/layout';
 import { pluginRegistry } from '../lib/plugins';
 import type { ChatStep, ChatTurn } from '../store/types';
@@ -222,7 +222,7 @@ const ChatTurnRow = memo(function ChatTurnRow({
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard?.writeText(turn.userText).catch(() => {});
+                void navigator.clipboard?.writeText(attachmentSummary(turn.userText)).catch(() => {});
                 setUserCopied(true);
                 window.setTimeout(() => setUserCopied(false), 1400);
               }}
@@ -539,7 +539,7 @@ const ChatTurnRow = memo(function ChatTurnRow({
                       onClick={() => {
                         setMoreOpen(false);
                         const full = turn.userText
-                          ? `User:\n${turn.userText}\n\nAssistant:\n${turn.reply}`
+                          ? `User:\n${attachmentSummary(turn.userText)}\n\nAssistant:\n${turn.reply}`
                           : turn.reply;
                         void navigator.clipboard?.writeText(full).catch(() => {});
                         onShowToast('已复制本轮问答');

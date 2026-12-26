@@ -7,6 +7,7 @@ import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { closeSocketServer, monitorSocket } from '@pi-go/protocol/node';
 import {
   acceptClientHello,
+  attachmentSummary,
   arePiRuntimeProfilesEqual,
   buildPiSpawnArgs,
   bytesToBase64Url,
@@ -1493,16 +1494,17 @@ export class PiGoHostDaemon {
           throw new Error(`MODEL_CONFIG_INVALID: 模型格式无效 (${rawModel})，应为 provider/modelId`);
         }
 
-        const prompt = req.params.attachmentIds === undefined ? { message: req.params.prompt } :
-          this.attachments.claim(device, { workspaceId: req.params.workspaceId },
-            req.params.prompt, req.params.attachmentIds, this.getEffectivePiProfile().blockImages);
+        const target = { workspaceId: req.params.workspaceId };
+        const ids = req.params.attachmentIds;
+        if (ids !== undefined) this.attachments.validate(device, target, ids, this.getEffectivePiProfile().blockImages);
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
         this.pool.ensureWorker(sessionId, cwd, { create: true });
 
         // The file is already visible to other clients while settings are
         // applied. Don't accept a second writer into a session we may roll back.
         this.sessionMutations.add(sessionId);
-        let stage: 'model' | 'thinking' = 'model';
+        let stage: 'model' | 'thinking' | 'attachments' = 'model';
+        let prompt;
         try {
           if (rawModel) {
             const [provider, ...rest] = rawModel.split('/');
@@ -1512,8 +1514,11 @@ export class PiGoHostDaemon {
             stage = 'thinking';
             await this.pool.sendRpc(sessionId, cwd, { type: 'set_thinking_level', level: rawThinking });
           }
+          stage = 'attachments';
+          prompt = ids === undefined ? { message: req.params.prompt } :
+            this.attachments.claim(device, target, req.params.prompt, ids, this.getEffectivePiProfile().blockImages);
         } catch (err) {
-          const reason = stage === 'model'
+          const reason = stage === 'attachments' ? '无法提交附件' : stage === 'model'
             ? `MODEL_SET_FAILED: 无法切换到指定模型 ${rawModel}`
             : `THINKING_LEVEL_SET_FAILED: 无法设置推理等级 ${rawThinking}`;
           let cleanup = '';
@@ -1748,7 +1753,7 @@ export class PiGoHostDaemon {
 
         const forkTitle =
           typeof forkRes?.text === 'string' && forkRes.text.trim()
-            ? `${forkRes.text.trim().slice(0, 40)} (分支)`
+            ? `${attachmentSummary(forkRes.text.trim()).slice(0, 40)} (分支)`
             : '分叉对话';
         if (newSessionId !== oldSid) {
           this.pool.rebindWorkerSession(oldSid, newSessionId, newSessionFile, { title: forkTitle });

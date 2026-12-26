@@ -63,6 +63,7 @@ export function attachmentLimitError(files: readonly { name: string; size: numbe
 // by local tools and carry file metadata across history loads and other clients.
 // Parsing this suffix is for display only. The Host never opens paths from text.
 const ATTACHMENT_MARKER = '[Pi-Go 附件 · 宿主机路径]\n';
+const MAX_SUFFIX_LENGTH = 64 * 1024;
 
 export function attachmentPrompt(text: string, files: readonly AttachmentFile[]): string {
   if (!files.length) return text;
@@ -72,16 +73,27 @@ export function attachmentPrompt(text: string, files: readonly AttachmentFile[])
 
 export function splitAttachmentPrompt(text: string): { text: string; files: AttachmentFile[] } {
   const plain = { text, files: [] };
-  const start = text.lastIndexOf(ATTACHMENT_MARKER);
-  if (start < 0 || (start > 0 && !text.slice(0, start).endsWith('\n\n'))) return plain;
-  const rows = text.slice(start + ATTACHMENT_MARKER.length).trimEnd().split('\n');
+  // This parser runs on user-controlled history, including multi-MB prompts.
+  const offset = Math.max(0, text.length - MAX_SUFFIX_LENGTH);
+  const index = text.slice(offset).lastIndexOf(ATTACHMENT_MARKER);
+  const start = offset + index;
+  if (index < 0 || (start > 0 && !text.endsWith('\n\n', start))) return plain;
+  const rows = text.slice(start + ATTACHMENT_MARKER.length).trimEnd().split('\n', ATTACHMENT_COUNT + 1);
   if (rows.length > ATTACHMENT_COUNT) return plain;
   try {
     const files = rows.map(row => JSON.parse(row) as AttachmentFile);
-    if (!files.every(file => file && typeof file.path === 'string' && file.path && typeof file.name === 'string')) return plain;
+    if (!files.every(file => file && typeof file.path === 'string' && file.path &&
+      !/[\x00-\x1f]/.test(file.path) && typeof file.name === 'string' &&
+      (file.imageType === undefined || (typeof file.imageType === 'string' && /^image\/(jpeg|png|webp|gif)$/.test(file.imageType))))) return plain;
     if (attachmentLimitError(files)) return plain;
     return { text: text.slice(0, start).trimEnd(), files };
   } catch {
     return plain;
   }
+}
+
+/** Human-readable user text for titles, previews and clipboard actions. */
+export function attachmentSummary(message: string): string {
+  const { text, files } = splitAttachmentPrompt(message);
+  return text || files.map(file => file.name).join('、');
 }

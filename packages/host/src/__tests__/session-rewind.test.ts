@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { attachmentPrompt, sha256Hex, type AttachmentReceipt } from '@pi-go/protocol';
 import { PiGoHostDaemon } from '../daemon.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { PiConfigManager } from '../pi-config.js';
@@ -56,6 +57,36 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
 
     return { daemon, store, indexer, ws, dispatch };
   }
+
+  it('keeps paths out of session listings and tree previews without changing the rewind target', () => {
+    const { indexer, ws } = setupHost();
+    const id = 'attachment-title';
+    const file = indexer.createSessionFile(id, ws.path);
+    const files = [{ name: '记录.pdf', size: 20, path: '/host/private/记录.pdf' }];
+    const messages = [attachmentPrompt('', files), attachmentPrompt('核对数据', files)];
+    fs.appendFileSync(file, messages.map((text, i) => JSON.stringify({
+      type: 'message', id: 'm' + i, message: { role: 'user', content: i ? text : [{ type: 'text', text }] }
+    }) + '\n').join(''));
+    expect(indexer.listSessions([ws], new Set())[0]).toMatchObject({ title: '记录.pdf', preview: '核对数据' });
+    expect(indexer.buildSessionTree(id).nodes.map(n => n.preview)).toEqual(['记录.pdf', '核对数据']);
+    expect(indexer.findUserMessageEntry(id, { entryId: 'm0' })?.text).toBe(messages[0]);
+  });
+
+  it('can retry the same completed upload after a new session fails model setup', async () => {
+    const { daemon, ws, dispatch, indexer } = setupHost();
+    const params = { target: { workspaceId: ws.id }, name: 'log', size: 0, sha256: sha256Hex(new Uint8Array()) };
+    const { uploadId } = await dispatch({ id: 'b', method: 'attachments.begin', params }) as AttachmentReceipt;
+    const file = await dispatch({ id: 'f', method: 'attachments.finish', params: { uploadId } }) as AttachmentReceipt;
+    const create = { workspaceId: ws.id, prompt: '', attachmentIds: [uploadId], model: 'provider/id' };
+    vi.spyOn(daemon.pool, 'sendRpc').mockRejectedValueOnce(new Error('unsupported'));
+    await expect(dispatch({ id: 'c', method: 'sessions.create', params: create })).rejects.toThrow(/MODEL_SET_FAILED/);
+    expect(fs.existsSync(file.path)).toBe(false);
+    expect(indexer.listSessions([ws], new Set())).toHaveLength(0);
+    expect(await dispatch({ id: 'r', method: 'attachments.begin', params: { ...params, resumeId: uploadId } }))
+      .toEqual({ uploadId, offset: 0 });
+    await dispatch({ id: 'c2', method: 'sessions.create', params: { ...create, model: undefined } });
+    expect(fs.existsSync(file.path)).toBe(true);
+  });
 
   function seed() {
     const ctx = setupHost();

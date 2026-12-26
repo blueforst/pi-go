@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isTerminalSessionEvent, type CtxStatusResult, type SessionSummary, type SlashCommandInfo, type WorkspaceRecord } from '@pi-go/protocol';
+import { attachmentSummary, isTerminalSessionEvent, type CtxStatusResult, type SessionSummary, type SlashCommandInfo, type WorkspaceRecord } from '@pi-go/protocol';
 import {
   compactMessagePayload,
   compactToolArgValue,
@@ -1155,7 +1155,7 @@ export class SessionPool {
       fs.appendFileSync(worker.sessionFile, userLine + '\n', 'utf8');
 
       this.emitEvent(worker, { type: 'agent_start' });
-      const replyText = `已收到指令：\`${message}\`\n\n当前宿主未检测到本机 \`pi\` 二进制文件（或处于测试模式），已通过 E2EE 通道完整走通 \`pi-go-host\` 会话池与 \`EventRingBuffer\` 回放。安装 \`@mariozechner/pi-coding-agent\` 后将自动拉起真实 \`pi --mode rpc\`。`;
+      const replyText = `已收到指令：\`${attachmentSummary(message)}\`\n\n当前宿主未检测到本机 \`pi\` 二进制文件（或处于测试模式），已通过 E2EE 通道完整走通 \`pi-go-host\` 会话池与 \`EventRingBuffer\` 回放。安装 \`@mariozechner/pi-coding-agent\` 后将自动拉起真实 \`pi --mode rpc\`。`;
       this.emitEvent(worker, {
         type: 'message_delta',
         delta: replyText

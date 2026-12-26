@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { attachmentSummary } from '@pi-go/protocol';
 import { CaretRight, Check, Copy, TerminalWindow, WarningCircle } from '@phosphor-icons/react';
 import type { ChatItem } from '../../store/types';
 import { Collapse } from '../ui/Collapse';
@@ -82,7 +83,7 @@ export function Trajectory({ chat }: { chat: ChatItem | null }) {
               >
                 <span className="font-medium truncate min-w-0 flex-1">
                   <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
-                  {turn.userText || '对话轮次'}
+                  {attachmentSummary(turn.userText) || '对话轮次'}
                 </span>
                 <span className="dsh-text-ter shrink-0 tabular inline-flex items-center gap-1.5">
                   {hasRunning && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}

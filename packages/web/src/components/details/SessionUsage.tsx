@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Gauge, Sparkle } from '@phosphor-icons/react';
-import type { SessionTreeResult } from '@pi-go/protocol';
+import { attachmentSummary, type SessionTreeResult } from '@pi-go/protocol';
 import { formatCount, formatTokenLimit } from '../../lib/format';
 import { useAppFields } from '../../store/useAppFields';
 import { isPendingChatId } from '../../store/sessionSelectors';
@@ -248,7 +248,7 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate text-[12px]">
                             <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
-                            {turn.userText || '消息'}
+                            {attachmentSummary(turn.userText) || '消息'}
                           </span>
                           <span className="text-[11px] dsh-text-sec tabular shrink-0 inline-flex items-center gap-1.5">
                             {delta !== null && delta !== 0 && (
@@ -385,7 +385,7 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate text-[12px]">
                           <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
-                          {t.userText || '消息'}
+                          {attachmentSummary(t.userText) || '消息'}
                         </span>
                         <span className="text-[11px] dsh-text-sec tabular shrink-0">
                           {sum > 0 ? `${formatCount(inp)} · ${formatCount(out)}` : t.stats || '—'}

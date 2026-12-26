@@ -233,7 +233,7 @@ export class AttachmentStore {
     return { ok: true };
   }
 
-  claim(owner: string, target: AttachmentTarget, text: string, ids: string[], blockImages: boolean): AttachmentMessage {
+  private select(owner: string, target: AttachmentTarget, ids: string[], blockImages: boolean) {
     if (!Array.isArray(ids) || !ids.length || ids.length > ATTACHMENT_COUNT || new Set(ids).size !== ids.length) {
       throw new Error('无效或重复的附件');
     }
@@ -251,6 +251,17 @@ export class AttachmentStore {
     if (pictures.reduce((n, f) => n + f.size, 0) > ATTACHMENT_IMAGE_BYTES) {
       throw new Error(`一条消息中的图片不能超过 ${ATTACHMENT_IMAGE_BYTES / 1024 / 1024} MB`);
     }
+    return { uploads, files };
+  }
+
+  /** Validate before spawning Pi, but keep the upload resumable while model
+   * and thinking settings are being applied. Claim rechecks ownership. */
+  validate(owner: string, target: AttachmentTarget, ids: string[], blockImages: boolean) {
+    this.select(owner, target, ids, blockImages);
+  }
+
+  claim(owner: string, target: AttachmentTarget, text: string, ids: string[], blockImages: boolean): AttachmentMessage {
+    const { uploads, files } = this.select(owner, target, ids, blockImages);
     const images: PiImage[] = [];
     for (const { file, expected, dir } of uploads) {
       const stagingPath = path.join(dir, file.name);

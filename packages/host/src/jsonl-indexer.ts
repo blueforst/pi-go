@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { extractLatestCtxStatusEntry } from './magic-context.js';
 import path from 'node:path';
-import type { SessionSummary, WorkspaceRecord } from '@pi-go/protocol';
+import { attachmentSummary, type SessionSummary, type WorkspaceRecord } from '@pi-go/protocol';
 
 /**
  * Strict byte-0x0A JSONL line splitter (Magic Context guardrail §4.4).
@@ -216,8 +216,10 @@ function isWsCode(c: number): boolean {
  * Extracts at most `limit` preview characters from message content without
  * joining, copying, or regex-scanning multi-megabyte tool dumps.
  */
-function extractPreviewFromContent(content: unknown, limit: number, collapseWhitespace: boolean): string {
+function extractPreviewFromContent(content: unknown, limit: number, collapseWhitespace: boolean, user: boolean): string {
   if (limit <= 0) return '';
+  // A suffix beyond the preview cannot affect it. Avoid parsing large pastes.
+  const visible = (value: string) => user && value.slice(0, limit).includes('[') ? attachmentSummary(value) : value;
   let out = '';
   let pendingSpace = false;
 
@@ -241,7 +243,7 @@ function extractPreviewFromContent(content: unknown, limit: number, collapseWhit
 
   if (collapseWhitespace) {
     if (typeof content === 'string') {
-      appendCollapsed(content);
+      appendCollapsed(visible(content));
     } else if (Array.isArray(content)) {
       let sawText = false;
       for (const part of content) {
@@ -249,7 +251,7 @@ function extractPreviewFromContent(content: unknown, limit: number, collapseWhit
           const text = (part as { text: string }).text;
           if (sawText && out.length > 0) pendingSpace = true;
           sawText = true;
-          if (appendCollapsed(text)) break;
+          if (appendCollapsed(visible(text))) break;
         }
       }
     }
@@ -272,7 +274,7 @@ function extractPreviewFromContent(content: unknown, limit: number, collapseWhit
   };
 
   if (typeof content === 'string') {
-    appendRaw(content);
+    appendRaw(visible(content));
   } else if (Array.isArray(content)) {
     let firstPart = true;
     for (const part of content) {
@@ -283,7 +285,7 @@ function extractPreviewFromContent(content: unknown, limit: number, collapseWhit
           if (out.length >= limit) break;
         }
         firstPart = false;
-        if (appendRaw(text)) break;
+        if (appendRaw(visible(text))) break;
       }
     }
   }
@@ -759,7 +761,7 @@ export class ReadOnlySessionIndexer {
           const id = typeof entry.id === 'string' ? entry.id.trim() : '';
           turnStarts.push({ entry: entryIndex, offset, id: id ? Buffer.from(id).toString('utf8') : undefined });
         }
-        const txt = extractPreviewFromContent(entry.message.content, 120, false);
+        const txt = extractPreviewFromContent(entry.message.content, 120, false, isUser);
         if (!result.title && isUser && txt) result.title = previewOf(txt, 48);
         if (txt) result.preview = txt;
         if (typeof entry.message.model === 'string' && entry.message.model) {
@@ -1565,7 +1567,7 @@ export class ReadOnlySessionIndexer {
       if (e.type === 'message' && e.message) {
         const role = e.message.role || 'unknown';
         if (role === 'user') turnCount += 1;
-        const previewText = extractPreviewFromContent(e.message.content, 90, true);
+        const previewText = extractPreviewFromContent(e.message.content, 90, true, role === 'user');
         const msgObj = e.message as Record<string, unknown>;
         const rawUsage = msgObj.usage as
           | {
