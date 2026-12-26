@@ -268,6 +268,23 @@ describe('demand-loaded Git pages', () => {
     expect(status.mock.calls.map(([paths]) => paths)).toEqual([[], [doc(61)]]);
   });
 
+  it('reuses deep directory prefixes without losing Unicode characters or literal path separators', async () => {
+    const { cwd } = setup();
+    const parent = '目录/'.repeat(350);
+    const name = (i: number) => parent + (i % 2 ? '😀' : '😃') + ' ["\t\n] ' + i;
+    const status = vi.spyOn(GitCommand.prototype, 'status').mockImplementation(async (_, emit) => {
+      for (let i = 0; i < 13_000; i++) emit('? ' + name(i));
+    });
+    const first = await getWorkspaceGitChanges(cwd, list, cache);
+    expect(first.snapshotId).toBeTruthy();
+    const page = await getWorkspaceGitChanges(cwd, { ...list, snapshotId: first.snapshotId, offset: 12_000 }, cache);
+    expect(page.files.map(file => file.path)).toEqual(Array.from({ length: PAGE }, (_, i) => name(12_000 + i)));
+    const match = await getWorkspaceGitChanges(cwd, { ...list, snapshotId: first.snapshotId, query: '😀', offset: 6499 }, cache);
+    expect(match.matchedFiles).toBe(6500);
+    expect(match.files.at(-1)?.path).toBe(name(12_999));
+    expect(status).toHaveBeenCalledOnce();
+  });
+
   it('keeps exact totals for indexes larger than the cache and does not retain partial scans', async () => {
     const { cwd } = setup();
     const name = '目录/'.repeat(350);
@@ -275,7 +292,7 @@ describe('demand-loaded Git pages', () => {
       emit('? partial');
       throw new Error('interrupted');
     }).mockImplementation(async (_, emit) => {
-      for (let i = 0; i < 13_000; i++) emit('? ' + name + i);
+      for (let i = 0; i < 13_000; i++) emit('? ' + i + '/' + name);
     });
     await expect(getWorkspaceGitChanges(cwd, list, cache)).rejects.toThrow('interrupted');
     const [page, first, shared] = await Promise.all([
@@ -285,9 +302,9 @@ describe('demand-loaded Git pages', () => {
     ]);
     expect(page).toMatchObject({ totalFiles: 13_000, offset: 12_000 });
     expect(page.files).toHaveLength(PAGE);
-    expect(page.files[0]?.path).toBe(name + '12000');
+    expect(page.files[0]?.path).toBe('12000/' + name);
     expect(page.snapshotId).toBeUndefined();
-    expect(first.files[0]?.path).toBe(name + '0');
+    expect(first.files[0]?.path).toBe('0/' + name);
     expect(first.snapshotId).toBeUndefined();
     expect(shared).toEqual(first);
     expect(status).toHaveBeenCalledTimes(3);

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { WORKSPACE_GIT_PAGE_SIZE as PAGE, type WorkspaceGitOptions } from '@pi-go/protocol';
 import { GitSnapshots } from './git-snapshots.js';
 import { GitCommand } from './git-command.js';
-import { GIT_INDEX_BUDGET, GitPageIndex, matchesPath, pageOffset, pathQuery } from './git-page-index.js';
+import { changePageCodec, GIT_INDEX_BUDGET, GitPageIndex, matchesPath, pageOffset, pathQuery } from './git-page-index.js';
 import { pathBatches, readStatus, type Change } from './git-status.js';
 
 interface Listing {
@@ -45,7 +45,7 @@ async function scan(
   if (!location) return null;
   const { git, prefix } = location;
   const query = pathQuery(options.query);
-  const rows = retain && new GitPageIndex(matchesPath, PAGE, GIT_INDEX_BUDGET);
+  const rows = retain && new GitPageIndex(matchesPath, PAGE, GIT_INDEX_BUDGET, changePageCodec);
   let totalFiles = 0;
   let matchedFiles = 0;
   let selected: Change[] = [];

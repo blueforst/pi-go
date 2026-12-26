@@ -19,6 +19,43 @@ export function matchesPath(change: Change, query: string) {
   return !query || change.path.toLowerCase().includes(query) || !!change.originalPath?.toLowerCase().includes(query);
 }
 
+interface PageCodec<T> {
+  encode(rows: T[]): string;
+  decode(page: string): T[];
+}
+
+// Git usually lists adjacent paths in the same directory. Store their
+// common prefix once per page. Like Git's -z format, NUL keeps whitespace
+// and quotes literal. Each record has one status byte and two path fields.
+export const changePageCodec: PageCodec<Change> = {
+  encode(rows) {
+    const first = rows[0]!.path;
+    let length = first.length;
+    for (const { path } of rows) {
+      let i = 0;
+      while (i < length && path.charCodeAt(i) === first.charCodeAt(i)) i++;
+      length = i;
+      if (!length) break;
+    }
+    // A UTF-8 buffer cannot round-trip a surrogate pair split across fields.
+    const prefix = first.slice(0, length).replace(/[\ud800-\udbff]$/, '');
+    const fields = [prefix];
+    for (const row of rows) fields.push(row.status + row.path.slice(prefix.length), row.originalPath ?? '');
+    return fields.join('\0');
+  },
+  decode(page) {
+    const fields = page.split('\0');
+    const rows: Change[] = [];
+    for (let i = 1; i < fields.length; i += 2) {
+      const pair = fields[i]!;
+      const row: Change = { path: fields[0]! + pair.slice(1), status: pair[0] as Change['status'] };
+      if (fields[i + 1]) row.originalPath = fields[i + 1];
+      rows.push(row);
+    }
+    return rows;
+  }
+};
+
 // Each page is independent of the rest of Git's output. Retaining sliced
 // strings instead would keep the full stdout chunks alive in V8.
 export class GitPageIndex<T> {
@@ -31,7 +68,8 @@ export class GitPageIndex<T> {
   constructor(
     private readonly matches: (row: T, query: string) => boolean,
     private readonly limit: number,
-    private readonly budget: number
+    private readonly budget: number,
+    private readonly codec: PageCodec<T> = { encode: JSON.stringify, decode: JSON.parse }
   ) {}
 
   add(row: T) {
@@ -43,8 +81,8 @@ export class GitPageIndex<T> {
 
   private flush() {
     if (!this.current.length) return;
-    const json = JSON.stringify(this.current);
-    const length = Buffer.byteLength(json);
+    const encoded = this.codec.encode(this.current);
+    const length = Buffer.byteLength(encoded);
     // Include space for one optional search result, even before its first use.
     this.bytes += length + this.current.length * Uint32Array.BYTES_PER_ELEMENT;
     this.current = [];
@@ -55,7 +93,7 @@ export class GitPageIndex<T> {
     // Buffer.from(string) can pin an entire shared Node slab for the life
     // of this snapshot. Give each retained page exactly its charged bytes.
     const data = Buffer.alloc(length);
-    data.write(json);
+    data.write(encoded);
     this.pages.push(data);
   }
 
@@ -65,7 +103,7 @@ export class GitPageIndex<T> {
   }
 
   private read(page: number): T[] {
-    return JSON.parse(this.pages[page]!.toString());
+    return this.codec.decode(this.pages[page]!.toString());
   }
 
   private async search(query: string) {
