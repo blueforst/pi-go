@@ -1371,7 +1371,8 @@ export class PiGoHostDaemon {
       case 'workspaces.gitCheckout': {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
         if (!ws) throw new Error(`Workspace not found: ${req.params.workspaceId}`);
-        return checkoutWorkspaceGitBranch(ws.path, req.params.branch, Boolean(req.params.create));
+        return checkoutWorkspaceGitBranch(ws.path, req.params.branch, Boolean(req.params.create),
+          (root, change) => this.pool.withWorktreeChange(root, change));
       }
 
       case 'directoryPicker.list': {

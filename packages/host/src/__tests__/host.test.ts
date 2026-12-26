@@ -237,7 +237,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     });
   });
 
-  it('lists and reads workspace files safely while building session branch trees and token usage', () => {
+  it('lists and reads workspace files safely while building session branch trees and token usage', async () => {
     const wsDir = makeTempDir('pigo-ws-inspect-');
     const sessDir = makeTempDir('pigo-sess-tree-');
     cleanups.push(() => {
@@ -288,15 +288,15 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     execFileSync('git', ['add', '.'], { cwd: wsDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'init commit'], { cwd: wsDir, stdio: 'ignore' });
 
-    const initialBranches = getWorkspaceGitBranches(wsDir);
+    const initialBranches = await getWorkspaceGitBranches(wsDir);
     expect(initialBranches.isGitRepo).toBe(true);
     expect(initialBranches.currentBranch).toBe('main');
     expect(initialBranches.recentCommits[0]?.subject).toBe('init commit');
 
-    const switched = checkoutWorkspaceGitBranch(wsDir, 'feat/demo', true);
+    const switched = await checkoutWorkspaceGitBranch(wsDir, 'feat/demo', true);
     expect(switched.currentBranch).toBe('feat/demo');
     expect(switched.local.map((b) => b.name)).toContain('main');
-    expect(() => checkoutWorkspaceGitBranch(wsDir, '--bad-flag', false)).toThrow(/无效的分支名/);
+    await expect(checkoutWorkspaceGitBranch(wsDir, '--bad-flag', false)).rejects.toThrow(/无效的分支名/);
   });
 
   it('completes full Client <-> Relay <-> Headless Host 8-char code pair + SAS approval + E2EE RPC roundtrip', async () => {

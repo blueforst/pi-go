@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { cliCommand, findExecutable, supportsAgentSettled } from './cli-command.js';
+import { containsPath, workerPath } from './workspace/paths.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -84,6 +85,7 @@ export interface ActiveWorkerInfo {
 
 export class SessionPool {
   private readonly workers = new Map<string, WorkerEntry>();
+  private readonly switchingWorktrees = new Set<string>();
   // A graceful stop releases pool capacity immediately. File mutation must
   // still wait for every previous process using that session to exit.
   private readonly exiting = new Map<string, Set<Promise<void>>>();
@@ -242,8 +244,36 @@ export class SessionPool {
     return out;
   }
 
+  async withWorktreeChange<T>(root: string, action: () => Promise<T>): Promise<T> {
+    const realRoot = fs.realpathSync.native(root);
+    for (const other of this.switchingWorktrees) {
+      if (containsPath(realRoot, other) || containsPath(other, realRoot)) {
+        throw new Error('WORKSPACE_BUSY: 此仓库正在切换分支');
+      }
+    }
+    for (const worker of this.workers.values()) {
+      if (this.isWorkerBusy(worker) && containsPath(realRoot, workerPath(worker.cwd))) {
+        throw new Error('WORKSPACE_BUSY: 此仓库有正在运行的会话，请等待结束后再切换分支');
+      }
+    }
+    this.switchingWorktrees.add(realRoot);
+    try {
+      return await action();
+    } finally {
+      this.switchingWorktrees.delete(realRoot);
+    }
+  }
+
+  private requireStableWorktree(cwd: string): void {
+    if (!this.switchingWorktrees.size) return;
+    const target = workerPath(cwd);
+    for (const root of this.switchingWorktrees) {
+      if (containsPath(root, target)) throw new Error('WORKSPACE_BUSY: 正在切换分支，请稍后重试');
+    }
+  }
+
   get busyWorkerCount(): number {
-    let count = this.awaitingFileStop.size;
+    let count = this.awaitingFileStop.size + this.switchingWorktrees.size;
     for (const worker of this.workers.values()) {
       if (this.isWorkerBusy(worker)) count++;
     }
@@ -477,6 +507,7 @@ export class SessionPool {
     if (this.isStoppingForFileChange(sessionId)) throw new Error('SESSION_BUSY: 正在等待 Pi 会话进程退出');
     const create = Boolean(opts?.create);
     const existing = this.workers.get(sessionId);
+    this.requireStableWorktree(existing?.cwd ?? cwd);
     if (existing) {
       const deadReal =
         !existing.mockMode &&
@@ -531,6 +562,7 @@ export class SessionPool {
       sessionFile = lookup.match.filePath;
       if (lookup.match.cwd && fs.existsSync(lookup.match.cwd)) {
         effectiveCwd = path.resolve(lookup.match.cwd);
+        this.requireStableWorktree(effectiveCwd);
       }
     }
 
