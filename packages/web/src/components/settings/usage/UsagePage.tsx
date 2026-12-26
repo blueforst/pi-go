@@ -129,6 +129,17 @@ function ConnectedUsage({ hostId, name }: { hostId: string; name: string }) {
     return () => window.clearTimeout(timer);
   }, [usageRevision, loading, load]);
   useEffect(() => {
+    if (loading || error || !data?.nextBoundaryAt || data.range !== range) return;
+    // Use the Host's elapsed time, independent of the viewer's clock and
+    // time zone. No polling between calendar changes or while hidden.
+    const delay = Date.parse(data.nextBoundaryAt) - Date.parse(data.generatedAt);
+    if (!(delay > 0 && delay <= 26 * 3_600_000)) return;
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState === 'visible') load(true);
+    }, Math.max(1000, delay + 100));
+    return () => window.clearTimeout(timer);
+  }, [data, loading, error, range, load]);
+  useEffect(() => {
     const onVisibility = () => { if (document.visibilityState === 'visible') load(false); };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);

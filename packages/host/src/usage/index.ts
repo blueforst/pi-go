@@ -35,7 +35,8 @@ export class HostUsageIndex {
     const cache = this.cached;
     const age = cache ? now.getTime() - Date.parse(cache.snapshot.generatedAt) : Infinity;
     if (!this.pending && (refresh || cache?.generation !== this.generation ||
-        age < 0 || age >= 30_000 || cache.snapshot.today !== localDay(now))) {
+        age < 0 || age >= 30_000 || cache.snapshot.today !== localDay(now) ||
+        (range === 1 && new Date(cache.snapshot.generatedAt).getHours() !== now.getHours()))) {
       const generation = this.generation;
       const read = scanUsage(this.reader, now)
         .then(snapshot => {

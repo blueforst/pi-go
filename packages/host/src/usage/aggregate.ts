@@ -218,8 +218,11 @@ export function usageReport(snapshot: Snapshot, range: UsageRange): HostUsageRep
       });
     }
   }
+  // Let the Host resolve local calendar changes, including 23/25-hour days.
+  const next = new Date(generatedAt);
+  next.setHours(range === 1 ? next.getHours() + 1 : 24, 0, 0, 0);
   return {
-    generatedAt, timeZone, range, startDate: iso(start), endDate: iso(today),
+    generatedAt, nextBoundaryAt: next.toISOString(), timeZone, range, startDate: iso(start), endDate: iso(today),
     totals: total.totals, sessions: total.sessions.size, turns: total.turns, activeDays, peakDay, calendar,
     currentStreak: previous !== undefined && previous >= today - 1 ? streak : 0, longestStreak,
     trend, models, providers: providerGroups(total.models), diagnostics

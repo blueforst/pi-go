@@ -68,6 +68,7 @@ export async function checkUsage(browser, host, width, until) {
     }
   };
   let reject = false;
+  let rollover = false;
   let held;
   let release;
   const original = host.runRpc;
@@ -78,6 +79,10 @@ export async function checkUsage(browser, host, width, until) {
       throw new Error('模拟统计读取失败');
     }
     const result = await original.call(this, req, device);
+    if (rollover) {
+      rollover = false;
+      return { ...result, nextBoundaryAt: new Date(Date.parse(result.generatedAt) + 900).toISOString() };
+    }
     if (req.params.range === 1) {
       // Simulate a Host at 16:15 in China, independently of the test machine.
       return { ...result, timeZone: 'Asia/Shanghai', generatedAt: result.endDate + 'T08:15:00Z' };
@@ -149,6 +154,11 @@ export async function checkUsage(browser, host, width, until) {
     assert(await report.locator('.usage-weeks button').nth(51).evaluate(el => el === document.activeElement));
     await button('每日').click();
     await button('费用').click();
+    const unpriced = legend.filter({ hasText: 'local-model' });
+    await unpriced.click();
+    await report.getByText('所选模型没有记录费用', { exact: true }).waitFor();
+    assert.equal(await curves.count(), 0);
+    await unpriced.click();
     const slider = report.getByRole('slider');
     await slider.focus();
     await page.keyboard.press('Home');
@@ -206,11 +216,36 @@ export async function checkUsage(browser, host, width, until) {
     await host.runRpc({ method: 'sessions.delete', params: { sessionId: activeId } }, 'other-device');
     await live.waitFor({ state: 'hidden' });
     await ready();
+    // A quiet Host should roll over without a session event or a manual reload.
+    // Also check a selected model below the top four in a different metric.
+    const extra = host.indexer.createSessionFile('prices-' + width, dir);
+    for (let i = 0; i < 5; i++) {
+      appendFileSync(extra, JSON.stringify({ type: 'message', id: 'priced-' + i, timestamp: new Date().toISOString(),
+        message: { role: 'assistant', provider: 'fixture', model: 'extra-' + i, usage: { input: 40, cost: 10 + i } }
+      }) + '\n');
+    }
+    await button('刷新使用统计').click();
+    await ready();
+    assert.equal(await legend.count(), 5);
+    const pinned = legend.filter({ hasText: 'GLM-5.1' });
+    await pinned.click();
+    await button('费用').click();
+    assert.equal(await curves.count(), 1, 'cost ranking dropped the selected model');
+    assert.equal(await pinned.getAttribute('aria-pressed'), 'true');
+    await pinned.click();
+    assert.equal(await legend.filter({ hasText: 'extra-' }).count(), 4);
+    rollover = true;
+    await button('刷新使用统计').click();
+    await ready();
+    unlinkSync(extra);
+    await report.getByText('extra-4', { exact: true }).first().waitFor({ state: 'hidden' });
+    await ready();
+    assert.equal(await legend.count(), 3);
     unlinkSync(file);
     await button('刷新使用统计').click();
     await page.getByText('所选时段暂无模型用量').waitFor();
     assert.deepEqual(errors, []);
-    console.log('PASS', width + 'px Host usage: totals, search, heatmap, trend, models, stale ranges, retry, dark theme, live updates and deletion');
+    console.log('PASS', width + 'px Host usage: totals, search, heatmap, trend, filters, missing prices, stale ranges, rollover, updates and deletion');
   } catch (error) {
     await snap('error');
     throw error;

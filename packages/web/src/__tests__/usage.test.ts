@@ -48,6 +48,10 @@ describe('usage activity in the Host time zone', () => {
     expect(lines[4]?.name).toBe('其他模型');
     expect(lines.reduce((n, l) => n + l.values[0]!.totalTokens, 0)).toBe(126);
     expect(trendSeries(report, 'totalCost')[0]?.name).toBe('p0/same');
+    const filtered = trendSeries(report, 'totalCost', lines.map(line => line.key));
+    expect(filtered.map(line => line.name)).toEqual(lines.map(line => line.name));
+    expect(filtered[0]?.values[0]?.totalCost).toBe(2);
+    expect(filtered.at(-1)?.values[0]?.totalCost).toBe(40);
   });
 
   it('keeps each model color when the cost and call rankings differ from token ranking', () => {

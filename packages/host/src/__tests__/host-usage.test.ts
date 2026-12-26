@@ -84,6 +84,19 @@ describe('usage of current Host', () => {
     expect((await index.report(7)).currentStreak).toBe(0);
   });
 
+  it('uses the next Host-local hour or midnight even when an earlier report is still cached', async () => {
+    now = new Date(2026, 2, 8, 0, 59, 59);
+    const tomorrow = new Date(2026, 2, 9, 0, 0, 0).toISOString();
+    expect((await index.report(7)).nextBoundaryAt).toBe(tomorrow);
+    expect((await index.report(1)).nextBoundaryAt).toBe(new Date(2026, 2, 8, 1).toISOString());
+    now = new Date(2026, 2, 8, 1, 0, 1);
+    expect((await index.report(1)).nextBoundaryAt).toBe(new Date(2026, 2, 8, 2).toISOString());
+    now = new Date(2026, 2, 8, 23, 59, 59);
+    expect((await index.report(1)).nextBoundaryAt).toBe(tomorrow);
+    now = new Date(2026, 2, 9, 0, 0, 1);
+    expect((await index.report(7)).endDate).toBe('2026-03-09');
+  });
+
   it('picks up appends, replacements, deletions and repairs without double counting', async () => {
     const file = write('log', response('first'));
     const scan = vi.spyOn(SessionUsageReader.prototype, 'scan');

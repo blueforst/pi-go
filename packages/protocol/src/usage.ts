@@ -89,6 +89,8 @@ export interface UsageBucket extends UsageActivity {
 
 export interface HostUsageReport {
   generatedAt: string;
+  /** Next Host-local hour for today, midnight for longer ranges. */
+  nextBoundaryAt?: string;
   timeZone: string;
   range: UsageRange;
   startDate: string;

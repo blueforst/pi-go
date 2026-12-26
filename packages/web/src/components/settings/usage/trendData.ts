@@ -26,14 +26,20 @@ export function elapsedTrend({ trend, range, generatedAt, timeZone }: Pick<HostU
   }
 }
 
-export function trendSeries(report: Pick<HostUsageReport, 'trend' | 'models'>, metric: Metric) {
+export function trendSeries(report: Pick<HostUsageReport, 'trend' | 'models'>, metric: Metric, pinned?: string[]) {
   const models = report.models;
-  const order = models.map((_, i) => i).sort((a, b) => models[b]![metric] - models[a]![metric]);
+  // While a filter is active, preserve the model grouping across metrics.
+  // Otherwise a model can silently move into or out of the aggregate line.
+  const keys = models.map(m => JSON.stringify([m.provider, m.model, m.other]));
+  const priority = new Map(pinned?.map((key, i) => [key, i]));
+  const rank = (i: number) => priority.get(keys[i]!) ?? priority.size;
+  const order = models.map((_, i) => i).sort((a, b) =>
+    rank(a) - rank(b) || models[b]![metric] - models[a]![metric]);
   const visible = order.length > 5 ? 4 : order.length;
   const lines = order.slice(0, visible).map(index => ({
-    name: modelLabel(models[index]!, models), color: seriesColor(index), values: report.trend.map(blank)
+    key: keys[index]!, name: modelLabel(models[index]!, models), color: seriesColor(index), values: report.trend.map(blank)
   }));
-  if (order.length > visible) lines.push({ name: '其他模型', color: colors.at(-1)!, values: report.trend.map(blank) });
+  if (order.length > visible) lines.push({ key: 'other', name: '其他模型', color: colors.at(-1)!, values: report.trend.map(blank) });
   const lineByModel = new Map(order.map((id, i) => [id, Math.min(i, visible)]));
   report.trend.forEach((bucket, b) => {
     for (const [id, tokens, cost, requests, priced] of bucket.series) {
