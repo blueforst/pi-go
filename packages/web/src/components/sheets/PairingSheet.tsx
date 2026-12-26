@@ -1,59 +1,50 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from '@phosphor-icons/react';
 import { relayAddress } from '../../lib/connectionAddress';
 import { platformBridge } from '../../lib/runtime';
 import { useAppFields } from '../../store/useAppFields';
+import { usePairingAttempt } from '../usePairingAttempt';
 import { SheetFrame, type SheetProps } from './SheetFrame';
 
 export function PairingSheet({ closing, close }: SheetProps) {
-  const { relayUrl, setRelayUrl, prefillPairCode, clearPrefillPairCode, pairHostWithShortCode } = useAppFields(
-    'relayUrl', 'setRelayUrl', 'prefillPairCode', 'clearPrefillPairCode', 'pairHostWithShortCode'
+  const { relayUrl, setRelayUrl, pairingHint, clearPairingHint, pairHostWithShortCode } = useAppFields(
+    'relayUrl', 'setRelayUrl', 'pairingHint', 'clearPairingHint', 'pairHostWithShortCode'
   );
   const native = platformBridge.kind !== 'web';
-  const [pairRelay, setPairRelay] = useState(relayUrl);
-  const [pairCode, setPairCode] = useState('');
+  const [link, setLink] = useState(pairingHint);
+  const [overrideRelay, setOverrideRelay] = useState<string | null>(null);
+  const pairRelay = overrideRelay ?? link?.relayUrl ?? relayUrl;
+  const [pairCode, setPairCode] = useState(pairingHint?.code ?? '');
   const [pairSas, setPairSas] = useState<string | null>(null);
-  const pairAttempt = useRef<AbortController | null>(null);
+  const { begin, cancel } = usePairingAttempt(!closing);
   const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!closing && prefillPairCode) {
-      setPairCode(prefillPairCode);
-      clearPrefillPairCode();
-    }
-  }, [closing, prefillPairCode, clearPrefillPairCode]);
-
-  useEffect(() => {
-    if (!closing) {
-      setPairRelay(relayUrl);
-    } else {
+    if (closing) {
+      setLink(null);
+      setOverrideRelay(null);
       setPairCode('');
       setPairSas(null);
       setPairBusy(false);
       setPairError(null);
+    } else if (pairingHint) {
+      setLink(pairingHint);
+      setPairCode(pairingHint.code);
+      clearPairingHint();
     }
-  }, [closing, relayUrl]);
-
-  // Escape, backdrop, navigation and unmount all end a pending pairing.
-  useLayoutEffect(() => {
-    if (closing) return;
-    return () => {
-      pairAttempt.current?.abort();
-      pairAttempt.current = null;
-    };
-  }, [closing]);
+  }, [closing, pairingHint, clearPairingHint]);
 
   // Includes identity lookup, before the transport starts its own timer.
   useEffect(() => {
     if (!pairBusy) return;
     const timer = window.setTimeout(() => {
-      pairAttempt.current?.abort();
+      cancel();
       setPairBusy(false);
       setPairError('连接超时：中继没有响应，请确认配对码未过期、Relay 地址可达');
     }, 20000);
     return () => window.clearTimeout(timer);
-  }, [pairBusy]);
+  }, [pairBusy, cancel]);
 
   const startPair = async () => {
     if (pairBusy) return;
@@ -61,35 +52,36 @@ export function PairingSheet({ closing, close }: SheetProps) {
       setPairError('请输入宿主机显示的 8 位配对码');
       return;
     }
-    const attempt = new AbortController();
-    pairAttempt.current?.abort();
-    pairAttempt.current = attempt;
+    const signal = begin();
     setPairError(null);
     setPairBusy(true);
     try {
-      const usedRelayUrl = relayAddress(native ? pairRelay : relayUrl);
+      const usedRelayUrl = relayAddress(pairRelay);
       if (!usedRelayUrl) throw new Error('请输入有效的 Relay 地址，例如 https://pi.example.com');
       await pairHostWithShortCode({
-        signal: attempt.signal,
+        signal,
         relayUrl: usedRelayUrl,
         code: pairCode,
+        expectedHostSignPub: link?.expectedHostSignPub,
         onSasReady: (sas) => {
           setPairBusy(false);
           setPairSas(sas);
         },
         onPaired: () => {
-          if (native) setRelayUrl(usedRelayUrl);
+          if (native || link) setRelayUrl(usedRelayUrl);
           setPairBusy(false);
           close();
         },
         onError: (msg) => {
           setPairBusy(false);
           setPairSas(null);
-          setPairError(msg || '连接中继失败，请检查网络后重试');
+          setPairError(msg?.includes('Host public key mismatch')
+            ? '主机身份不匹配，已停止配对。请从目标宿主机重新获取链接。'
+            : msg || '连接中继失败，请检查网络后重试');
         }
       });
     } catch (err) {
-      if (attempt.signal.aborted) return;
+      if (signal.aborted) return;
       setPairBusy(false);
       setPairError(err instanceof Error ? err.message : '配对码格式错误');
     }
@@ -116,6 +108,9 @@ export function PairingSheet({ closing, close }: SheetProps) {
           <div className="text-xs dsh-text-sec">
             在宿主机运行 <code className="dsh-inline-code whitespace-nowrap">pi-go pair</code>，输入一次性 8 位配对码即可绑定：
           </div>
+          {link && !native && (
+            <div className="text-xs dsh-text-sec break-all">Relay · {pairRelay}</div>
+          )}
           {native && (
             <label className="block space-y-1">
               <span className="text-xs font-medium">自托管 Relay 地址</span>
@@ -127,7 +122,7 @@ export function PairingSheet({ closing, close }: SheetProps) {
                 placeholder="https://pi.example.com"
                 autoCapitalize="none"
                 spellCheck={false}
-                onChange={(e) => { setPairRelay(e.target.value); setPairError(null); }}
+                onChange={(e) => { setOverrideRelay(e.target.value); setPairError(null); }}
                 className="w-full rounded-xl px-3 py-2 text-sm font-mono focus:outline-none"
                 style={{ background: 'var(--dsh-pill-bg)' }}
               />

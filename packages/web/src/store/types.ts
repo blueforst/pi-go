@@ -1,3 +1,4 @@
+import type { PairingHint } from '../lib/pairingLink';
 import type {
   HostDiskUsageResult,
   HostRpcMessage,
@@ -232,7 +233,7 @@ export interface AppState {
 
   // Relay & Devices & Plugins
   relayUrl: string;
-  prefillPairCode: string;
+  pairingHint: PairingHint | null;
   trustedDevices: TrustedDeviceSummary[];
   hostFleetDeviceSync: boolean;
   relayFleetSyncEnabled: boolean;
@@ -351,7 +352,7 @@ export interface AppState {
   toggleSteerMode: () => void;
   setActiveSheet: (s: null | 'features' | 'pair' | 'picker' | 'mermaid', svg?: string) => void;
   setRelayUrl: (url: string) => void;
-  clearPrefillPairCode: () => void;
+  clearPairingHint: () => void;
   // Chat interactions
   pendingDraftRestore: { hostId: string; chatId: string; text: string; seq: number; force?: boolean; focus?: boolean } | null;
   clearPendingDraftRestore: () => void;

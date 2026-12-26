@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { checkLocalPairing } from './check-local-pairing.mjs';
 
 const executablePath = [
   process.env.PI_GO_CHROMIUM, '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome',
@@ -72,10 +73,25 @@ async function checkViewport(browser, relay, host, config, width) {
     await button('设置').click();
   };
   try {
-    const { pairLink } = host.startPairWindow(90);
+    let { pairLink } = host.startPairWindow(90);
     const origin = new URL(pairLink).origin;
     // Prevent accidental contact with external providers during this test.
     await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    if (mobile) {
+      // A link pinned to another Host must not bind or overwrite Relay preferences.
+      const link = new URL(pairLink);
+      const payload = JSON.parse(Buffer.from(link.hash.slice('#pair='.length), 'base64url').toString());
+      const { generateIdentityKeyPair } = await import('../packages/protocol/dist/index.js');
+      payload.hostSignPub = generateIdentityKeyPair().publicKey;
+      link.hash = 'pair=' + Buffer.from(JSON.stringify(payload)).toString('base64url');
+      await page.goto(link.href);
+      await button('连接并绑定宿主机').click();
+      await page.getByText(/主机身份不匹配|Host public key mismatch/).first().waitFor();
+      assert.equal(await page.evaluate(() => localStorage.getItem('pigo_paired_hosts_v1')), null);
+      assert.equal(await page.evaluate(() => localStorage.getItem('pigo_relay_url')), null);
+      await page.goto('about:blank');
+      pairLink = host.startPairWindow(90).pairLink;
+    }
     await page.goto(pairLink);
     await button('连接并绑定宿主机').click();
     await until(() => relay.clients.size === 1 && host.peers.size === 1, 'pairing');
@@ -163,6 +179,20 @@ async function checkViewport(browser, relay, host, config, width) {
         const path = join(agent, String(width), '临时 项目');
         assert(existsSync(path));
         assert.equal(host.store.listWorkspaces().filter(w => w.path === path).length, 1);
+      }
+      if (name === '远程主机' && !mobile) {
+        // The previous link and its pin should not leak into a manual pairing.
+        const previous = [...relay.clients][0].ws;
+        const { code } = host.startPairWindow(90);
+        await button('＋ 连接新主机（8 位码 / 扫码 / 链接）').click();
+        const enterCode = page.getByLabel('8 位配对码');
+        assert.equal(await enterCode.inputValue(), '');
+        await enterCode.fill(code);
+        await button('连接并绑定宿主机').click();
+        await enterCode.waitFor({ state: 'hidden' });
+        await until(() => relay.clients.size === 1 && [...relay.clients][0].ws !== previous && host.peers.size === 1, 'manual pairing');
+        await page.getByText(/部分 Pi 配置读取失败/).first().waitFor();
+        assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('pigo_paired_hosts_v1')).length), 1);
       }
       if (name === '插件') {
         await page.getByTitle('配置 Magic Context').first().click();
@@ -291,8 +321,12 @@ try {
       host = new PiGoHostDaemon({
         store, piConfig: config, indexer: new ReadOnlySessionIndexer(join(dir, 'sessions')), forceMockPi: true
       });
-      await host.start();
+      const { listenPort } = await host.start();
       await until(() => relay.getHubSnapshot().hosts.length === 1, 'Host registration');
+      if (width === 1380) {
+        await checkLocalPairing(browser, 'http://127.0.0.1:' + port, listenPort);
+        await until(() => host.peers.size === 0 && relay.clients.size === 0, 'desktop disconnect');
+      }
       await checkViewport(browser, relay, host, config, width);
     } finally {
       await host?.stop();

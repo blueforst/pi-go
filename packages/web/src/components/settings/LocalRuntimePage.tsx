@@ -1,4 +1,5 @@
 import { useAppFields, useHostInfo } from '../../store/useAppFields';
+import { usePairingAttempt } from '../usePairingAttempt';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { useEffect, useState } from 'react';
 import {
@@ -38,6 +39,7 @@ export function LocalRuntimePage() {
   const [desktopHostRelayDraft, setDesktopHostRelayDraft] = useState('');
   const [desktopHostSecretDraft, setDesktopHostSecretDraft] = useState('');
   const [desktopAdvancedOpen, setDesktopAdvancedOpen] = useState(false);
+  const { begin } = usePairingAttempt();
   const [pairingLocal, setPairingLocal] = useState(false);
   const [hostFromRelay, setHostFromRelay] = useState(false);
   const [hostDownloadRelay, setHostDownloadRelay] = useState('');
@@ -53,11 +55,14 @@ export function LocalRuntimePage() {
 
   const connectLocalHost = async () => {
     if (!platformBridge.pairLocalHost || pairingLocal) return;
+    const signal = begin();
     setPairingLocal(true);
     try {
       const pair = await platformBridge.pairLocalHost();
+      if (signal.aborted) return;
       if (!isLocalHostRoute(pair.directUrl) || !pair.hostSignPub) throw new Error('本机 Host 返回的配对信息无效');
       await pairHostWithShortCode({
+        signal,
         relayUrl: pair.directUrl,
         code: pair.code,
         expectedHostSignPub: pair.hostSignPub,
@@ -68,6 +73,7 @@ export function LocalRuntimePage() {
         }
       });
     } catch (err) {
+      if (signal.aborted) return;
       setPairingLocal(false);
       showToast(`本机连接失败：${err instanceof Error ? err.message : String(err)}`);
     }

@@ -1,3 +1,4 @@
+import type { TransportCallbacks } from '../lib/transport';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
 
@@ -63,6 +64,56 @@ describe('R08: multi-host Relay URL isolation and stale hydration guard', () => 
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('keeps a verified connection during presence refreshes and nonfatal Relay notices', async () => {
+    const toast = vi.fn();
+    let callbacks!: TransportCallbacks;
+    vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockImplementation(async params => { callbacks = params.callbacks; });
+    vi.spyOn(liveTransport, 'isConnected', 'get').mockReturnValue(true);
+    vi.spyOn(liveTransport, 'targetHostId', 'get').mockReturnValue('host-a');
+    await useAppStore.getState().connectSavedHost('host-a');
+    useAppStore.setState({
+      connectedHostId: 'host-a', showToast: toast,
+      hosts: useAppStore.getState().hosts.map(h => h.id === 'host-a' ? { ...h, status: 'online', shortStatus: '已连接' } : h)
+    });
+    callbacks.onPresence?.(['host-a']);
+    expect(useAppStore.getState().hosts[0]?.status).toBe('online');
+    callbacks.onError?.('Relay notice');
+    expect(useAppStore.getState().connectedHostId).toBe('host-a');
+    expect(toast).toHaveBeenCalledWith('Relay notice');
+  });
+
+  it('releases connection-owned busy flags immediately on disconnect and ignores stale close events', async () => {
+    let callbacks!: TransportCallbacks;
+    vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockImplementation(async params => { callbacks = params.callbacks; });
+    await useAppStore.getState().connectSavedHost('host-a');
+    const first = callbacks;
+    useAppStore.setState({
+      connectedHostId: 'host-a', hostPiLoading: true, hostPiUpdating: true, diskUsageLoading: true,
+      piSettingsLoading: true, piSettingsSaving: true, providerSaving: true, hostFleetSyncSaving: true
+    });
+    first.onDisconnected?.('offline', false);
+    expect(useAppStore.getState()).toMatchObject({
+      connectedHostId: null, hostPiLoading: false, hostPiUpdating: false, diskUsageLoading: false,
+      piSettingsLoading: false, piSettingsSaving: false, providerSaving: false, hostFleetSyncSaving: false
+    });
+    await useAppStore.getState().connectSavedHost('host-b');
+    useAppStore.setState({ activeHostId: 'host-b', connectedHostId: 'host-b', piSettingsSaving: true });
+    first.onDisconnected?.('stale', false);
+    expect(useAppStore.getState()).toMatchObject({ connectedHostId: 'host-b', piSettingsSaving: true });
+  });
+
+  it('reports a device identity failure without leaving a Host stuck in connecting', async () => {
+    const toast = vi.fn();
+    useAppStore.setState({ showToast: toast });
+    const { platformBridge } = await import('../lib/runtime');
+    vi.spyOn(platformBridge, 'getOrCreateIdentity').mockRejectedValue(new Error('identity unavailable'));
+    const connect = vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockResolvedValue(undefined);
+    await useAppStore.getState().connectSavedHost('host-a');
+    expect(connect).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('identity unavailable'));
+    expect(useAppStore.getState().hosts[0]?.status).toBe('offline');
   });
 
   it('persists each host actual client-reachable Relay URL rather than overwriting with global relayUrl or container internal URL', async () => {

@@ -1,7 +1,10 @@
+import { parsePairingLink } from '../lib/pairingLink';
 import type { ProviderSnapshot } from './providerActions';
 import { isPendingChatId } from './sessionSelectors';
 import { create } from 'zustand';
-import { createHostActions, initialHostState } from './hostActions';
+import { createHostActions } from './hostActions';
+import { idleHostRequests, initialHostState } from './hostState';
+import { createConnections } from './connectionActions';
 import { rebindComposerDraft, restoreComposerDraft, setComposerDraft } from './composerDrafts';
 import { liveTailSize, mergeHistoryPage, trimInactiveHistories, type HistorySnapshot, type HistoryDelta } from './sessionHistory';
 export {
@@ -9,19 +12,12 @@ export {
   countTurnSteps, turnStepWeight
 } from './sessionHistory';
 import {
-  base64UrlToBytes,
-  bytesToUtf8,
   clampThinkingLevel,
-  normalizeShortCode,
   isTerminalSessionEvent,
-  type DiscoveredRelayHost,
   type HostUpdateStatus,
   type MagicContextConfigResult,
-  type PairingLinkPayload,
-  type PiRuntimeInfo,
   type HostRpcMessage,
   type PiSettingsState,
-  type PiUpdateResult,
   type SlashCommandInfo,
   type TrustedDeviceSummary
 } from '@pi-go/protocol';
@@ -261,8 +257,7 @@ function bufferEarlySessionEvent(msg: SessionEventMessage): void {
   }
 }
 
-let connectAttemptSeq = 0;
-let pairRequestSeq = 0;
+const connections = createConnections(liveTransport, platformBridge, cancelHydration);
 let desktopEnvRequestSeq = 0;
 let hydrationSeq = 0;
 let hydrationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -678,70 +673,6 @@ async function saveSessionEdit(
   }
 }
 
-function applyDiscoveredHosts(
-  curHosts: HostItem[],
-  relayUrl: string,
-  discovered: DiscoveredRelayHost[] | undefined,
-  opts?: { activeTargetHostId?: string | null; connectedHostId?: string | null }
-): { hosts: HostItem[]; newlyDiscovered: DiscoveredRelayHost[] } {
-  if (!discovered || discovered.length === 0) {
-    return { hosts: curHosts, newlyDiscovered: [] };
-  }
-  const cleanRelay = relayUrl.trim().replace(/\/+$/, '');
-  const byId = new Map(curHosts.map((h) => [h.id, h]));
-  const nextHosts = [...curHosts];
-  const newlyDiscovered: DiscoveredRelayHost[] = [];
-
-  for (const d of discovered) {
-    if (!d?.hostId || !d?.hostSignPub) continue;
-    const existing = byId.get(d.hostId);
-    if (!existing) {
-      const item: HostItem = {
-        id: d.hostId,
-        name: d.hostName || d.hostId,
-        hostSignPub: d.hostSignPub,
-        relayUrl: cleanRelay,
-        status: 'online',
-        shortStatus: '同 Relay 自动发现 · 在线',
-        detail: `${d.platform ? `${d.platform} · ` : ''}同 Relay 自动发现`,
-        workspaces: [],
-        chats: []
-      };
-      const saved = savePairedHost({
-        hostId: d.hostId,
-        hostName: item.name,
-        hostSignPub: d.hostSignPub,
-        relayUrl: cleanRelay
-      }, true);
-      if (!saved) continue;
-      nextHosts.push(item);
-      byId.set(d.hostId, item);
-      newlyDiscovered.push(d);
-    } else {
-      if ((existing.relayUrl && existing.relayUrl !== cleanRelay) ||
-          (existing.hostSignPub && existing.hostSignPub !== d.hostSignPub)) continue;
-      const idx = nextHosts.findIndex((h) => h.id === d.hostId);
-      if (idx >= 0) {
-        const isConnectingTarget =
-          opts?.activeTargetHostId === d.hostId && opts?.connectedHostId !== d.hostId;
-        nextHosts[idx] = {
-          ...existing,
-          name: d.hostName || existing.name,
-          hostSignPub: d.hostSignPub || existing.hostSignPub,
-          relayUrl: existing.relayUrl || cleanRelay,
-          status: isConnectingTarget ? 'connecting' : 'online',
-          shortStatus: isConnectingTarget
-            ? '在线 · 握手中…'
-            : existing.id === opts?.connectedHostId
-              ? existing.shortStatus
-              : '在线'
-        };
-      }
-    }
-  }
-  return { hosts: nextHosts, newlyDiscovered };
-}
-
 export const useAppStore = create<AppState>((set, get) => ({
   themePref: 'light',
   accentSource: 'preset',
@@ -784,7 +715,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearPendingDraftRestore: () => set({ pendingDraftRestore: null }),
 
   relayUrl: platformBridge.defaultRelayUrl(),
-  prefillPairCode: '',
+  pairingHint: null,
   enabledPlugins: loadEnabledPlugins(),
   clientUpdate: createInitialClientUpdateStatus(platformBridge.kind),
   desktopEnv: null,
@@ -802,20 +733,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // 1. Handle one-click pair link hash `#pair=<base64url>`
     if (typeof window !== 'undefined' && window.location.hash.startsWith('#pair=')) {
-      const encoded = window.location.hash.slice('#pair='.length).trim();
-      if (encoded) {
-        try {
-          const payload = JSON.parse(bytesToUtf8(base64UrlToBytes(encoded))) as Partial<PairingLinkPayload>;
-          if (payload.relayUrl) {
-            get().setRelayUrl(payload.relayUrl);
-          }
-          if (payload.code) {
-            set({ prefillPairCode: payload.code.toUpperCase(), activeSheet: 'pair' });
-          }
-          window.history.replaceState(null, '', window.location.pathname + window.location.search);
-        } catch {
-          // ignore malformed hash
-        }
+      const pairingHint = parsePairingLink(window.location.hash, get().relayUrl);
+      if (pairingHint) set({ pairingHint, activeSheet: 'pair' });
+      else get().showToast('配对链接无效，请重新获取');
+      try {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } catch {
+        // Some embedded pages do not support changing the history entry.
       }
     }
 
@@ -848,9 +772,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     // The desktop owns the local process. Wait for the user to start it instead
     // of opening a failing socket and backing off for up to 30 seconds.
     if (isLocalHostRoute(first.relayUrl) && platformBridge.localHostStatus) {
-      const attempt = connectAttemptSeq;
+      const attempt = connections.attemptId;
       const local = await platformBridge.localHostStatus().catch(() => null);
-      if (attempt !== connectAttemptSeq || get().activeHostId !== first.hostId) return;
+      if (attempt !== connections.attemptId || get().activeHostId !== first.hostId) return;
       if (local && !local.running) {
         set(s => ({
           hosts: s.hosts.map(h => h.id === first.hostId
@@ -935,96 +859,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().checkClientUpdate({ silent: true });
     } else if (evt.target === 'host' && liveTransport.isConnected) {
       void get().fetchHostUpdateStatus();
-    }
-  },
-
-  fetchHostUpdateStatus: async () => {
-    if (!liveTransport.isConnected) return null;
-    try {
-      const status = await liveTransport.rpc<HostUpdateStatus>({ method: 'host.updateStatus' });
-      set({ hostUpdate: status });
-      return status;
-    } catch {
-      return null;
-    }
-  },
-
-  checkHostUpdate: async (applyIfAvailable = false) => {
-    if (!liveTransport.isConnected) {
-      get().showToast('当前未连接到宿主机');
-      return null;
-    }
-    try {
-      const status = await liveTransport.rpc<HostUpdateStatus>({
-        method: 'host.checkUpdate',
-        params: { applyIfAvailable }
-      });
-      set({ hostUpdate: status });
-      if (status.state === 'staged') {
-        get().showToast(`宿主机新版本 v${status.stagedVersion} 已下载验签就绪`);
-      } else if (status.state === 'waiting_idle') {
-        get().showToast(`宿主机新版本已就绪，将在当前会话空闲后自动重启切换`);
-      } else if (status.state === 'restarting') {
-        get().showToast(`宿主机正在切换到新版本并重启…`);
-      } else if (status.state === 'disabled') {
-        get().showToast(status.lastError || '宿主机未配置离线发布签名公钥');
-      } else if (status.state === 'error') {
-        get().showToast(status.lastError || '检查宿主机更新失败');
-      } else {
-        get().showToast(`宿主机已是最新版本 v${status.currentVersion}`);
-      }
-      return status;
-    } catch (err) {
-      get().showToast(`检查宿主机更新失败：${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    }
-  },
-
-  applyHostUpdate: async (force = false) => {
-    if (!liveTransport.isConnected) {
-      get().showToast('当前未连接到宿主机');
-      return null;
-    }
-    try {
-      const status = await liveTransport.rpc<HostUpdateStatus>({
-        method: 'host.applyUpdate',
-        params: { force }
-      });
-      set({ hostUpdate: status });
-      if (status.state === 'restarting') {
-        get().showToast(`宿主机正在切换到 v${status.stagedVersion || status.availableVersion || ''} 并重启…`);
-      } else if (status.state === 'waiting_idle') {
-        get().showToast('当前有运行中的 Pi 会话，空闲后将自动更新重启');
-      } else if (status.lastError) {
-        get().showToast(status.lastError);
-      }
-      return status;
-    } catch (err) {
-      get().showToast(`应用宿主机更新失败：${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    }
-  },
-
-  setHostAutoUpdate: async (enabled) => {
-    if (!liveTransport.isConnected) {
-      get().showToast('当前未连接到宿主机');
-      return;
-    }
-    try {
-      const res = await liveTransport.rpc<{ autoUpdate?: boolean; updateStatus?: HostUpdateStatus }>({
-        method: 'host.updateSettings',
-        params: { autoUpdate: enabled }
-      });
-      if (res.updateStatus) {
-        set({ hostUpdate: res.updateStatus });
-      } else {
-        set((s) => ({
-          hostUpdate: s.hostUpdate ? { ...s.hostUpdate, autoUpdate: enabled } : s.hostUpdate
-        }));
-      }
-      get().showToast(enabled ? '已开启宿主机空闲自动更新' : '已关闭宿主机自动更新');
-    } catch (err) {
-      get().showToast(`保存自动更新设置失败：${err instanceof Error ? err.message : String(err)}`);
     }
   },
 
@@ -1170,363 +1004,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  fetchHostPiInfo: async (opts) => {
-    if (!liveTransport.isConnected) return null;
-    set({ hostPiLoading: true });
-    try {
-      const info = await liveTransport.rpc<PiRuntimeInfo>(
-        {
-          method: 'host.piInfo',
-          params: {
-            checkLatest: Boolean(opts?.checkLatest),
-            ...(opts?.packageName ? { packageName: opts.packageName } : {})
-          }
-        },
-        { timeoutMs: 25_000 }
-      );
-      set({ hostPiInfo: info, hostPiLoading: false });
-      if (!opts?.silent && opts?.checkLatest) {
-        if (info.error) {
-          get().showToast(info.error);
-        } else if (info.updateAvailable && info.latestVersion) {
-          get().showToast(`宿主机 Pi 内核发现新版 v${info.latestVersion}`);
-        } else {
-          get().showToast(`宿主机 Pi 内核已是最新${info.currentVersion ? ` (v${info.currentVersion})` : ''}`);
-        }
-      }
-      return info;
-    } catch (err) {
-      set({ hostPiLoading: false });
-      if (!opts?.silent) {
-        get().showToast(`读取宿主机 Pi 版本失败：${err instanceof Error ? err.message : String(err)}`);
-      }
-      return null;
-    }
-  },
-
-  updateHostPi: async (packageSpec) => {
-    if (!liveTransport.isConnected) {
-      get().showToast('当前未连接到宿主机');
-      return null;
-    }
-    set({ hostPiUpdating: true });
-    try {
-      const res = await liveTransport.rpc<PiUpdateResult>(
-        {
-          method: 'host.updatePi',
-          params: { ...(packageSpec?.trim() ? { packageSpec: packageSpec.trim() } : {}) }
-        },
-        { timeoutMs: 185_000 }
-      );
-      set({ hostPiUpdating: false, hostPiOutput: res.output || res.error || '' });
-      if (res.ok) {
-        get().showToast(`宿主机 Pi 内核已更新至 v${res.currentVersion || '最新'}，新会话将自动生效`);
-        await get().fetchHostPiInfo({
-          checkLatest: true,
-          packageName: packageSpec?.trim() || undefined,
-          silent: true
-        });
-      } else {
-        get().showToast(res.error || '更新宿主机 Pi 内核失败');
-      }
-      return res;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      set({ hostPiUpdating: false, hostPiOutput: msg });
-      get().showToast(`更新宿主机 Pi 内核失败：${msg}`);
-      return null;
-    }
-  },
-
-  connectSavedHost: async (hostId, newRelayUrl) => {
-    const savedList = loadSavedHosts();
-    const target = savedList.find((h) => h.hostId === hostId);
-    if (!target) return;
-
-    cancelHydration();
-    const attemptId = ++connectAttemptSeq;
-    const identity = await platformBridge.getOrCreateIdentity();
-    if (attemptId !== connectAttemptSeq) return;
-
-    const relay = newRelayUrl || target.relayUrl || get().relayUrl;
-    set((s) => ({
-      connectedHostId: null,
-      pendingUiRequests: [],
-      hosts: s.hosts.map((h) =>
-        h.id === hostId ? { ...h, status: 'connecting', shortStatus: isLocalHostRoute(relay) ? '正在直连本机…' : '正在通过 Relay 重连…' } : h
-      )
-    }));
-
-    await liveTransport.connectTrustedViaRelay({
-      relayUrl: relay,
-      hostId: target.hostId,
-      expectedHostSignPub: target.hostSignPub,
-      identity,
-      watchedHostIds: savedList.filter(h => h.hostId === hostId || h.relayUrl === relay).map(h => h.hostId),
-      callbacks: {
-        onPresence: (onlineHostIds, discoveredHosts) => {
-          if (attemptId !== connectAttemptSeq) return;
-          const activeRelay = (liveTransport.activeRelayUrl || relay).trim().replace(/\/+$/, '');
-          let newlyDiscovered: DiscoveredRelayHost[] = [];
-          set((s) => {
-            const mapped = s.hosts.map((h) => {
-              if (h.relayUrl && h.relayUrl !== activeRelay && h.id !== hostId) return h;
-              if (!onlineHostIds.includes(h.id)) {
-                return { ...h, status: 'offline' as const, shortStatus: '宿主机当前离线' };
-              }
-              return h.id === hostId
-                ? { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' }
-                : { ...h, status: 'online' as const, shortStatus: '在线' };
-            });
-            const merged = applyDiscoveredHosts(mapped, activeRelay, discoveredHosts, {
-              activeTargetHostId: hostId,
-              connectedHostId: s.connectedHostId
-            });
-            newlyDiscovered = merged.newlyDiscovered;
-            return { hosts: merged.hosts };
-          });
-          if (newlyDiscovered.length === 1) {
-            get().showToast(`已自动发现同 Relay 主机「${newlyDiscovered[0]!.hostName}」`);
-          } else if (newlyDiscovered.length > 1) {
-            get().showToast(`已自动发现 ${newlyDiscovered.length} 台同 Relay 主机`);
-          }
-        },
-        onHostPresence: (hid, online, discoveredHost) => {
-          if (attemptId !== connectAttemptSeq) return;
-          const activeRelay = (liveTransport.activeRelayUrl || relay).trim().replace(/\/+$/, '');
-          let newlyDiscovered: DiscoveredRelayHost[] = [];
-          set((s) => {
-            const baseHosts = s.hosts.map((h) => {
-              if (h.id !== hid || (h.relayUrl && h.relayUrl !== activeRelay && h.id !== hostId)) return h;
-              if (!online) return { ...h, status: 'offline' as const, shortStatus: '已离线' };
-              if (hid === hostId && s.connectedHostId !== hid) {
-                return { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' };
-              }
-              return { ...h, status: 'online' as const, shortStatus: '在线' };
-            });
-            const merged =
-              online && discoveredHost
-                ? applyDiscoveredHosts(baseHosts, activeRelay, [discoveredHost], {
-                    activeTargetHostId: hostId,
-                    connectedHostId: s.connectedHostId
-                  })
-                : { hosts: baseHosts, newlyDiscovered: [] };
-            newlyDiscovered = merged.newlyDiscovered;
-            return {
-              connectedHostId: !online && s.connectedHostId === hid ? null : s.connectedHostId,
-              ...(!online && s.connectedHostId === hid ? { pendingUiRequests: [] } : {}),
-              hosts: merged.hosts
-            };
-          });
-          if (newlyDiscovered.length > 0) {
-            get().showToast(`已自动发现同 Relay 主机「${newlyDiscovered[0]!.hostName}」`);
-          }
-        },
-        onRelayUpdate: (evt) => {
-          if (attemptId !== connectAttemptSeq) return;
-          get().handleRelayUpdateSignal(evt);
-        },
-        onConnected: (hid) => {
-          if (attemptId !== connectAttemptSeq) return;
-          void get().hydrateFromLiveHost(hid, { attemptId, relayUrl: relay });
-        },
-        onDisconnected: (reason) => {
-          if (attemptId !== connectAttemptSeq) return;
-          cancelHydration();
-          set((s) => ({
-            connectedHostId: s.connectedHostId === hostId ? null : s.connectedHostId,
-            pendingUiRequests: [],
-            hosts: s.hosts.map((h) =>
-              h.id === hostId ? { ...h, status: 'offline', shortStatus: reason || '连接已断开' } : h
-            )
-          }));
-        },
-        onEvent: (msg) => {
-          if (attemptId !== connectAttemptSeq) return;
-          get().handleLiveHostEvent(msg);
-        },
-        onError: (msg) => {
-          if (attemptId !== connectAttemptSeq) return;
-          set((s) => ({
-            connectedHostId: s.connectedHostId === hostId ? null : s.connectedHostId,
-            pendingUiRequests: [],
-            hosts: s.hosts.map((h) =>
-              h.id === hostId ? { ...h, status: 'offline', shortStatus: msg } : h
-            )
-          }));
-          get().showToast(msg);
-        }
-      }
-    });
-  },
-
-  pairHostWithShortCode: async (params) => {
-    // Reject invalid input before disconnecting the currently active Host.
-    const usedRelayUrl = isLocalHostRoute(params.relayUrl) ? params.relayUrl : relayAddress(params.relayUrl);
-    if (!usedRelayUrl) throw new Error('请输入有效的 Relay 地址，例如 https://pi.example.com');
-    try {
-      normalizeShortCode(params.code);
-    } catch {
-      throw new Error('请输入有效的 8 位配对码');
-    }
-    // Keep the working host (including its event handlers) until we have
-    // an identity. Closing a sheet or selecting a host can supersede this read.
-    if (params.signal?.aborted) return;
-    const previousAttempt = connectAttemptSeq;
-    const ticket = ++pairRequestSeq;
-    const identity = await platformBridge.getOrCreateIdentity();
-    if (ticket !== pairRequestSeq || previousAttempt !== connectAttemptSeq || params.signal?.aborted) return;
-
-    const previousHostId = get().connectedHostId;
-    const savedList = loadSavedHosts();
-    cancelHydration();
-    const attemptId = ++connectAttemptSeq;
-    set({ connectedHostId: null, pendingUiRequests: [] });
-    let pairedHostId: string | null = null;
-    const cancel = () => finishPair();
-    const finishPair = (message?: string) => {
-      params.signal?.removeEventListener('abort', cancel);
-      if (attemptId !== connectAttemptSeq || pairedHostId) return;
-      // A single failed socket can report both onDisconnected and onError.
-      ++connectAttemptSeq;
-      liveTransport.disconnect('配对已结束', { notify: false });
-      if (previousHostId && get().activeHostId === previousHostId && savedList.some(h => h.hostId === previousHostId)) {
-        void get().connectSavedHost(previousHostId).catch(() => get().showToast('恢复原主机连接失败，请重新连接'));
-      }
-      if (message) params.onError?.(message);
-    };
-    params.signal?.addEventListener('abort', cancel, { once: true });
-
-    await liveTransport.pairViaShortCode({
-      relayUrl: usedRelayUrl,
-      code: params.code,
-      expectedHostSignPub: params.expectedHostSignPub,
-      identity,
-      deviceName: platformBridge.deviceName,
-      platform: platformBridge.kind,
-      watchedHostIds: savedList.filter(h => h.relayUrl === usedRelayUrl).map(h => h.hostId),
-      callbacks: {
-        onSasReady: (sas, hid) => {
-          if (attemptId !== connectAttemptSeq) return;
-          params.onSasReady?.(sas, hid);
-        },
-        onPresence: (onlineHostIds, discoveredHosts) => {
-          if (attemptId !== connectAttemptSeq) return;
-          const targetId = pairedHostId;
-          let newlyDiscovered: DiscoveredRelayHost[] = [];
-          set((s) => {
-            const mapped = s.hosts.map((h) => {
-              if (h.relayUrl && h.relayUrl !== usedRelayUrl && h.id !== targetId) return h;
-              if (!onlineHostIds.includes(h.id)) {
-                return { ...h, status: 'offline' as const, shortStatus: '宿主机当前离线' };
-              }
-              if (targetId && h.id === targetId && s.connectedHostId !== targetId) {
-                return { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' };
-              }
-              return { ...h, status: 'online' as const, shortStatus: '在线' };
-            });
-            const merged = applyDiscoveredHosts(mapped, usedRelayUrl, discoveredHosts, {
-              activeTargetHostId: targetId,
-              connectedHostId: s.connectedHostId
-            });
-            newlyDiscovered = merged.newlyDiscovered.filter((d) => d.hostId !== targetId);
-            return { hosts: merged.hosts };
-          });
-          if (newlyDiscovered.length === 1) {
-            get().showToast(`已自动发现同 Relay 主机「${newlyDiscovered[0]!.hostName}」`);
-          } else if (newlyDiscovered.length > 1) {
-            get().showToast(`已自动发现 ${newlyDiscovered.length} 台同 Relay 主机`);
-          }
-        },
-        onHostPresence: (hid, online, discoveredHost) => {
-          if (attemptId !== connectAttemptSeq) return;
-          const targetId = pairedHostId;
-          let newlyDiscovered: DiscoveredRelayHost[] = [];
-          set((s) => {
-            const baseHosts = s.hosts.map((h) => {
-              if (h.id !== hid || (h.relayUrl && h.relayUrl !== usedRelayUrl && h.id !== targetId)) return h;
-              if (!online) return { ...h, status: 'offline' as const, shortStatus: '已离线' };
-              if (targetId && hid === targetId && s.connectedHostId !== hid) {
-                return { ...h, status: 'connecting' as const, shortStatus: '在线 · 握手中…' };
-              }
-              return { ...h, status: 'online' as const, shortStatus: '在线' };
-            });
-            const merged =
-              online && discoveredHost
-                ? applyDiscoveredHosts(baseHosts, usedRelayUrl, [discoveredHost], {
-                    activeTargetHostId: targetId,
-                    connectedHostId: s.connectedHostId
-                  })
-                : { hosts: baseHosts, newlyDiscovered: [] };
-            newlyDiscovered = merged.newlyDiscovered.filter((d) => d.hostId !== targetId);
-            return {
-              connectedHostId: !online && s.connectedHostId === hid ? null : s.connectedHostId,
-              ...(!online && s.connectedHostId === hid ? { pendingUiRequests: [] } : {}),
-              hosts: merged.hosts
-            };
-          });
-          if (newlyDiscovered.length > 0) {
-            get().showToast(`已自动发现同 Relay 主机「${newlyDiscovered[0]!.hostName}」`);
-          }
-        },
-        onRelayUpdate: (evt) => {
-          if (attemptId !== connectAttemptSeq) return;
-          get().handleRelayUpdateSignal(evt);
-        },
-        onConnected: (hid, hostSignPub) => {
-          if (attemptId !== connectAttemptSeq) return;
-          const isFirstConnect = pairedHostId === null;
-          pairedHostId = hid;
-          if (isFirstConnect) {
-            params.signal?.removeEventListener('abort', cancel);
-            // A trusted pairing must survive even if an unrelated initial read fails.
-            const name = savedList.find(h => h.hostId === hid)?.hostName ?? hid;
-            if (!hostSignPub || !savePairedHost({ hostId: hid, hostName: name, hostSignPub, relayUrl: usedRelayUrl })) {
-              get().showToast('设备已连接，但本地绑定保存失败，请检查浏览器存储');
-            }
-            params.onPaired?.(hid);
-          }
-          void get().hydrateFromLiveHost(hid, { attemptId, relayUrl: usedRelayUrl });
-        },
-        onDisconnected: (reason, intentional) => {
-          if (attemptId !== connectAttemptSeq) return;
-          const targetId = pairedHostId;
-          if (!targetId) {
-            finishPair(intentional ? undefined : reason || '配对连接已断开');
-            return;
-          }
-          cancelHydration();
-          set((s) => ({
-            connectedHostId: s.connectedHostId === targetId ? null : s.connectedHostId,
-            pendingUiRequests: [],
-            hosts: s.hosts.map((h) =>
-              h.id === targetId ? { ...h, status: 'offline', shortStatus: reason || '连接已断开' } : h
-            )
-          }));
-        },
-        onEvent: (msg) => {
-          if (attemptId !== connectAttemptSeq) return;
-          get().handleLiveHostEvent(msg);
-        },
-        onError: (msg) => {
-          if (attemptId !== connectAttemptSeq) return;
-          const targetId = pairedHostId;
-          if (!targetId) {
-            finishPair(msg || '连接中继失败，请检查网络后重试');
-            return;
-          }
-          set((s) => ({
-            connectedHostId: s.connectedHostId === targetId ? null : s.connectedHostId,
-            pendingUiRequests: [],
-            hosts: s.hosts.map((h) =>
-              h.id === targetId ? { ...h, status: 'offline', shortStatus: msg } : h
-            )
-          }));
-          get().showToast(msg);
-        }
-      }
-    }).catch(err => finishPair(err instanceof Error ? err.message : '连接失败，请重试'));
-  },
+  ...connections.actions({ get, set }),
 
   respondExtensionUi: async (request, response) => {
     const { pendingUiRequests, activeHostId } = get();
@@ -1810,7 +1288,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch {}
     set({ relayUrl: clean });
   },
-  clearPrefillPairCode: () => set({ prefillPairCode: '' }),
+  clearPairingHint: () => set({ pairingHint: null }),
 
   sendMessageOrCommand: (rawText) => {
     const text = rawText.trim();
@@ -3004,7 +2482,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     cancelHydration();
     const version = hydrationSeq;
     const attemptId = opts?.attemptId;
-    const stale = () => version !== hydrationSeq || (attemptId !== undefined && attemptId !== connectAttemptSeq);
+    const stale = () => version !== hydrationSeq || (attemptId !== undefined && attemptId !== connections.attemptId);
     const requestedRelayUrl = (opts?.relayUrl || liveTransport.activeRelayUrl || '').trim().replace(/\/+$/, '');
     const tracker: HydrationTracker = {
       added: new Map<string, ExtensionUiRequestItem>(),
@@ -3264,9 +2742,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           providers,
           providerWarnings: provRes.warnings ?? [],
           enabledModelKeys: provRes.enabledModels ?? enabledKeys(providers),
-          providerSaving: false,
-          hostFleetSyncSaving: false,
-          revokingDevice: null,
+          ...idleHostRequests(),
           defaultModelKey: provRes.defaultModel ?? '',
           activeModelKey: activeEntry?.key || nextActiveModelKey,
           activeThinking: nextActiveThinking,
@@ -3278,9 +2754,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           enabledPlugins: nextEnabledPlugins,
           magicContextConfig: mcCfg,
           piSettings: settings?.hostId === resolvedHostId ? settings : null,
-          piSettingsSaving: false,
-          piSettingsLoading: false,
-          diskUsageLoading: false,
           hostUpdate: tracker.hostUpdate ?? info.updateStatus ?? null,
           // Preserve unsaved settings on a reconnect, never across hosts.
           settingsOpen: s.settingsOpen && s.activeHostId === liveHost.id

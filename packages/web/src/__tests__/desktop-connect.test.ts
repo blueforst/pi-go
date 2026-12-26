@@ -1,3 +1,5 @@
+import { bytesToBase64Url, utf8ToBytes } from '@pi-go/protocol';
+import { parsePairingLink } from '../lib/pairingLink';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clientSocketAddress, isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
 import { workspaceName, workspacePathKey } from '../lib/workspacePath';
@@ -10,6 +12,20 @@ afterEach(() => {
 });
 
 describe('Desktop routing', () => {
+  it('retains the pinned host identity and normalizes the linked Relay before pairing', () => {
+    const link = (payload: unknown) => '#pair=' + bytesToBase64Url(utf8ToBytes(JSON.stringify(payload)));
+    const relay = 'https://old.example';
+    const hint = { v: 1, code: 'abcd2345', hostSignPub: 'pin', relayUrl: 'wss://relay.test/sub/ws/host/' };
+    expect(parsePairingLink(link(hint), relay)).toEqual({
+      code: 'ABCD-2345', relayUrl: 'https://relay.test/sub', expectedHostSignPub: 'pin'
+    });
+    expect(parsePairingLink(link({ code: 'ABCD2345' }), relay)).toEqual({ code: 'ABCD-2345', relayUrl: relay });
+    for (const bad of [{ relayUrl: 'https://name:secret@relay.test' }, { hostSignPub: [] }, { v: 2 }, { code: 'bad' }]) {
+      expect(parsePairingLink(link({ ...hint, ...bad }), relay)).toBeNull();
+    }
+    expect(parsePairingLink('#pair=bad', relay)).toBeNull();
+  });
+
   it('keeps reverse proxy prefixes and permits a real loopback Relay', () => {
     expect(relayAddress('  wss://Relay.example/pigo/ws/host/ ')).toBe('https://relay.example/pigo');
     expect(clientSocketAddress('https://relay.example/pigo/ws/client')).toBe('wss://relay.example/pigo/ws/client');
