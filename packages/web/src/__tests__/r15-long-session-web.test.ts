@@ -48,7 +48,65 @@ describe('R15: Long-session frontend streaming coalescing & paginated history lo
     flushPendingStreamDeltas();
     rpcSpy?.mockRestore();
     connectedSpy?.mockRestore();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  const delta = (seq: number, text: string) => useAppStore.getState().handleLiveHostEvent({
+    type: 'session_event', sessionId: 's1', seq, streamId: 'stream',
+    event: { type: 'message_delta', delta: text }
+  });
+  const turns = () => useAppStore.getState().hosts[0]!.chats[0]!.turns;
+
+  it('keeps a buffered reply on the aborted turn when another prompt is sent before the next frame', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ aborted: true });
+    delta(1, 'partial');
+    await useAppStore.getState().abortActiveChat();
+    expect(useAppStore.getState().sendMessageOrCommand('new question')).toBe(true);
+    flushPendingStreamDeltas();
+    expect(turns().map(turn => [turn.userText, turn.reply])).toEqual([
+      ['hello', 'partial'], ['new question', '']
+    ]);
+  });
+
+  it('keeps the backup timer working even if the WebView cannot cancel a paused frame', () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => frames.push(fn));
+    vi.stubGlobal('cancelAnimationFrame', undefined);
+    delta(1, 'A');
+    vi.advanceTimersByTime(40);
+    expect(turns()[0]?.reply).toBe('A');
+    delta(2, 'B');
+    vi.advanceTimersByTime(40);
+    expect(turns()[0]?.reply).toBe('AB');
+    delta(3, 'C');
+    frames[0]!(90);
+    expect(turns()[0]?.reply).toBe('AB');
+    frames[2]!(100);
+    expect(turns()[0]?.reply).toBe('ABC');
+  });
+
+  it('does not apply a buffered reply to a different history window or a later turn', () => {
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    const replace = (id: string, retainFirst: boolean) => useAppStore.setState(s => ({
+      hosts: s.hosts.map(h => ({ ...h, chats: h.chats.map(c => ({
+        ...c, turns: [...(retainFirst ? c.turns : []), { ...c.turns[0]!, id, reply: '' }]
+      })) }))
+    }));
+    delta(1, 'one');
+    replace('second', true);
+    delta(2, 'two');
+    flushPendingStreamDeltas();
+    expect(turns().map(turn => turn.reply)).toEqual(['one', 'two']);
+    delta(3, 'late');
+    replace('historical', false);
+    flushPendingStreamDeltas();
+    expect(turns()[0]?.reply).toBe('');
+    expect(useAppStore.getState().hosts[0]?.chats[0]?.lastEventSeq).toBe(3);
   });
 
   it('coalesces rapid text_delta/thinking_delta into a single store commit per animation frame and flushes before non-delta events', () => {

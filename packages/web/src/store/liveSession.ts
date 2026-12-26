@@ -12,6 +12,7 @@ export function newLiveTurnId() {
 }
 
 type StreamCursor = Pick<ChatItem, 'lastEventSeq' | 'lastEventStreamId' | 'seenStreamIds'>;
+export type StreamDelta = { kind: 'reply' | 'thinking'; text: string };
 
 export function evaluateStreamSeq(
   chat: StreamCursor,
@@ -81,7 +82,7 @@ export function appendStreamDelta(last: ChatTurn, reply: string, thinking: strin
  * replay and pending user actions remain the responsibility of the store. */
 export function applyLiveEvent(
   c: ChatItem, ev: SessionEventMessage['event'], nextSeqPatch: Partial<StreamCursor>, active: boolean,
-  deltaKind: 'reply' | 'thinking' | null, deltaText: string
+  delta: StreamDelta | null
 ): ChatItem {
   const evType = ev.type;
   if (evType === 'agent_start' && c.status !== 'running') {
@@ -129,8 +130,10 @@ export function applyLiveEvent(
     return { ...c, ...nextSeqPatch, turns };
   }
 
-  if (deltaKind) {
-    turns[turns.length - 1] = appendStreamDelta(last, deltaKind === 'reply' ? deltaText : '', deltaKind === 'thinking' ? deltaText : '', Date.now());
+  if (delta) {
+    turns[turns.length - 1] = appendStreamDelta(
+      last, delta.kind === 'reply' ? delta.text : '', delta.kind === 'thinking' ? delta.text : '', Date.now()
+    );
     return { ...c, ...nextSeqPatch, turns };
   }
 

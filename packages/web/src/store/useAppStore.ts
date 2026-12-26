@@ -34,8 +34,9 @@ import { DeliveryUnknownError } from '../lib/delivery';
 import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
 import { workspacePathKey } from '../lib/workspacePath';
 import {
-  applyLiveEvent, appendStreamDelta, evaluateStreamSeq, MAX_SEEN_STREAM_IDS, newLiveTurnId
+  applyLiveEvent, evaluateStreamSeq, MAX_SEEN_STREAM_IDS, newLiveTurnId
 } from './liveSession';
+import { createStreamDeltas, streamChat, streamChatIndex, streamDelta } from './streamDeltas';
 import {
   applyReadyClientUpdate,
   createInitialClientUpdateStatus,
@@ -89,16 +90,6 @@ interface ResyncSessionState {
   lastTerminalEvent?: SessionEventMessage;
 }
 
-interface PendingStreamDelta {
-  hostId: string;
-  sessionId: string;
-  replyDelta: string;
-  thinkingDelta: string;
-  firstTokenAt: number;
-  maxSeq: number;
-  streamId?: string;
-}
-
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingCreateSeq = 0;
 const MAX_EARLY_EVENT_SESSIONS = 32;
@@ -108,28 +99,9 @@ export const DEFAULT_SESSION_TAIL_TURNS = 40;
 export const DEFAULT_SESSION_PAGE_ENTRIES = 240;
 const earlySessionEvents = new Map<string, EarlySessionEventBucket>();
 const resyncingSessions = new Map<string, ResyncSessionState>();
-const pendingStreamDeltas = new Map<string, PendingStreamDelta>();
-// Only remember positions, never the chats or their history. A reorder,
-// host switch or deletion invalidates a hint by construction.
-const streamPositions = new Map<string, number>();
-function streamChatIndex(chats: ChatItem[], id: string): number {
-  const hint = streamPositions.get(id);
-  if (hint !== undefined && chats[hint]?.id === id) return hint;
-  const index = chats.findIndex(c => c.id === id);
-  streamPositions.delete(id);
-  if (index >= 0) {
-    if (streamPositions.size >= 64) streamPositions.delete(streamPositions.keys().next().value!);
-    streamPositions.set(id, index);
-  }
-  return index;
-}
-
-function streamChat(host: HostItem | undefined, id: string): ChatItem | undefined {
-  return host?.chats[streamChatIndex(host.chats, id)];
-}
-
-let streamDeltaRafId: number | null = null;
-let streamDeltaTimerId: ReturnType<typeof setTimeout> | null = null;
+const deltas = createStreamDeltas(update => useAppStore.setState(update));
+export const flushPendingStreamDeltas = deltas.flush;
+const clearPendingStreamDeltas = deltas.clear;
 
 // Buffer pushes received while a slower initial snapshot is still loading.
 interface HydrationTracker {
@@ -491,6 +463,8 @@ async function requestSessionAbort(hostId: string, chatId: string) {
     });
     if (!currentHostConnection(hostId, generation)) return;
     if (result?.ok === false || result?.aborted === false) throw new Error('宿主机未确认中止');
+    // Finish the old response before enabling the next prompt.
+    flushPendingStreamDeltas(chatId);
     setState(state => ({
       hosts: state.hosts.map(h => h.id !== hostId ? h : {
         ...h,
@@ -2828,54 +2802,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    // Coalesce high-frequency streaming deltas into at most one Zustand commit per animation frame
-    let deltaKind: 'reply' | 'thinking' | null = null;
-    let deltaText = '';
-    if (evType === 'message_update') {
-      const ame = ev.assistantMessageEvent as { type?: string; delta?: string } | undefined;
-      if (ame?.type === 'text_delta' && typeof ame.delta === 'string') {
-        deltaKind = 'reply';
-        deltaText = ame.delta;
-      } else if (ame?.type === 'thinking_delta' && typeof ame.delta === 'string') {
-        deltaKind = 'thinking';
-        deltaText = ame.delta;
-      }
-    } else if (evType === 'message_delta' && typeof ev.delta === 'string') {
-      deltaKind = 'reply';
-      deltaText = ev.delta;
-    }
-
-    if (deltaKind && typeof requestAnimationFrame === 'function') {
-      const key = `${connectedId}::${sessionId}`;
-      let pending = pendingStreamDeltas.get(key);
-      if (pending && evStreamId && pending.streamId && evStreamId !== pending.streamId) {
-        flushPendingStreamDeltas(sessionId);
-        pending = undefined;
-      }
-      if (pending) {
-        if (evSeq > 0 && pending.maxSeq > 0 && evSeq <= pending.maxSeq) {
-          return;
-        }
-        if (deltaKind === 'reply') pending.replyDelta += deltaText;
-        else pending.thinkingDelta += deltaText;
-        if (evSeq > pending.maxSeq) pending.maxSeq = evSeq;
-        if (evStreamId && !pending.streamId) pending.streamId = evStreamId;
-      } else {
-        const seqEvalDelta = evaluateStreamSeq(exactChat, evSeq, evStreamId);
-        if (!seqEvalDelta.accept) {
-          return;
-        }
-        pendingStreamDeltas.set(key, {
-          hostId: connectedId,
-          sessionId,
-          replyDelta: deltaKind === 'reply' ? deltaText : '',
-          thinkingDelta: deltaKind === 'thinking' ? deltaText : '',
-          firstTokenAt: Date.now(),
-          maxSeq: evSeq,
-          streamId: evStreamId
-        });
-      }
-      scheduleStreamDeltaFlush();
+    const delta = streamDelta(ev);
+    if (delta && typeof requestAnimationFrame === 'function') {
+      deltas.enqueue(connectedId, exactChat, delta, evSeq, evStreamId);
       return;
     }
 
@@ -2945,7 +2874,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    const updated = applyLiveEvent(freshChat, ev, seqPatch, get().activeChatId === sessionId, deltaKind, deltaText);
+    const updated = applyLiveEvent(freshChat, ev, seqPatch, get().activeChatId === sessionId, delta);
     if (updated !== freshChat) {
       set(s => ({
         hosts: s.hosts.map(h => {
@@ -3022,113 +2951,4 @@ async function trimSettledHistory(hostId: string, chatId: string) {
   } finally {
     checkingLiveTails.delete(key);
   }
-}
-
-function cancelScheduledStreamDeltaFlush(): void {
-  if (streamDeltaRafId !== null && typeof cancelAnimationFrame === 'function') {
-    cancelAnimationFrame(streamDeltaRafId);
-    streamDeltaRafId = null;
-  }
-  if (streamDeltaTimerId !== null) {
-    clearTimeout(streamDeltaTimerId);
-    streamDeltaTimerId = null;
-  }
-}
-
-function clearPendingStreamDeltas(sessionId?: string): void {
-  if (!sessionId) {
-    pendingStreamDeltas.clear();
-    cancelScheduledStreamDeltaFlush();
-    return;
-  }
-  for (const [key, item] of pendingStreamDeltas) {
-    if (item.sessionId === sessionId) {
-      pendingStreamDeltas.delete(key);
-    }
-  }
-  if (pendingStreamDeltas.size === 0) {
-    cancelScheduledStreamDeltaFlush();
-  }
-}
-
-export function flushPendingStreamDeltas(sessionId?: string): void {
-  if (pendingStreamDeltas.size === 0) return;
-  const batch: PendingStreamDelta[] = [];
-  if (sessionId) {
-    for (const [key, item] of pendingStreamDeltas) {
-      if (item.sessionId === sessionId) {
-        batch.push(item);
-        pendingStreamDeltas.delete(key);
-      }
-    }
-  } else {
-    for (const item of pendingStreamDeltas.values()) {
-      batch.push(item);
-    }
-    pendingStreamDeltas.clear();
-  }
-  if (pendingStreamDeltas.size === 0) {
-    cancelScheduledStreamDeltaFlush();
-  }
-  if (batch.length === 0) return;
-
-  const byHost = new Map<string, Map<string, PendingStreamDelta>>();
-  for (const item of batch) {
-    let hostMap = byHost.get(item.hostId);
-    if (!hostMap) {
-      hostMap = new Map();
-      byHost.set(item.hostId, hostMap);
-    }
-    hostMap.set(item.sessionId, item);
-  }
-
-  useAppStore.setState((s) => ({
-    hosts: s.hosts.map((h) => {
-      const hostDeltas = byHost.get(h.id);
-      if (!hostDeltas) return h;
-      let nextChats: ChatItem[] | undefined;
-      for (const d of hostDeltas.values()) {
-        const index = streamChatIndex(h.chats, d.sessionId);
-        const c = h.chats[index];
-        if (!c) continue;
-        const innerEval = evaluateStreamSeq(c, d.maxSeq, d.streamId);
-        if (!innerEval.accept) continue;
-        const last = c.turns.at(-1);
-        if (!last || c.awaitingRemoteTurn || c.hasNewerTurns) {
-          if (Object.keys(innerEval.patch).length === 0) continue;
-          nextChats ??= h.chats.slice();
-          nextChats[index] = { ...c, ...innerEval.patch };
-          continue;
-        }
-        const turns = [...c.turns];
-        turns[turns.length - 1] = appendStreamDelta(last, d.replyDelta, d.thinkingDelta, d.firstTokenAt);
-        nextChats ??= h.chats.slice();
-        nextChats[index] = { ...c, ...innerEval.patch, turns };
-      }
-      return nextChats ? { ...h, chats: nextChats } : h;
-    })
-  }));
-}
-
-function scheduleStreamDeltaFlush(): void {
-  if (streamDeltaRafId !== null || streamDeltaTimerId !== null) return;
-  if (typeof requestAnimationFrame === 'function') {
-    streamDeltaRafId = requestAnimationFrame(() => {
-      streamDeltaRafId = null;
-      if (streamDeltaTimerId !== null) {
-        clearTimeout(streamDeltaTimerId);
-        streamDeltaTimerId = null;
-      }
-      flushPendingStreamDeltas();
-    });
-  }
-  // Backup timer in case browser tab is backgrounded and pauses rAF
-  streamDeltaTimerId = setTimeout(() => {
-    streamDeltaTimerId = null;
-    if (streamDeltaRafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(streamDeltaRafId);
-      streamDeltaRafId = null;
-    }
-    flushPendingStreamDeltas();
-  }, 32);
 }
