@@ -25,6 +25,108 @@ describe('demand-loaded Git pages', () => {
     while (cleanups.length) cleanups.pop()!();
   });
 
+  it('pages a staged patch without scanning or splicing later edits into the preview', async () => {
+    const { cwd, git, write, commit } = setup();
+    const file = 'large.txt';
+    write(file, 'base\n');
+    commit();
+    const lines = Array.from({ length: 3200 }, (_, i) => '记录 😃 ' + i).join('\n') + '\n';
+    write(file, lines);
+    git('add', file);
+    write(file, 'working\n');
+    const { snapshotId } = await getWorkspaceGitChanges(cwd, list, cache);
+    const options = { file, fileStatus: 'M', patchMode: 'staged', snapshotId } as const;
+    const run = vi.spyOn(GitCommand.prototype, 'run');
+    const status = vi.spyOn(GitCommand.prototype, 'status');
+    const first = (await getWorkspaceGitChanges(cwd, { ...options, patchPage: 'first' }, cache)).files[0]!;
+    expect(first.diffPage).toMatchObject({ index: 0, firstLine: 1, lastLine: 180 });
+    expect(first.diffTruncated).toBeFalsy();
+    expect(first.added).toBe(3200);
+    const page = first.diffPage!;
+    expect(page.pages).toBeGreaterThan(10);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledTimes(1);
+    git('add', file);
+    const parts = [first.diff];
+    for (let index = 1; index < page.pages; index++) {
+      const patchPage = { id: page.id, index };
+      const item = (await getWorkspaceGitChanges(cwd, { ...options, patchPage }, cache)).files[0]!;
+      expect(item.diffPage).toMatchObject({ ...patchPage, firstLine: index * 180 + 1 });
+      expect(item.diff.length).toBeLessThanOrEqual(32_000);
+      parts.push(item.diff);
+    }
+    const whole = parts.join('');
+    expect(whole.slice(whole.indexOf('-base\n'))).toBe('-base\n+' + lines.trimEnd().replaceAll('\n', '\n+') + '\n');
+    expect(whole.trimEnd().split('\n')).toHaveLength(page.totalLines);
+    const patchPage = { id: page.id, index: 0 };
+    for (const invalid of [
+      { file: 'different' }, { fileStatus: 'D' as const }, { patchMode: 'unstaged' as const },
+      { patchPage: { ...patchPage, index: -1 } }, { patchPage: { ...patchPage, index: page.pages } },
+      { patchPage: { ...patchPage, index: 1.5 } }, { summaryOnly: true }
+    ]) {
+      await expect(getWorkspaceGitChanges(cwd, { ...options, patchPage, ...invalid }, cache)).rejects.toThrow();
+    }
+    await expect(getWorkspaceGitChanges(path.dirname(cwd), { ...options, patchPage }, cache)).rejects.toThrow();
+    cache.clear();
+    await expect(getWorkspaceGitChanges(cwd, { ...options, patchPage }, cache)).rejects.toThrow(/过期/);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledTimes(1);
+    const fresh = (await getWorkspaceGitChanges(cwd, { ...options, patchPage: 'first' }, cache)).files[0]!;
+    expect(fresh.diffPage).toBeUndefined();
+    expect(fresh.diff).toContain('+working');
+  });
+
+  it('does not repopulate cleared patch snapshots while reading a file', async () => {
+    const { cwd, write } = setup();
+    write('removed', 'data\n'.repeat(500));
+    const pending = getWorkspaceGitChanges(cwd, { file: 'removed', fileStatus: '?', patchPage: 'first' }, cache);
+    cache.clear();
+    await expect(pending).rejects.toThrow(/工作区已变化/);
+  });
+
+  it('splits long Unicode lines safely and keeps the Git output limit visible', async () => {
+    const { cwd, write, commit } = setup();
+    const file = 'long.txt';
+    write(file, 'old\n');
+    commit();
+    write(file, '😀'.repeat(70_000) + '\n');
+    const options = { file, fileStatus: 'M' } as const;
+    const first = (await getWorkspaceGitChanges(cwd, { ...options, patchPage: 'first' }, cache)).files[0]!;
+    expect(first.diffTruncated).toBe(true);
+    expect(first.diffPage!.pages).toBeGreaterThan(2);
+    let received = '';
+    for (let index = 0; index < first.diffPage!.pages; index++) {
+      const patchPage = { id: first.diffPage!.id, index };
+      const item = (await getWorkspaceGitChanges(cwd, { ...options, patchPage }, cache)).files[0]!;
+      expect(item.diff).not.toMatch(/[\ud800-\udbff]$|^[\udc00-\udfff]|\ufffd/);
+      expect(item.diff.length).toBeLessThanOrEqual(32_000);
+      received += item.diff;
+    }
+    expect(Buffer.byteLength(received)).toBeLessThanOrEqual(160 * 1024);
+    expect(received).toContain('😀'.repeat(40_000));
+  });
+
+  it('pages new files beyond line 120, keeps old client previews and expires without reopening', async () => {
+    const { cwd, write } = setup();
+    const options = { file: 'new-file', fileStatus: '?' } as const;
+    write(options.file, 'x\n'.repeat(700) + 'tail\n');
+    const legacy = (await getWorkspaceGitChanges(cwd, options, cache)).files[0]!;
+    expect(legacy.diffTruncated).toBe(true);
+    expect(legacy.diff).not.toContain('tail');
+    const open = vi.spyOn(fs.promises, 'open');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const first = (await getWorkspaceGitChanges(cwd, { ...options, patchPage: 'first' }, cache)).files[0]!;
+    expect(first.diffPage).toMatchObject({ index: 0, pages: 4, totalLines: 704 });
+    expect(first.diff).toContain('@@ -0,0 +1,701 @@');
+    const patchPage = { id: first.diffPage!.id, index: 3 };
+    const item = (await getWorkspaceGitChanges(cwd, { ...options, patchPage }, cache)).files[0]!;
+    expect(item.diff).toContain('+tail');
+    expect(item.diffTruncated).toBeFalsy();
+    vi.advanceTimersByTime(90_001);
+    await expect(getWorkspaceGitChanges(cwd, { ...options, patchPage }, cache)).rejects.toThrow(/过期/);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it('sees restored files after scanning a removed directory without changing Git config', async () => {
     const { cwd, git, write, commit } = setup();
     git('config', 'core.fscache', 'false');

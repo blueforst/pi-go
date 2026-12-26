@@ -40,7 +40,7 @@ function environment() {
 interface Options {
   allowEmpty?: boolean;
   allowNonRepo?: boolean;
-  preview?: boolean;
+  onPreviewLimit?: () => void;
 }
 
 // Read-only Git children belong to one Host lifetime. Track individual
@@ -131,14 +131,17 @@ export class GitCommand {
   }
 
   async run(args: string[], options: Options = {}): Promise<string> {
-    let remaining = options.preview ? 160 * 1024 : 4 * 1024 * 1024;
+    let remaining = options.onPreviewLimit ? 160 * 1024 : 4 * 1024 * 1024;
     let output = '';
     const tooLarge = new Error('Git 输出过大，请缩小工作区范围');
     try {
       const ok = await this.execute(args, chunk => {
         const bytes = Buffer.byteLength(chunk);
         if (bytes > remaining) {
-          if (options.preview) output += Buffer.from(chunk).toString('utf8', 0, remaining);
+          if (options.onPreviewLimit) {
+            const prefix = Buffer.from(chunk).subarray(0, remaining);
+            output += new TextDecoder('utf-8', { ignoreBOM: true }).decode(prefix, { stream: true });
+          }
           throw tooLarge;
         }
         remaining -= bytes;
@@ -146,7 +149,10 @@ export class GitCommand {
       }, options);
       return ok ? output : '';
     } catch (error) {
-      if (error === tooLarge && options.preview) return output;
+      if (error === tooLarge && options.onPreviewLimit) {
+        options.onPreviewLimit();
+        return output;
+      }
       throw error;
     }
   }

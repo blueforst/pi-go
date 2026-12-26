@@ -338,10 +338,50 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert.notEqual(patches().at(-1).params.snapshotId, secondPage.snapshotId);
     assert.equal(patches().length, before + 2);
 
+    const patchLine = i => '第 ' + i + ' 行 · Unicode 预览 😀';
+    writeFileSync(join(second.path, 'item-67'), Array.from({ length: 3000 }, (_, i) => patchLine(i)).join('\n'));
+    await panel.getByTitle('刷新 Git 改动').click();
+    const preview = panel.getByRole('navigation', { name: '差异行' });
+    await preview.waitFor();
+    await label('+' + patchLine(0)).waitFor();
+    await label('复制本页').waitFor();
+    assert.equal(patches().at(-1).params.patchPage, 'first');
+    assert(!await label('+' + patchLine(177)).isVisible());
+    const listCount = lists().length;
+    const patchCount = patches().length;
+    writeFileSync(join(second.path, 'item-67'), 'updated\n');
+    await preview.getByRole('button', { name: '下一页' }).click();
+    await label('+' + patchLine(177)).waitFor();
+    const pageId = patches().at(-1).params.patchPage.id;
+    assert(pageId);
+    const go = preview.getByLabel('跳转到页码');
+    await go.fill('17');
+    await go.press('Enter');
+    await label('+' + patchLine(2999)).waitFor();
+    assert.deepEqual(patches().at(-1).params.patchPage, { id: pageId, index: 16 });
+    assert.equal(patches().length, patchCount + 2);
+    assert.equal(lists().length, listCount, 'paging a patch should not reload the list');
+    assert(await panel.locator('div').count() < 350, 'mounted an entire long patch');
+    if (process.env.PI_GO_SCREENSHOTS) await panel.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'git-patch.png') });
+    hold('workspaces.gitChanges', second.id);
+    gate.error = '文件差异预览已过期';
+    await preview.getByRole('button', { name: '上一页' }).click();
+    await until(() => gate.ready, 'expired patch page');
+    await flush();
+    await label('重新读取').waitFor();
+    assert(await label('+' + patchLine(2999)).isVisible(), 'an expired page hid the current preview');
+    await label('重新读取').click();
+    await label('+updated').waitFor();
+    assert.equal(patches().at(-1).params.patchPage, 'first');
+    assert.equal(lists().length, listCount);
+    assert.equal(patches().length, patchCount + 4);
+    console.log('PASS on-demand patch pages, direct jump, expired preview recovery without rescanning the list');
+
     // An up-to-date listing is still on its way when the user goes back.
     // Reading the previous snapshot here would silently discard the refresh.
     await label('item-67').click();
     const oldSnapshot = patches().at(-1).params.snapshotId;
+    const collapsedCount = patches().length;
     hold('workspaces.gitChanges', second.id);
     writeFileSync(join(second.path, '00-fresh'), 'on the first page\n');
     await panel.getByTitle('刷新 Git 改动').click();
@@ -372,7 +412,7 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert.equal(lists().length, searching + 1, 'multiple searches raced an outstanding scan');
     assert.equal(lists().at(-1).params.query, 'new-search-result');
     assert(lists().at(-1).params.snapshotId && lists().at(-1).params.snapshotId !== firstPage.snapshotId);
-    assert.equal(patches().length, before + 2, 'navigating mid-refresh should not reopen patches');
+    assert.equal(patches().length, collapsedCount, 'navigating mid-refresh should not reopen patches');
     console.log('PASS page and path changes reuse the newest in-flight Git scan');
 
     // The real Host still supports path filters when an index is too

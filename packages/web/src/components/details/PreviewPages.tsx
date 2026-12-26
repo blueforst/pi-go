@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import { WORKSPACE_PREVIEW_LINES as linesPerPage } from '@pi-go/protocol';
 import { PageNav } from '../ui/PageNav';
 
-const linesPerPage = 180;
 export function PagedLines({ content, children }: {
   content: string;
   children: (line: string, index: number) => ReactNode;

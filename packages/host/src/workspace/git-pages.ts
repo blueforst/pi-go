@@ -2,6 +2,7 @@ import path from 'node:path';
 import { WORKSPACE_GIT_PAGE_SIZE as PAGE, type WorkspaceGitOptions } from '@pi-go/protocol';
 import { ListingSnapshots } from './listing-snapshots.js';
 import { GitCommand, type GitReads } from './git-command.js';
+import { GitPatchPages } from './git-patch-pages.js';
 import { changePageCodec, GIT_INDEX_BUDGET, matchesPath, pathQuery } from './git-page-index.js';
 import { pathBatches, readStatus, type Change } from './git-status.js';
 import { PageIndex, pageOffset } from './page-index.js';
@@ -92,14 +93,17 @@ async function fromSnapshot(
 /** Owned by the daemon. Only an explicit token can reuse a completed scan.
  * Concurrent opens can share a scan. Refresh always requests a new listing. */
 export class GitChangeCache {
+  readonly patches: GitPatchPages;
   private readonly snapshots: ListingSnapshots<Snapshot>;
   private readonly pending = new Map<string, PendingScan>();
 
   constructor(ttlMs = 90_000, private readonly reads?: GitReads) {
     this.snapshots = new ListingSnapshots(GIT_INDEX_BUDGET, ttlMs);
+    this.patches = new GitPatchPages(ttlMs);
   }
 
   clear() {
+    this.patches.clear();
     this.pending.clear();
     this.snapshots.clear();
   }

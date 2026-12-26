@@ -344,6 +344,7 @@ export interface WorkspaceFileReadResult {
 }
 
 export const WORKSPACE_GIT_PAGE_SIZE = 60;
+export const WORKSPACE_PREVIEW_LINES = 180;
 
 export type WorkspaceGitOptions = {
   summaryOnly?: boolean;
@@ -356,6 +357,8 @@ export type WorkspaceGitOptions = {
   fileStatus?: WorkspaceGitChange['status'];
   /** Limit an individual patch to HEAD → index or index → working tree. Defaults to the net change. */
   patchMode?: 'staged' | 'unstaged';
+  /** Opt in to a bounded single-file preview, then navigate the same snapshot. */
+  patchPage?: 'first' | { id: string; index: number };
   /** Case-insensitive substring of the new or original relative path. */
   query?: string;
   offset?: number;
@@ -372,6 +375,8 @@ export interface WorkspaceGitChange {
   diff: string;
   diffDeferred?: boolean;
   diffTruncated?: boolean;
+  /** Zero-based page, one-based lines. A long line can span several pages. */
+  diffPage?: { id: string; index: number; pages: number; firstLine: number; lastLine: number; totalLines: number };
   diffWarning?: string;
   countsPartial?: boolean;
 }

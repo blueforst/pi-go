@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy } from '@phosphor-icons/react';
 import type { WorkspaceGitChange, WorkspaceGitChangesResult, WorkspaceGitOptions } from '@pi-go/protocol';
+import { PageNav } from '../ui/PageNav';
 import { Segmented } from '../ui/Segmented';
 import { useHostRequest } from '../useHostRequest';
 import { useCopyFeedback } from '../useCopyFeedback';
@@ -8,7 +9,7 @@ import { PagedLines } from './PreviewPages';
 
 function DiffBlock({ diff }: { diff: string }) {
   return (
-    <PagedLines content={diff}>
+    <PagedLines content={diff.replace(/\n$/, '') || ' '}>
       {(line, i) => {
         const isAdd = line.startsWith('+') && !line.startsWith('+++');
         const isDel = line.startsWith('-') && !line.startsWith('---');
@@ -76,21 +77,22 @@ function PatchPreview({ hostId, workspaceId, file, query, offset, snapshotId, sh
   GitPatchProps & Pick<WorkspaceGitOptions, 'patchMode'>) {
   const { copiedKey, copyText } = useCopyFeedback();
   const { data, error, run, loading } = useHostRequest<WorkspaceGitChangesResult>(hostId);
-  const load = useCallback(() => {
+  const load = useCallback((patchPage: WorkspaceGitOptions['patchPage'] = 'first') => {
     if (file.diffDeferred) {
       void run({ method: 'workspaces.gitChanges', params: {
-        workspaceId, file: file.path, fileStatus: file.status, patchMode, offset, snapshotId, query: query || undefined
+        workspaceId, file: file.path, fileStatus: file.status, patchMode, patchPage, offset, snapshotId, query: query || undefined
       } });
     }
   }, [run, workspaceId, file.path, file.status, file.diffDeferred, patchMode, query, offset, snapshotId]);
-  useEffect(load, [load]);
+  useEffect(() => load(), [load]);
 
-  if (error) return (
-    <div className="px-2.5 py-3 text-xs break-all dsh-text-sec">
-      {error} <button className="underline" type="button" onClick={load}>重试</button>
+  const failure = error && (
+    <div role="status" className="px-2.5 py-3 text-xs break-all dsh-text-sec">
+      {error} <button className="underline" type="button" onClick={() => load()}>{data ? '重新读取' : '重试'}</button>
     </div>
   );
-  if (file.diffDeferred && (!data || loading)) return (
+  if (failure && !data) return failure;
+  if (file.diffDeferred && !data) return (
     <div className="px-2.5 py-3 text-xs dsh-text-ter">正在读取文件差异…</div>
   );
   const item = file.diffDeferred ? data?.files.find(f => f.path === file.path && f.status === file.status) : file;
@@ -100,8 +102,12 @@ function PatchPreview({ hostId, workspaceId, file, query, offset, snapshotId, sh
     </div>
   );
   const name = item.originalPath && patchMode !== 'unstaged' ? item.originalPath + ' → ' + item.path : item.path;
+  const page = item.diffPage;
+  const copyKey = page ? `${page.id}:${page.index}` : item.path;
+  const copied = copiedKey === copyKey;
   return (
     <>
+      {failure}
       <div className="px-2.5 py-1.5 flex items-center justify-between text-[10.5px] dsh-text-ter dsh-hair-b">
         <span className="font-mono truncate" title={name}>{name}</span>
         {(showCounts || patchMode) && (
@@ -110,14 +116,19 @@ function PatchPreview({ hostId, workspaceId, file, query, offset, snapshotId, sh
             <span style={{ color: 'var(--dsh-err)' }}>−{item.deleted}</span>
           </span>
         )}
-        <button type="button" onClick={() => copyText(item.path, item.diff)}
+        <button type="button" onClick={() => copyText(copyKey, item.diff)}
           className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)] shrink-0 ml-2">
-          {copiedKey === item.path ? <Check size={11} /> : <Copy size={11} />}
-          <span>{copiedKey === item.path ? '已复制' : item.diffTruncated ? '复制预览' : '复制 Diff'}</span>
+          {copied ? <Check size={11} /> : <Copy size={11} />}
+          <span>{copied ? '已复制' : page ? '复制本页' : item.diffTruncated ? '复制预览' : '复制 Diff'}</span>
         </button>
       </div>
       {item.diffTruncated && <p className="px-2.5 py-1.5 text-[11px] dsh-text-sec">差异较长，仅显示前一部分</p>}
-      <DiffBlock diff={item.diff} />
+      {page && (
+        <PageNav label="差异行" total={page.pages} offset={page.index} limit={1} disabled={loading || !!error}
+          rangeLabel={loading ? '正在读取…' : `${page.firstLine}–${page.lastLine} / ${page.totalLines} 行`}
+          onChange={index => load({ id: page.id, index })} />
+      )}
+      <DiffBlock key={copyKey} diff={item.diff} />
     </>
   );
 }
