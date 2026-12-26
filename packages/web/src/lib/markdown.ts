@@ -19,6 +19,13 @@ export interface IncrementalMarkdownState {
   items: ParsedMdBlock[];
 }
 
+const tableLine = /^\|.*\|$/;
+const tableDivider = /^\|[\s:|-]+\|$/;
+
+function parseTableRow(line: string) {
+  return line.trim().slice(1, -1).split('|').map(cell => cell.trim());
+}
+
 function openingFence(trimmed: string) {
   const marker = /^(?:`{3,}|~{3,})/.exec(trimmed)?.[0];
   if (!marker) return null;
@@ -62,7 +69,7 @@ export function parseMarkdownBlocksWithOffsets(md: string, baseOffset = 0): Pars
     if (/^>\s?/.test(t)) return true;
     if (/^[-*+]\s+/.test(t)) return true;
     if (/^\d+\.\s+/.test(t)) return true;
-    if (/^\|.*\|$/.test(t) && nextL && /^\|[\s:|-]+\|$/.test(nextL.trim())) return true;
+    if (tableLine.test(t) && nextL && tableDivider.test(nextL.trim())) return true;
     return false;
   };
 
@@ -125,14 +132,13 @@ export function parseMarkdownBlocksWithOffsets(md: string, baseOffset = 0): Pars
       continue;
     }
 
-    if (/^\|.*\|$/.test(trimmed) && i + 1 < rawLines.length && /^\|[\s:|-]+\|$/.test(rawLines[i + 1]!.text.trim())) {
-      const parseRow = (r: string) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
-      const headers = parseRow(trimmed);
+    if (tableLine.test(trimmed) && i + 1 < rawLines.length && tableDivider.test(rawLines[i + 1]!.text.trim())) {
+      const headers = parseTableRow(trimmed);
       let blockEnd = rawLines[i + 1]!.end;
       i += 2;
       const rows: string[][] = [];
-      while (i < rawLines.length && /^\|.*\|$/.test(rawLines[i]!.text.trim())) {
-        rows.push(parseRow(rawLines[i]!.text));
+      while (i < rawLines.length && tableLine.test(rawLines[i]!.text.trim())) {
+        rows.push(parseTableRow(rawLines[i]!.text));
         blockEnd = rawLines[i]!.end;
         i++;
       }
@@ -194,6 +200,26 @@ function isSelfTerminatingBlock(block: MdBlock): boolean {
   return block.type === 'heading' || block.type === 'hr' || (block.type === 'code' && !block.unclosed);
 }
 
+// A trailing pipe may still turn into an interior cell separator. Only reuse
+// rows terminated by LF, and let the regular parser handle a non-row suffix.
+function extendTable(item: ParsedMdBlock, text: string): ParsedMdBlock | null {
+  const { block, endOffset } = item;
+  if (block.type !== 'table' || !block.rows.length) return null;
+  const sealed = text.charCodeAt(endOffset - 1) === 0x0a;
+  let pos = sealed ? endOffset : text.lastIndexOf('\n', endOffset - 1) + 1;
+  let rows = sealed ? null : block.rows.slice(0, -1);
+  while (pos < text.length) {
+    const nl = text.indexOf('\n', pos);
+    const line = text.slice(pos, nl < 0 ? text.length : nl).trim();
+    if (!tableLine.test(line)) break;
+    rows ??= block.rows.slice();
+    rows.push(parseTableRow(line));
+    pos = nl < 0 ? text.length : nl + 1;
+  }
+  if (!rows) return item;
+  return { ...item, block: { ...block, rows }, endOffset: pos };
+}
+
 export function parseMarkdownBlocksIncremental(
   prev: IncrementalMarkdownState | null,
   nextText: string
@@ -204,7 +230,7 @@ export function parseMarkdownBlocksIncremental(
   }
   if (
     prev &&
-    prev.items.length >= 2 &&
+    prev.items.length > 0 &&
     prev.text.length > 0 &&
     text.length > prev.text.length &&
     text.startsWith(prev.text)
@@ -213,12 +239,18 @@ export function parseMarkdownBlocksIncremental(
     // (e.g. "-" becoming "- item" or "| a" becoming "| a | b |") unless separated
     // by a blank line or preceded by a self-terminating block (heading/hr/closed fence).
     let cut = 0;
-    for (let k = prev.items.length - 2; k >= 0; k--) {
+    for (let k = prev.items.length - 1; k >= 0; k--) {
       const cur = prev.items[k]!;
-      const next = prev.items[k + 1]!;
-      if (cur.endOffset < next.startOffset || isSelfTerminatingBlock(cur.block)) {
+      const next = prev.items[k + 1];
+      if (next && (cur.endOffset < next.startOffset || isSelfTerminatingBlock(cur.block) ||
+        (cur.block.type === 'table' && prev.text.indexOf('\n', cur.endOffset) !== -1))) {
         cut = k + 1;
         break;
+      }
+      const table = extendTable(cur, text);
+      if (table) {
+        const suffix = parseMarkdownBlocksWithOffsets(text.slice(table.endOffset), table.endOffset);
+        return { text, items: [...prev.items.slice(0, k), table, ...suffix] };
       }
     }
     if (cut > 0) {
