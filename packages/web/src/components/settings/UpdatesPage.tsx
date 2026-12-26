@@ -13,6 +13,7 @@ import {
 import { DEFAULT_PI_PACKAGE } from '@pi-go/protocol';
 import { PiGoLogo } from '../PiGoLogo';
 import { piLocation } from './PiRuntimeSource';
+import { PiPackageField, usePiPackage } from './PiPackageField';
 
 export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void }) {
   const {
@@ -25,7 +26,7 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
     'hostPiInfo', 'hostPiLoading', 'hostPiUpdating', 'hostPiOutput', 'fetchHostPiInfo',
     'updateHostPi', 'connectedHostId'
   );
-  const [hostPiSpecDraft, setHostPiSpecDraft] = useState(`${DEFAULT_PI_PACKAGE}@latest`);
+  const pi = usePiPackage(hostPiInfo?.packageName, connectedHostId);
   const [hostPiAdvancedOpen, setHostPiAdvancedOpen] = useState(false);
 
   useEffect(() => {
@@ -390,7 +391,7 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
                   onClick={() =>
                     void fetchHostPiInfo({
                       checkLatest: true,
-                      packageName: hostPiSpecDraft.trim() || undefined
+                      packageName: pi.valid ? pi.explicit : undefined
                     })
                   }
                   className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
@@ -403,8 +404,8 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
               {(hostPiUpdating || (hostPiInfo && (!hostPiInfo.installed || hostPiInfo.updateAvailable))) && (
                 <button
                   type="button"
-                  disabled={hostPiUpdating}
-                  onClick={() => void updateHostPi(hostPiSpecDraft.trim() || undefined)}
+                  disabled={hostPiUpdating || !pi.valid}
+                  onClick={() => void updateHostPi(pi.spec)}
                   className="w-full h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
                   style={{ background: 'var(--dsh-accent)' }}
                 >
@@ -416,6 +417,7 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
                   <span>
                     {hostPiUpdating
                       ? '正在更新 Pi 内核…'
+                      : pi.spec !== pi.latest ? '按指定版本安装 Pi 内核'
                       : !hostPiInfo?.installed
                         ? '一键安装 Pi 内核'
                         : hostPiInfo.latestVersion
@@ -436,18 +438,11 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
 
               {hostPiAdvancedOpen && (
                 <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={hostPiSpecDraft}
-                    onChange={(e) => setHostPiSpecDraft(e.target.value)}
-                    placeholder={`${DEFAULT_PI_PACKAGE}@latest`}
-                    className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
-                    style={{ background: 'var(--dsh-pill-bg)' }}
-                  />
+                  <PiPackageField choice={pi} disabled={hostPiUpdating} />
                   <button
                     type="button"
-                    disabled={hostPiUpdating}
-                    onClick={() => void updateHostPi(hostPiSpecDraft.trim() || undefined)}
+                    disabled={hostPiUpdating || !pi.valid}
+                    onClick={() => void updateHostPi(pi.spec)}
                     className="dsh-key-btn h-8 px-2.5 text-xs font-medium shrink-0 disabled:opacity-50"
                   >
                     {hostPiUpdating ? '安装中…' : '安装指定版本'}

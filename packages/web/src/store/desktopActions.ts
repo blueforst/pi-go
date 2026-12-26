@@ -101,7 +101,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
     }
   }
 
-  function install(target: keyof typeof installMessages, command: (progress?: InstallProgress) => Promise<DesktopInstallResult>, piPackage?: string) {
+  function install(target: keyof typeof installMessages, command: (progress?: InstallProgress) => Promise<DesktopInstallResult>) {
     return run(target, async () => {
       const { failure, success } = installMessages[target];
       const showFailure = (message?: string) => {
@@ -149,7 +149,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         // Dependency setup may succeed even if the subsequent npm install fails.
         if (result.ok || automatic) {
           set({ desktopInstallProgress: '正在核对本机环境…' });
-          await fetchDesktopEnvStatus({ piPackage, silent: true });
+          await fetchDesktopEnvStatus({ silent: true });
         }
         return result;
       } catch (err) {
@@ -199,7 +199,7 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
         return null;
       }
       const packageSpec = opts?.packageSpec?.trim() || undefined;
-      return install('pi', progress => installPi({ packageSpec, globalInstall: Boolean(opts?.globalInstall) }, progress), packageSpec);
+      return install('pi', progress => installPi({ packageSpec, globalInstall: Boolean(opts?.globalInstall) }, progress));
     },
 
     startDesktopLocalHost: async opts => {

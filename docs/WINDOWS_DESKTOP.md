@@ -33,6 +33,8 @@
 
 默认命令为 `pi` 时，Host 按顺序查找宿主机托管版、桌面托管版、`PI_BIN` 和系统 PATH。手动设置的 `piCommand` 优先于这些选项。更新后可用新会话验证，已启动的会话进程可能仍在使用原版本。
 
+在桌面端和「关于与更新」中，普通更新沿用检测到的 npm 包名。新安装默认使用 `@earendil-works/pi-coding-agent`。若现有版本来自 `@mariozechner/pi-coding-agent`，想改用新版包名，请展开高级选项并填写完整的包名和版本或标签。
+
 ### 自动配置和离线安装
 
 Host 和 Pi 可以按任意顺序安装。安装器会检查 Node.js 22.19.0 及以上、可用的 npm、Git 2.23 及以上和 Bash。缺少 Node.js 或 npm 时安装 Node.js 24.22.3 及其内置 npm，缺少 Git 或 Bash 时安装 Git for Windows 的 MinGit 2.56.1.2。工具保存在 `%USERPROFILE%\.pi-go\runtime\deps`，仅添加到桌面端启动的子进程环境。无需重启或修改系统 PATH，单独打开 PowerShell 时可能找不到这些命令。

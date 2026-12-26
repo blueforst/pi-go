@@ -351,13 +351,14 @@ try {
   const { PiGoRelayServer, ShortCodeGuard } = await import('../packages/relay/dist/index.js');
   browser = await chromium.launch({ headless: true, executablePath });
   const onlyUsage = process.argv.includes('--usage');
+  const onlyDesktop = process.argv.includes('--desktop');
   const onlyWorkspace = process.argv.includes('--workspace');
   const onlyHistory = process.argv.includes('--history');
   const livePi = process.argv.includes('--live-pi');
   const runtime = livePi && new PiRuntimeManager({ configDir: join(root, 'runtime'), desktopRuntimeDir });
   const pi = runtime && await runtime.inspect(process.env.PI_BIN || 'pi', { checkLatest: false });
   if (livePi) assert(pi.binaryPath, 'Install Pi or set PI_BIN to an installed CLI');
-  const widths = onlyWorkspace ? [1380] : onlyUsage && process.env.PI_GO_USAGE_WIDTHS ? process.env.PI_GO_USAGE_WIDTHS.split(',').map(Number) : [1380, 390];
+  const widths = onlyWorkspace || onlyDesktop ? [1380] : onlyUsage && process.env.PI_GO_USAGE_WIDTHS ? process.env.PI_GO_USAGE_WIDTHS.split(',').map(Number) : [1380, 390];
   for (const width of widths) {
     const relaySecret = randomUUID();
     const relay = new PiGoRelayServer({
@@ -395,6 +396,11 @@ try {
       });
       const { listenPort } = await host.start();
       await until(() => relay.getHubSnapshot().hosts.length === 1, 'Host registration');
+      if (onlyDesktop) {
+        await checkLocalPairing(browser, 'http://127.0.0.1:' + port, listenPort, host);
+        await until(() => host.peers.size === 0 && relay.clients.size === 0, 'desktop disconnect');
+        continue;
+      }
       if (firstWorkspace) {
         await checkFirstAttachment(browser, host, project, width);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'first-workspace disconnect');

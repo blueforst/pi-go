@@ -3,6 +3,7 @@ import { usePairingAttempt } from '../usePairingAttempt';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { RuntimeDependencies } from './RuntimeDependencies';
 import { LocalPiSource } from './PiRuntimeSource';
+import { PiPackageField, usePiPackage } from './PiPackageField';
 import { useEffect, useState } from 'react';
 import {
   ArrowCircleUp,
@@ -14,7 +15,7 @@ import {
   TerminalWindow,
   WarningCircle
 } from '@phosphor-icons/react';
-import { compareSemver, DEFAULT_PI_PACKAGE } from '@pi-go/protocol';
+import { compareSemver } from '@pi-go/protocol';
 import { DEFAULT_HOST_LISTEN_PORT } from '../../lib/platform';
 import { isLocalHostRoute, localHostPort } from '../../lib/connectionAddress';
 import { platformBridge } from '../../lib/runtime';
@@ -55,10 +56,9 @@ export function LocalRuntimePage() {
   const savedLocalPort = localHostPort(host?.relayUrl || '') ??
     localHostPort(hosts.find((h) => isLocalHostRoute(h.relayUrl || ''))?.relayUrl || '') ?? DEFAULT_HOST_LISTEN_PORT;
   const isDesktop = platformBridge.kind === 'desktop-tauri';
-  const [desktopPiSpecDraft, setDesktopPiSpecDraft] = useState(`${DEFAULT_PI_PACKAGE}@latest`);
+  const pi = usePiPackage(desktopEnv?.piPackage);
   const [desktopPiGlobal, setDesktopPiGlobal] = useState(false);
-  const piSpec = desktopPiSpecDraft.trim() || `${DEFAULT_PI_PACKAGE}@latest`;
-  const installPi = () => void installOrUpdateDesktopPi({ packageSpec: piSpec, globalInstall: desktopPiGlobal });
+  const installPi = () => void installOrUpdateDesktopPi({ packageSpec: pi.spec, globalInstall: desktopPiGlobal });
   const [desktopHostSpecDraft, setDesktopHostSpecDraft] = useState('');
   const [desktopHostPortDraft, setDesktopHostPortDraft] = useState('');
   const [desktopHostRelayDraft, setDesktopHostRelayDraft] = useState('');
@@ -76,7 +76,7 @@ export function LocalRuntimePage() {
   const automatic = desktopEnv?.dependenciesReady !== undefined;
   const missingStatus = desktopEnv ? '未安装' : desktopEnvLoading ? '检测中' : '未检测';
   const recheck = () => void fetchDesktopEnvStatus({
-    checkLatest: true, piPackage: desktopPiSpecDraft.trim() || undefined
+    checkLatest: true, piPackage: pi.valid ? pi.explicit : undefined
   });
 
   useEffect(() => {
@@ -330,7 +330,7 @@ export function LocalRuntimePage() {
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  disabled={runtimeBusy || (!automatic && !desktopEnv?.npmInstalled)}
+                  disabled={runtimeBusy || !pi.valid || (!automatic && !desktopEnv?.npmInstalled)}
                   onClick={installPi}
                   className="flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
                   style={{ background: 'var(--dsh-accent)' }}
@@ -343,7 +343,7 @@ export function LocalRuntimePage() {
                   <span>
                     {installingPi ? '正在安装/更新 Pi 内核…'
                       : desktopPiGlobal ? '全局安装 Pi 内核'
-                      : piSpec !== `${DEFAULT_PI_PACKAGE}@latest` ? '按指定版本安装 Pi 内核'
+                      : pi.spec !== pi.latest ? '按指定版本安装 Pi 内核'
                       : !desktopEnv?.piInstalled ? '一键安装 Pi 内核'
                       : desktopEnv.piLatestVersion ? `更新 Pi 内核至 v${desktopEnv.piLatestVersion}`
                       : '更新 Pi 内核'}
@@ -367,18 +367,10 @@ export function LocalRuntimePage() {
                 <div className="space-y-1">
                   <label className="dsh-text-sec font-medium">Pi 内核包与版本</label>
                   <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={desktopPiSpecDraft}
-                      disabled={runtimeBusy}
-                      onChange={(e) => setDesktopPiSpecDraft(e.target.value)}
-                      placeholder={`${DEFAULT_PI_PACKAGE}@latest`}
-                      className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none"
-                      style={{ background: 'var(--dsh-pill-bg)' }}
-                    />
+                    <PiPackageField choice={pi} disabled={runtimeBusy} />
                     <button
                       type="button"
-                      disabled={runtimeBusy || (!automatic && !desktopEnv?.npmInstalled)}
+                      disabled={runtimeBusy || !pi.valid || (!automatic && !desktopEnv?.npmInstalled)}
                       onClick={installPi}
                       className="dsh-key-btn h-8 px-2.5 text-xs font-medium shrink-0 disabled:opacity-50"
                     >

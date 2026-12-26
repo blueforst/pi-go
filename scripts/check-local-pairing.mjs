@@ -1,5 +1,5 @@
-// Exercise the desktop-only settings in Chromium. Only the Tauri command
-// bridge is simulated. The pairing code and encrypted channel use a real Host.
+// Exercise desktop settings in Chromium with simulated Tauri commands and
+// Pi metadata/updates. Pairing and the encrypted channel use a real Host.
 import assert from 'node:assert/strict';
 
 // Simulate a new desktop account. Use the real Tauri JS Channel so the
@@ -109,6 +109,11 @@ async function checkRuntimeSetup(browser, origin) {
     assert(await button('启动本机 Host').isEnabled());
     assert(await button('一键安装 Pi 内核').isEnabled());
     await page.getByText(/高级安装与启动选项/).first().click();
+    const spec = page.getByLabel('Pi 内核包与版本', { exact: true }).first();
+    await spec.fill('file:///tmp/not-a-package');
+    assert(await button('安装指定版本').isDisabled());
+    assert(await page.getByText(/仅支持 @earendil-works/).isVisible());
+    await spec.fill('');
     await page.getByText(/使用 npm 全局安装/).first().click();
     await button('全局安装指定版本').click();
     await page.getByText('正在全局安装 Pi 内核', { exact: true }).waitFor();
@@ -133,11 +138,18 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
   const base = 'http://127.0.0.1:' + listenPort;
   const original = host.runRpc;
   const checks = [];
+  const installs = [];
+  const previous = '@mariozechner/pi-coding-agent';
   host.runRpc = async function (req, device) {
+    if (req.method === 'host.updatePi') {
+      installs.push(req.params.packageSpec);
+      return { ok: false, packageSpec: req.params.packageSpec, output: '', error: '测试安装已取消' };
+    }
     if (req.method !== 'host.piInfo') return original.call(this, req, device);
     checks.push(req.params?.checkLatest);
     return {
       installed: true, source: 'host', managed: true, currentVersion: '0.73.1',
+      packageName: previous, latestVersion: '0.74.0', updateAvailable: true,
       binaryPath: 'C:\\host\\pi-runtime\\node_modules\\.bin\\pi.cmd', checkedAt: new Date().toISOString()
     };
   };
@@ -152,12 +164,18 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
     const response = await fetch(base + '/__local/pair/desktop', { method: 'POST' });
     assert(response.ok);
     const pairing = { ...await response.json(), directUrl };
-    await page.addInitScript(({ base, pairing }) => {
+    await page.addInitScript(({ base, pairing, previous }) => {
       let first = true;
       let stopped = false;
       let registryChecked = false;
       window.__TAURI_INTERNALS__ = {
-        async invoke(command) {
+        transformCallback() { return 1; },
+        unregisterCallback() {},
+        async invoke(command, args) {
+          if (command === 'install_or_update_local_pi') {
+            window.testInstall = args.packageSpec;
+            return { ok: false, output: '', error: '测试安装已取消' };
+          }
           if (command === 'stop_local_host') {
             await new Promise(resolve => { window.finishStop = resolve; });
             stopped = true;
@@ -172,7 +190,7 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
             runtimeDir: 'C:\\Local Host', nodeInstalled: true, nodeVersion: '24.0.0', npmInstalled: true,
             hostInstalled: true, hostManaged: true, hostRunning: true, hostDirectUrl: window.otherPort || base,
             hostVersion: '0.1.0', hostBuildId: 'previous-local', bundledHostBuildId: 'new-desktop',
-            piInstalled: true, piManaged: true, piPackage: '@earendil-works/pi-coding-agent', piVersion: '1.11.0',
+            piInstalled: true, piManaged: true, piPackage: previous, piVersion: '1.11.0',
             piUpdateAvailable: false, checkedAt: new Date().toISOString()
           };
           if (command === 'pair_local_host') {
@@ -186,7 +204,7 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
           return null;
         }
       };
-    }, { base, pairing });
+    }, { base, pairing, previous });
     const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
     const runtime = page.getByText('本机 Host 与 Pi 内核', { exact: true }).first();
     await page.goto(origin);
@@ -201,6 +219,9 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
     assert(await button('检查').isDisabled());
     await page.evaluate(() => window.finishVersionCheck('1.12.0'));
     await page.getByText('v1.11.0 → 可更新至 v1.12.0').waitFor();
+    await button('更新 Pi 内核至 v1.12.0').click();
+    await page.waitForFunction(() => !!window.testInstall);
+    const desktopInstall = await page.evaluate(() => window.testInstall);
     console.log('PASS local desktop controls are usable while the npm registry is still pending');
     assert(await button('重新安装内置 Host').isDisabled());
     await button('直连本机').click();
@@ -235,6 +256,19 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
     await button('管理宿主机 Pi 内核').click();
     await page.getByText('Pi v0.73.1', { exact: true }).waitFor();
     await page.getByText(/Host 托管.*pi-runtime/).waitFor();
+    await button('更新 Pi 内核至 v0.74.0').click();
+    await page.getByText('测试安装已取消', { exact: true }).first().waitFor();
+    await button('自定义包源 / 指定版本').click();
+    const pin = '@earendil-works/pi-coding-agent@1.11.0';
+    const packageField = page.getByLabel('Pi 内核包与版本', { exact: true }).first();
+    assert.equal(await packageField.inputValue(), previous + '@latest');
+    await packageField.fill('@unknown/package');
+    assert(await button('安装指定版本').isDisabled());
+    await packageField.fill(pin);
+    await button('安装指定版本').click();
+    await page.waitForFunction(() => !document.body.innerText.includes('安装中…'));
+    assert.deepEqual([desktopInstall, ...installs], [previous + '@latest', previous + '@latest', pin]);
+    console.log('PASS desktop and Host update the detected Pi package and respect explicit pins');
     await button('返回上一页').click();
     await runtime.click();
     await selected.waitFor();

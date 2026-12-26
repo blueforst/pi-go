@@ -1,6 +1,50 @@
 use semver::Version;
 use std::path::Path;
 
+pub(super) const PI_PACKAGES: &[&str] =
+    &[crate::DEFAULT_PI_PACKAGE, "@mariozechner/pi-coding-agent"];
+
+pub(super) fn pi_package(spec: &str) -> Option<&'static str> {
+    let spec = spec.trim();
+    PI_PACKAGES.iter().copied().find(|package| {
+        let Some(suffix) = spec.strip_prefix(package) else {
+            return false;
+        };
+        if suffix.is_empty() {
+            return true;
+        }
+        let Some(tag) = suffix.strip_prefix('@') else {
+            return false;
+        };
+        tag.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && tag.len() <= 64
+            && tag
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    })
+}
+
+// Resolve the same npm shim or symlink that will be used to run Pi. A
+// package.json left behind by an inactive installation is not authoritative.
+pub(super) fn command_package(bin: &Path) -> Option<&'static str> {
+    #[cfg(windows)]
+    let script = crate::npm_entry(bin);
+    #[cfg(windows)]
+    let bin = script.as_deref().unwrap_or(bin);
+    let entry = std::fs::canonicalize(bin).ok()?;
+    entry.ancestors().skip(1).take(4).find_map(|dir| {
+        let path = dir.join("package.json");
+        let meta = path.metadata().ok()?;
+        if !meta.is_file() || meta.len() > 1024 * 1024 {
+            return None;
+        }
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let name = manifest["name"].as_str()?;
+        PI_PACKAGES.iter().copied().find(|&item| item == name)
+    })
+}
+
 pub(super) fn parse(value: &str) -> Option<Version> {
     Version::parse(value.strip_prefix(['v', 'V']).unwrap_or(value)).ok()
 }
@@ -60,6 +104,43 @@ mod tests {
     use super::*;
     use crate::DEFAULT_PI_PACKAGE;
     use std::fs;
+
+    #[test]
+    fn discovers_the_package_owning_the_command_and_requires_exact_names() {
+        let old = "@mariozechner/pi-coding-agent";
+        assert_eq!(pi_package(&format!("{old}@0.72.0-beta.1")), Some(old));
+        assert_eq!(
+            pi_package(crate::DEFAULT_PI_PACKAGE),
+            Some(crate::DEFAULT_PI_PACKAGE)
+        );
+        for bad in ["-extra", "@", "@x/other", "@1.2.3 --prefix"] {
+            assert!(pi_package(&format!("{old}{bad}")).is_none());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("node_modules").join(old);
+        let entry = pkg.join("dist/bundle/cli.js");
+        fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        fs::write(&entry, "test").unwrap();
+        fs::write(
+            pkg.join("package.json"),
+            serde_json::json!({
+                "name": old, "bin": { "pi": "./dist/bundle/cli.js" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            format!(r#"{{"name":"{DEFAULT_PI_PACKAGE}"}}"#),
+        )
+        .unwrap();
+        let shim = dir.path().join(if cfg!(windows) { "pi.cmd" } else { "pi" });
+        #[cfg(windows)]
+        fs::write(&shim, "@echo off").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&entry, &shim).unwrap();
+        assert_eq!(command_package(&shim), Some(old));
+    }
 
     #[test]
     fn ignores_node_and_npm_versions_in_diagnostics() {

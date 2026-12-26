@@ -190,7 +190,7 @@ fn npm_entry(bin: &Path) -> Option<PathBuf> {
     let command = bin.file_stem()?.to_str()?.to_ascii_lowercase();
     let packages: &[&str] = match command.as_str() {
         "npm" => &["npm"],
-        "pi" => &[DEFAULT_PI_PACKAGE, "@mariozechner/pi-coding-agent"],
+        "pi" => versions::PI_PACKAGES,
         "pi-go-host" => &["@pi-go/host"],
         _ => return None,
     };

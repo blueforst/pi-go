@@ -38,28 +38,6 @@ pub(super) fn cancel_local_install(state: State<'_, LocalHostState>, id: u32) ->
     state.active_install.cancel(Some(id))
 }
 
-fn is_valid_pi_package_spec(spec: &str) -> bool {
-    let trimmed = spec.trim();
-    let prefix = if let Some(rest) = trimmed.strip_prefix("@earendil-works/pi-coding-agent") {
-        rest
-    } else if let Some(rest) = trimmed.strip_prefix("@mariozechner/pi-coding-agent") {
-        rest
-    } else {
-        return false;
-    };
-    if prefix.is_empty() {
-        return true;
-    }
-    let Some(tag) = prefix.strip_prefix('@') else {
-        return false;
-    };
-    tag.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && tag.len() <= 64
-        && tag
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
-}
-
 fn is_valid_npm_host_spec(spec: &str) -> bool {
     // Only a package name and optional version/tag, never a path, URL or npm option.
     fn valid(s: &str) -> bool {
@@ -258,7 +236,7 @@ pub(super) fn install_or_update_local_pi(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&default_spec);
-    if !is_valid_pi_package_spec(spec) {
+    if crate::versions::pi_package(spec).is_none() {
         return DesktopInstallResult::failure("npm", format!(
             "不允许的 Pi 内核包名：{spec}（仅允许 @earendil-works/pi-coding-agent 或 @mariozechner/pi-coding-agent）"
         ));

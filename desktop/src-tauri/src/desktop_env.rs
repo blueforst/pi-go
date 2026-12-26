@@ -1,7 +1,7 @@
 use crate::{
     build_effective_path, dependencies, desktop_runtime_root, find_command_in_path, host_bundle,
-    managed_pi_dir, resolve_local_host_binary, resolve_local_pi_binary, run_command_capture,
-    versions, LocalHostBinary, LocalHostState, DEFAULT_PI_PACKAGE,
+    resolve_local_host_binary, resolve_local_pi_binary, run_command_capture, versions,
+    LocalHostBinary, LocalHostState, DEFAULT_PI_PACKAGE,
 };
 use serde::Serialize;
 use tauri::State;
@@ -33,25 +33,6 @@ pub(super) struct DesktopEnvStatus {
     checked_at: String,
 }
 
-fn extract_pi_package_name(spec: Option<&str>) -> String {
-    if let Some(raw) = spec {
-        let t = raw.trim();
-        if t.starts_with("@mariozechner/pi-coding-agent") {
-            return "@mariozechner/pi-coding-agent".to_string();
-        }
-        if t.starts_with("@earendil-works/pi-coding-agent") {
-            return "@earendil-works/pi-coding-agent".to_string();
-        }
-    }
-    let pkg_json = managed_pi_dir().join("package.json");
-    if let Ok(text) = std::fs::read_to_string(&pkg_json) {
-        if text.contains("@mariozechner/pi-coding-agent") {
-            return "@mariozechner/pi-coding-agent".to_string();
-        }
-    }
-    DEFAULT_PI_PACKAGE.to_string()
-}
-
 fn latest_pi_version(path: &str, package: &str) -> Option<String> {
     let npm = find_command_in_path("npm", path)?;
     let output = run_command_capture(
@@ -72,8 +53,15 @@ fn latest_pi_version(path: &str, package: &str) -> Option<String> {
 
 #[tauri::command(async)]
 pub(super) fn desktop_pi_latest_version(pi_package: Option<String>) -> Option<String> {
-    let package = extract_pi_package_name(pi_package.as_deref());
-    latest_pi_version(&build_effective_path(), &package)
+    let path = build_effective_path();
+    let package = pi_package
+        .as_deref()
+        .and_then(versions::pi_package)
+        .or_else(|| {
+            resolve_local_pi_binary(&path).and_then(|(bin, _)| versions::command_package(&bin))
+        })
+        .unwrap_or(DEFAULT_PI_PACKAGE);
+    latest_pi_version(&path, package)
 }
 
 #[tauri::command(async)]
@@ -111,8 +99,16 @@ pub(super) fn desktop_env_status(
         None => (false, false, None, None, None),
     };
 
-    let pi_pkg = extract_pi_package_name(pi_package.as_deref());
     let pi = resolve_local_pi_binary(&path_env);
+    let pi_pkg = pi_package
+        .as_deref()
+        .and_then(versions::pi_package)
+        .or_else(|| {
+            pi.as_ref()
+                .and_then(|(bin, _)| versions::command_package(bin))
+        })
+        .unwrap_or(DEFAULT_PI_PACKAGE)
+        .to_string();
     let read_version = || {
         let (bin, _) = pi.as_ref()?;
         let output = run_command_capture(bin, &["--version"], &path_env).ok()?;
