@@ -1,8 +1,12 @@
+import { composerKey } from '../store/composerScope';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  attachmentKey, getAttachmentDraft, newAttachment, setAttachmentDraft, type PreparedAttachments
+  getAttachmentDraft, newAttachment, setAttachmentDraft, type PreparedAttachments
 } from '../store/attachmentDrafts';
-import { getComposerDraft, rebindComposerDraft, restoreComposerDraft, setComposerDraft } from '../store/composerDrafts';
+import {
+  bindUnassignedDraft, getComposerDraft, getDraftText, rebindComposerDraft, removeWorkspaceDraft,
+  restoreComposerDraft, setComposerDraft, setDraftText
+} from '../store/composerDrafts';
 import { liveTransport, useAppStore as app, type ChatItem } from '../store/useAppStore';
 
 const item = (id: string): ChatItem => ({
@@ -25,9 +29,11 @@ describe('composer drafts and asynchronous controls', () => {
   });
   afterEach(() => {
     for (const host of ['h', 'other']) {
+      removeWorkspaceDraft(host, 'w');
+      removeWorkspaceDraft(host, 'other');
       for (const id of ['pending-local', 'a', 'b', null]) {
         setComposerDraft(host, id, '');
-        setAttachmentDraft(attachmentKey({ hostId: host, chatId: id, workspaceId: 'w' }), []);
+        setAttachmentDraft(composerKey({ hostId: host, chatId: id, workspaceId: 'w' }), []);
       }
     }
     vi.restoreAllMocks();
@@ -53,17 +59,50 @@ describe('composer drafts and asynchronous controls', () => {
     };
   }
 
+  it('binds text entered before choosing a workspace only once and only on the original host', () => {
+    const first = prepare(null);
+    const other = { ...first, workspaceId: 'other' };
+    setComposerDraft('h', null, 'unassigned');
+    setDraftText(composerKey(first), 'existing');
+    bindUnassignedDraft({ ...first, hostId: 'other' });
+    bindUnassignedDraft(prepare('a'));
+    expect(getComposerDraft('h', null)).toBe('unassigned');
+    bindUnassignedDraft(first);
+    bindUnassignedDraft(other);
+    expect(getComposerDraft('h', null)).toBe('');
+    expect(getDraftText(composerKey(first))).toBe('unassigned\n\nexisting');
+    expect(getDraftText(composerKey(other))).toBe('');
+    expect(getDraftText(composerKey(prepare('a')))).toBe('');
+  });
+
+  it('releases a removed workspace draft without discarding saved sessions or other workspaces', async () => {
+    const first = prepare(null);
+    const other = { ...first, workspaceId: 'other' };
+    for (const scope of [first, other, prepare('a')]) {
+      setDraftText(composerKey(scope), 'keep me');
+      setAttachmentDraft(composerKey(scope), scope.files);
+    }
+    vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ removed: true });
+    expect(await app.getState().removeWorkspace('w')).toBe(true);
+    expect(getDraftText(composerKey(first))).toBe('');
+    expect(getAttachmentDraft(composerKey(first))).toEqual([]);
+    expect(getDraftText(composerKey(other))).toBe('keep me');
+    expect(getAttachmentDraft(composerKey(other))).toEqual(other.files);
+    expect(getComposerDraft('h', 'a')).toBe('keep me');
+    expect(getAttachmentDraft(composerKey(prepare('a')))).toHaveLength(1);
+  });
+
   it('preserves files during pending-to-real transitions, even without text, and releases them on deletion', async () => {
     const batch = prepare('pending-local');
     const next = prepare('a');
-    setAttachmentDraft(attachmentKey(batch), batch.files);
-    setAttachmentDraft(attachmentKey(next), next.files);
+    setAttachmentDraft(composerKey(batch), batch.files);
+    setAttachmentDraft(composerKey(next), next.files);
     rebindComposerDraft('h', 'pending-local', 'a');
-    expect(getAttachmentDraft(attachmentKey(batch))).toEqual([]);
-    expect(getAttachmentDraft(attachmentKey(next))).toEqual([...batch.files, ...next.files]);
+    expect(getAttachmentDraft(composerKey(batch))).toEqual([]);
+    expect(getAttachmentDraft(composerKey(next))).toEqual([...batch.files, ...next.files]);
     vi.spyOn(liveTransport, 'rpc').mockResolvedValue({ ok: true, deleted: true });
     expect(await app.getState().deleteChat('a')).toBe(true);
-    expect(getAttachmentDraft(attachmentKey(next))).toEqual([]);
+    expect(getAttachmentDraft(composerKey(next))).toEqual([]);
   });
 
   it('never submits files from another workspace, session, Host, or to an older Host', () => {
@@ -83,14 +122,14 @@ describe('composer drafts and asynchronous controls', () => {
     const rpc = vi.spyOn(liveTransport, 'rpc').mockRejectedValue(new Error('rejected'));
     expect(app.getState().sendMessageOrCommand('', batch)).toBe(true);
     const later = prepare('a').files;
-    setAttachmentDraft(attachmentKey(batch), later);
+    setAttachmentDraft(composerKey(batch), later);
     app.getState().selectChat('b');
     await new Promise(r => setTimeout(r, 0));
     expect(rpc).toHaveBeenCalledWith({
       method: 'sessions.prompt', params: { sessionId: 'a', text: '', streamingBehavior: 'followUp', attachmentIds: ['file-handle'] }
     });
-    expect(getAttachmentDraft(attachmentKey(batch))).toEqual([...batch.files, ...later]);
-    expect(getAttachmentDraft(attachmentKey(prepare('b')))).toEqual([]);
+    expect(getAttachmentDraft(composerKey(batch))).toEqual([...batch.files, ...later]);
+    expect(getAttachmentDraft(composerKey(prepare('b')))).toEqual([]);
     expect(getComposerDraft('h', 'a')).toBe('');
   });
 

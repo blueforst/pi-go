@@ -1,18 +1,26 @@
-import { clearSessionAttachments, rebindAttachmentDraft } from './attachmentDrafts';
-import { useCallback } from 'react';
+import { useCallback, useLayoutEffect } from 'react';
 import { create } from 'zustand';
+import { clearSessionAttachments, rebindAttachmentDraft, setAttachmentDraft } from './attachmentDrafts';
+import { composerKey, type ComposerScope } from './composerScope';
 
 // Keep drafts in this tab's memory only. A separate store avoids invalidating
 // the sidebar, history and inspector whenever the user types a character.
 const useDrafts = create<ReadonlyMap<string, string>>(() => new Map());
-const keyFor = (hostId: string, chatId: string | null) => JSON.stringify([hostId, chatId]);
+const keyFor = (hostId: string, chatId: string | null) => composerKey({ hostId, chatId, workspaceId: '' });
 
 export function getComposerDraft(hostId: string, chatId: string | null): string {
-  return useDrafts.getState().get(keyFor(hostId, chatId)) ?? '';
+  return getDraftText(keyFor(hostId, chatId));
+}
+
+export function getDraftText(key: string): string {
+  return useDrafts.getState().get(key) ?? '';
 }
 
 export function setComposerDraft(hostId: string, chatId: string | null, text: string): void {
-  const key = keyFor(hostId, chatId);
+  setDraftText(keyFor(hostId, chatId), text);
+}
+
+export function setDraftText(key: string, text: string): void {
   const drafts = useDrafts.getState();
   if ((drafts.get(key) ?? '') === text) return;
   const next = new Map(drafts);
@@ -22,19 +30,30 @@ export function setComposerDraft(hostId: string, chatId: string | null, text: st
 }
 
 export function restoreComposerDraft(hostId: string, chatId: string | null, text: string, force = false): void {
+  restoreDraftText(keyFor(hostId, chatId), text, force);
+}
+
+export function restoreDraftText(key: string, text: string, force = false): void {
   if (!text) return;
-  const current = getComposerDraft(hostId, chatId);
+  const current = getDraftText(key);
   if (current === text) return;
-  if (!current.trim()) setComposerDraft(hostId, chatId, text);
+  if (!current.trim()) setDraftText(key, text);
   else if (force && !current.startsWith(text + '\n\n')) {
     // A delayed recall must not erase text typed while waiting for the host.
-    setComposerDraft(hostId, chatId, text + '\n\n' + current);
+    setDraftText(key, text + '\n\n' + current);
   }
 }
 
 export function removeComposerDraft(hostId: string, chatId: string) {
   clearSessionAttachments(hostId, chatId);
   setComposerDraft(hostId, chatId, '');
+}
+
+export function removeWorkspaceDraft(hostId: string, workspaceId: string) {
+  if (!workspaceId) return;
+  const key = composerKey({ hostId, chatId: null, workspaceId });
+  setAttachmentDraft(key, []);
+  setDraftText(key, '');
 }
 
 export function rebindComposerDraft(hostId: string, fromId: string, toId: string): void {
@@ -46,9 +65,21 @@ export function rebindComposerDraft(hostId: string, fromId: string, toId: string
   setComposerDraft(hostId, fromId, '');
 }
 
-export function useComposerDraft(hostId: string, chatId: string | null) {
-  const key = keyFor(hostId, chatId);
+// Text can be entered before the first workspace is added. Keep it on
+// this host and bind it once, without replacing a destination draft.
+export function bindUnassignedDraft(scope: ComposerScope) {
+  if (!scope.hostId || scope.chatId || !scope.workspaceId) return;
+  const from = keyFor(scope.hostId, null);
+  const text = getDraftText(from);
+  if (!text) return;
+  restoreDraftText(composerKey(scope), text, true);
+  setDraftText(from, '');
+}
+
+export function useComposerDraft({ hostId, chatId, workspaceId }: ComposerScope) {
+  const key = composerKey({ hostId, chatId, workspaceId });
   const text = useDrafts(drafts => drafts.get(key) ?? '');
-  const setText = useCallback((value: string) => setComposerDraft(hostId, chatId, value), [hostId, chatId]);
+  useLayoutEffect(() => bindUnassignedDraft({ hostId, chatId, workspaceId }), [hostId, chatId, workspaceId]);
+  const setText = useCallback((value: string) => setDraftText(key, value), [key]);
   return [text, setText] as const;
 }

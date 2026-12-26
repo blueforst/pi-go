@@ -1,3 +1,4 @@
+import { composerKey } from './composerScope';
 import { recalledInput, restoreAttachmentDraft, type PreparedAttachments } from './attachmentDrafts';
 import { parsePairingLink } from '../lib/pairingLink';
 import type { ProviderSnapshot } from './providerActions';
@@ -7,7 +8,7 @@ import { createHostActions } from './hostActions';
 import { idleHostRequests, initialHostState } from './hostState';
 import { createDesktopActions } from './desktopActions';
 import { createConnections } from './connectionActions';
-import { rebindComposerDraft, restoreComposerDraft, removeComposerDraft } from './composerDrafts';
+import { rebindComposerDraft, restoreComposerDraft, restoreDraftText, removeComposerDraft } from './composerDrafts';
 import { liveTailSize, mergeHistoryPage, trimInactiveHistories, type HistorySnapshot, type HistoryDelta } from './sessionHistory';
 export {
   MAX_LOADED_TURNS_IN_MEMORY, MAX_LOADED_STEPS_IN_MEMORY, MAX_INACTIVE_CHAT_TURNS, MAX_INACTIVE_CHAT_STEPS,
@@ -1655,7 +1656,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             restoreComposerDraft(host.id, tempId, input, true);
           } else if (batch) {
             restoreAttachmentDraft(batch, null);
-            restoreComposerDraft(host.id, null, input, true);
+            restoreDraftText(composerKey({ hostId: host.id, chatId: null, workspaceId: wsId }), input, true);
           }
           set((cur) => ({
             ...(cur.activeHostId === host.id && cur.activeChatId === tempId

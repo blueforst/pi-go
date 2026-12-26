@@ -125,10 +125,9 @@ export function ChatPane({
   const chat = useAppStore(selectActiveChat);
   const ws = selectWorkspace(host, chat?.wsId ?? blankWsId);
 
-  const [inputText, setInputText] = useComposerDraft(host?.id ?? '', chat?.id ?? null);
-  const attachments = useAttachmentComposer({
-    hostId: host?.id ?? '', chatId: chat?.id ?? null, workspaceId: ws?.id ?? ''
-  }, Boolean(chat?.createFailed));
+  const scope = { hostId: host?.id ?? '', chatId: chat?.id ?? null, workspaceId: ws?.id ?? '' };
+  const [inputText, setInputText] = useComposerDraft(scope);
+  const attachments = useAttachmentComposer(scope, Boolean(chat?.createFailed));
   const hasAttachments = attachments.files.length > 0;
   const uploading = Boolean(attachments.progress);
   const composerRef = useRef<HTMLDivElement>(null);

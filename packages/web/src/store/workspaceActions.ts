@@ -1,6 +1,7 @@
 import type { HostDiskUsageResult } from '@pi-go/protocol';
 import { workspacePathKey } from '../lib/workspacePath';
 import type { HostActionContext } from './actionContext';
+import { removeWorkspaceDraft } from './composerDrafts';
 import type { AppState, DirectoryListing, HostItem, WorkspaceItem } from './types';
 
 type WorkspaceActions = Pick<AppState,
@@ -120,6 +121,7 @@ export function createWorkspaceActions({ get, set, transport, captureConnection 
       const { removed } = await transport.rpc<{ removed: boolean }>({ method: 'workspaces.remove', params: { id: wsId } });
       if (!current()) return false;
       if (typeof removed !== 'boolean') throw new Error('宿主机未确认工作区状态');
+      removeWorkspaceDraft(get().activeHostId, wsId);
       set(state => {
         const hosts = state.hosts.map(host => host.id === state.activeHostId
           ? withWorkspaces(host, host.workspaces.filter(w => w.id !== wsId))

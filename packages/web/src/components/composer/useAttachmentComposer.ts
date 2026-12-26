@@ -1,18 +1,19 @@
+import { composerKey, type ComposerScope } from '../../store/composerScope';
 import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { attachmentLimitError, type AttachmentTarget } from '@pi-go/protocol';
 import { discardUploads, uploadAttachments, type UploadProgress } from '../../lib/attachmentTransfer';
 import { liveTransport } from '../../lib/runtime';
 import {
-  attachmentKey, getAttachmentDraft, newAttachment, setAttachmentDraft, useAttachmentDraft, type AttachmentScope
+  getAttachmentDraft, newAttachment, setAttachmentDraft, useAttachmentDraft
 } from '../../store/attachmentDrafts';
-import { getComposerDraft, setComposerDraft } from '../../store/composerDrafts';
+import { getDraftText, setDraftText } from '../../store/composerDrafts';
 import { isPendingChatId } from '../../store/sessionSelectors';
 import { useAppFields } from '../../store/useAppFields';
 import { useAppStore } from '../../store/useAppStore';
 
-export function useAttachmentComposer(scope: AttachmentScope, createFailed: boolean) {
+export function useAttachmentComposer(scope: ComposerScope, createFailed: boolean) {
   const { hostId, chatId, workspaceId } = scope;
-  const key = attachmentKey(scope);
+  const key = composerKey(scope);
   const files = useAttachmentDraft(key);
   const { connectedHostId, fileUploadsSupported, showToast } = useAppFields('connectedHostId', 'fileUploadsSupported', 'showToast');
   const [dragging, setDragging] = useState(false);
@@ -87,14 +88,14 @@ export function useAttachmentComposer(scope: AttachmentScope, createFailed: bool
         files, target, hostId, text: original, transport: liveTransport, signal: attempt.signal, onProgress: setProgress
       });
       if (attempt.signal.aborted || active.current !== attempt) return;
-      if (files !== getAttachmentDraft(key) || getComposerDraft(hostId, chatId).trim() !== original) {
+      if (files !== getAttachmentDraft(key) || getDraftText(key).trim() !== original) {
         setError('草稿内容已变更，请确认后重新发送');
         return;
       }
       const accepted = useAppStore.getState().sendMessageOrCommand(original, { ...scope, files, receipts, original });
       if (!accepted) return;
       setAttachmentDraft(key, []);
-      setComposerDraft(hostId, chatId, '');
+      setDraftText(key, '');
     } catch (err) {
       if (!attempt.signal.aborted) setError(err instanceof Error ? err.message : '上传失败，请重试');
     } finally {

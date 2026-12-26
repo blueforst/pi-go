@@ -1,6 +1,7 @@
+import { composerKey } from '../store/composerScope';
 import { getComposerDraft, setComposerDraft } from '../store/composerDrafts';
 import { attachmentPrompt } from '@pi-go/protocol';
-import { attachmentKey, getAttachmentDraft, setAttachmentDraft } from '../store/attachmentDrafts';
+import { getAttachmentDraft, setAttachmentDraft } from '../store/attachmentDrafts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
 
@@ -85,7 +86,7 @@ describe('Web Store: rewindTurn (recall & edit / regenerate) and forkFromTurn', 
 
   afterEach(() => {
     for (const chatId of ['sess-1', 'sess-next']) {
-      setAttachmentDraft(attachmentKey({ hostId: 'h1', chatId, workspaceId: 'ws-1' }), []);
+      setAttachmentDraft(composerKey({ hostId: 'h1', chatId, workspaceId: 'ws-1' }), []);
     }
     vi.restoreAllMocks();
   });
@@ -130,7 +131,7 @@ describe('Web Store: rewindTurn (recall & edit / regenerate) and forkFromTurn', 
       .mockResolvedValueOnce({ ok: true, sessionId: 'sess-next', text: withFiles, attachments: [image] })
       .mockResolvedValue({ sessions: [], entries: [] });
     expect(await useAppStore.getState().forkFromTurn('t-live-2')).toBe(true);
-    const draft = (chatId: string) => getAttachmentDraft(attachmentKey({ hostId: 'h1', chatId, workspaceId: 'ws-1' }));
+    const draft = (chatId: string) => getAttachmentDraft(composerKey({ hostId: 'h1', chatId, workspaceId: 'ws-1' }));
     expect(draft('sess-next')[0]?.file).toEqual(image);
     expect(draft('sess-1')).toEqual([]);
     expect(useAppStore.getState().pendingDraftRestore?.text).toBe('test photo');

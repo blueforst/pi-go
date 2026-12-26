@@ -104,11 +104,14 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     assert.equal(await tray.getByRole('button').count(), 3);
     assert.equal(calls.length, 0, 'draft files were sent before the user submitted');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await editor.fill('核对附件');
     await selectWorkspace(other);
     assert(!await tray.isVisible(), 'files followed a workspace switch');
+    assert.equal(await editor.inputValue(), '', 'draft text followed attachments into another workspace');
+    await editor.fill('另一工作区的未发送内容');
     await selectWorkspace(workspace);
     await tray.waitFor();
-    await editor.fill('核对附件');
+    assert.equal(await editor.inputValue(), '核对附件');
     if (process.env.PI_GO_SCREENSHOTS) {
       mkdirSync(process.env.PI_GO_SCREENSHOTS, { recursive: true });
       await page.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'draft-' + width + '.png') });
@@ -130,6 +133,7 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
       await until(() => gate.ready, 'hold chunk during workspace switch');
       await selectWorkspace(other);
       assert(!await tray.isVisible());
+      assert.equal(await editor.inputValue(), '另一工作区的未发送内容');
       const switchedAt = calls.length;
       free();
       await selectWorkspace(workspace);
