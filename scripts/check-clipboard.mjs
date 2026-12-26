@@ -6,7 +6,7 @@ export async function checkClipboard(page, expectedText) {
   const button = name => row.getByRole('button', { name, exact: true });
   const copyTurn = async () => {
     await button('更多操作').click();
-    await row.getByRole('menuitem', { name: '复制问答全文' }).click();
+    await page.getByRole('menuitem', { name: '复制问答全文' }).click();
   };
   const toast = page.locator('.dsh-toast[data-open="true"]');
   await page.evaluate(() => {
@@ -23,6 +23,22 @@ export async function checkClipboard(page, expectedText) {
       return true;
     } });
   });
+  const menu = page.getByRole('menu');
+  const trigger = button('更多操作');
+  await trigger.click();
+  await menu.waitFor();
+  const visible = await menu.evaluate(panel => [...panel.querySelectorAll('button')].every(btn => {
+    const r = btn.getBoundingClientRect();
+    return btn.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  }));
+  assert(visible, 'a reply menu command was clipped');
+  await page.keyboard.press('End');
+  assert(await menu.getByRole('menuitem').last().evaluate(el => el === document.activeElement));
+  await page.keyboard.press('ArrowDown');
+  assert(await menu.getByRole('menuitem').first().evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  assert(await trigger.evaluate(el => el === document.activeElement));
   await button('复制回答').click();
   await toast.filter({ hasText: '无法访问剪贴板' }).waitFor();
   assert(!await button('复制回答').evaluate(el => el.style.color.includes('dsh-ok')));

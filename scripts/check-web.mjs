@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { checkChatHistory } from './check-chat-history.mjs';
 import { checkUsage } from './check-web-usage.mjs';
 import { checkChatUpload } from './check-chat-upload.mjs';
 import { checkWorkspaceViews } from './check-workspace-views.mjs';
@@ -316,14 +317,20 @@ async function checkViewport(browser, relay, host, config, width) {
 let browser;
 try {
   const { PiGoHostDaemon, HostStore, PiConfigManager, ReadOnlySessionIndexer } = await import('../packages/host/dist/index.js');
-  const { PiGoRelayServer } = await import('../packages/relay/dist/index.js');
+  const { PiGoRelayServer, ShortCodeGuard } = await import('../packages/relay/dist/index.js');
   browser = await chromium.launch({ headless: true, executablePath });
   const onlyUsage = process.argv.includes('--usage');
   const onlyWorkspace = process.argv.includes('--workspace');
+  const onlyHistory = process.argv.includes('--history');
   const widths = onlyWorkspace ? [1380] : onlyUsage && process.env.PI_GO_USAGE_WIDTHS ? process.env.PI_GO_USAGE_WIDTHS.split(',').map(Number) : [1380, 390];
   for (const width of widths) {
     const relaySecret = randomUUID();
-    const relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret, webDistDir, updatePollMs: 0 });
+    const relay = new PiGoRelayServer({
+      port: 0, host: '127.0.0.1', relaySecret, webDistDir, updatePollMs: 0,
+      // Each isolated browser context pairs from loopback, including the intentional failure.
+      // The production five-per-minute limit is covered by relay.test.ts.
+      shortCodeGuard: new ShortCodeGuard({ maxPerMin: 12 })
+    });
     let host;
     try {
       const { port } = await relay.start();
@@ -345,6 +352,11 @@ try {
         continue;
       }
       const onlyUploads = process.argv.includes('--attachments');
+      if (!onlyUploads && !onlyUsage) {
+        await checkChatHistory(browser, host, width);
+        await until(() => host.peers.size === 0 && relay.clients.size === 0, 'history disconnect');
+      }
+      if (onlyHistory) continue;
       if (!onlyUploads) {
         await checkUsage(browser, host, width, until);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'usage disconnect');

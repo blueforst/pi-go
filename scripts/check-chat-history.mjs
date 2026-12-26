@@ -1,0 +1,90 @@
+// Exercise retained Pi transcripts through the actual browser, Host, and Relay.
+import assert from 'node:assert/strict';
+import { appendFileSync, unlinkSync } from 'node:fs';
+
+function writeTranscript(file) {
+  const rows = [];
+  const msg = (role, content, extra = {}) => rows.push(JSON.stringify({
+    type: 'message', id: 'msg-' + rows.length, timestamp: new Date().toISOString(), message: { role, content, ...extra }
+  }));
+  for (let i = 1; i <= 26; i++) {
+    msg('user', '聊天记录回归 ' + i);
+    msg('assistant', Array.from({ length: 8 }, (_, j) => '历史段落 ' + i + '.' + j).join('\n\n'));
+  }
+  msg('user', '查看步骤和代码');
+  msg('assistant', [{ type: 'thinking', thinking: 'history-test-note' }]);
+  for (let i = 0; i < 27; i++) {
+    const id = 'read-' + i;
+    msg('assistant', [{ type: 'toolCall', id, name: 'read', arguments: { path: id + '.ts' } }]);
+    msg('toolResult', [{ type: 'text', text: 'value-from-' + i }], { toolName: 'read', toolCallId: id });
+  }
+  msg('assistant', '检查完成\n\n```js\nconst values = [' + '1,'.repeat(13000) + '];\n```',
+    { usage: { input: 100, output: 20, cost: { total: 0.02 } } });
+  appendFileSync(file, rows.join('\n') + '\n');
+}
+
+export async function checkChatHistory(browser, host, width) {
+  const id = 'chat-history-' + width;
+  const file = host.indexer.createSessionFile(id, host.store.listWorkspaces()[0].path);
+  writeTranscript(file);
+  const context = await browser.newContext({ viewport: { width, height: 810 }, reducedMotion: 'reduce', locale: 'zh-CN' });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const { pairLink } = host.startPairWindow(90);
+  page.setDefaultTimeout(8000);
+  try {
+    const origin = new URL(pairLink).origin;
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await page.goto(pairLink);
+    await page.getByRole('button', { name: '连接并绑定宿主机' }).click();
+    await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+    if (width < 700) await page.getByTitle('展开侧边栏').first().click();
+    const tile = page.locator('.dsh-session-tile').filter({ hasText: '聊天记录回归' }).first();
+    await tile.hover();
+    const more = tile.getByTitle('更多操作');
+    await more.click();
+    const menu = page.getByRole('menu', { name: '对话操作' });
+    await menu.getByRole('menuitem', { name: '删除会话' }).click();
+    await menu.getByText('再次点击确认删除').waitFor();
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    assert(await more.evaluate(el => el === document.activeElement), 'focus should return to the menu button');
+    await more.click();
+    await menu.getByText('删除会话', { exact: true }).waitFor();
+    await menu.getByText('重命名').click();
+    await page.locator('.dsh-session-tile input').first().press('Escape');
+    await tile.getByText(/聊天记录回归/).first().click();
+
+    const scroll = page.locator('[data-chat-scroll]');
+    const last = scroll.locator('[data-turn-id]').last();
+    await last.getByText('检查完成', { exact: true }).waitFor();
+    assert(await last.locator('.dsh-code-pre span').count() < 10, 'dense code should fall back to plain text');
+    await last.getByRole('button', { name: /已思考/ }).click();
+    await last.getByText('history-test-note').waitFor();
+    const steps = last.getByRole('button', { name: /已完成.*27 步/ });
+    if (await steps.getAttribute('aria-expanded') !== 'true') await steps.click();
+    await last.getByText(/展开更早/).click();
+    const tools = last.locator('.dsh-step-item');
+    assert.equal(await tools.count(), 27);
+    await tools.last().getByRole('button').first().click();
+    await tools.last().getByText(/value-from-26/).first().waitFor();
+    await page.evaluate(() => document.activeElement?.blur());
+    await scroll.evaluate(el => { el.scrollTop = 0; });
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('[data-chat-scroll] [data-turn-id]')].at(-1)?.getAttribute('aria-hidden') === 'true');
+    await scroll.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await tools.last().getByText(/value-from-26/).first().waitFor();
+    assert.equal(await tools.count(), 27);
+    assert.equal(await last.getByRole('button', { name: /已思考/ }).getAttribute('aria-expanded'), 'true');
+    assert(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'transcript overflows horizontally');
+    assert.deepEqual(errors, []);
+    console.log('PASS', width + 'px sidebar cancel, 27 tools, dense code, offscreen history and restored expansion');
+  } catch (err) {
+    console.error('History view failed at', width, (await page.locator('body').innerText()).slice(-360));
+    throw err;
+  } finally {
+    await context.close();
+    unlinkSync(file);
+  }
+}

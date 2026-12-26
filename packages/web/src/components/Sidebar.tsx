@@ -1,3 +1,4 @@
+import { ActionMenu } from './ui/ActionMenu';
 import { useSessionListHosts } from '../store/useAppFields';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -29,9 +30,7 @@ import { PiGoLogo } from './PiGoLogo';
 
 interface SessionMenuState {
   chatId: string;
-  top?: number;
-  bottom?: number;
-  left: number;
+  anchor: HTMLElement;
 }
 
 export function Sidebar({
@@ -113,7 +112,6 @@ export function Sidebar({
   const hostTriggerRef = useRef<HTMLButtonElement>(null);
   const wsPopoverRef = useRef<HTMLDivElement>(null);
   const wsTriggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   const host = hosts.find((h) => h.id === activeHostId) ?? hosts[0] ?? null;
@@ -190,33 +188,10 @@ export function Sidebar({
     if (!leftDockedVisible && !leftOpenOverlay) {
       setHostPopoverOpen(false);
       setWsPopoverOpen(false);
+      setMenuState(null);
+      setConfirmDeleteId(null);
     }
   }, [leftDockedVisible, leftOpenOverlay]);
-
-  // Close session context menu on Escape or outside pointerdown
-  useEffect(() => {
-    if (!menuState) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
-        e.preventDefault();
-        e.stopPropagation();
-        setMenuState(null);
-        setConfirmDeleteId(null);
-      }
-    };
-    const onPointer = (e: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuState(null);
-        setConfirmDeleteId(null);
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener('pointerdown', onPointer);
-    return () => {
-      window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('pointerdown', onPointer);
-    };
-  }, [menuState]);
 
   // Focus & select inline rename input
   useEffect(() => {
@@ -311,17 +286,8 @@ export function Sidebar({
       setConfirmDeleteId(null);
       return;
     }
-    const rect = anchor.getBoundingClientRect();
-    const menuWidth = 172;
-    const menuEstHeight = 168;
-    const openUpward = rect.bottom + menuEstHeight > window.innerHeight - 12;
-    const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
     setConfirmDeleteId(null);
-    setMenuState({
-      chatId,
-      left,
-      ...(openUpward ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 })
-    });
+    setMenuState({ chatId, anchor });
   };
 
   const commitRename = (chatId: string) => {
@@ -930,17 +896,11 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Floating Session Actions Popover (fixed position so never clipped by sidebar scroll mask) */}
-      {menuState && menuChat && (
-        <div
-          ref={menuRef}
-          role="menu"
-          className="fixed z-50 w-[172px] dsh-composer rounded-[13px] p-1 space-y-0.5 shadow-xl dsh-tab-enter"
-          style={{
-            left: `${menuState.left}px`,
-            ...(menuState.top !== undefined ? { top: `${menuState.top}px` } : { bottom: `${menuState.bottom}px` })
-          }}
-        >
+      {menuState && menuChat && leftVisible && (
+        <ActionMenu anchor={menuState.anchor} label="对话操作" align="end" onDismiss={() => {
+          setMenuState(null);
+          setConfirmDeleteId(null);
+        }}>
           <button
             type="button"
             role="menuitem"
@@ -1005,7 +965,7 @@ export function Sidebar({
               {confirmDeleteId === menuChat.id ? '再次点击确认删除' : '删除会话'}
             </span>
           </button>
-        </div>
+        </ActionMenu>
       )}
     </aside>
   );
