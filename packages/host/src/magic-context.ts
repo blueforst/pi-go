@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import { piAgentDir } from './pi-directories.js';
 import path from 'node:path';
 import {
   createDefaultDreamerTasks,
@@ -937,7 +938,7 @@ export function updateMagicContextConfig(
  * is installed in Pi's settings.json or CortexKit config.
  */
 export function isMagicContextInstalled(agentDir?: string): boolean {
-  const dir = agentDir || process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent');
+  const dir = piAgentDir(agentDir);
   const settingsPath = path.join(dir, 'settings.json');
   try {
     if (fs.existsSync(settingsPath)) {

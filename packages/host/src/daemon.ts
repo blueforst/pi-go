@@ -168,7 +168,7 @@ export class PiGoHostDaemon {
     this.config = this.store.loadOrCreateConfig();
     this.attachments = new AttachmentStore(this.store.configDir);
     this.piConfig = opts.piConfig ?? new PiConfigManager();
-    this.indexer = opts.indexer ?? new ReadOnlySessionIndexer();
+    this.indexer = opts.indexer ?? new ReadOnlySessionIndexer(undefined, this.piConfig.agentDir);
     this.usageIndex = createUsageService(this.indexer.sessionsRoot);
     this.requireSasConfirm = opts.requireSasConfirm ?? false;
     this.onPairRequest = opts.onPairRequest;

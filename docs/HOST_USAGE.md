@@ -24,6 +24,19 @@
 
 打开页面、任务结束、撤回、删除会话或跨过宿主机日期边界时，页面会更新统计。也可以点击「刷新」读取在 Pi-Go 之外变更的历史。Host 在本机解析 JSONL，只向请求设备返回统计结果。构建后的 Host 按需启动统计线程，空闲两分钟后释放。
 
+## 自定义 Pi 目录
+
+会话列表、分叉和用量统计共用同一个会话目录。Host 启动时按以下顺序选用第一个已配置的目录。
+
+1. Pi-Go 的环境变量 `PI_SESSIONS_DIR`。
+2. Pi 的环境变量 `PI_CODING_AGENT_SESSION_DIR`。
+3. 当前 Pi 配置目录中 `settings.json` 的 `sessionDir`。
+4. 当前 Pi 配置目录下的 `sessions` 子目录。
+
+Pi 配置目录依次读取 `PI_CODING_AGENT_DIR`、`PI_AGENT_DIR`，默认使用 `~/.pi/agent`。建议为会话指定单独的绝对路径。相对路径以 Host 启动时的工作目录为准，切换项目不会改变统计范围。更改目录后请重启 Host。
+
+升级前若配置过其他 Pi 目录，旧版 Pi-Go 创建的会话可能仍在 `~/.pi/agent/sessions`。新版本不会自动搬移、合并或删除文件。如需继续查看原有目录，可将 `PI_SESSIONS_DIR` 指向它并重启 Host。
+
 ## 本地复测
 
 构建后运行 `node scripts/check-web.mjs --usage` 检查桌面和手机视图。使用 `pnpm check:large-history --large` 生成临时的 81,000 轮会话并校验并发读取、汇总、分页和追加。两项检查均无需真实模型凭据。

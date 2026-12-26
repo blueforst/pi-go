@@ -3,7 +3,7 @@ import { cliCommand, findExecutable, supportsAgentSettled } from './cli-command.
 import { containsPath, workerPath } from './workspace/paths.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
+import { piAgentDir } from './pi-directories.js';
 import path from 'node:path';
 import { attachmentSummary, isTerminalSessionEvent, type CtxStatusResult, type SessionSummary, type SlashCommandInfo, type WorkspaceRecord } from '@pi-go/protocol';
 import {
@@ -105,7 +105,7 @@ export class SessionPool {
   private readonly onUiRequest?: (req: ExtensionUiDialogRequest) => void;
   private readonly onUiRequestResolved?: (info: { sessionId: string; requestId: string }) => void;
   private readonly forceMock: boolean;
-  private readonly agentDir?: string;
+  private readonly agentDir: string;
   private readonly getPiSpawnArgs?: () => string[];
 
   constructor(opts: {
@@ -128,7 +128,7 @@ export class SessionPool {
     this.probeMs = opts.probeMs ?? 5_000;
     this.piCommand = opts.piCommand ?? 'pi';
     this.resolvePiCommand = opts.resolvePiCommand;
-    this.agentDir = opts.agentDir;
+    this.agentDir = piAgentDir(opts.agentDir);
     this.getPiSpawnArgs = opts.getPiSpawnArgs;
     this.indexer = opts.indexer;
     this.onEvent = opts.onEvent;
@@ -348,9 +348,8 @@ export class SessionPool {
 
   private scanStaticCommands(workspacePath?: string): SlashCommandInfo[] {
     const out: SlashCommandInfo[] = [];
-    const baseAgentDir = this.agentDir || path.join(os.homedir(), '.pi', 'agent');
-    const promptDirs = [path.join(baseAgentDir, 'prompts')];
-    const skillDirs = [path.join(baseAgentDir, 'skills')];
+    const promptDirs = [path.join(this.agentDir, 'prompts')];
+    const skillDirs = [path.join(this.agentDir, 'skills')];
     if (workspacePath) {
       promptDirs.push(path.join(workspacePath, '.pi', 'prompts'));
       skillDirs.push(path.join(workspacePath, '.pi', 'skills'));
@@ -600,12 +599,18 @@ export class SessionPool {
       try {
         // Magic Context guardrail §4.4: inherit MAGIC_CONTEXT_STORAGE_DIR and do NOT force auto_compaction
         const extraArgs = this.getPiSpawnArgs?.() ?? [];
-        proc = spawn(command.file, [...command.args, '--mode', 'rpc', '--session', sessionFile, ...extraArgs], {
+        // --session opens this file but Pi resolves the destination of /fork
+        // independently. Keep branches beside their parent in the same index.
+        const args = [
+          ...command.args, '--mode', 'rpc', '--session', sessionFile,
+          '--session-dir', path.dirname(sessionFile), ...extraArgs
+        ];
+        proc = spawn(command.file, args, {
           windowsHide: true,
           cwd: effectiveCwd,
           env: {
             ...process.env,
-            ...(this.agentDir ? { PI_CODING_AGENT_DIR: this.agentDir } : {})
+            PI_CODING_AGENT_DIR: this.agentDir
           },
           stdio: ['pipe', 'pipe', 'pipe']
         });

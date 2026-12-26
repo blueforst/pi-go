@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { HostStore, PiConfigManager, PiGoHostDaemon, PiRuntimeManager, ReadOnlySessionIndexer } from '../packages/host/dist/index.js';
+import { HostStore, PiGoHostDaemon, PiRuntimeManager, ReadOnlySessionIndexer } from '../packages/host/dist/index.js';
 import { ATTACHMENT_CHUNK_BYTES, sha256Hex } from '../packages/protocol/dist/index.js';
 
 const root = mkdtempSync(join(tmpdir(), 'Pi 聊天 & 100% '));
@@ -17,7 +17,9 @@ const workspace = join(root, 'project');
 const runtime = new PiRuntimeManager({ configDir, desktopRuntimeDir: join(homedir(), '.pi-go', 'runtime', 'pi') });
 Object.assign(process.env, {
   HOME: root, USERPROFILE: root, PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir,
-  PI_SESSIONS_DIR: join(agentDir, 'sessions'), NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1'
+  // Test an explicit Host root different from Pi's own default and override.
+  PI_SESSIONS_DIR: join(root, '会话'), PI_CODING_AGENT_SESSION_DIR: join(root, 'other'),
+  NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1'
 });
 
 const fixture = createAttachmentModel();
@@ -54,8 +56,9 @@ try {
   await fixture.start(agentDir);
   const store = new HostStore(configDir);
   store.loadOrCreateConfig({ listenPort: 0, listenHost: '127.0.0.1', piCommand: info.binaryPath });
-  const indexer = new ReadOnlySessionIndexer(join(agentDir, 'sessions'));
-  host = new PiGoHostDaemon({ store, indexer, piConfig: new PiConfigManager(agentDir), forceMockPi: false });
+  host = new PiGoHostDaemon({ store, forceMockPi: false });
+  const { indexer } = host;
+  assert.equal(indexer.sessionsRoot, process.env.PI_SESSIONS_DIR);
   const workspaceId = store.addWorkspace(workspace).id;
   const textFile = await upload({ workspaceId }, '消息 & 数据.txt', Buffer.from(marker + '\n' + 'x'.repeat(400_000)));
   const image = await upload({ workspaceId }, '截图.png', Buffer.from(png, 'base64'));
@@ -114,10 +117,14 @@ try {
   const branch = await request('sessions.fork', { sessionId, entryId: u2.id });
   assert.notEqual(branch.sessionId, sessionId);
   assert.equal(branch.attachments?.[0]?.path, again.path, 'Pi fork lost its file reference');
+  await host.pool.stopWorkerAndWait(branch.sessionId);
+  const fresh = new ReadOnlySessionIndexer();
+  assert.equal(fresh.findSessionFile(branch.sessionId), branch.sessionFile, 'Pi fork left the Host session root');
+  assert.equal(fresh.readSessionEntries(branch.sessionId).filter(e => e.message?.role === 'user').length, 1);
   const afterFork = await stats();
   assert.equal(afterFork.totals.totalTokens, 360);
   assert(afterFork.diagnostics.duplicates > 0, 'Missing shared Pi branch history');
-  console.log('PASS', process.platform, 'Host usage from Pi: 2 turns, 3 calls, 360 tokens, 120 cached, $0.00072, branch counted once');
+  console.log('PASS', process.platform, 'Host usage from Pi: 2 turns, 3 calls, 360 tokens, 120 cached, $0.00072, branch reopened and counted once');
   assert.deepEqual(readdirSync(workspace), [], 'The upload wrote into the Git workspace');
   console.log('PASS', process.platform, 'Pi', info.currentVersion, 'multi-chunk read, image, receipt, compact history, regenerate, changed text and image rejection');
 } finally {

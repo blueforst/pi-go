@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
+import { piSessionStorage } from './pi-directories.js';
 import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { extractLatestCtxStatusEntry } from './magic-context.js';
 import path from 'node:path';
@@ -644,17 +644,17 @@ function compactSessionEntry(entry: ParsedSessionEntry): ParsedSessionEntry {
 
 export class ReadOnlySessionIndexer {
   readonly sessionsRoot: string;
+  private readonly flatStorage: boolean;
   private readonly headerCache = new Map<string, CachedHeaderInfo>();
   private readonly summaryCache = new Map<string, CachedSummaryInfo>();
   private indexedTurns = 0;
   private preparingList?: Promise<void>;
   private readonly treeCache = new Map<string, CachedTreeState>();
 
-  constructor(sessionsRoot?: string) {
-    this.sessionsRoot =
-      sessionsRoot ||
-      process.env.PI_SESSIONS_DIR ||
-      path.join(os.homedir(), '.pi', 'agent', 'sessions');
+  constructor(sessionsRoot?: string, agentDir?: string) {
+    const storage = piSessionStorage(sessionsRoot, agentDir);
+    this.sessionsRoot = storage.directory;
+    this.flatStorage = storage.flat;
   }
 
   private invalidateFileCache(absPath: string): void {
@@ -1769,7 +1769,9 @@ export class ReadOnlySessionIndexer {
       throw new Error(`会话已存在（${sessionId}）：${lookup.match.filePath}`);
     }
     const resolvedCwd = path.resolve(cwd);
-    const safeDir = path.join(this.sessionsRoot, resolvedCwd.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(-48) || 'default');
+    const safeDir = this.flatStorage
+      ? this.sessionsRoot
+      : path.join(this.sessionsRoot, resolvedCwd.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(-48) || 'default');
     fs.mkdirSync(safeDir, { recursive: true });
     const filePath = path.resolve(safeDir, `${sessionId}.jsonl`);
     const header = JSON.stringify({

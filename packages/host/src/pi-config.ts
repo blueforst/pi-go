@@ -5,7 +5,7 @@ import {
 import { PiConfigEdits, readPiObject } from './config-files.js';
 import { findExecutable } from './cli-command.js';
 import fs from 'node:fs';
-import os from 'node:os';
+import { piAgentDir } from './pi-directories.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -429,11 +429,7 @@ export class PiConfigManager {
   readonly metaPath: string;
 
   constructor(agentDir?: string) {
-    this.agentDir =
-      agentDir ||
-      process.env.PI_CODING_AGENT_DIR ||
-      process.env.PI_AGENT_DIR ||
-      path.join(os.homedir(), '.pi', 'agent');
+    this.agentDir = piAgentDir(agentDir);
     this.authPath = path.join(this.agentDir, 'auth.json');
     this.modelsPath = path.join(this.agentDir, 'models.json');
     this.settingsPath = path.join(this.agentDir, 'settings.json');
