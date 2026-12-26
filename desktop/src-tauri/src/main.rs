@@ -311,12 +311,31 @@ fn resolve_relay_url(relay_url: &str, artifact_path: &str) -> String {
     format!("{base}/{rel}")
 }
 
+#[derive(PartialEq)]
+enum HostSource {
+    Bundle,
+    ManagedNpm,
+    System,
+}
+
 struct LocalHostBinary {
-    bin: PathBuf,
-    pre_args: Vec<String>,
-    managed: bool,
+    path: PathBuf,
+    source: HostSource,
     version: Option<String>,
     build_id: Option<String>,
+}
+
+impl LocalHostBinary {
+    // Installed files and their release identity survive a missing Node.
+    // Resolve the interpreter only when actually executing the CLI.
+    fn invocation(&self, path_env: &str) -> Result<(PathBuf, Vec<String>), &'static str> {
+        if self.source == HostSource::Bundle {
+            let node = find_command_in_path("node", path_env)
+                .ok_or("缺少 Node.js，请在「本机 Host 与 Pi 内核」中点击「补齐依赖」")?;
+            return Ok((node, vec![self.path.to_string_lossy().into_owned()]));
+        }
+        Ok((self.path.clone(), vec![]))
+    }
 }
 
 fn package_version(file: PathBuf) -> Option<String> {
@@ -327,38 +346,29 @@ fn package_version(file: PathBuf) -> Option<String> {
 
 /// Prefer an installed bundle, then a managed npm binary and finally PATH.
 /// Only bundles carry the Pi-Go release identity, independent of semver.
-fn resolve_local_host_binary(path_env: &str) -> Option<LocalHostBinary> {
-    let managed = managed_host_dir();
-    let bundled_cli = managed
-        .join("packages")
-        .join("host")
-        .join("dist")
-        .join("cli.js");
+fn resolve_local_host_binary(managed: &Path, path_env: &str) -> Option<LocalHostBinary> {
+    let bundled_cli = host_bundle::cli_path(managed);
     if bundled_cli.is_file() {
-        let bin = find_command_in_path("node", path_env)?;
-        let (version, build_id) = host_bundle::installed_release(&managed);
+        let (version, build_id) = host_bundle::installed_release(managed);
         return Some(LocalHostBinary {
-            bin,
-            pre_args: vec![bundled_cli.to_string_lossy().to_string()],
-            managed: true,
+            path: bundled_cli,
+            source: HostSource::Bundle,
             version: version
                 .or_else(|| package_version(managed.join("packages/host/package.json"))),
             build_id,
         });
     }
-    if let Some(bin) = find_bin_in_dir(&managed.join("node_modules/.bin"), "pi-go-host") {
+    if let Some(path) = find_bin_in_dir(&managed.join("node_modules/.bin"), "pi-go-host") {
         return Some(LocalHostBinary {
-            bin,
-            pre_args: vec![],
-            managed: true,
+            path,
+            source: HostSource::ManagedNpm,
             version: package_version(managed.join("node_modules/@pi-go/host/package.json")),
             build_id: None,
         });
     }
-    find_command_in_path("pi-go-host", path_env).map(|bin| LocalHostBinary {
-        bin,
-        pre_args: vec![],
-        managed: false,
+    find_command_in_path("pi-go-host", path_env).map(|path| LocalHostBinary {
+        path,
+        source: HostSource::System,
         version: None,
         build_id: None,
     })
@@ -602,17 +612,14 @@ fn start_local_host(
         #[cfg(windows)]
         let path_env = dependencies::host_path(&desktop_runtime_root(), path_env);
 
-        let LocalHostBinary { bin, pre_args, .. } = resolve_local_host_binary(&path_env)
-            .ok_or_else(|| {
-                "未检测到本机 pi-go-host，请先在「设置 → 本机 Host 与 Pi 内核」中点击一键安装 Host"
-                    .to_string()
-            })?;
+        let host = resolve_local_host_binary(&managed_host_dir(), &path_env).ok_or_else(|| {
+            "未检测到本机 pi-go-host，请先在「设置 → 本机 Host 与 Pi 内核」中点击一键安装 Host"
+                .to_string()
+        })?;
 
+        let (bin, pre_args) = host.invocation(&path_env)?;
         let mut cmd = cli_command(&bin, &path_env);
-        for arg in &pre_args {
-            cmd.arg(arg);
-        }
-        cmd.arg("supervisor");
+        cmd.args(pre_args).arg("supervisor");
         cmd.env("PI_GO_LISTEN_PORT", target_port.to_string());
         if let Some((pi_bin, true)) = resolve_local_pi_binary(&path_env) {
             cmd.env("PI_BIN", pi_bin);
@@ -724,6 +731,44 @@ mod tests {
             find_command_in_path("npm", path.to_str().unwrap()),
             Some(active.join("npm"))
         );
+    }
+
+    #[test]
+    fn detects_a_bundled_host_without_node_and_recovers_after_repair() {
+        let root = tempfile::tempdir().unwrap();
+        let managed = root.path().join("原有 Host");
+        let cli = managed
+            .join("packages")
+            .join("host")
+            .join("dist")
+            .join("cli.js");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(
+            managed.join("release.json"),
+            r#"{"version":"0.1.0","buildId":"old"}"#,
+        )
+        .unwrap();
+        assert!(resolve_local_host_binary(&managed, "").is_none());
+        std::fs::write(&cli, b"").unwrap();
+        let host = resolve_local_host_binary(&managed, "").unwrap();
+        assert_eq!(host.path.as_os_str(), cli.as_os_str());
+        assert!(host.source == HostSource::Bundle);
+        assert_eq!(host.version.as_deref(), Some("0.1.0"));
+        assert_eq!(host.build_id.as_deref(), Some("old"));
+        assert!(host.invocation("").unwrap_err().contains("补齐依赖"));
+
+        let node = root
+            .path()
+            .join(format!("node{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&node, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let (bin, args) = host.invocation(root.path().to_str().unwrap()).unwrap();
+        assert_eq!(bin, node);
+        assert_eq!(args, [cli.to_string_lossy()]);
     }
 
     #[test]

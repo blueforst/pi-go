@@ -1,7 +1,7 @@
 use crate::{
     build_effective_path, dependencies, desktop_runtime_root, find_command_in_path, host_bundle,
-    resolve_local_host_binary, resolve_local_pi_binary, run_command_capture, versions,
-    LocalHostBinary, LocalHostState, DEFAULT_PI_PACKAGE,
+    resolve_local_host_binary, resolve_local_pi_binary, run_command_capture, versions, HostSource,
+    LocalHostState, DEFAULT_PI_PACKAGE,
 };
 use serde::Serialize;
 use tauri::State;
@@ -78,27 +78,24 @@ pub(super) fn desktop_env_status(
     // If an installer is active, simply inspect the current live version.
     let _ = crate::install_recovery::resume(&root);
     let path_env = build_effective_path();
-    let host_found = resolve_local_host_binary(&path_env);
+    let host_found = resolve_local_host_binary(&root.join("host"), &path_env);
     let (host_installed, host_managed, host_version, host_build_id, host_path) = match host_found {
-        Some(LocalHostBinary {
-            bin,
-            pre_args,
-            managed,
-            version,
-            build_id,
-        }) => {
-            let display_path = pre_args
-                .first()
-                .cloned()
-                .unwrap_or_else(|| bin.to_string_lossy().to_string());
-            let ver = version.or_else(|| {
+        Some(host) => {
+            let ver = host.version.clone().or_else(|| {
+                let (bin, pre_args) = host.invocation(&path_env).ok()?;
                 let mut args: Vec<&str> = pre_args.iter().map(|s| s.as_str()).collect();
                 args.push("status");
                 run_command_capture(&bin, &args, &path_env)
                     .ok()
                     .and_then(|s| versions::tool(&s))
             });
-            (true, managed, ver, build_id, Some(display_path))
+            (
+                true,
+                host.source != HostSource::System,
+                ver,
+                host.build_id,
+                Some(host.path.to_string_lossy().into_owned()),
+            )
         }
         None => (false, false, None, None, None),
     };

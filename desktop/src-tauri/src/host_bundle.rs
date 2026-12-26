@@ -6,7 +6,7 @@ use flate2::read::GzDecoder;
 use serde::Deserialize;
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(feature = "bundled-host")]
 const EMBEDDED: Option<&[u8]> = Some(include_bytes!("../../build/host.tar.gz"));
@@ -15,6 +15,12 @@ const EMBEDDED: Option<&[u8]> = None;
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const CLI: &str = "packages/host/dist/cli.js";
+
+pub(super) fn cli_path(dir: &Path) -> PathBuf {
+    let mut path = dir.to_owned();
+    path.extend(CLI.split('/'));
+    path
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,7 +152,7 @@ fn extract(reader: impl Read, dir: &Path, cancel: &CancelToken) -> Result<Releas
             return Err("Host 包包含无效路径".into());
         }
     }
-    if !dir.join(CLI).is_file() {
+    if !cli_path(dir).is_file() {
         return Err(format!("Host 更新包缺少 {CLI}"));
     }
     let data =
