@@ -431,12 +431,16 @@ export class SessionPool {
   private failAndRemoveWorker(
     worker: WorkerEntry,
     errDetail: string,
-    opts?: { emitError?: boolean; discardUnmaterialized?: boolean }
+    opts?: { emitError?: boolean; discardUnmaterialized?: boolean; requestedStop?: boolean }
   ): void {
     if (worker.terminated) return;
     worker.terminated = true;
     clearTimeout(worker.watchdog);
+    const proc = worker.proc;
     worker.proc = null;
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      this.retireProcess(worker.sessionId, proc, !opts?.requestedStop);
+    }
     const wasRunning = worker.running;
     worker.running = false;
     this.recordSessionSeq(worker.sessionId, worker.ring.maxSeq);
@@ -478,6 +482,7 @@ export class SessionPool {
         (existing.terminated || !existing.proc || existing.proc.exitCode !== null || existing.proc.killed);
       if (deadReal) {
         this.failAndRemoveWorker(existing, 'PI_PROCESS_EXITED: Pi 进程已退出', { emitError: false });
+        if (this.isStoppingForFileChange(sessionId)) throw new Error('SESSION_BUSY: 正在等待 Pi 会话进程退出');
       } else {
         if (create) {
           throw new Error(`会话已存在（${sessionId}）`);
@@ -580,6 +585,10 @@ export class SessionPool {
       let stderrBuf = '';
       proc.stderr.on('data', (chunk: Buffer) => {
         stderrBuf = `${stderrBuf}${chunk.toString('utf8')}`.slice(-2000);
+      });
+      proc.stderr.on('error', err => { stderrBuf = err.message; });
+      proc.stdout.on('error', err => {
+        this.failAndRemoveWorker(worker, `PI_PIPE_ERROR: Pi 标准输出管道断开 (${err.message})`, { emitError: true });
       });
       proc.stdin.on('error', (err) => {
         this.failAndRemoveWorker(worker, `PI_PIPE_ERROR: Pi 标准输入管道断开 (${err.message})`, { emitError: true });
@@ -876,7 +885,11 @@ export class SessionPool {
         this.onUiRequestResolved?.({ sessionId, requestId });
         throw new Error(`PI_PROCESS_UNAVAILABLE: Pi 进程已退出，无法写入扩展对话框回复 (${sessionId})`);
       }
-      proc.stdin.write(JSON.stringify(wire) + '\n');
+      if (!this.writeToWorker(worker, proc, JSON.stringify(wire))) {
+        this.onUiRequestResolved?.({ sessionId, requestId });
+        throw new Error('PI_PIPE_ERROR: 无法写入扩展对话框回复');
+      }
+      worker.lastProgressAt = Date.now();
     }
 
     this.onUiRequestResolved?.({ sessionId, requestId });
@@ -977,6 +990,21 @@ export class SessionPool {
     });
   }
 
+  private writeToWorker(worker: WorkerEntry, proc: ChildProcessWithoutNullStreams, line: string): boolean {
+    const fail = (err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      this.failAndRemoveWorker(worker, `PI_PIPE_ERROR: 写入 Pi 管道失败 (${message})`, { emitError: true });
+    };
+    try {
+      // A false return from write() is backpressure, not a delivery failure.
+      proc.stdin.write(line + '\n', err => { if (err) fail(err); });
+      return !worker.terminated;
+    } catch (err) {
+      fail(err);
+      return false;
+    }
+  }
+
   // A quiet model or tool may be healthy for minutes, and resuming a huge JSONL
   // file can delay Pi's very first stdout line. Ask Pi for its state before
   // reclaiming a slot, and never time out a user confirmation dialog.
@@ -999,7 +1027,7 @@ export class SessionPool {
       } else {
         const since = worker.lastProgressAt;
         const probe = JSON.stringify({ type: 'get_state', id: `health-${worker.rpcSeq++}` });
-        proc.stdin.write(probe + '\n');
+        if (!this.writeToWorker(worker, proc, probe)) return;
         worker.watchdog = setTimeout(() => {
           worker.watchdog = undefined;
           if (!active()) return;
@@ -1008,8 +1036,6 @@ export class SessionPool {
             return;
           }
           this.failAndRemoveWorker(worker, 'PI_WORKER_TIMEOUT: Pi 进程长时间无响应，已释放会话名额', { emitError: true });
-          proc.stdin.end();
-          proc.kill('SIGTERM');
         }, this.probeMs);
       }
       worker.watchdog?.unref();
@@ -1036,6 +1062,7 @@ export class SessionPool {
     }
 
     const id = `rpc-${worker.rpcSeq++}`;
+    const raw = JSON.stringify({ ...payload, id });
     return new Promise((resolve, reject) => {
       if (!this.isWorkerBusy(worker)) worker.lastProgressAt = Date.now();
       if (payload.type === 'compact') worker.compacting = true;
@@ -1051,17 +1078,7 @@ export class SessionPool {
       });
       this.onPendingRpcChange?.();
       this.watchWorker(worker);
-      const raw = JSON.stringify({ ...payload, id }) + '\n';
-      proc.stdin.write(raw, (err) => {
-        if (err) {
-          this.failAndRemoveWorker(worker, `PI_PIPE_ERROR: 写入 Pi 管道失败 (${err.message})`, { emitError: true });
-          const pending = worker.pendingRpc.get(id);
-          if (pending) {
-            worker.pendingRpc.delete(id);
-            pending.reject(new Error(`PI_PIPE_ERROR: 写入 Pi 管道失败 (${err.message})`));
-          }
-        }
-      });
+      this.writeToWorker(worker, proc, raw);
     });
   }
 
@@ -1163,39 +1180,50 @@ export class SessionPool {
     return { ok: true };
   }
 
+  // A write error or a watchdog timeout is not proof that the old process
+  // exited. Block the failed session until the OS confirms exit, while
+  // releasing its worker slot for unrelated sessions immediately.
+  private retireProcess(sessionId: string, proc: ChildProcessWithoutNullStreams, failed: boolean): void {
+    const pending = this.exiting.get(sessionId) ?? new Set<Promise<void>>();
+    this.exiting.set(sessionId, pending);
+    if (failed) this.awaitingFileStop.add(sessionId);
+    const exited = new Promise<void>(resolve => {
+      const done = () => {
+        proc.off('exit', done);
+        proc.off('close', done);
+        pending.delete(exited);
+        if (!pending.size) this.exiting.delete(sessionId);
+        if (failed) {
+          this.awaitingFileStop.delete(sessionId);
+          this.onPendingRpcChange?.();
+        }
+        resolve();
+      };
+      proc.once('exit', done);
+      proc.once('close', done);
+    });
+    pending.add(exited);
+    try {
+      proc.stdin.end();
+    } catch {
+      // A broken input pipe must not prevent signalling the child.
+    }
+    try {
+      if (!proc.killed) proc.kill('SIGTERM');
+    } catch {
+      // Keep tracking the process until exit, even if the signal failed.
+    }
+  }
+
   /** Graceful shutdown: stdin EOF + SIGTERM (never violent SIGKILL) */
   stopWorkerGracefully(sessionId: string, opts?: { discardUnmaterialized?: boolean }): void {
     const worker = this.workers.get(sessionId);
     if (!worker) return;
-    const proc = worker.proc;
-    if (proc && proc.exitCode === null && proc.signalCode === null) {
-      const pending = this.exiting.get(sessionId) ?? new Set<Promise<void>>();
-      this.exiting.set(sessionId, pending);
-      const exited = new Promise<void>(resolve => {
-        const done = () => {
-          proc.off('exit', done);
-          proc.off('close', done);
-          pending.delete(exited);
-          if (!pending.size) this.exiting.delete(sessionId);
-          resolve();
-        };
-        proc.once('exit', done);
-        proc.once('close', done);
-      });
-      pending.add(exited);
-    }
     this.failAndRemoveWorker(worker, 'PI_WORKER_STOPPED: Pi 会话进程已被主动停止', {
+      requestedStop: true,
       emitError: false,
       discardUnmaterialized: opts?.discardUnmaterialized
     });
-    if (proc) {
-      try {
-        proc.stdin.end();
-        proc.kill('SIGTERM');
-      } catch {
-        // ignore already-exited process
-      }
-    }
   }
 
   isStoppingForFileChange(sessionId: string): boolean {

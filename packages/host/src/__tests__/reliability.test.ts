@@ -1,3 +1,4 @@
+import { EventEmitter, once } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -56,6 +57,64 @@ describe('Host recovery', () => {
       .rejects.toThrow('OPERATION_CONFLICT');
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60_000);
     expect(log.status('A', 'o').state).toBe('unknown');
+  });
+
+  it('blocks reuse and mutation after a watchdog timeout until the old process really exits', async () => {
+    vi.useFakeTimers();
+    const indexer = new ReadOnlySessionIndexer(path.join(root, 'sessions'));
+    const pool = new SessionPool({ indexer, maxWorkers: 1, forceMock: true, rpcIdleMs: 50, probeMs: 25, onEvent() {} });
+    const worker = pool.ensureWorker('timeout', root, { create: true });
+    const proc = Object.assign(new EventEmitter(), {
+      exitCode: null, signalCode: null, stdin: { write: vi.fn(), end: vi.fn() }, kill: vi.fn()
+    });
+    try {
+      worker.proc = proc as unknown as NonNullable<typeof worker.proc>;
+      worker.pendingRpc.set('rpc-1', { resolve: vi.fn(), reject: vi.fn() });
+      pool['watchWorker'](worker);
+      await vi.advanceTimersByTimeAsync(76);
+      expect(proc.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(worker.pendingRpc.size).toBe(0);
+      expect(pool.activeWorkerCount).toBe(0);
+      expect(pool.isStoppingForFileChange('timeout')).toBe(true);
+      expect(() => pool.ensureWorker('timeout', root)).toThrow('SESSION_BUSY');
+      expect(pool.ensureWorker('other', root, { create: true }).sessionId).toBe('other');
+      proc.emit('exit');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pool.isStoppingForFileChange('timeout')).toBe(false);
+      expect(pool.busyWorkerCount).toBe(0);
+      expect(pool.ensureWorker('timeout', root).sessionId).toBe('timeout');
+    } finally {
+      proc.emit('exit');
+      pool.stopAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the Pi process after a pipe failure and settles pending work exactly once', async () => {
+    const piCommand = path.join(root, 'pipe-failure.mjs');
+    fs.writeFileSync(piCommand, '#!/usr/bin/env node\nprocess.stdin.resume()\n', { mode: 0o755 });
+    const events: string[] = [];
+    const pool = new SessionPool({
+      piCommand, forceMock: false, indexer: new ReadOnlySessionIndexer(path.join(root, 'sessions')),
+      onEvent(_, event) { events.push(String(event.event.type)); }
+    });
+    const worker = pool.ensureWorker('pipe', root, { create: true });
+    const proc = worker.proc!;
+    const closed = once(proc, 'close');
+    try {
+      const result = pool.sendRpc('pipe', root, { type: 'get_state' });
+      proc.stdin.emit('error', new Error('pipe unavailable'));
+      proc.stdin.emit('error', new Error('pipe closed'));
+      await expect(result).rejects.toThrow('PI_PIPE_ERROR');
+      expect(proc.killed).toBe(true);
+      await closed;
+      expect(pool.busyWorkerCount).toBe(0);
+      expect(events).toEqual(['agent_error']);
+    } finally {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM');
+      await closed;
+      pool.stopAll();
+    }
   });
 
   it('probes a silent process before releasing the worker slot and settling its RPCs', async () => {

@@ -1135,7 +1135,9 @@ export class PiGoHostDaemon {
 
   private async runRpc(req: ClientRpcRequest): Promise<unknown> {
     const sid = 'params' in req && req.params && 'sessionId' in req.params ? req.params.sessionId : undefined;
-    if (sid && (this.sessionMutations.has(sid) || this.pool.isStoppingForFileChange(sid))) {
+    // A setup or fork may itself be waiting for an extension dialog.
+    const dialog = req.method === 'extensionUi.respond' || req.method === 'extensionUi.list';
+    if (sid && ((!dialog && this.sessionMutations.has(sid)) || this.pool.isStoppingForFileChange(sid))) {
       throw new Error('SESSION_BUSY: 会话正在变更，请稍后重试');
     }
     if (sid && (req.method === 'sessions.delete' || req.method === 'sessions.rewind' || req.method === 'sessions.fork')) {
@@ -1408,31 +1410,38 @@ export class PiGoHostDaemon {
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
         this.pool.ensureWorker(sessionId, cwd, { create: true });
 
-        const cleanupFailedCreate = () => {
-          this.pool.stopWorkerGracefully(sessionId);
-          this.indexer.deleteSessionFileDetailed(sessionId);
-        };
-
-        if (rawModel) {
-          const [provider, ...rest] = rawModel.split('/');
-          const modelId = rest.join('/');
-          try {
-            await this.pool.sendRpc(sessionId, cwd, { type: 'set_model', provider, modelId });
-          } catch (err) {
-            cleanupFailedCreate();
-            const msg = err instanceof Error ? err.message : String(err);
-            throw new Error(`MODEL_SET_FAILED: 无法切换到指定模型 ${rawModel} (${msg})`);
+        // The file is already visible to other clients while settings are
+        // applied. Don't accept a second writer into a session we may roll back.
+        this.sessionMutations.add(sessionId);
+        let stage: 'model' | 'thinking' = 'model';
+        try {
+          if (rawModel) {
+            const [provider, ...rest] = rawModel.split('/');
+            await this.pool.sendRpc(sessionId, cwd, { type: 'set_model', provider, modelId: rest.join('/') });
           }
-        }
-
-        if (rawThinking) {
-          try {
+          if (rawThinking) {
+            stage = 'thinking';
             await this.pool.sendRpc(sessionId, cwd, { type: 'set_thinking_level', level: rawThinking });
-          } catch (err) {
-            cleanupFailedCreate();
-            const msg = err instanceof Error ? err.message : String(err);
-            throw new Error(`THINKING_LEVEL_SET_FAILED: 无法设置推理等级 ${rawThinking} (${msg})`);
           }
+        } catch (err) {
+          const reason = stage === 'model'
+            ? `MODEL_SET_FAILED: 无法切换到指定模型 ${rawModel}`
+            : `THINKING_LEVEL_SET_FAILED: 无法设置推理等级 ${rawThinking}`;
+          let cleanup = '';
+          try {
+            await this.pool.stopWorkerAndWait(sessionId);
+            const page = this.indexer.readSessionPage(sessionId, { rangesOnly: true, tailTurns: 1 });
+            if (page.totalTurns === 0) {
+              const result = this.indexer.deleteSessionFileDetailed(sessionId);
+              if (result.status === 'io_error') throw new Error(result.error);
+              if (result.status === 'conflict') throw new Error('SESSION_CONFLICT');
+            }
+          } catch (stopError) {
+            cleanup = `，会话保留待检查 (${stopError instanceof Error ? stopError.message : String(stopError)})`;
+          }
+          throw new Error(`${reason} (${err instanceof Error ? err.message : String(err)})${cleanup}`);
+        } finally {
+          this.sessionMutations.delete(sessionId);
         }
 
         const res = await this.pool.sendRpc(sessionId, cwd, {
@@ -1476,7 +1485,7 @@ export class PiGoHostDaemon {
               name: title
             })
             .catch(err => {
-              if (this.sessionMutations.has(req.params.sessionId)) throw err;
+              if (this.sessionMutations.has(req.params.sessionId) || this.pool.isStoppingForFileChange(req.params.sessionId)) throw err;
               this.indexer.appendSessionName(req.params.sessionId, title, cwd);
               return { ok: true };
             });
@@ -2046,7 +2055,7 @@ export class PiGoHostDaemon {
       if (!title || current?.streamId !== worker.streamId || current.title) return;
       if (this.sessionMutations.has(sessionId)) return;
       await this.pool.sendRpc(sessionId, cwd, { type: 'set_session_name', name: title }).catch(err => {
-        if (this.sessionMutations.has(sessionId)) throw err;
+        if (this.sessionMutations.has(sessionId) || this.pool.isStoppingForFileChange(sessionId)) throw err;
         this.indexer.appendSessionName(sessionId, title, cwd);
       });
       this.pool.setWorkerTitle(sessionId, title);

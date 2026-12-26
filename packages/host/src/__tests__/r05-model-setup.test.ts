@@ -52,6 +52,48 @@ describe('R05 (Host): abort prompt when model or thinkingLevel setup fails, and 
     return { daemon, store, indexer, ws, sessDir, dispatch };
   }
 
+  it('blocks a second client during setup and keeps the file when Pi has not stopped yet', async () => {
+    const { daemon, ws, indexer, dispatch } = setupHost();
+    let sid = '';
+    let rejectSetup!: (error: Error) => void;
+    const setup = new Promise<never>((_, reject) => { rejectSetup = reject; });
+    vi.spyOn(daemon.pool, 'sendRpc').mockImplementation(async (id, _cwd, cmd) => {
+      if (cmd.type !== 'set_model') throw new Error('unexpected concurrent write');
+      sid = id;
+      return setup;
+    });
+    const stop = vi.spyOn(daemon.pool, 'stopWorkerAndWait').mockRejectedValue(new Error('PI_STOP_TIMEOUT'));
+    const create = dispatch({
+      id: 'start', method: 'sessions.create',
+      params: { workspaceId: ws.id, prompt: 'initial', model: 'provider/model' }
+    });
+    expect(sid).toBeTruthy();
+    const file = indexer.findSessionFile(sid)!;
+    const before = fs.readFileSync(file);
+    const second = dispatch({ id: 'racing', method: 'sessions.prompt', params: { sessionId: sid, text: 'other' } });
+    rejectSetup(new Error('bad model'));
+    const [firstOutcome, secondOutcome] = await Promise.allSettled([create, second]);
+    expect(secondOutcome).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('SESSION_BUSY') }) });
+    expect(firstOutcome).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/MODEL_SET_FAILED.*PI_STOP_TIMEOUT/) }) });
+    expect(stop).toHaveBeenCalledWith(sid);
+    expect(fs.readFileSync(file)).toEqual(before);
+  });
+
+  it('does not clean up a failed setup if the session already contains a user turn', async () => {
+    const { daemon, ws, indexer, dispatch } = setupHost();
+    let file = '';
+    vi.spyOn(daemon.pool, 'sendRpc').mockImplementation(async (sid) => {
+      file = indexer.findSessionFile(sid)!;
+      fs.appendFileSync(file, JSON.stringify({ type: 'message', message: { role: 'user', content: 'existing' } }) + '\n');
+      throw new Error('setup failed');
+    });
+    await expect(dispatch({
+      id: 'start', method: 'sessions.create',
+      params: { workspaceId: ws.id, prompt: 'initial', model: 'provider/model' }
+    })).rejects.toThrow('MODEL_SET_FAILED');
+    expect(fs.readFileSync(file, 'utf8')).toContain('existing');
+  });
+
   it('aborts sessions.create without calling prompt when set_model fails, and cleans up empty session file', async () => {
     const { daemon, ws, sessDir, dispatch } = setupHost();
     const calledTypes: string[] = [];
