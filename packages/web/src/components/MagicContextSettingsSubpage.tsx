@@ -1,5 +1,5 @@
 import { ToggleSwitch } from './ui/ToggleSwitch';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useMemo, useState } from 'react';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
@@ -38,7 +38,8 @@ import {
   type MagicContextRerankProvider,
   type MagicContextSettings
 } from '@pi-go/protocol';
-import { useSettingsSave, type SettingsHeaderSaveState } from './settingsSave';
+import { useSettingsDraft } from './settings/useSettingsDraft';
+import { SettingsNavigation, useSettingsSave, type SettingsHeaderSaveState } from './settingsSave';
 
 type McTab = 'historian' | 'compaction' | 'dreamer' | 'memory' | 'system' | 'jsonc';
 
@@ -729,6 +730,14 @@ function validateClientJsonc(raw: string): { ok: true; formatted: string } | { o
   }
 }
 
+function formFor(settings: MagicContextSettings) {
+  return { settings, skipSignatures: settings.systemPromptInjection.skipSignatures.join('\n') };
+}
+
+function sameSettings(a: ReturnType<typeof formFor>, b: ReturnType<typeof formFor>): boolean {
+  return areMagicContextSettingsEqual(a.settings, b.settings);
+}
+
 export function MagicContextSettingsSubpage({
   pluginUiEnabled,
   onTogglePluginUi,
@@ -759,28 +768,17 @@ export function MagicContextSettingsSubpage({
     return fallback;
   }, [config]);
 
-  const [draft, setDraft] = useState<MagicContextSettings>(() => cloneMagicContextSettings(serverBaseline));
-  const [skipSigDraft, setSkipSigDraft] = useState(() => serverBaseline.systemPromptInjection.skipSignatures.join('\n'));
-  const [rawJsoncDraft, setRawJsoncDraft] = useState(() => config?.rawJsonc ?? '{}');
-
-  useEffect(() => {
-    setDraft(cloneMagicContextSettings(serverBaseline));
-    setSkipSigDraft(serverBaseline.systemPromptInjection.skipSignatures.join('\n'));
-  }, [serverBaseline]);
-
-  useEffect(() => {
-    if (typeof config?.rawJsonc === 'string') {
-      setRawJsoncDraft(config.rawJsonc);
-    }
-  }, [config?.rawJsonc]);
-
+  const navigate = useContext(SettingsNavigation);
+  const baseline = useMemo(() => formFor(serverBaseline), [serverBaseline]);
+  const form = useSettingsDraft(baseline, sameSettings);
+  const raw = useSettingsDraft(config?.rawJsonc ?? '{}');
+  const { settings: draft, skipSignatures: skipSigDraft } = form.draft;
+  const rawJsoncDraft = raw.draft;
   const perModelSet = useMemo(() => new Set(config?.perModelMapKeys ?? []), [config?.perModelMapKeys]);
-  const isDirty = useMemo(() => !areMagicContextSettingsEqual(draft, serverBaseline), [draft, serverBaseline]);
-  const isRawDirty = rawJsoncDraft !== (config?.rawJsonc ?? '{}');
   const rawValidation = useMemo(() => validateClientJsonc(rawJsoncDraft), [rawJsoncDraft]);
 
   const updateDraft = (fn: (prev: MagicContextSettings) => MagicContextSettings) => {
-    setDraft((prev) => fn(cloneMagicContextSettings(prev)));
+    form.update(prev => ({ ...prev, settings: fn(cloneMagicContextSettings(prev.settings)) }));
   };
 
   const handleSaveStructured = async (): Promise<boolean> => {
@@ -794,11 +792,6 @@ export function MagicContextSettingsSubpage({
       return false;
     }
     const nextSettings = cloneMagicContextSettings(draft);
-    nextSettings.systemPromptInjection.skipSignatures = skipSigDraft
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
     if (nextSettings.dreamer.enabled && !nextSettings.dreamer.model.trim()) {
       if (nextSettings.historian.model.trim()) {
         nextSettings.dreamer.model = nextSettings.historian.model.trim();
@@ -830,6 +823,7 @@ export function MagicContextSettingsSubpage({
     setSaving(true);
     try {
       const saved = await onSave({ settings: nextSettings });
+      if (saved) form.reset();
       return Boolean(saved);
     } finally {
       setSaving(false);
@@ -848,30 +842,25 @@ export function MagicContextSettingsSubpage({
     setSaving(true);
     try {
       const saved = await onSave({ rawJsonc: rawJsoncDraft });
+      if (saved) raw.reset();
       return Boolean(saved);
     } finally {
       setSaving(false);
     }
   };
 
-  const controlsDisabled = saving || !connected;
-  const preferRawSave = isRawDirty && (tab === 'jsonc' || !isDirty);
-  const activeDirty = isDirty || isRawDirty;
-  const headerSaveLabel = preferRawSave ? '保存 JSONC' : '保存';
-  const headerSaveDisabled = controlsDisabled || (preferRawSave && !rawValidation.ok);
-
+  const controlsDisabled = saving || !connected || !config;
+  const editingRaw = tab === 'jsonc';
+  const active = editingRaw ? raw : form;
   useSettingsSave(onHeaderSaveStateChange, {
     visible: true,
-    dirty: activeDirty,
+    dirty: active.dirty,
+    conflict: active.conflict,
     saving,
-    disabled: headerSaveDisabled,
-    label: headerSaveLabel,
-    onSave: () => preferRawSave ? handleSaveRawJsonc() : handleSaveStructured(),
-    onRevert: () => {
-      setDraft(cloneMagicContextSettings(serverBaseline));
-      setSkipSigDraft(serverBaseline.systemPromptInjection.skipSignatures.join('\n'));
-      setRawJsoncDraft(config?.rawJsonc ?? '{}');
-    }
+    disabled: controlsDisabled || (editingRaw && !rawValidation.ok),
+    label: editingRaw ? '保存 JSONC' : '保存',
+    onSave: editingRaw ? handleSaveRawJsonc : handleSaveStructured,
+    onRevert: active.reset
   });
 
   const enabledDreamerTaskCount = MAGIC_CONTEXT_DREAMER_TASK_IDS.filter(
@@ -922,7 +911,7 @@ export function MagicContextSettingsSubpage({
 
           <button
             type="button"
-            disabled={!connected || refreshing}
+            disabled={!connected || refreshing || saving}
             onClick={() => {
               setRefreshing(true);
               void onRefresh().finally(() => setRefreshing(false));
@@ -952,7 +941,8 @@ export function MagicContextSettingsSubpage({
           <button
             aria-pressed={draft.enabled}
             type="button"
-            disabled={controlsDisabled}
+            disabled={controlsDisabled || editingRaw}
+            title={editingRaw ? '请在 JSONC 中编辑 enabled，或切回表单' : undefined}
             onClick={() => updateDraft((p) => ({ ...p, enabled: !p.enabled }))}
             className="px-3.5 py-2 flex items-center justify-between gap-2 text-left pressable dsh-row disabled:opacity-50"
           >
@@ -979,7 +969,11 @@ export function MagicContextSettingsSubpage({
             <button
               key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              disabled={saving}
+              onClick={() => {
+                if ((t.id === 'jsonc') !== editingRaw) navigate(() => setTab(t.id));
+                else setTab(t.id);
+              }}
               className="h-8 px-2 rounded-[10px] text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 pressable"
               style={{
                 background: active ? 'var(--dsh-glass-strong)' : 'transparent',
@@ -2253,15 +2247,14 @@ export function MagicContextSettingsSubpage({
                     value={skipSigDraft}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setSkipSigDraft(val);
-                      updateDraft((p) => ({
-                        ...p,
-                        systemPromptInjection: {
-                          ...p.systemPromptInjection,
-                          skipSignatures: val
-                            .split(/\r?\n/)
-                            .map((x) => x.trim())
-                            .filter(Boolean)
+                      form.update(prev => ({
+                        skipSignatures: val,
+                        settings: {
+                          ...prev.settings,
+                          systemPromptInjection: {
+                            ...prev.settings.systemPromptInjection,
+                            skipSignatures: val.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+                          }
                         }
                       }));
                     }}
@@ -2404,9 +2397,9 @@ export function MagicContextSettingsSubpage({
             rightSlot={
               <button
                 type="button"
-                disabled={!rawValidation.ok}
+                disabled={controlsDisabled || !rawValidation.ok}
                 onClick={() => {
-                  if (rawValidation.ok) setRawJsoncDraft(rawValidation.formatted);
+                  if (rawValidation.ok) raw.update(() => rawValidation.formatted);
                 }}
                 className="text-[11px] font-medium pressable disabled:opacity-40"
                 style={{ color: 'var(--dsh-accent)' }}
@@ -2421,7 +2414,10 @@ export function MagicContextSettingsSubpage({
                 spellCheck={false}
                 disabled={controlsDisabled}
                 value={rawJsoncDraft}
-                onChange={(e) => setRawJsoncDraft(e.target.value)}
+                onChange={e => {
+                  const text = e.target.value;
+                  raw.update(() => text);
+                }}
                 className="w-full rounded-xl p-3 text-[11.5px] leading-relaxed font-mono focus:outline-none quiet-scroll resize-y disabled:opacity-50"
                 style={{
                   background: 'var(--dsh-code-bg)',
@@ -2456,8 +2452,7 @@ export function MagicContextSettingsSubpage({
               const def = createDefaultMagicContextSettings();
               def.historian.model = draft.historian.model;
               def.dreamer.model = draft.dreamer.model;
-              setDraft(def);
-              setSkipSigDraft(def.systemPromptInjection.skipSignatures.join('\n'));
+              form.update(() => formFor(def));
             }}
             className="dsh-key-btn h-7 px-2.5 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50 shrink-0"
             title="恢复官方默认值（保留已填模型）"

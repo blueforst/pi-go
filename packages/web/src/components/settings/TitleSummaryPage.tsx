@@ -1,59 +1,62 @@
 import { ToggleSwitch } from '../ui/ToggleSwitch';
-import { useCallback, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { useSettingsSave, type SettingsSaveListener } from '../settingsSave';
+import { useSettingsDraft } from './useSettingsDraft';
 import { usePinnedModels } from './selectors';
+
+type SummaryDraft = { enabled: boolean; model: string };
+
+function sameSummary(a: SummaryDraft, b: SummaryDraft): boolean {
+  return a.enabled === b.enabled && (!a.enabled || a.model.trim() === b.model.trim());
+}
 
 export function TitleSummaryPage({ onSaveState }: { onSaveState: SettingsSaveListener }) {
   const titleSummaryModel = useAppStore(s => s.titleSummaryModel);
   const setTitleSummaryModel = useAppStore(s => s.setTitleSummaryModel);
   const showToast = useAppStore(s => s.showToast);
   const pinnedModels = usePinnedModels();
-  const [titleSummaryEnabled, setTitleSummaryEnabled] = useState(Boolean(titleSummaryModel));
-  const [titleSummaryDraft, setTitleSummaryDraft] = useState(titleSummaryModel || '');
-  const [titleSummarySaving, setTitleSummarySaving] = useState(false);
-  const savedTitleEnabled = Boolean(titleSummaryModel);
-  const titleSummaryDirty =
-    (titleSummaryEnabled !== savedTitleEnabled ||
-      (titleSummaryEnabled && titleSummaryDraft.trim() !== (titleSummaryModel || '')));
+  const baseline = useMemo(() => ({ enabled: Boolean(titleSummaryModel), model: titleSummaryModel }), [titleSummaryModel]);
+  const form = useSettingsDraft(baseline, sameSummary);
+  const { enabled, model } = form.draft;
+  const [saving, setSaving] = useState(false);
+  const offline = useAppStore(s => Boolean(s.activeHostId) && s.connectedHostId !== s.activeHostId);
 
-  const handleSaveTitleSummary = useCallback(async (): Promise<boolean> => {
-    if (titleSummaryEnabled && !titleSummaryDraft.trim().includes('/')) {
+  function setModel(value: string) {
+    form.update(prev => ({ ...prev, model: value }));
+  }
+
+  async function save(): Promise<boolean> {
+    if (enabled && !/^[^/\s]+\/[^\s]+$/.test(model.trim())) {
       showToast('请选择模型或填写 provider/model-id 格式');
       return false;
     }
-    setTitleSummarySaving(true);
+    setSaving(true);
     try {
-      return await setTitleSummaryModel(titleSummaryEnabled ? titleSummaryDraft.trim() : '');
+      const saved = await setTitleSummaryModel(enabled ? model.trim() : '');
+      if (saved) form.reset();
+      return saved;
     } finally {
-      setTitleSummarySaving(false);
+      setSaving(false);
     }
-  }, [titleSummaryEnabled, titleSummaryDraft, showToast, setTitleSummaryModel]);
-
-  const handleRevertTitleSummary = useCallback(() => {
-    setTitleSummaryEnabled(Boolean(titleSummaryModel));
-    setTitleSummaryDraft(titleSummaryModel || '');
-  }, [titleSummaryModel]);
+  }
 
   useSettingsSave(onSaveState, {
-    visible: true, dirty: titleSummaryDirty, saving: titleSummarySaving,
-    onSave: handleSaveTitleSummary, onRevert: handleRevertTitleSummary
+    visible: true, dirty: form.dirty, conflict: form.conflict, saving, disabled: offline,
+    onSave: save, onRevert: form.reset
   });
 
   return (
     <>
       <div className="dsh-glass-card rounded-[14px] overflow-hidden">
         <button
-          aria-pressed={titleSummaryEnabled}
+          aria-pressed={enabled}
           type="button"
-          onClick={() => {
-            const next = !titleSummaryEnabled;
-            setTitleSummaryEnabled(next);
-            if (next && !titleSummaryDraft.trim()) {
-              const fallback = pinnedModels[0]?.key || '';
-              if (fallback) setTitleSummaryDraft(fallback);
-            }
-          }}
+          disabled={saving}
+          onClick={() => form.update(prev => ({
+            enabled: !prev.enabled,
+            model: prev.enabled || prev.model.trim() ? prev.model : pinnedModels[0]?.key || ''
+          }))}
           className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left pressable dsh-row"
         >
           <div className="min-w-0">
@@ -62,7 +65,7 @@ export function TitleSummaryPage({ onSaveState }: { onSaveState: SettingsSaveLis
               新会话发送首句提示词时在后台自动提炼简短标题
             </div>
           </div>
-          <ToggleSwitch on={titleSummaryEnabled} />
+          <ToggleSwitch on={enabled} />
         </button>
       </div>
 
@@ -75,10 +78,10 @@ export function TitleSummaryPage({ onSaveState }: { onSaveState: SettingsSaveLis
 
           {pinnedModels.length > 0 && (
             <select
-              disabled={!titleSummaryEnabled}
-              value={pinnedModels.some((m) => m.key === titleSummaryDraft) ? titleSummaryDraft : ''}
+              disabled={saving || !enabled}
+              value={pinnedModels.some((m) => m.key === model) ? model : ''}
               onChange={(e) => {
-                if (e.target.value) setTitleSummaryDraft(e.target.value);
+                if (e.target.value) setModel(e.target.value);
               }}
               className="w-full h-9 rounded-xl px-2.5 text-xs focus:outline-none disabled:opacity-50"
               style={{ background: 'var(--dsh-pill-bg)' }}
@@ -94,9 +97,9 @@ export function TitleSummaryPage({ onSaveState }: { onSaveState: SettingsSaveLis
 
           <input
             type="text"
-            disabled={!titleSummaryEnabled}
-            value={titleSummaryDraft}
-            onChange={(e) => setTitleSummaryDraft(e.target.value)}
+            disabled={saving || !enabled}
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
             placeholder="provider/model-id（如 opencode-go/iceman-contributor-free）"
             className="w-full h-9 rounded-xl px-2.5 text-xs font-mono focus:outline-none disabled:opacity-50"
             style={{ background: 'var(--dsh-pill-bg)' }}

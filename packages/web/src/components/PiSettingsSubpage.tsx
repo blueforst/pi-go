@@ -1,5 +1,5 @@
 import { ToggleSwitch } from './ui/ToggleSwitch';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
@@ -26,7 +26,8 @@ import {
   type PiSettingsState,
   type PiTransportMode
 } from '@pi-go/protocol';
-import { useSettingsSave, type SettingsHeaderSaveState } from './settingsSave';
+import { useSettingsDraft } from './settings/useSettingsDraft';
+import { SettingsNavigation, useSettingsSave, type SettingsHeaderSaveState } from './settingsSave';
 
 interface ToolMeta {
   id: PiBuiltinToolName;
@@ -125,6 +126,14 @@ function SegmentedRow<T extends string>({
   );
 }
 
+function formFor(profile: PiRuntimeProfile) {
+  return { profile, excludeInput: profile.excludeTools.join(', ') };
+}
+
+function sameProfile(a: ReturnType<typeof formFor>, b: ReturnType<typeof formFor>): boolean {
+  return arePiRuntimeProfilesEqual(a.profile, b.profile);
+}
+
 export interface PiSettingsSubpageProps {
   hostName: string;
   connected: boolean;
@@ -150,8 +159,12 @@ export function PiSettingsSubpage({
   onSaveHostOverride,
   onHeaderSaveStateChange
 }: PiSettingsSubpageProps) {
-  const [scope, setScope] = useState<'global' | 'host'>('global');
-  const initializedHostRef = useRef<string | null>(null);
+  const navigate = useContext(SettingsNavigation);
+  const [scope, setScope] = useState<'global' | 'host' | null>(null);
+  useEffect(() => {
+    if (piSettings) setScope(previous => previous ?? (piSettings.overrideEnabled ? 'host' : 'global'));
+  }, [piSettings]);
+  const isHostScope = scope ? scope === 'host' : Boolean(piSettings?.overrideEnabled);
 
   const serverGlobal = useMemo(
     () => normalizePiRuntimeProfile(piSettings?.globalDefaults?.profile ?? DEFAULT_PI_RUNTIME_PROFILE),
@@ -162,74 +175,28 @@ export function PiSettingsSubpage({
     [piSettings?.hostOverride, serverGlobal]
   );
 
-  const [globalDraft, setGlobalDraft] = useState<PiRuntimeProfile>(() => clonePiRuntimeProfile(serverGlobal));
-  const [hostDraft, setHostDraft] = useState<PiRuntimeProfile>(() => clonePiRuntimeProfile(serverHost));
-  const [globalExcludeInput, setGlobalExcludeInput] = useState(() => serverGlobal.excludeTools.join(', '));
-  const [hostExcludeInput, setHostExcludeInput] = useState(() => serverHost.excludeTools.join(', '));
-
-  // Choose initial tab once per connected host (if host already overrides, land on host tab)
-  useEffect(() => {
-    if (!piSettings) return;
-    if (initializedHostRef.current !== piSettings.hostId) {
-      initializedHostRef.current = piSettings.hostId;
-      setScope(piSettings.overrideEnabled ? 'host' : 'global');
-    }
-  }, [piSettings]);
-
-  // Sync drafts whenever authoritative server state changes
-  useEffect(() => {
-    if (!piSettings) return;
-    setGlobalDraft(clonePiRuntimeProfile(serverGlobal));
-    setGlobalExcludeInput(serverGlobal.excludeTools.join(', '));
-  }, [piSettings?.hostId, piSettings?.globalDefaults?.revision, piSettings?.globalDefaults?.updatedAt, serverGlobal]);
-
-  useEffect(() => {
-    if (!piSettings) return;
-    setHostDraft(clonePiRuntimeProfile(serverHost));
-    setHostExcludeInput(serverHost.excludeTools.join(', '));
-  }, [piSettings?.hostId, piSettings?.overrideEnabled, serverHost]);
-
-  const isHostScope = scope === 'host';
-  const draft = isHostScope ? hostDraft : globalDraft;
-  const excludeInput = isHostScope ? hostExcludeInput : globalExcludeInput;
-  const setDraft = isHostScope ? setHostDraft : setGlobalDraft;
-  const setExcludeInput = isHostScope ? setHostExcludeInput : setGlobalExcludeInput;
-  const serverBaseline = isHostScope ? serverHost : serverGlobal;
-
-  const isHostInheriting = Boolean(piSettings) && isHostScope && !piSettings!.overrideEnabled;
-  const controlsDisabled = saving || isHostInheriting;
-  const effectiveDraft = useMemo(
-    () =>
-      normalizePiRuntimeProfile({
-        ...draft,
-        excludeTools: parseExcludeInput(excludeInput)
-      }),
-    [draft, excludeInput]
-  );
-  const isDirty = Boolean(connected && piSettings && !isHostInheriting && !arePiRuntimeProfilesEqual(effectiveDraft, serverBaseline));
+  const baseline = useMemo(() => formFor(isHostScope ? serverHost : serverGlobal), [isHostScope, serverHost, serverGlobal]);
+  const form = useSettingsDraft(baseline, sameProfile, isHostScope ? 'host' : 'global');
+  const { profile: draft, excludeInput } = form.draft;
+  const isHostInheriting = isHostScope && !piSettings?.overrideEnabled;
+  const controlsDisabled = !connected || !piSettings || saving || isHostInheriting;
 
   const handleSave = async (): Promise<boolean> => {
-    if (!connected || !piSettings || isHostInheriting) return false;
-    const finalProfile = normalizePiRuntimeProfile({
-      ...draft,
-      excludeTools: parseExcludeInput(excludeInput)
-    });
-    const res = isHostScope ? await onSaveHostOverride(true, finalProfile) : await onSaveGlobal(finalProfile);
+    if (controlsDisabled) return false;
+    const res = isHostScope ? await onSaveHostOverride(true, draft) : await onSaveGlobal(draft);
+    if (res) form.reset();
     return Boolean(res);
   };
 
-  const headerVisible = Boolean(connected && piSettings && !isHostInheriting);
   useSettingsSave(onHeaderSaveStateChange, {
-    visible: headerVisible,
-    dirty: isDirty,
+    visible: form.dirty || Boolean(connected && piSettings && !isHostInheriting),
+    dirty: form.dirty,
+    conflict: form.conflict,
     saving,
     disabled: controlsDisabled,
     label: isHostScope ? '保存' : piSettings?.relaySynced ? '保存并同步' : '保存',
     onSave: handleSave,
-    onRevert: () => {
-      setDraft(clonePiRuntimeProfile(serverBaseline));
-      setExcludeInput(serverBaseline.excludeTools.join(', '));
-    }
+    onRevert: form.reset
   });
 
   if (!connected) {
@@ -277,7 +244,9 @@ export function PiSettingsSubpage({
 
   const updateDraft = (updater: (prev: PiRuntimeProfile) => PiRuntimeProfile) => {
     if (controlsDisabled) return;
-    setDraft((prev) => normalizePiRuntimeProfile(updater(clonePiRuntimeProfile(prev))));
+    form.update(prev => ({
+      ...prev, profile: normalizePiRuntimeProfile(updater(clonePiRuntimeProfile(prev.profile)))
+    }));
   };
 
   const toggleTool = (tool: PiBuiltinToolName) => {
@@ -305,8 +274,6 @@ export function PiSettingsSubpage({
       const seed = piSettings.hostOverride
         ? clonePiRuntimeProfile(piSettings.hostOverride)
         : clonePiRuntimeProfile(serverGlobal);
-      setHostDraft(seed);
-      setHostExcludeInput(seed.excludeTools.join(', '));
       await onSaveHostOverride(true, seed);
     } else {
       await onSaveHostOverride(false);
@@ -338,7 +305,8 @@ export function PiSettingsSubpage({
       >
         <button
           type="button"
-          onClick={() => setScope('global')}
+          disabled={saving}
+          onClick={() => isHostScope && navigate(() => setScope('global'))}
           className="h-9 px-2.5 rounded-[11px] text-xs font-semibold inline-flex items-center justify-center gap-1.5 pressable"
           style={{
             background: !isHostScope ? 'var(--dsh-glass-strong)' : 'transparent',
@@ -351,7 +319,8 @@ export function PiSettingsSubpage({
         </button>
         <button
           type="button"
-          onClick={() => setScope('host')}
+          disabled={saving}
+          onClick={() => !isHostScope && navigate(() => setScope('host'))}
           className="h-9 px-2.5 rounded-[11px] text-xs font-semibold inline-flex items-center justify-center gap-1.5 pressable"
           style={{
             background: isHostScope ? 'var(--dsh-glass-strong)' : 'transparent',
@@ -439,7 +408,7 @@ export function PiSettingsSubpage({
             aria-pressed={piSettings.overrideEnabled}
             type="button"
             disabled={saving}
-            onClick={() => void handleToggleHostOverride()}
+            onClick={() => navigate(() => void handleToggleHostOverride())}
             className="w-full flex items-center justify-between gap-3 text-left pressable disabled:opacity-60"
           >
             <div className="min-w-0">
@@ -473,8 +442,7 @@ export function PiSettingsSubpage({
                 type="button"
                 disabled={saving}
                 onClick={() => {
-                  setHostDraft(clonePiRuntimeProfile(serverGlobal));
-                  setHostExcludeInput(serverGlobal.excludeTools.join(', '));
+                  form.update(() => formFor(serverGlobal));
                 }}
                 className="dsh-key-btn px-2.5 h-7 text-[11.5px] font-medium inline-flex items-center gap-1 shrink-0"
               >
@@ -613,8 +581,10 @@ export function PiSettingsSubpage({
                     value={excludeInput}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setExcludeInput(val);
-                      updateDraft((p) => ({ ...p, excludeTools: parseExcludeInput(val) }));
+                      form.update(prev => ({
+                        excludeInput: val,
+                        profile: normalizePiRuntimeProfile({ ...prev.profile, excludeTools: parseExcludeInput(val) })
+                      }));
                     }}
                     placeholder="如：ask_question, mcp__prod__*"
                     className="w-full h-8 rounded-xl px-2.5 text-xs font-mono focus:outline-none"
@@ -980,9 +950,7 @@ export function PiSettingsSubpage({
             type="button"
             disabled={saving}
             onClick={() => {
-              const reset = clonePiRuntimeProfile(DEFAULT_PI_RUNTIME_PROFILE);
-              setDraft(reset);
-              setExcludeInput('');
+              form.update(() => formFor(clonePiRuntimeProfile(DEFAULT_PI_RUNTIME_PROFILE)));
             }}
             className="dsh-key-btn h-7 px-2.5 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50 shrink-0"
           >

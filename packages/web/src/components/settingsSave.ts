@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { createContext, useLayoutEffect, useRef } from 'react';
 
 export interface SettingsHeaderSaveState {
   /** Whether the current settings subpage exposes a pinned top-right Save action. */
@@ -9,6 +9,8 @@ export interface SettingsHeaderSaveState {
   saving: boolean;
   /** Disable clicking Save (e.g. disconnected host or invalid JSONC). */
   disabled?: boolean;
+  /** A different snapshot arrived while this form was being edited. */
+  conflict?: boolean;
   /** Optional custom label for the top-right Save button (defaults to "保存"). */
   label?: string;
   /** Optional revert handler shown as a compact undo action next to Save while dirty. */
@@ -24,6 +26,9 @@ export function shouldConfirmUnsavedBack(state: SettingsHeaderSaveState | null |
   return Boolean(state?.visible && state.dirty && !state.saving);
 }
 
+// Subpages use the same save/discard dialog for navigation within a page.
+export const SettingsNavigation = createContext<(go: () => void) => void>(go => go());
+
 export type SettingsSaveListener = (state: SettingsHeaderSaveState | null) => void;
 
 /**
@@ -35,17 +40,17 @@ export function useSettingsSave(
   state: SettingsHeaderSaveState
 ): void {
   const latest = useRef(state);
-  const { visible, dirty, saving, disabled, label } = state;
+  const { visible, dirty, saving, disabled, conflict, label } = state;
   const canRevert = Boolean(state.onRevert);
   useLayoutEffect(() => {
     latest.current = state;
   });
   useLayoutEffect(() => {
     publish?.({
-      visible, dirty, saving, disabled, label,
+      visible, dirty, saving, disabled, conflict, label,
       onSave: () => latest.current.onSave(),
       onRevert: canRevert ? () => latest.current.onRevert?.() : undefined
     });
-  }, [publish, visible, dirty, saving, disabled, label, canRevert]);
+  }, [publish, visible, dirty, saving, disabled, conflict, label, canRevert]);
   useLayoutEffect(() => () => publish?.(null), [publish]);
 }

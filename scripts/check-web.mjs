@@ -48,6 +48,25 @@ async function checkViewport(browser, relay, host, config, width) {
   const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
   const text = name => main.getByText(name, { exact: true }).filter({ visible: true }).first();
   const input = name => main.getByPlaceholder(name).first();
+  const reconnect = async () => {
+    const previous = [...relay.clients][0].ws;
+    previous.terminate();
+    await until(() => relay.clients.size === 1 && [...relay.clients][0].ws !== previous && host.peers.size === 1, 'reconnect');
+    await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+  };
+  const checkDraft = async (name, title) => {
+    const toggle = main.getByRole('button', { name }).first();
+    const next = String((await toggle.getAttribute('aria-pressed')) !== 'true');
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-pressed'), next);
+    const refresh = main.getByTitle(title, { exact: true });
+    await refresh.click();
+    await page.waitForFunction(t => !document.querySelector('button[title="' + t + '"]')?.disabled, title);
+    assert.equal(await toggle.getAttribute('aria-pressed'), next, 'Refresh discarded edits to ' + name);
+    await reconnect();
+    assert.equal(await toggle.getAttribute('aria-pressed'), next, 'Reconnect discarded edits to ' + name);
+    await page.getByTitle('撤销未保存的修改').waitFor();
+  };
   const openSettings = async () => {
     if (mobile) await page.getByTitle('展开侧边栏').first().click();
     await button('设置').click();
@@ -83,6 +102,48 @@ async function checkViewport(browser, relay, host, config, width) {
       await button('返回上一页').waitFor();
       await main.locator('fieldset').first().waitFor();
       assert(await main.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Horizontal overflow on ' + name);
+      if (name === 'Pi 配置') {
+        await checkDraft(/启用 Pi 工具/, '重新读取宿主机 Pi 配置');
+        // A different client's edit updates the baseline. Revert must use that
+        // newer value, keeping this client's unsaved toggle intact until then.
+        const { effective } = await host.dispatchRpc({ method: 'piSettings.get' });
+        const profile = { ...effective, skillsEnabled: !effective.skillsEnabled };
+        await host.dispatchRpc({ method: 'piSettings.updateGlobal', params: { profile } });
+        await main.getByText(/宿主机上的配置已更新/).waitFor();
+        assert.equal(await main.getByRole('button', { name: /启用 Pi 工具/ }).first().getAttribute('aria-pressed'),
+          String(!effective.toolsEnabled));
+        const switchScope = main.getByRole('button', { name: /当前宿主机 ·/ });
+        await switchScope.click();
+        await text('有未保存的更改').waitFor();
+        await page.keyboard.press('Escape');
+        await page.getByTitle('撤销未保存的修改').waitFor();
+        await switchScope.click();
+        await button('放弃更改').click();
+        await text('跟随全局默认').waitFor();
+        await button('所有宿主机默认').click();
+        assert(!(await page.getByTitle('撤销未保存的修改').isVisible()));
+        const toolSwitch = main.getByRole('button', { name: /启用 Pi 工具/ }).first();
+        assert.equal(await toolSwitch.getAttribute('aria-pressed'), String(effective.toolsEnabled));
+        await toolSwitch.click();
+        await switchScope.click();
+        await button('保存并切换').click();
+        await text('跟随全局默认').waitFor();
+        const saved = await host.dispatchRpc({ method: 'piSettings.get' });
+        assert.equal(saved.effective.toolsEnabled, !effective.toolsEnabled);
+        assert.equal(saved.effective.skillsEnabled, profile.skillsEnabled);
+      }
+      if (name === '标题总结模型') {
+        await main.getByRole('button', { name: /自动总结新会话标题/ }).click();
+        const title = input('provider/model-id（如');
+        await title.fill('invalid/');
+        await page.keyboard.press('Control+s');
+        await page.getByText(/请选择模型或填写/).first().waitFor();
+        assert.equal(await title.inputValue(), 'invalid/');
+        await title.fill('custom/model-v1');
+        await page.keyboard.press('Control+s');
+        await page.getByTitle('当前无未保存修改').waitFor();
+        assert.equal((await host.dispatchRpc({ method: 'host.info' })).titleSummaryModel, 'custom/model-v1');
+      }
       if (name === '工作区目录') {
         await button('＋ 添加主机目录').click();
         const picker = page.getByRole('dialog', { name: '浏览宿主机目录' });
@@ -106,6 +167,16 @@ async function checkViewport(browser, relay, host, config, width) {
       if (name === '插件') {
         await page.getByTitle('配置 Magic Context').first().click();
         await text('Magic Context').waitFor();
+        await checkDraft(/宿主机总开关/, '从宿主机重新读取 magic-context.jsonc');
+        await button('JSONC').click();
+        await button('放弃更改').click();
+        const json = main.locator('textarea[rows="18"]');
+        await json.fill('{ broken');
+        await button('摘要').click();
+        await text('有未保存的更改').waitFor();
+        await page.keyboard.press('Escape');
+        assert.equal(await json.inputValue(), '{ broken');
+        await page.getByTitle('撤销未保存的修改').click();
         await page.keyboard.press('Escape');
         await page.getByTitle('配置 Magic Context').first().waitFor();
       }
@@ -148,9 +219,7 @@ async function checkViewport(browser, relay, host, config, width) {
     await button('修改').click();
     const key = input('输入 API Key（留空保持原密钥）');
     await key.fill('second-draft');
-    firstSocket.terminate();
-    await until(() => relay.clients.size === 1 && [...relay.clients][0].ws !== firstSocket && host.peers.size === 1, 'reconnect');
-    await page.getByText(/已连接宿主机/).first().waitFor();
+    await reconnect();
     assert.equal(await key.inputValue(), 'second-draft');
     await page.keyboard.press('Control+s');
     await until(() => JSON.parse(readFileSync(config.authPath, 'utf8'))['ui-check'].key === 'second-draft', 'provider save');
