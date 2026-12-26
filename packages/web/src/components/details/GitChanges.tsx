@@ -1,76 +1,25 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useRef } from 'react';
 import { ArrowClockwise, CaretRight, GitBranch, GitDiff } from '@phosphor-icons/react';
-import { WORKSPACE_GIT_PAGE_SIZE, type WorkspaceGitChange, type WorkspaceGitChangesResult } from '@pi-go/protocol';
+import { WORKSPACE_GIT_PAGE_SIZE, type WorkspaceGitChange } from '@pi-go/protocol';
 import { Collapse } from '../ui/Collapse';
 import { GitPatch } from './GitPatch';
 import { PathFilter } from './PathFilter';
 import { PageNav } from './PreviewPages';
-import { useHostRequest } from '../useHostRequest';
+import { fileKey, useGitListing } from './useGitListing';
 import { splitFilePath, type WorkspaceViewProps } from './workspace';
 
-function fileKey(file: WorkspaceGitChange) {
-  return JSON.stringify([file.status, file.path]);
-}
-
 export const GitChanges = memo(function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewProps & { running: boolean; turns: number }) {
-  const { data: gitData, loading: gitLoading, error, run } = useHostRequest<WorkspaceGitChangesResult>(hostId);
-  const [expanded, setExpanded] = useState<string | null>();
-  const [counting, setCounting] = useState(false);
-  const [revision, setRevision] = useState(0);
-  const [filter, setFilter] = useState('');
-  const [applied, setApplied] = useState('');
-  const requested = useRef({ offset: 0, query: '' });
   const header = useRef<HTMLDivElement>(null);
-  const opened = useRef(false);
   const workspaceId = workspace?.id;
   const isConnected = Boolean(hostId && workspaceId);
+  const {
+    data: gitData, loading: gitLoading, error, counting, revision, expanded, setExpanded,
+    filter, applied, goToPage, search, refresh, count
+  } = useGitListing(hostId, workspaceId, running, turns);
   const gitError = counting ? null : error;
-
-  const loadGitChanges = useCallback((
-    offset = requested.current.offset, snapshotId?: string, count = false, query = requested.current.query
-  ) => {
-    if (!workspaceId) return;
-    // A completed turn can refresh while a page change is still in flight.
-    requested.current = { offset, query };
-    setCounting(count);
-    return run({ method: 'workspaces.gitChanges', params: {
-      workspaceId, summaryOnly: true, deferCounts: !count, offset, snapshotId, query: query || undefined
-    } }, result => {
-      requested.current.offset = result.offset ?? offset;
-      setApplied(query);
-      if (!count || result.snapshotId !== snapshotId) setRevision(value => value + 1);
-      setExpanded(prev => {
-        // Respect an explicit collapse, including when just one file remains.
-        if (prev === null) return null;
-        if ((result.totalFiles ?? result.files.length) === 1 && result.files[0]) return fileKey(result.files[0]);
-        return result.files.some(f => fileKey(f) === prev) ? prev : undefined;
-      });
-    });
-  }, [workspaceId, run]);
-
-  useEffect(() => {
-    // Open immediately even mid-turn. Coalesce idle/turn updates after a
-    // response, without scanning on prompt submission or streaming deltas.
-    if (opened.current && running) return;
-    const timer = window.setTimeout(() => {
-      opened.current = true;
-      void loadGitChanges();
-    }, opened.current ? 180 : 0);
-    return () => window.clearTimeout(timer);
-  }, [loadGitChanges, running, turns]);
-
-  useEffect(() => {
-    const next = filter.trim();
-    if (next === requested.current.query) return;
-    const timer = window.setTimeout(() => {
-      void loadGitChanges(0, gitData?.snapshotId, false, next);
-    }, next ? 180 : 0);
-    return () => window.clearTimeout(timer);
-  }, [filter, gitData?.snapshotId, loadGitChanges]);
-
   const filtering = applied !== filter.trim();
   const files: WorkspaceGitChange[] = gitError || filtering ? [] : gitData?.files ?? [];
-  const offset = gitData?.offset ?? requested.current.offset;
+  const offset = gitData?.offset ?? 0;
   useLayoutEffect(() => {
     header.current?.scrollIntoView({ block: 'nearest' });
   }, [offset]);
@@ -114,7 +63,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
               {gitData?.countsDeferred ? (
                 <button type="button" className="dsh-key-btn px-2 py-1 text-[11px] dsh-text-sec disabled:opacity-50"
                   title="仅统计当前页文件的增删行数" disabled={gitLoading}
-                  onClick={() => void loadGitChanges(offset, gitData.snapshotId, true)}>
+                  onClick={count}>
                   {counting && gitLoading ? '统计中…' : paged ? '统计本页行数' : '统计行数'}
                 </button>
               ) : (
@@ -128,7 +77,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
           <button
             type="button"
             disabled={!isConnected || gitLoading}
-            onClick={() => void loadGitChanges()}
+            onClick={refresh}
             className="dsh-key-btn w-7 h-7 flex items-center justify-center shrink-0 disabled:opacity-50"
             title="刷新 Git 改动"
           >
@@ -138,8 +87,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
       </div>
 
       {canFilter && (
-        <PathFilter label="筛选改动路径" value={filter} maxLength={512}
-          onChange={value => { setExpanded(null); setFilter(value); }} />
+        <PathFilter label="筛选改动路径" value={filter} maxLength={512} onChange={search} />
       )}
       {counting && error && <p className="px-2 text-xs dsh-text-sec">统计行数失败：{error}</p>}
       {gitError && (
@@ -174,7 +122,7 @@ export const GitChanges = memo(function GitChanges({ hostId, workspace, running,
           {paged && (
             <div className="sticky top-0 z-10 bg-[var(--dsh-bg-top)] before:absolute before:inset-x-0 before:bottom-full before:h-2 before:bg-inherit">
               <PageNav label="改动文件" total={matched} offset={offset}
-                limit={WORKSPACE_GIT_PAGE_SIZE} onChange={next => void loadGitChanges(next, gitData?.snapshotId)} />
+                limit={WORKSPACE_GIT_PAGE_SIZE} onChange={goToPage} />
             </div>
           )}
           {partial && <p className="text-[11px] dsh-text-sec">* 大文件新增行数仅统计已读取的部分</p>}

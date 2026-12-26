@@ -194,6 +194,43 @@ export async function checkWorkspaceViews(browser, host, root, until) {
     assert.notEqual(patches().at(-1).params.snapshotId, secondPage.snapshotId);
     assert.equal(patches().length, before + 2);
 
+    // An up-to-date listing is still on its way when the user goes back.
+    // Reading the previous snapshot here would silently discard the refresh.
+    await label('item-67').click();
+    const oldSnapshot = patches().at(-1).params.snapshotId;
+    hold('workspaces.gitChanges', second.id);
+    writeFileSync(join(second.path, '00-fresh'), 'on the first page\n');
+    await panel.getByTitle('刷新 Git 改动').click();
+    await until(() => gate.ready, 'delayed refresh before paging');
+    const refreshing = lists().length;
+    await diffPages.getByRole('button', { name: '上一页' }).click();
+    await flush();
+    await until(() => lists().length > refreshing, 'new first page');
+    const firstPage = lists().at(-1).params;
+    assert.notEqual(firstPage.snapshotId, oldSnapshot, 'a page request superseded a refresh with the old index');
+    assert(firstPage.snapshotId && firstPage.offset === 0, 'paging caused a second full scan');
+    await label('00-fresh').waitFor();
+    assert.equal(lists().length, refreshing + 1);
+
+    hold('workspaces.gitChanges', second.id);
+    writeFileSync(join(second.path, 'new-search-result'), 'added during refresh\n');
+    await panel.getByTitle('刷新 Git 改动').click();
+    await until(() => gate.ready, 'delayed refresh before search');
+    const searching = lists().length;
+    const searchPaths = panel.getByRole('searchbox', { name: '筛选改动路径' });
+    await searchPaths.fill('new-search');
+    // Keep the response in flight beyond the input debounce interval.
+    await page.waitForTimeout(270);
+    await searchPaths.fill('new-search-result');
+    await page.waitForTimeout(270);
+    await flush();
+    await label('new-search-result').waitFor();
+    assert.equal(lists().length, searching + 1, 'multiple searches raced an outstanding scan');
+    assert.equal(lists().at(-1).params.query, 'new-search-result');
+    assert(lists().at(-1).params.snapshotId && lists().at(-1).params.snapshotId !== firstPage.snapshotId);
+    assert.equal(patches().length, before + 2, 'navigating mid-refresh should not reopen patches');
+    console.log('PASS page and path changes reuse the newest in-flight Git scan');
+
     await choose(first);
     hold('workspaces.gitBranches');
     await button('分支').click();
