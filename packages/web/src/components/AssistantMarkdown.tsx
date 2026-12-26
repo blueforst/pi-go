@@ -1,3 +1,4 @@
+import { MarkdownTable } from './chat/MarkdownTable';
 import { HighlightedCode } from './ui/HighlightedCode';
 import { useCopyFeedback } from './useCopyFeedback';
 import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -295,30 +296,7 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
     );
   }
   if (block.type === 'table') {
-    return (
-      <div className="my-2 rounded-[11px] overflow-x-auto" style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}>
-        <table className="w-full text-left border-collapse text-[12.5px]">
-          <thead>
-            <tr style={{ background: 'var(--dsh-code-head)', borderBottom: '1px solid var(--dsh-hairline)' }}>
-              {block.headers.map((h, hi) => (
-                <th key={hi} className="px-2.5 py-1.5 font-semibold whitespace-nowrap">{renderInline(h)}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {block.rows.map((r, ri) => (
-              <tr key={ri} style={{ borderTop: ri > 0 ? '1px solid var(--dsh-hairline)' : undefined }}>
-                {r.map((c, ci) => (
-                  <td key={ci} className={`px-2.5 py-1.5 dsh-text-sec align-top ${c.length <= 16 ? 'whitespace-nowrap' : 'min-w-[8em]'}`}>
-                    {renderInline(c)}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
+    return <MarkdownTable headers={block.headers} rows={block.rows} inline={renderInline} />;
   }
   return (
     <p>

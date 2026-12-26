@@ -160,6 +160,7 @@ pnpm test
 | 可选复测命令 | 用途 |
 | --- | --- |
 | `node scripts/check-web.mjs --usage` | 单独检查使用统计的桌面、窄屏及深色主题 |
+| `node scripts/check-web.mjs --history --large` | 在桌面和手机宽度下检查单轮 1,603 个改动文件、4,097 行表格的分页及完整回复复制 |
 | `pnpm check:large-history --large` | 用 81,000 轮临时数据验证长会话列表、分页和用量 |
 | `pnpm check:large-git` | 在临时仓库生成 48,000 个已修改文件和 12,000 个未跟踪文件，验证浏览器跳页、按需加载和渲染行数 |
 | `pnpm check:pi-install` | 用本机临时 npm 源和模拟包检查 Pi 升级及失败回滚 |

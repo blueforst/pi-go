@@ -25,6 +25,61 @@ function writeTranscript(file) {
   appendFileSync(file, rows.join('\n') + '\n');
 }
 
+function writeTable(file, count) {
+  const rows = Array.from({ length: count }, (_, i) => '| ' + (i + 1) + ' | **项目 ' + (i + 1) + '** | OK | `v1` | 42 |');
+  const reply = ['| 序号 | 项目名称 | 状态 | 版本 | 数值 |', '|---|---|---|---|---|', ...rows].join('\n');
+  const messages = [{ role: 'user', content: '表格分页检查' }, { role: 'assistant', content: reply }];
+  appendFileSync(file, messages.map((message, i) => JSON.stringify({
+    type: 'message', id: 'table-' + i, timestamp: new Date().toISOString(), message
+  })).join('\n') + '\n');
+  return reply;
+}
+
+async function checkTable(page, width, count, original) {
+  const tile = page.locator('.dsh-session-tile').filter({ hasText: '表格分页检查' }).first();
+  await tile.waitFor();
+  const started = Date.now();
+  await tile.getByText(/表格分页检查/).first().click();
+  const turn = page.locator('[data-chat-scroll] [data-turn-id]').last();
+  const table = turn.locator('table');
+  await table.waitFor({ timeout: 20000 });
+  const { mounted, nodes } = await turn.evaluate(async el => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return { mounted: el.querySelectorAll('tbody tr').length, nodes: el.querySelectorAll('*').length };
+  });
+  console.log(width, 'px', count, 'table rows,', mounted, 'mounted,', nodes, 'elements,', Date.now() - started, 'ms');
+  assert(mounted > 0 && mounted <= 60 && nodes < 1200, 'the entire large table was mounted');
+  const nav = turn.getByRole('navigation', { name: '回答表格' });
+  const jump = nav.getByRole('textbox', { name: '跳转到页码' });
+  await table.getByText('项目 1', { exact: true }).waitFor();
+  assert(await table.evaluate(el => {
+    const viewport = el.parentElement;
+    const header = el.tHead;
+    const top = header.getBoundingClientRect().top;
+    viewport.scrollTop = viewport.scrollHeight;
+    return viewport.scrollTop > 0 && Math.abs(header.getBoundingClientRect().top - top) < 1;
+  }), 'the header should stay visible when scrolling through a page');
+  await nav.getByRole('button', { name: '下一页' }).click();
+  await table.getByText('项目 ' + (mounted + 1), { exact: true }).waitFor();
+  assert.equal(await table.evaluate(el => el.parentElement.scrollTop), 0);
+  await jump.fill(String(Math.ceil(count / mounted)));
+  await jump.press('Enter');
+  await table.getByText('项目 ' + count, { exact: true }).waitFor();
+  assert(await nav.getByRole('button', { name: '下一页' }).isDisabled());
+  assert(await turn.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (process.env.PI_GO_SCREENSHOTS) {
+    mkdirSync(process.env.PI_GO_SCREENSHOTS, { recursive: true });
+    await nav.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(process.env.PI_GO_SCREENSHOTS, 'conversation-table-' + width + '.png') });
+  }
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: async text => { window.copiedTable = text; } }
+  }));
+  await turn.getByRole('button', { name: '复制回答', exact: true }).click();
+  assert(await page.evaluate(expected => window.copiedTable === expected, original), 'copy must include the entire table');
+  await page.evaluate(() => { delete navigator.clipboard; delete window.copiedTable; });
+}
+
 function writeFileChanges(file, count) {
   const calls = Array.from({ length: count + 1 }, (_, i) => ({
     type: 'toolCall', id: 'write-' + i, name: 'write',
@@ -80,6 +135,9 @@ export async function checkChatHistory(browser, host, width) {
   const changeFile = host.indexer.createSessionFile(id + '-changes', host.store.listWorkspaces()[0].path);
   const count = process.argv.includes('--large') ? 1603 : 67;
   writeFileChanges(changeFile, count);
+  const tableFile = host.indexer.createSessionFile(id + '-table', host.store.listWorkspaces()[0].path);
+  const tableRows = process.argv.includes('--large') ? 4097 : 83;
+  const table = writeTable(tableFile, tableRows);
   const context = await browser.newContext({ viewport: { width, height: 810 }, reducedMotion: 'reduce', locale: 'zh-CN' });
   const page = await context.newPage();
   const errors = [];
@@ -92,6 +150,8 @@ export async function checkChatHistory(browser, host, width) {
     await page.goto(pairLink);
     await page.getByRole('button', { name: '连接并绑定宿主机' }).click();
     await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+    if (width < 700) await page.getByTitle('展开侧边栏').first().click();
+    await checkTable(page, width, tableRows, table);
     if (width < 700) await page.getByTitle('展开侧边栏').first().click();
     await checkFileChanges(page, width, count);
     if (width < 700) await page.getByTitle('展开侧边栏').first().click();
@@ -156,6 +216,7 @@ export async function checkChatHistory(browser, host, width) {
     throw err;
   } finally {
     await context.close();
+    unlinkSync(tableFile);
     unlinkSync(changeFile);
     unlinkSync(file);
   }
