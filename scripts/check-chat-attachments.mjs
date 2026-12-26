@@ -2,7 +2,8 @@
 // disposable loopback server. Ask Pi's real read tool to open a test file.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createAttachmentModel, png } from './fixtures/attachment-model.mjs';
+import { createAttachmentModel, png as tinyImage } from './fixtures/attachment-model.mjs';
+import { crc32, deflateSync } from 'node:zlib';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -10,6 +11,22 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { HostStore, PiGoHostDaemon, PiRuntimeManager, ReadOnlySessionIndexer } from '../packages/host/dist/index.js';
 import { ATTACHMENT_CHUNK_BYTES, sha256Hex } from '../packages/protocol/dist/index.js';
 
+// A valid uncompressed RGB fixture crosses many pipe and JSONL block
+// boundaries while staying below Pi's automatic image resize threshold.
+function largeImage() {
+  const word = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+  function chunk(tag, bytes) {
+    const body = Buffer.concat([Buffer.from(tag), bytes]);
+    return Buffer.concat([word(bytes.length), body, word(crc32(body))]);
+  }
+  const header = Buffer.concat([word(768), word(512), Buffer.from([8, 2, 0, 0, 0])]);
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc((768 * 3 + 1) * 512), { level: 0 })), chunk('IEND', Buffer.alloc(0))
+  ]).toString('base64');
+}
+const large = process.argv.includes('--large');
+const png = large ? largeImage() : tinyImage;
 const root = mkdtempSync(join(tmpdir(), 'Pi 聊天 & 100% '));
 const agentDir = join(root, 'agent');
 const configDir = join(root, 'host');
@@ -68,6 +85,14 @@ try {
   await settled(2);
   const user = requests[0].find(m => m.role === 'user');
   assert(user.content.some(c => c.image_url?.url === 'data:image/png;base64,' + png), 'Pi did not deliver the image');
+  if (large) {
+    const replay = host.pool.replay(sessionId, 0);
+    assert.equal(replay.mode, 'delta');
+    const payload = JSON.stringify(replay.events);
+    assert(payload.includes(`[omitted binary payload: ${png.length} chars]`), 'Missing image length in Pi replay');
+    assert(!payload.includes(png.slice(0, 1000)), 'Image bytes leaked into live replay');
+    console.log('PASS compact Pi replay for', png.length, 'base64 characters in', payload.length, 'event characters');
+  }
   assert(user.content.some(c => c.text?.includes('消息 & 数据.txt')), 'Missing file reference');
   assert(requests[1].some(m => m.role === 'tool' && JSON.stringify(m.content).includes(marker)), 'Pi did not read the file');
   assert.equal((await request('sessions.create', first, operation)).sessionId, sessionId);

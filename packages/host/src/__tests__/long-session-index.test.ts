@@ -482,6 +482,63 @@ describe('Long session resource bounds', () => {
     expect(Buffer.byteLength(JSON.stringify(page.entries))).toBeLessThan(2048);
   });
 
+  it('projects images in live Pi events while preserving raw RPC responses and other events on the same pipe', () => {
+    const events: unknown[] = [];
+    const pool = new SessionPool({ indexer, forceMock: true, onEvent: (_, e) => events.push(e.event) });
+    try {
+      const worker = pool.ensureWorker('pipe', dir, { create: true });
+      const data = 'a+/b'.repeat(155_000);
+      const content = [{ type: 'image', data }, { type: 'text', text: '截图🐈\u2028\u2029' }];
+      const user = { role: 'user', content };
+      const tool = { role: 'toolResult', toolCallId: 'tool-1', content };
+      const feed = (input: string, width = 16384) => {
+        const bytes = Buffer.from(input);
+        for (let i = 0; i < bytes.length; i += width) {
+          for (const frame of worker.splitter.push(bytes.subarray(i, i + width))) pool['handleWorkerLine'](worker, frame);
+        }
+      };
+      const input = [
+        { type: 'message_start', message: user },
+        { type: 'message_end', message: user },
+        { type: 'tool_execution_update', partialResult: { content } },
+        { type: 'tool_execution_end', result: { content } },
+        { type: 'turn_end', message: user, toolResults: [tool] },
+        { type: 'agent_end', messages: [user, tool] },
+        { type: 'agent_settled', messages: [user, tool] }
+      ];
+      const parse = JSON.parse;
+      let largest = 0;
+      const watch = vi.spyOn(JSON, 'parse').mockImplementation((line, reviver) => {
+        largest = Math.max(largest, line.length);
+        return parse(line, reviver);
+      });
+      try {
+        feed(input.map(event => JSON.stringify(event)).join('\r\n') + '\r\n');
+      } finally {
+        watch.mockRestore();
+      }
+      expect(largest).toBeLessThan(100_000);
+      expect(events).toHaveLength(input.length);
+      for (const event of events) {
+        const output = JSON.stringify(event);
+        expect(output).toContain('[omitted binary payload: 620000 chars]');
+        expect(output).toContain('截图🐈\u2028\u2029');
+        expect(output.length).toBeLessThan(1024);
+      }
+      const resolve = vi.fn();
+      worker.pendingRpc.set('read', { resolve, reject: vi.fn() });
+      const raw = JSON.stringify({ type: 'response', id: 'read', success: true, data });
+      feed(raw + '\n{"type":"agent_start"}\n');
+      expect(resolve).toHaveBeenCalledWith(data);
+      expect(events.at(-1)).toEqual({ type: 'agent_start' });
+      const extension = { type: 'custom', content };
+      feed(JSON.stringify(extension) + '\n');
+      expect(events.at(-1)).toEqual(extension);
+    } finally {
+      pool.stopAll();
+    }
+  });
+
   it('indexes multi-block images without decoding them, preserving Unicode, original offsets and raw exports', () => {
     const data = 'SW1hZ2UrLw=='.repeat(128 * 1024);
     const text = '截图🐈\u2028\u2029';

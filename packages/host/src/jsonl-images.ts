@@ -1,6 +1,5 @@
 import { isAscii } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import type { ParsedSessionEntry } from './jsonl-indexer.js';
 
 /** Only compact readers may see this value. It cannot come from JSON.parse. */
 export class ImageLength {
@@ -34,7 +33,7 @@ export class ImageBlocks {
   private active?: string;
   private readonly skipped = new Map<string, number>();
 
-  push(parts: Buffer[], chunk: Buffer) {
+  push(parts: Buffer[], chunk: Buffer, copy = true) {
     if (this.candidate && plainStringBytes(chunk)) {
       // The leading Q also makes a split escape invalid. In that case the
       // reader falls back to parsing the original bytes without omissions.
@@ -47,7 +46,7 @@ export class ImageBlocks {
     }
     this.active = undefined;
     this.candidate = beginsData(parts, chunk);
-    parts.push(Buffer.from(chunk));
+    parts.push(copy ? Buffer.from(chunk) : chunk);
   }
 
   get changed() {
@@ -57,11 +56,49 @@ export class ImageBlocks {
   /** A key named data in plugin metadata, tool arguments or any other
    * object must never be mistaken for an image. Reject the entire shortcut
    * unless every omitted range is in a supported message content part. */
-  restoreLengths(entry: ParsedSessionEntry | undefined): boolean {
-    const message = entry?.message;
-    if (entry?.type !== 'message' || !message || !Array.isArray(message.content) ||
-        !['user', 'assistant', 'toolResult'].includes(message.role ?? '')) return false;
-    for (const part of message.content) {
+  restoreLengths(entry: Record<string, unknown> | undefined): boolean {
+    if (entry?.type === 'message') this.message(entry.message);
+    return !this.changed;
+  }
+
+  // Only recognize shapes that SessionPool.compactLiveEvent will compact.
+  // RPC responses and extension requests must retain their original data.
+  restoreEvent(event: Record<string, unknown>): boolean {
+    switch (event.type) {
+      case 'message_start':
+      case 'message_end':
+        this.message(event.message);
+        break;
+      case 'turn_end':
+        this.message(event.message);
+        if (Array.isArray(event.toolResults)) {
+          for (const tool of event.toolResults) this.content(tool?.content);
+        }
+        break;
+      case 'agent_end':
+      case 'agent_settled':
+        if (Array.isArray(event.messages)) {
+          for (const message of event.messages) this.message(message);
+        }
+        break;
+      case 'tool_execution_update':
+      case 'tool_execution_end':
+        for (const result of [event.partialResult, event.result]) {
+          if (result && typeof result === 'object' && 'content' in result) this.content(result.content);
+        }
+        break;
+    }
+    return !this.changed;
+  }
+
+  private message(value: unknown) {
+    if (!value || typeof value !== 'object' || !('role' in value) || !('content' in value)) return;
+    if (value.role === 'user' || value.role === 'assistant' || value.role === 'toolResult') this.content(value.content);
+  }
+
+  private content(content: unknown) {
+    if (!Array.isArray(content)) return;
+    for (const part of content) {
       if (part?.type !== 'image') continue;
       for (const field of [part, part.source]) {
         if (typeof field?.data !== 'string') continue;
@@ -73,6 +110,5 @@ export class ImageBlocks {
         }
       }
     }
-    return !this.changed;
   }
 }

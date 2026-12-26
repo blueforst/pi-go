@@ -10,12 +10,12 @@ import {
   compactMessagePayload,
   compactToolArgValue,
   compactToolResultValue,
-  LineSplitter0x0A,
   ReadOnlySessionIndexer,
   SessionConflictError,
   SessionNotFoundError,
   SessionReadError
 } from './jsonl-indexer.js';
+import { liveEventSplitter } from './jsonl-lines.js';
 import {
   buildCtxStatusResult,
   isMagicContextInstalled,
@@ -63,7 +63,7 @@ interface WorkerEntry {
   terminated: boolean;
   running: boolean;
   ring: EventRingBuffer;
-  splitter: LineSplitter0x0A;
+  splitter: ReturnType<typeof liveEventSplitter>;
   lastActiveAt: number;
   lastMagicStatusLine?: string;
   lastCtxStatusNotify?: { text: string; level?: 'info' | 'warning' | 'error'; receivedAt: number };
@@ -593,7 +593,7 @@ export class SessionPool {
       terminated: false,
       running: false,
       ring: new EventRingBuffer(2000, this.getSessionSeqFloor(sessionId), streamId),
-      splitter: new LineSplitter0x0A(),
+      splitter: liveEventSplitter(),
       lastActiveAt: Date.now(),
       pendingRpc: new Map(),
       pendingUiRequests: new Map(),
@@ -790,13 +790,13 @@ export class SessionPool {
     return false;
   }
 
-  private handleWorkerLine(worker: WorkerEntry, line: string): void {
+  private handleWorkerLine(worker: WorkerEntry, line: string | Record<string, unknown>): void {
     if (worker.terminated || this.workers.get(worker.sessionId) !== worker) {
       return;
     }
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(line) as Record<string, unknown>;
+      parsed = typeof line === 'string' ? JSON.parse(line) as Record<string, unknown> : line;
     } catch {
       return;
     }
@@ -887,7 +887,8 @@ export class SessionPool {
     // before buffering and E2EE broadcasting, while keeping deltas, tool IDs,
     // final assistant messages, and usage metadata intact.
     const compacted = this.compactLiveEvent(parsed);
-    this.emitEvent(worker, parsed, compacted || parsed.awaitingSettlement ? undefined : { bytes: Buffer.byteLength(line) });
+    this.emitEvent(worker, parsed, compacted || parsed.awaitingSettlement || typeof line !== 'string'
+      ? undefined : { bytes: Buffer.byteLength(line) });
   }
 
   /**

@@ -189,6 +189,7 @@ node --import tsx scripts/check-desktop.mjs
 
 ```powershell
 pnpm check:attachments
+pnpm check:attachments --large
 pnpm check:live-chat
 ```
 
