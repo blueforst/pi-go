@@ -13,9 +13,53 @@
   <link rel="icon" href="./favicon.ico" sizes="32x32" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" sizes="180x180" />
   <link rel="manifest" href="./manifest.webmanifest" />
+  <style>
+    /* Keep recovery available if a deployment replaces the entry bundle
+       after this document was fetched. React removes it on first render. */
+    #startup-help {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      gap: 12px;
+      padding: 24px;
+      text-align: center;
+      font: 14px/1.6 system-ui, sans-serif;
+      color-scheme: light dark;
+      color: CanvasText;
+      background: Canvas;
+      visibility: hidden;
+      animation: startup-delay 0s 3s forwards;
+    }
+    #startup-help button {
+      background: #165ed8;
+      color: white;
+      padding: 10px 24px;
+      border: 0;
+      border-radius: 12px;
+      cursor: pointer;
+      font: inherit;
+    }
+    @keyframes startup-delay { to { visibility: visible; } }
+  </style>
 </head>
 <body class="overflow-hidden select-none">
-  <div id="root"></div>
+  <div id="root">
+    <section id="startup-help" role="status">
+      <strong>Pi-Go 还在加载</strong>
+      <span>如果长时间没有响应，请检查网络连接后刷新页面。</span>
+      <button type="button" hidden>重新加载</button>
+      <script>
+        // Reload the current URL, including a one-time pairing fragment.
+        (() => {
+          const retry = document.querySelector('#startup-help button');
+          retry.addEventListener('click', () => window.location.reload());
+          retry.hidden = false;
+        })();
+      </script>
+    </section>
+  </div>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

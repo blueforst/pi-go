@@ -89,7 +89,20 @@ async function checkViewport(browser, relay, host, config, width) {
       const { generateIdentityKeyPair } = await import('../packages/protocol/dist/index.js');
       payload.hostSignPub = generateIdentityKeyPair().publicKey;
       link.hash = 'pair=' + Buffer.from(JSON.stringify(payload)).toString('base64url');
+      // A rolling deployment can briefly make the entry JS unavailable.
+      // The HTML fallback must work before React or any JS bundle loads.
+      const entry = '**/assets/index-*.js';
+      await page.route(entry, route => route.fulfill({ status: 503, contentType: 'text/plain', body: 'temporary' }));
       await page.goto(link.href);
+      const retry = button('重新加载');
+      await retry.waitFor();
+      assert.equal(new URL(page.url()).hash, link.hash);
+      await page.unroute(entry);
+      await retry.click();
+      await button('连接并绑定宿主机').waitFor();
+      assert.equal(new URL(page.url()).hash, '', 'a consumed pairing link must be cleared');
+      assert.equal(await page.locator('#startup-help').count(), 0);
+      console.log('PASS retry after entry JS failure, pairing link consumed and cleared');
       await button('连接并绑定宿主机').click();
       await page.getByText(/主机身份不匹配|Host public key mismatch/).first().waitFor();
       assert.equal(await page.evaluate(() => localStorage.getItem('pigo_paired_hosts_v1')), null);
