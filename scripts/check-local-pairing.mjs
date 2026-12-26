@@ -35,7 +35,7 @@ async function checkRuntimeSetup(browser, origin) {
             Object.assign(env, {
               nodeInstalled: true, nodeManaged: true, nodeVersion: '24.22.3',
               npmInstalled: true, npmVersion: '11.19.1',
-              hostInstalled: true, hostManaged: true
+              hostInstalled: true, hostManaged: true, searchTools: [{ name: 'rg', managed: false }]
             });
             return { ok: true, source: 'host', output: 'Git 下载失败', warning: 'Git 下载失败' };
           }
@@ -53,7 +53,8 @@ async function checkRuntimeSetup(browser, origin) {
             progress({ index: 1, end: true });
             if (cancelled) return { ok: false, source: 'dependencies', error: '安装已取消' };
             Object.assign(env, {
-              gitManaged: true, gitVersion: '2.56.1', bashVersion: '5.3.20', dependenciesReady: true
+              gitManaged: true, gitVersion: '2.56.1', bashVersion: '5.3.20', dependenciesReady: true,
+              searchTools: [{ name: 'rg', managed: true, version: '16.0.0' }, { name: 'fd', managed: false, version: '10.5.2' }]
             });
             return { ok: true, source: 'dependencies', output: '已自动配置 Git 和 Bash' };
           }
@@ -91,6 +92,7 @@ async function checkRuntimeSetup(browser, origin) {
     assert(await button('重新检测').isDisabled());
     await page.evaluate(() => window.finishInstall());
     await tools.getByText(/Node v24\.22\.3.*托管/).waitFor();
+    await tools.getByText('rg 待配置').waitFor();
     await button('补齐依赖').click();
     await page.getByText('正在验证 Git 和 Bash', { exact: true }).waitFor();
     assert(await button('启动本机 Host').isDisabled());
@@ -105,6 +107,8 @@ async function checkRuntimeSetup(browser, origin) {
     await page.evaluate(() => window.finishRepair());
     await tools.getByText(/Git v2\.56\.1.*托管/).waitFor();
     await tools.getByText('Bash v5.3.20').waitFor();
+    await tools.getByText(/rg v16\.0\.0.*托管/).waitFor();
+    await tools.getByText('fd v10.5.2', { exact: true }).waitFor();
     assert.equal(await button('补齐依赖').count(), 0);
     assert(await button('启动本机 Host').isEnabled());
     assert(await button('一键安装 Pi 内核').isEnabled());

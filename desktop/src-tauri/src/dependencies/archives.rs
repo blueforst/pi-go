@@ -101,12 +101,13 @@ pub(super) fn unpack(
     fs::create_dir(&contents).map_err(|e| e.to_string())?;
     let reader = File::open(archive).map_err(|e| e.to_string())?;
     extract(reader, &contents, cancel)?;
-    // Official Node archives have a single versioned top-level directory.
-    let root = if component == "node" {
+    // The official Node, ripgrep and fd archives use the archive stem as
+    // their single top-level directory. Git archives unpack at the root.
+    let root = if matches!(component, "node" | "rg" | "fd") {
         contents.join(
             file.strip_suffix(".zip")
                 .or_else(|| file.strip_suffix(".tar.gz"))
-                .ok_or("未知 Node.js 格式")?,
+                .ok_or("未知依赖包格式")?,
         )
     } else {
         contents
@@ -228,6 +229,11 @@ mod tests {
                 assert!(packages["git"]
                     .url
                     .starts_with(&format!("https://github.com/{origin}/releases/download/")));
+                for (tool, repo) in [("rg", "BurntSushi/ripgrep"), ("fd", "sharkdp/fd")] {
+                    assert!(packages[tool]
+                        .url
+                        .starts_with(&format!("https://github.com/{repo}/releases/download/")));
+                }
                 for source in packages.values() {
                     assert_eq!(source.sha256.len(), 64);
                     assert!(source.sha256.bytes().all(|b| b.is_ascii_hexdigit()));

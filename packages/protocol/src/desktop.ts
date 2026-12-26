@@ -25,6 +25,14 @@ export interface DesktopEnvStatus {
   gitManaged?: boolean;
   bashVersion?: string;
   bashPath?: string;
+  /** Only present when the selected Pi tools need external search binaries. */
+  searchTools?: Array<{
+    name: 'rg' | 'fd';
+    version?: string;
+    path?: string;
+    managed: boolean;
+    agentOverride: boolean;
+  }>;
   /** Absent in older desktop builds which cannot provision dependencies. */
   dependenciesReady?: boolean;
   /** Desktop can retry dependency setup without replacing Host or Pi. */

@@ -1,6 +1,7 @@
 // Desktop-owned tools live next to the managed Host and Pi installations.
 // No global PATH changes, package-manager elevation or writes to Pi settings.
 mod archives;
+mod search;
 #[cfg(windows)]
 mod windows_path;
 #[cfg(windows)]
@@ -30,6 +31,8 @@ pub(super) struct Status {
     git_managed: bool,
     bash_version: Option<String>,
     bash_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    search_tools: Vec<search::Status>,
     dependencies_ready: bool,
 }
 
@@ -37,6 +40,7 @@ pub(super) struct Status {
 enum Tool {
     Node,
     Git,
+    Search(&'static str),
 }
 
 impl Tool {
@@ -44,6 +48,7 @@ impl Tool {
         match self {
             Self::Node => "node",
             Self::Git => "git",
+            Self::Search(name) => name,
         }
     }
 
@@ -52,11 +57,14 @@ impl Tool {
             Self::Node => "Node.js 和 npm",
             Self::Git if cfg!(windows) => "Git 和 Bash",
             Self::Git => "Git",
+            Self::Search("rg") => "ripgrep (rg)",
+            Self::Search(name) => name,
         }
     }
 
     fn directories(self, base: &Path) -> Vec<PathBuf> {
         match self {
+            Self::Search(_) => vec![base.into()],
             Self::Node if cfg!(windows) => vec![base.into()],
             Self::Git if cfg!(windows) => vec![base.join("cmd"), base.join("usr/bin")],
             _ => vec![base.join("bin")],
@@ -70,6 +78,10 @@ impl Tool {
                 at_least(&status.git_version, GIT_MIN)
                     && (!cfg!(windows) || status.bash_version.is_some())
             }
+            Self::Search(name) => status
+                .search_tools
+                .iter()
+                .any(|s| s.name == name && s.version.is_some()),
         }
     }
 }
@@ -84,10 +96,15 @@ fn at_least(version: &Option<String>, min: (u64, u64, u64)) -> bool {
 // Include these paths even before they exist. A Host which remains running
 // when Pi is installed can then resolve the newly provisioned tools.
 pub(super) fn directories(root: &Path) -> Vec<PathBuf> {
-    [Tool::Node, Tool::Git]
-        .into_iter()
-        .flat_map(|tool| tool.directories(&root.join("deps").join(tool.key())))
-        .collect()
+    [
+        Tool::Node,
+        Tool::Git,
+        Tool::Search("rg"),
+        Tool::Search("fd"),
+    ]
+    .into_iter()
+    .flat_map(|tool| tool.directories(&root.join("deps").join(tool.key())))
+    .collect()
 }
 
 fn version(bin: Option<&Path>, path: &str, cancel: &CancelToken) -> Option<String> {
@@ -155,10 +172,18 @@ pub(super) fn inspect(root: &Path, path: &str, cancel: &CancelToken) -> Status {
         git_version,
         bash_path: bash,
         bash_version,
+        search_tools: search::inspect(&search::agent_dir(), &managed, path, cancel),
         dependencies_ready: false,
     };
-    status.dependencies_ready = Tool::Node.usable(&status) && Tool::Git.usable(&status);
+    let ready = required(&status).all(|tool| tool.usable(&status));
+    status.dependencies_ready = ready;
     status
+}
+
+fn required(status: &Status) -> impl Iterator<Item = Tool> + '_ {
+    [Tool::Node, Tool::Git]
+        .into_iter()
+        .chain(status.search_tools.iter().map(|s| Tool::Search(s.name)))
 }
 
 fn provision(
@@ -192,6 +217,7 @@ fn provision(
             Ok(())
         };
         match tool {
+            Tool::Search(name) => verify(&dirs[0], name, (1, 0, 0)),
             Tool::Node => {
                 verify(&dirs[0], "node", NODE_MIN)?;
                 verify(&dirs[0], "npm", (1, 0, 0))
@@ -223,11 +249,23 @@ pub(super) fn ensure(
     let status = inspect(root, path, cancel);
     let mut log = Vec::new();
     let mut warnings = Vec::new();
-    for tool in [Tool::Node, Tool::Git] {
+    for tool in required(&status) {
         cancel.check()?;
         let name = tool.label();
         if tool.usable(&status) {
             log.push(format!("沿用已有的 {name}"));
+            continue;
+        }
+        if let Some(path) = status
+            .search_tools
+            .iter()
+            .find(|s| s.name == tool.key() && s.agent_override)
+            .and_then(|s| s.path.as_ref())
+        {
+            warnings.push(format!(
+                "Pi 优先使用的 {} 无法运行，请检查该文件",
+                path.display()
+            ));
             continue;
         }
         match provision(tool, root, offline, path, &progress, cancel) {
@@ -265,6 +303,75 @@ mod tests {
         assert!(!at_least(&None, NODE_MIN));
         assert!(!at_least(&Some("2.22.8".into()), GIT_MIN));
         assert!(at_least(&Some("2.23.0".into()), GIT_MIN));
+    }
+
+    #[test]
+    #[ignore = "set PI_GO_DEPENDENCY_ARCHIVES to a folder with the original rg and fd archives"]
+    fn provision_and_reuse_search_tools() {
+        let offline = PathBuf::from(std::env::var_os("PI_GO_DEPENDENCY_ARCHIVES").unwrap());
+        let home = tempfile::Builder::new()
+            .prefix("搜索 100% & ")
+            .tempdir()
+            .unwrap();
+        let root = home.path();
+        let agent = root.join("agent");
+        let work = root.join("新建 目录");
+        std::fs::create_dir(&agent).unwrap();
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("搜索文件.md"), "test-marker\n").unwrap();
+        std::fs::write(
+            agent.join("settings.json"),
+            r#"{"defaultTools":["+grep","+find"]}"#,
+        )
+        .unwrap();
+        let managed = root.join("deps");
+        let path = std::env::join_paths(directories(root)).unwrap();
+        let path = path.to_string_lossy();
+        let cancel = CancelToken::default();
+        let inspect = || search::inspect(&agent, &managed, &path, &cancel);
+        let tools = inspect();
+        assert_eq!(tools.len(), 2);
+        for tool in tools {
+            assert!(tool.version.is_none());
+            assert!(archives::fixture_path(&offline, tool.name).is_file());
+            provision(
+                Tool::Search(tool.name),
+                root,
+                &offline,
+                &path,
+                &|msg| eprintln!("{msg}"),
+                &cancel,
+            )
+            .unwrap();
+        }
+        let tools = inspect();
+        for tool in &tools {
+            let exe = tool.path.as_deref().unwrap();
+            assert!(exe.starts_with(&managed));
+            assert!(tool.version.is_some());
+            let pattern = if tool.name == "rg" {
+                "test-marker"
+            } else {
+                "md$"
+            };
+            let text =
+                run_command_capture(exe, &[pattern, &work.to_string_lossy()], &path).unwrap();
+            assert!(text.contains("搜索文件.md"), "{text}");
+        }
+        // Debian's fd package uses fdfind. Pi also checks agent/bin before PATH.
+        let bin = agent.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        for tool in tools {
+            let target = if tool.name == "rg" { "rg" } else { "fdfind" };
+            std::fs::rename(
+                tool.path.unwrap(),
+                bin.join(format!("{target}{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .unwrap();
+        }
+        let tools = search::inspect(&agent, &managed, &bin.to_string_lossy(), &cancel);
+        assert!(tools[0].agent_override && tools[0].version.is_some());
+        assert!(!tools[1].agent_override && tools[1].version.is_some());
     }
 
     #[test]

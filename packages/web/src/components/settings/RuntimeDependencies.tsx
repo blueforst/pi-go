@@ -1,13 +1,13 @@
 import { DownloadSimple } from '@phosphor-icons/react';
 import { compareSemver, type DesktopEnvStatus } from '@pi-go/protocol';
 
-function Tool({ name, version, path, managed, minimum, automatic }: {
-  name: string; version?: string; path?: string; managed?: boolean; minimum?: string; automatic: boolean;
+function Tool({ name, version, path, managed, minimum, automatic, agentOverride }: {
+  name: string; version?: string; path?: string; managed?: boolean; minimum?: string; automatic: boolean; agentOverride?: boolean;
 }) {
   const outdated = version && minimum && compareSemver(version, minimum) < 0;
   const ready = version && !outdated;
   const color = ready ? 'var(--dsh-ok)' : 'var(--dsh-warn)';
-  const source = managed ? 'Pi-Go 托管' : '本机环境';
+  const source = managed ? 'Pi-Go 托管' : agentOverride ? 'Pi 工具目录' : '本机环境';
   const need = outdated ? `需要 ${minimum} 或更高版本` : '';
   return (
     <span
@@ -16,7 +16,7 @@ function Tool({ name, version, path, managed, minimum, automatic }: {
       title={[need, path && `${source} · ${path}`].filter(Boolean).join('\n')}
     >
       <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
-      {name} {version ? `v${version}` : automatic ? '待配置' : '未检测到'}
+      {name} {version ? `v${version}` : agentOverride ? '无法运行' : automatic ? '待配置' : '未检测到'}
       {outdated ? ' · 需升级' : ready && managed ? ' · 托管' : ''}
     </span>
   );
@@ -43,6 +43,7 @@ export function RuntimeDependencies({ env, progress, busy, onRepair, onCancel }:
               {(env.bashPath || env.bashVersion || !env.dependenciesReady) && (
                 <Tool name="Bash" version={env.bashVersion} path={env.bashPath} automatic />
               )}
+              {env.searchTools?.map(tool => <Tool key={tool.name} {...tool} automatic />)}
             </>
           )}
         </div>

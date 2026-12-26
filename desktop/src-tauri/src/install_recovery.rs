@@ -44,7 +44,7 @@ fn recover(root: &Path, file: File) -> Result<File, String> {
         TryLockError::Error(e) => format!("无法锁定本机运行环境 ({e})"),
     })?;
     recover_in(root, &["host", "pi"])?;
-    recover_in(&root.join("deps"), &["node", "git"])?;
+    recover_in(&root.join("deps"), &["node", "git", "rg", "fd"])?;
     Ok(file)
 }
 

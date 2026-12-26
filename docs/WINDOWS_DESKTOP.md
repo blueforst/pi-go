@@ -45,6 +45,10 @@ Host 和 Pi 可以按任意顺序安装。安装器会检查 Node.js 22.19.0 及
 | --- | --- |
 | Node.js 和 npm | [node-v24.22.3-win-x64.zip](https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip) |
 | Git 和 Bash | [MinGit-2.56.1.2-64-bit.zip](https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip) |
+| 已启用 Pi 的 `grep` 工具 | [ripgrep-16.0.0-x86_64-pc-windows-msvc.zip](https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip) |
+| 已启用 Pi 的 `find` 工具 | [fd-v10.5.2-x86_64-pc-windows-msvc.zip](https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip) |
+
+内容搜索 `grep` 和文件搜索 `find` 默认关闭。安装器根据当前 Pi 用户目录中 `settings.json` 的 `defaultTools` 判断是否需要 `rg` 或 `fd`。安装后才启用这些工具时，在「本机 Host 与 Pi 内核」点击「重新检测」，再点「补齐依赖」。如果 Pi 用户目录的 `bin` 中已有同名程序，Pi 会优先使用它。无法启动时请检查提示中的路径，桌面端会保留该文件。
 
 无论来源，安装器都会核对 SHA-256 并在临时目录验证工具能否启动，成功后才替换对应工具。失败时可在「最近一次安装/更新输出」查看原因，修复网络或替换损坏的离线包后重试。已就绪的工具会继续复用。**上述离线包只覆盖运行依赖**。安装 Pi 或自定义 npm 包仍需可用的 npm 源或完整的本地缓存。
 
@@ -159,9 +163,10 @@ pnpm check:live-chat
 
 运行 Rust 集成测试前，先运行 `pnpm --filter @pi-go/desktop run prepare:build`，再在 `desktop/src-tauri` 下运行 `cargo test --locked --features bundled-host`。测试需要可用的 Node.js、npm 和 curl。
 
-若已准备上述两个原始依赖包，可额外运行隔离安装测试。测试使用临时目录，覆盖 Git 包损坏、重试、工具复用和含特殊字符的路径。
+准备好 Node.js 和 MinGit 的原始依赖包后，可额外运行第一项隔离安装测试。第二项测试需要 ripgrep 和 fd 的原始包。测试使用临时目录，覆盖 Git 包损坏、重试、工具复用和含特殊字符的路径。
 
 ```powershell
 $env:PI_GO_DEPENDENCY_ARCHIVES = "$env:USERPROFILE\.pi-go\runtime\downloads"
 cargo test --locked --features bundled-host bootstrap_and_reuse -- --ignored
+cargo test --locked --features bundled-host provision_and_reuse_search_tools -- --ignored
 ```
