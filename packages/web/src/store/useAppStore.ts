@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { createHostActions, initialHostState } from './hostActions';
 import { rebindComposerDraft, restoreComposerDraft, setComposerDraft } from './composerDrafts';
 import { liveTailSize, mergeHistoryPage, trimInactiveHistories, type HistorySnapshot, type HistoryDelta } from './sessionHistory';
 export {
@@ -12,13 +13,12 @@ import {
   normalizeShortCode,
   isTerminalSessionEvent,
   type DiscoveredRelayHost,
-  type HostDiskUsageResult,
   type HostUpdateStatus,
   type MagicContextConfigResult,
   type PairingLinkPayload,
   type PiProviderEntry,
   type PiRuntimeInfo,
-  type PiSettingsApplyResult,
+  type HostRpcMessage,
   type PiSettingsState,
   type PiUpdateResult,
   type ProviderTestResult,
@@ -134,11 +134,15 @@ function streamChat(host: HostItem | undefined, id: string): ChatItem | undefine
 let streamDeltaRafId: number | null = null;
 let streamDeltaTimerId: ReturnType<typeof setTimeout> | null = null;
 
-// Tracks live extension UI add/resolve races while hydrateFromLiveHost is in flight
-let activeUiHydrateTracker: {
+// Buffer pushes received while a slower initial snapshot is still loading.
+interface HydrationTracker {
   added: Map<string, ExtensionUiRequestItem>;
   resolved: Set<string>;
-} | null = null;
+  piSettings?: PiSettingsState;
+  devices?: Extract<HostRpcMessage, { type: 'devices_updated' }>;
+  hostUpdate?: HostUpdateStatus;
+}
+let activeHydration: HydrationTracker | null = null;
 
 function uiRequestKey(sessionId: string, requestId: string): string {
   return JSON.stringify([sessionId, requestId]);
@@ -273,7 +277,7 @@ function cancelHydration() {
   earlySessionEvents.clear();
   resyncingSessions.clear();
   clearTimeout(hydrationTimer);
-  activeUiHydrateTracker = null;
+  activeHydration = null;
   hydrationSeq++;
 }
 
@@ -838,6 +842,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedProviderId: null,
   selectedModelId: null,
 
+  ...initialHostState(),
   hosts: [],
   connectedHostId: null,
   activeHostId: '',
@@ -848,45 +853,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarSearch: '',
   groupByWorkspace: false,
   steerMode: 'queue',
-  hostCommands: [],
   pendingDraftRestore: null,
   clearPendingDraftRestore: () => set({ pendingDraftRestore: null }),
 
-  providers: [],
-  providerWarnings: [],
-  providerSaving: false,
-  enabledModelKeys: [],
-  activeModelKey: '',
-  activeThinking: 'high',
-  defaultModelKey: '',
-  titleSummaryModel: '',
-
   relayUrl: platformBridge.defaultRelayUrl(),
   prefillPairCode: '',
-  trustedDevices: [],
-  hostFleetDeviceSync: true,
-  relayFleetSyncEnabled: true,
-  hostFleetSyncSaving: false,
-  revokingDevice: null,
   enabledPlugins: loadEnabledPlugins(),
-  magicContextConfig: null,
-  piSettings: null,
-  piSettingsLoading: false,
-  piSettingsSaving: false,
-  diskUsage: null,
-  diskUsageLoading: false,
   clientUpdate: createInitialClientUpdateStatus(platformBridge.kind),
-  hostUpdate: null,
   desktopEnv: null,
   desktopEnvLoading: false,
   desktopHostBusy: false,
   desktopPiBusy: false,
   desktopInstallLog: '',
-  hostPiInfo: null,
-  hostPiLoading: false,
-  hostPiUpdating: false,
-  hostPiOutput: '',
-
   activeSheet: null,
   mermaidModalSvg: '',
   toastText: null,
@@ -1806,7 +1784,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       sidebarWorkspaceId: null,
       leftOpenOverlay: false,
       ...(s.activeHostId !== activeHostId ? {
-        pendingUiRequests: [], piSettings: null, settingsOpen: false, hostFleetSyncSaving: false, revokingDevice: null
+        ...initialHostState(),
+        pendingUiRequests: [], pendingDraftRestore: null, settingsOpen: false,
+        activeSheet: null, selectedProviderId: null, selectedModelId: null
       } : {})
     });
     // Explicit re-selection must also recover a half-open socket.
@@ -3017,19 +2997,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     return { succeeded, alreadyGone, failed };
   },
 
-  fetchDiskUsage: async () => {
-    if (!liveTransport.isConnected) return null;
-    set({ diskUsageLoading: true });
-    try {
-      const res = await liveTransport.rpc<HostDiskUsageResult>({ method: 'host.diskUsage', params: {} });
-      set({ diskUsage: res, diskUsageLoading: false });
-      return res;
-    } catch {
-      set({ diskUsageLoading: false });
-      return null;
-    }
-  },
-
   selectModel: async (modelKey, thinking) => {
     const s = get();
     const found = resolveModelEntry(s.providers, modelKey);
@@ -3334,243 +3301,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { enabledPlugins: next };
     }),
 
-  fetchMagicContextConfig: async () => {
-    if (!liveTransport.isConnected) return get().magicContextConfig;
-    try {
-      const cfg = await liveTransport.rpc<MagicContextConfigResult>({
-        method: 'plugins.magicContext.getConfig'
-      });
-      set({ magicContextConfig: cfg });
-      return cfg;
-    } catch {
-      return get().magicContextConfig;
-    }
-  },
-
-  updateMagicContextConfig: async (patch) => {
-    if (!liveTransport.isConnected) {
-      get().showToast('请先连接宿主机后再保存插件配置');
-      return null;
-    }
-    try {
-      const cfg = await liveTransport.rpc<MagicContextConfigResult>({
-        method: 'plugins.magicContext.updateConfig',
-        params: patch
-      });
-      set({ magicContextConfig: cfg });
-      get().showToast('Magic Context 配置已保存');
-      return cfg;
-    } catch (err) {
-      get().showToast(`保存配置失败：${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    }
-  },
-
-  fetchPiSettings: async (opts) => {
-    const s = get();
-    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
-      return s.piSettings;
-    }
-    if (!opts?.silent) set({ piSettingsLoading: true });
-    try {
-      const state = await liveTransport.rpc<PiSettingsState>({ method: 'piSettings.get' });
-      set({ piSettings: state, piSettingsLoading: false });
-      return state;
-    } catch (err) {
-      set({ piSettingsLoading: false });
-      if (!opts?.silent) {
-        get().showToast(`读取 Pi 配置失败：${err instanceof Error ? err.message : String(err)}`);
-      }
-      return get().piSettings;
-    }
-  },
-
-  updateGlobalPiSettings: async (profile) => {
-    const s = get();
-    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
-      s.showToast('请先连接宿主机后再保存 Pi 配置');
-      return null;
-    }
-    set({ piSettingsSaving: true });
-    try {
-      const res = await liveTransport.rpc<PiSettingsApplyResult>({
-        method: 'piSettings.updateGlobal',
-        params: { profile }
-      });
-      set({ piSettings: res.state, piSettingsSaving: false });
-      const syncPart = res.syncedToRelay ? '并同步至所有宿主机' : '（当前直连模式，仅保存在本机）';
-      const workerNote =
-        res.activeRunningWorkers > 0
-          ? `；${res.activeRunningWorkers} 个运行中会话将于本轮结束后生效`
-          : res.recycledIdleWorkers > 0
-            ? `；已刷新 ${res.recycledIdleWorkers} 个空闲会话`
-            : '';
-      get().showToast(`已保存全局默认 Pi 配置${syncPart}${workerNote}`);
-      return res;
-    } catch (err) {
-      set({ piSettingsSaving: false });
-      get().showToast(`保存全局 Pi 配置失败：${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    }
-  },
-
-  updateHostPiOverride: async (overrideEnabled, profile) => {
-    const s = get();
-    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
-      s.showToast('请先连接宿主机后再修改本机 Pi 配置');
-      return null;
-    }
-    set({ piSettingsSaving: true });
-    try {
-      const res = await liveTransport.rpc<PiSettingsApplyResult>({
-        method: 'piSettings.updateHostOverride',
-        params: { overrideEnabled, ...(profile !== undefined ? { profile } : {}) }
-      });
-      set({ piSettings: res.state, piSettingsSaving: false });
-      const workerNote =
-        res.activeRunningWorkers > 0
-          ? `（${res.activeRunningWorkers} 个运行中会话将于本轮结束后生效）`
-          : res.recycledIdleWorkers > 0
-            ? `（已刷新 ${res.recycledIdleWorkers} 个空闲会话）`
-            : '';
-      get().showToast(
-        overrideEnabled
-          ? `已应用当前宿主机独立 Pi 配置${workerNote}`
-          : `已恢复跟随所有宿主机默认 Pi 配置${workerNote}`
-      );
-      return res;
-    } catch (err) {
-      set({ piSettingsSaving: false });
-      get().showToast(`保存当前宿主机 Pi 配置失败：${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    }
-  },
-
-  addWorkspaceToActiveHost: async (name, dirPath, opts) => {
-    const s = get();
-    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
-      s.showToast('请先连接宿主机');
-      return null;
-    }
-    try {
-      const res = await liveTransport.rpc<{
-        workspace: { id: string; name: string; path: string };
-        created?: boolean;
-      }>({
-        method: 'workspaces.add',
-        params: { path: dirPath, name }
-      });
-      const w = res.workspace;
-      const targetPath = workspacePathKey(w.path);
-      let existedLocally = false;
-      const nextItem: WorkspaceItem = { id: w.id, name: w.name, path: w.path, branch: 'main', files: [] };
-
-      set((cur) => ({
-        blankWsId: w.id,
-        ...(opts?.openBlankChat ? { activeChatId: null, settingsOpen: false } : {}),
-        activeSheet: null,
-        hosts: cur.hosts.map((h) => {
-          if (h.id !== cur.activeHostId) return h;
-          const idx = h.workspaces.findIndex(
-            (x) => x.id === w.id || workspacePathKey(x.path) === targetPath
-          );
-          let nextWorkspaces: WorkspaceItem[];
-          if (idx >= 0) {
-            existedLocally = true;
-            nextWorkspaces = h.workspaces.map((x, i) =>
-              i === idx ? { ...x, id: w.id, name: w.name, path: w.path } : x
-            );
-          } else {
-            nextWorkspaces = [...h.workspaces, nextItem];
-          }
-          const nextDetail = /\d+\s*个工作区/.test(h.detail)
-            ? h.detail.replace(/\d+\s*个工作区/, `${nextWorkspaces.length} 个工作区`)
-            : h.detail;
-          return { ...h, detail: nextDetail, workspaces: nextWorkspaces };
-        })
-      }));
-      if (res.created === false || existedLocally) {
-        get().showToast(`工作区「${w.name}」已存在，已选中`);
-      } else {
-        get().showToast(`已添加工作区「${w.name}」`);
-      }
-      return nextItem;
-    } catch (err) {
-      get().showToast(`添加工作区失败：${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    }
-  },
-
-  renameWorkspace: async (wsId, name) => {
-    const trimmed = name.trim();
-    if (!trimmed) {
-      get().showToast('工作区名称不能为空');
-      return false;
-    }
-    const s = get();
-    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
-      s.showToast('请先连接宿主机');
-      return false;
-    }
-    try {
-      const res = await liveTransport.rpc<{ workspace: { id: string; name: string; path: string } }>({
-        method: 'workspaces.rename',
-        params: { id: wsId, name: trimmed }
-      });
-      const updatedName = res.workspace?.name || trimmed;
-      set((cur) => ({
-        hosts: cur.hosts.map((h) =>
-          h.id !== cur.activeHostId
-            ? h
-            : {
-                ...h,
-                workspaces: h.workspaces.map((w) => (w.id === wsId ? { ...w, name: updatedName } : w))
-              }
-        )
-      }));
-      get().showToast(`已重命名工作区「${updatedName}」`);
-      return true;
-    } catch (err) {
-      get().showToast(`重命名失败：${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    }
-  },
-
-  removeWorkspace: async (wsId) => {
-    const s = get();
-    if (!liveTransport.isConnected || s.connectedHostId !== s.activeHostId) {
-      s.showToast('请先连接宿主机');
-      return false;
-    }
-    try {
-      await liveTransport.rpc<{ removed: boolean }>({
-        method: 'workspaces.remove',
-        params: { id: wsId }
-      });
-      set((cur) => {
-        let fallbackWsId = '';
-        const hosts = cur.hosts.map((h) => {
-          if (h.id !== cur.activeHostId) return h;
-          const nextWorkspaces = h.workspaces.filter((w) => w.id !== wsId);
-          fallbackWsId = nextWorkspaces[0]?.id ?? '';
-          const nextDetail = /\d+\s*个工作区/.test(h.detail)
-            ? h.detail.replace(/\d+\s*个工作区/, `${nextWorkspaces.length} 个工作区`)
-            : h.detail;
-          return { ...h, detail: nextDetail, workspaces: nextWorkspaces };
-        });
-        return {
-          hosts,
-          ...(cur.sidebarWorkspaceId === wsId ? { sidebarWorkspaceId: null } : {}),
-          ...(cur.blankWsId === wsId ? { blankWsId: fallbackWsId } : {})
-        };
-      });
-      get().showToast('已从列表移除工作区（磁盘目录与历史对话已保留）');
-      return true;
-    } catch (err) {
-      get().showToast(`移除工作区失败：${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    }
-  },
+  ...createHostActions({ set, get, transport: liveTransport, captureConnection: activeConnectionGuard }),
 
   hydrateFromLiveHost: async (hostId, opts) => {
     cancelHydration();
@@ -3578,11 +3309,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     const attemptId = opts?.attemptId;
     const stale = () => version !== hydrationSeq || (attemptId !== undefined && attemptId !== connectAttemptSeq);
     const requestedRelayUrl = (opts?.relayUrl || liveTransport.activeRelayUrl || '').trim().replace(/\/+$/, '');
-    const uiTracker = {
+    const tracker: HydrationTracker = {
       added: new Map<string, ExtensionUiRequestItem>(),
       resolved: new Set<string>()
     };
-    activeUiHydrateTracker = uiTracker;
+    activeHydration = tracker;
     try {
       const [info, wsRes, provRes, devRes, sessRes, cmdRes, mcCfg, uiRes, piSettingsRes] = await Promise.all([
         liveTransport.rpc<{
@@ -3641,8 +3372,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           .catch(() => null)
       ]);
 
-      if (activeUiHydrateTracker === uiTracker) {
-        activeUiHydrateTracker = null;
+      if (activeHydration === tracker) {
+        activeHydration = null;
       }
 
       if (stale()) {
@@ -3650,6 +3381,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       const resolvedHostId = info.hostId || hostId;
+      const devices = tracker.devices ?? devRes;
+      const settings = tracker.piSettings?.hostId === resolvedHostId ? tracker.piSettings : piSettingsRes;
       const existingHost = get().hosts.find((h) => h.id === resolvedHostId || h.id === hostId);
       const savedEntry = loadSavedHosts().find((h) => h.hostId === resolvedHostId || h.hostId === hostId);
       const effectiveRelayUrl = (
@@ -3731,11 +3464,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       for (const req of uiRes?.requests ?? []) {
         if (!req?.sessionId || !req?.requestId) continue;
         const k = uiRequestKey(req.sessionId, req.requestId);
-        if (uiTracker.resolved.has(k)) continue;
+        if (tracker.resolved.has(k)) continue;
         mergedUiMap.set(k, req);
       }
-      for (const [k, req] of uiTracker.added.entries()) {
-        if (uiTracker.resolved.has(k)) continue;
+      for (const [k, req] of tracker.added.entries()) {
+        if (tracker.resolved.has(k)) continue;
         if (!mergedUiMap.has(k)) {
           mergedUiMap.set(k, req);
         }
@@ -3826,6 +3559,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? s.blankWsId
             : workspaces[0]?.id ?? '';
         return {
+          ...(s.activeHostId !== liveHost.id ? initialHostState() : {}),
           connectedHostId: liveHost.id,
           activeHostId: liveHost.id,
           activeChatId: resumedChatId,
@@ -3843,14 +3577,17 @@ export const useAppStore = create<AppState>((set, get) => ({
           activeModelKey: activeEntry?.key || nextActiveModelKey,
           activeThinking: nextActiveThinking,
           titleSummaryModel: info.titleSummaryModel || '',
-          trustedDevices: devRes.devices || [],
-          hostFleetDeviceSync: devRes.fleetDeviceSync !== false,
-          relayFleetSyncEnabled: devRes.relayFleetSyncEnabled !== false,
+          trustedDevices: devices.devices || [],
+          hostFleetDeviceSync: devices.fleetDeviceSync !== false,
+          relayFleetSyncEnabled: devices.relayFleetSyncEnabled !== false,
           hostCommands: cmdRes.commands || [],
           enabledPlugins: nextEnabledPlugins,
           magicContextConfig: mcCfg,
-          piSettings: piSettingsRes,
-          hostUpdate: info.updateStatus ?? null,
+          piSettings: settings?.hostId === resolvedHostId ? settings : null,
+          piSettingsSaving: false,
+          piSettingsLoading: false,
+          diskUsageLoading: false,
+          hostUpdate: tracker.hostUpdate ?? info.updateStatus ?? null,
           // Preserve unsaved settings on a reconnect, never across hosts.
           settingsOpen: s.settingsOpen && s.activeHostId === liveHost.id
         };
@@ -3873,8 +3610,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? `已连接宿主机「${liveHost.name}」（${workspaces.length} 个工作区）`
         : '宿主机已连接，但绑定保存失败，请检查浏览器存储');
     } catch (err) {
-      if (activeUiHydrateTracker === uiTracker) {
-        activeUiHydrateTracker = null;
+      if (activeHydration === tracker) {
+        activeHydration = null;
       }
       if (stale()) {
         return;
@@ -3892,6 +3629,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleLiveHostEvent: (msg) => {
     if (msg.type === 'host_update_status') {
+      if (activeHydration) {
+        activeHydration.hostUpdate = msg.status;
+        return;
+      }
       const prev = get().hostUpdate;
       set({ hostUpdate: msg.status });
       if (msg.status.state === 'restarting' && prev?.state !== 'restarting') {
@@ -3901,10 +3642,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     if (msg.type === 'pi_settings_updated') {
-      set({ piSettings: msg.state });
+      if (activeHydration) activeHydration.piSettings = msg.state;
+      else if (msg.state.hostId === get().activeHostId) set({ piSettings: msg.state });
       return;
     }
     if (msg.type === 'devices_updated') {
+      if (activeHydration) {
+        activeHydration.devices = msg;
+        return;
+      }
       set({
         trustedDevices: msg.devices || [],
         hostFleetDeviceSync: msg.fleetDeviceSync !== false,
@@ -3920,9 +3666,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         payload: msg.payload
       };
       const k = uiRequestKey(msg.sessionId, msg.requestId);
-      if (activeUiHydrateTracker) {
-        activeUiHydrateTracker.resolved.delete(k);
-        activeUiHydrateTracker.added.set(k, item);
+      if (activeHydration) {
+        activeHydration.resolved.delete(k);
+        activeHydration.added.set(k, item);
       }
       set((s) => {
         if (s.pendingUiRequests.some((r) => r.sessionId === msg.sessionId && r.requestId === msg.requestId)) {
@@ -3936,9 +3682,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (msg.type === 'ui_request_resolved') {
       const k = uiRequestKey(msg.sessionId, msg.requestId);
-      if (activeUiHydrateTracker) {
-        activeUiHydrateTracker.added.delete(k);
-        activeUiHydrateTracker.resolved.add(k);
+      if (activeHydration) {
+        activeHydration.added.delete(k);
+        activeHydration.resolved.add(k);
       }
       set((s) => ({
         pendingUiRequests: s.pendingUiRequests.filter(

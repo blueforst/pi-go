@@ -5,6 +5,19 @@ import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType
 let liveTransport!: typeof LiveTransportType;
 let useAppStore!: typeof UseAppStoreType;
 
+const configA = {
+  installed: true, configPath: 'a', enabled: false, historianModel: 'old', dreamerModel: '',
+  dreamerEnabled: false, executeThresholdPct: 65
+};
+const configB = { ...configA, configPath: 'b', historianModel: 'updated' };
+
+function deferred() {
+  let resolve!: (data: unknown) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<unknown>((yes, no) => { resolve = yes; reject = no; });
+  return { resolve, reject, promise };
+}
+
 function makeState(overrides: Partial<PiSettingsState> = {}): PiSettingsState {
   return {
     hostId: 'h1',
@@ -74,6 +87,7 @@ describe('Web Store: Pi runtime settings fetch, global sync, per-host override, 
       activeHostId: 'h1',
       connectedHostId: 'h1',
       piSettings: null,
+      magicContextConfig: null,
       piSettingsLoading: false,
       piSettingsSaving: false,
       showToast: () => {}
@@ -159,5 +173,93 @@ describe('Web Store: Pi runtime settings fetch, global sync, per-host override, 
     useAppStore.getState().handleLiveHostEvent({ type: 'pi_settings_updated', state: pushed });
     expect(useAppStore.getState().piSettings?.globalDefaults.revision).toBe(3);
     expect(useAppStore.getState().piSettings?.globalDefaults.profile.cacheWarming).toBe('off');
+  });
+
+  it('ignores settings reads and writes that finish after switching hosts', async () => {
+    const toast = vi.fn();
+    useAppStore.setState({ showToast: toast });
+    const pending = deferred();
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation(() => pending.promise);
+    const state = useAppStore.getState();
+    const read = state.fetchPiSettings();
+    const save = state.updateGlobalPiSettings(DEFAULT_PI_RUNTIME_PROFILE);
+    const plugin = state.updateMagicContextConfig({ enabled: false });
+    const next = makeState({ hostId: 'h2' });
+    useAppStore.setState({ activeHostId: 'h2', connectedHostId: 'h2', piSettings: next, magicContextConfig: configB });
+    pending.resolve({ ...configA, ...makeState(), state: makeState() });
+    expect(await Promise.all([read, save, plugin])).toEqual([null, null, null]);
+    expect(useAppStore.getState().piSettings).toBe(next);
+    expect(useAppStore.getState().magicContextConfig).toBe(configB);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('does not let a late refresh replace a newer live push or a saved plugin config', async () => {
+    const oldPi = deferred();
+    const oldPlugin = deferred();
+    rpcSpy = vi.spyOn(liveTransport, 'rpc')
+      .mockReturnValueOnce(oldPi.promise)
+      .mockReturnValueOnce(oldPlugin.promise)
+      .mockResolvedValueOnce(configB);
+    const state = useAppStore.getState();
+    const readPi = state.fetchPiSettings();
+    const readPlugin = state.fetchMagicContextConfig();
+    const pushed = makeState({ overrideEnabled: true });
+    state.handleLiveHostEvent({ type: 'pi_settings_updated', state: pushed });
+    await state.updateMagicContextConfig({ historianModel: configB.historianModel });
+    oldPi.resolve(makeState());
+    oldPlugin.resolve(configA);
+    await Promise.all([readPi, readPlugin]);
+    expect(useAppStore.getState().piSettings).toBe(pushed);
+    expect(useAppStore.getState().magicContextConfig).toBe(configB);
+    expect(useAppStore.getState().piSettingsLoading).toBe(false);
+    state.handleLiveHostEvent({ type: 'pi_settings_updated', state: makeState({ hostId: 'h2' }) });
+    expect(useAppStore.getState().piSettings).toBe(pushed);
+  });
+
+  it('serializes saves per settings section and allows an explicit retry after failure', async () => {
+    const pi = deferred();
+    const plugin = deferred();
+    const rpc = vi.spyOn(liveTransport, 'rpc')
+      .mockReturnValueOnce(pi.promise)
+      .mockReturnValueOnce(plugin.promise)
+      .mockResolvedValueOnce({ state: makeState() });
+    rpcSpy = rpc;
+    const state = useAppStore.getState();
+    const writes = [
+      state.updateGlobalPiSettings(DEFAULT_PI_RUNTIME_PROFILE),
+      state.updateMagicContextConfig({ enabled: false }),
+      state.updateHostPiOverride(true, DEFAULT_PI_RUNTIME_PROFILE),
+      state.updateMagicContextConfig({ enabled: true })
+    ];
+    pi.reject(new Error('Interrupted'));
+    plugin.resolve(configA);
+    const results = await Promise.all(writes);
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(results).toEqual([null, configA, null, null]);
+    expect(useAppStore.getState().piSettingsSaving).toBe(false);
+    expect(await state.updateGlobalPiSettings(DEFAULT_PI_RUNTIME_PROFILE)).toBeTruthy();
+  });
+
+  it('keeps live device and Pi settings changes received during a slow session listing', async () => {
+    const sessions = deferred();
+    const state = useAppStore.getState();
+    const pushed = makeState({ overrideEnabled: true });
+    const old = { publicKey: 'old', name: 'Old phone', platform: 'web', id: 'phone', addedAt: '2026-01-01' };
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation(async req => {
+      if (req.method === 'host.info') return { hostId: 'h1', hostName: 'First', hostSignPub: 'pub-1' };
+      if (req.method === 'piSettings.get') return makeState();
+      if (req.method === 'sessions.list') return sessions.promise;
+      if (req.method === 'devices.list') return { devices: [old], fleetDeviceSync: true };
+      return { workspaces: [], providers: [], commands: [], requests: [] };
+    });
+    const load = state.hydrateFromLiveHost('h1', { relayUrl: 'https://relay.invalid' });
+    await Promise.resolve();
+    state.handleLiveHostEvent({ type: 'pi_settings_updated', state: pushed });
+    state.handleLiveHostEvent({ type: 'devices_updated', devices: [], fleetDeviceSync: false, relayFleetSyncEnabled: true });
+    sessions.resolve({ sessions: [] });
+    await load;
+    expect(useAppStore.getState().piSettings).toBe(pushed);
+    expect(useAppStore.getState().trustedDevices).toEqual([]);
+    expect(useAppStore.getState().hostFleetDeviceSync).toBe(false);
   });
 });

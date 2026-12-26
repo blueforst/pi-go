@@ -83,6 +83,26 @@ async function checkViewport(browser, relay, host, config, width) {
       await button('返回上一页').waitFor();
       await main.locator('fieldset').first().waitFor();
       assert(await main.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Horizontal overflow on ' + name);
+      if (name === '工作区目录') {
+        await button('＋ 添加主机目录').click();
+        const picker = page.getByRole('dialog', { name: '浏览宿主机目录' });
+        await picker.waitFor();
+        await button('新建子文件夹').click();
+        const folder = picker.getByPlaceholder('输入新文件夹名称…');
+        await folder.fill('临时 项目');
+        await folder.press('Escape');
+        await folder.waitFor({ state: 'hidden' });
+        assert(await picker.isVisible(), 'Escape dismissed the whole picker instead of the inline form');
+        await button('新建子文件夹').click();
+        await folder.fill('临时 项目');
+        await button('创建').click();
+        await button('添加工作区').click();
+        await picker.waitFor({ state: 'hidden' });
+        await text('临时 项目').waitFor();
+        const path = join(agent, String(width), '临时 项目');
+        assert(existsSync(path));
+        assert.equal(host.store.listWorkspaces().filter(w => w.path === path).length, 1);
+      }
       if (name === '插件') {
         await page.getByTitle('配置 Magic Context').first().click();
         await text('Magic Context').waitFor();

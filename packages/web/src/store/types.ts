@@ -126,6 +126,12 @@ export interface HistoryRequest {
   generation: number;
 }
 
+export interface DirectoryListing {
+  path: string;
+  parent?: string;
+  directories: Array<{ name: string; path: string }>;
+}
+
 export interface WorkspaceItem {
   id: string;
   name: string;
@@ -414,6 +420,8 @@ export interface AppState {
     overrideEnabled: boolean,
     profile?: PiRuntimeProfile | null
   ) => Promise<PiSettingsApplyResult | null>;
+  listHostDirectory: (path: string) => Promise<DirectoryListing | null>;
+  createHostDirectory: (parentPath: string, name: string) => Promise<{ path: string; name: string } | null>;
   addWorkspaceToActiveHost: (
     name: string,
     dirPath: string,

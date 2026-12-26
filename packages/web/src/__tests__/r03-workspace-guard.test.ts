@@ -230,4 +230,55 @@ describe('R03 (Web): blocks creating a session without a valid workspace and ope
     expect(st.sidebarWorkspaceId).toBeNull();
     expect(st.blankWsId).toBe('ws-1');
   });
+
+  it('discards directory results and disk usage that belong to the previous Host', async () => {
+    const workspace = { id: 'shared', name: 'second', path: '/repo', branch: 'main', files: [] };
+    const nextHost = { ...useAppStore.getState().hosts[0]!, id: 'h2', workspaces: [workspace] };
+    const toast = vi.fn();
+    useAppStore.setState({ showToast: toast });
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockImplementation(async req => {
+      await done;
+      if (req.method === 'workspaces.add') return { workspace: { ...workspace, id: 'other', path: '/other' } };
+      if (req.method === 'workspaces.rename') return { workspace: { ...workspace, name: 'renamed' } };
+      if (req.method === 'workspaces.remove') return { removed: true };
+      return { totalBytes: 8000, categories: [] };
+    });
+    const state = useAppStore.getState();
+    const pending = [
+      state.addWorkspaceToActiveHost('added', '/other'),
+      state.renameWorkspace('shared', 'renamed'),
+      state.removeWorkspace('old'),
+      state.fetchDiskUsage()
+    ];
+    useAppStore.setState({
+      activeHostId: 'h2', connectedHostId: 'h2', hosts: [nextHost], blankWsId: 'shared',
+      activeSheet: 'pair', diskUsage: null, diskUsageLoading: true
+    });
+    finish();
+    expect(await Promise.all(pending)).toEqual([null, false, false, null]);
+    const after = useAppStore.getState();
+    expect(after.hosts[0]).toBe(nextHost);
+    expect(after.blankWsId).toBe('shared');
+    expect(after.activeSheet).toBe('pair');
+    expect(after.diskUsage).toBeNull();
+    expect(after.diskUsageLoading).toBe(true);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('does not close an unrelated sheet or change a new chat selection when adding a workspace completes late', async () => {
+    rpcSpy = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({
+      workspace: { id: 'new', name: 'new', path: '/new' }
+    });
+    useAppStore.setState({ activeSheet: 'picker' });
+    const add = useAppStore.getState().addWorkspaceToActiveHost('new', '/new', { openBlankChat: true });
+    useAppStore.setState({ activeSheet: 'pair', activeChatId: 'different', blankWsId: 'other' });
+    await add;
+    const after = useAppStore.getState();
+    expect(after.hosts[0]?.workspaces[0]?.id).toBe('new');
+    expect(after.activeChatId).toBe('different');
+    expect(after.blankWsId).toBe('other');
+    expect(after.activeSheet).toBe('pair');
+  });
 });
