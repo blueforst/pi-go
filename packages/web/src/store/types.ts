@@ -261,6 +261,7 @@ export interface AppState {
   desktopEnvLoading: boolean;
   desktopRuntimeTask: 'host' | 'pi' | 'dependencies' | 'search' | 'start' | 'stop' | null;
   desktopInstallLog: string;
+  desktopHostStartError: string;
   desktopInstallProgress: string;
   desktopInstallCancel: (() => Promise<void>) | null;
   hostPiInfo: PiRuntimeInfo | null;

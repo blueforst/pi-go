@@ -45,12 +45,12 @@ export function LocalRuntimePage() {
   const {
     hosts, relayUrl, desktopEnv, desktopEnvLoading, desktopRuntimeTask, repairDesktopDependencies,
     desktopInstallLog, desktopInstallProgress, desktopInstallCancel, fetchDesktopEnvStatus, installDesktopLocalHost, installOrUpdateDesktopPi,
-    pairHostWithShortCode, startDesktopLocalHost, stopDesktopLocalHost, showToast
+    pairHostWithShortCode, startDesktopLocalHost, stopDesktopLocalHost, desktopHostStartError, showToast
   } = useAppFields(
     'hosts', 'relayUrl', 'desktopEnv', 'desktopEnvLoading', 'desktopRuntimeTask', 'repairDesktopDependencies',
     'desktopInstallLog', 'desktopInstallProgress', 'desktopInstallCancel', 'fetchDesktopEnvStatus', 'installDesktopLocalHost',
     'installOrUpdateDesktopPi', 'pairHostWithShortCode', 'startDesktopLocalHost',
-    'stopDesktopLocalHost', 'showToast'
+    'stopDesktopLocalHost', 'desktopHostStartError', 'showToast'
   );
   const host = useHostInfo();
   const savedLocalPort = localHostPort(host?.relayUrl || '') ??
@@ -199,6 +199,14 @@ export function LocalRuntimePage() {
                 <HostBuildInfo installed={desktopEnv?.hostBuildId} bundled={desktopEnv?.bundledHostBuildId} />
               </div>
             </div>
+
+            {desktopHostStartError && !desktopEnv?.hostRunning && (
+              <p role="alert" className="flex items-start gap-1.5 text-xs leading-relaxed break-all select-text"
+                style={{ color: 'var(--dsh-err)' }}>
+                <WarningCircle size={15} className="shrink-0 mt-0.5" />
+                <span>{desktopHostStartError}</span>
+              </p>
+            )}
 
             <div className="flex items-center gap-2 flex-wrap">
               <button

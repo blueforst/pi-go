@@ -9,6 +9,7 @@ mod install_recovery;
 mod local_host;
 mod runtime_install;
 mod runtime_setup;
+mod startup_diagnostics;
 mod versions;
 
 use command_capture::CancelToken;
@@ -639,9 +640,7 @@ fn start_local_host(
                 cmd.env("PI_GO_HOST_NAME", name.trim());
             }
         }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        cmd.stdin(Stdio::null()).stdout(Stdio::null());
 
         Ok(cmd)
     })

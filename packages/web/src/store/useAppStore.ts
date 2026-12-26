@@ -650,6 +650,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   desktopEnvLoading: false,
   desktopRuntimeTask: null,
   desktopInstallLog: '',
+  desktopHostStartError: '',
   desktopInstallProgress: '',
   desktopInstallCancel: null,
   activeSheet: null,

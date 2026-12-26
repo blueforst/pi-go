@@ -157,6 +157,7 @@ Invoke-RestMethod 'http://127.0.0.1:7788/healthz' | Select-Object ok, relayConne
 | --- | --- |
 | 窗口无法启动或空白 | 确认 WebView2 正常，免安装包中的 DLL 与 EXE 保持同目录且来自同一版本。 |
 | 启动提示端口占用 | 确认已有服务的归属，或在高级选项更换监听端口。 |
+| 启动提示某个 JSON 文件格式异常或不可读 | 在 `%USERPROFILE%\.config\pi-go` 或自定义 `PIGO_CONFIG_DIR` 中找到该文件。先备份原件，检查权限与磁盘状态，必要时从自己的备份恢复。不要清空配置或设备记录。修复后可直接重新启动，错误提示会随重试清除。 |
 | 本地已启动但无法远程配对 | 直连时 `relayConnected` 可为 `false`。走 Relay 时应为 `true`，检查目标地址、证书、注册密钥和代理的 WebSocket 转发。 |
 | 配对提示 `HOST_ID_MISMATCH` | 检查端口对应的进程、当前 Windows 账户和配置目录。不要覆盖已有的身份文件。 |
 | 没有统计或附件入口不可用 | 核对当前选中的 Host 和版本。检查是否已安装新版内置 Host、是否存在优先启动的旧版更新。 |

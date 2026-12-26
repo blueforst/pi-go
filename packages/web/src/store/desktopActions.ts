@@ -136,7 +136,10 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
       try {
         const result = await command(automatic ? progress : undefined);
         acceptingProgress = false;
-        set({ desktopInstallCancel: null, desktopInstallLog: result.output || result.error || '' });
+        set({
+          desktopInstallCancel: null, desktopInstallLog: result.output || result.error || '',
+          ...(target === 'host' && result.ok && { desktopHostStartError: '' })
+        });
         if (result.ok) {
           const warning = result.warning?.trim();
           const message = result.source === 'npm-global' ? 'Pi 内核已全局安装' : success;
@@ -225,21 +228,35 @@ export function createDesktopActions({ get, set, bridge, transport }: DesktopCon
       }
       await run('start', async () => {
         const originalHost = get().activeHostId;
+        set({ desktopHostStartError: '' });
+        let status: LocalHostStatus;
         try {
           const relay = optionalRelay(opts?.relayUrl);
           if (opts?.relaySecret && !relay) throw new Error('请同时填写本机 Host 连接的 Relay 地址');
-          const status = await startHost(relay, opts?.port, { relaySecret: opts?.relaySecret, hostName: opts?.hostName });
-          await recordHostStatus(status);
-          get().showToast(status.running ? `本机 Host 已启动 (${status.directUrl || '7788'})` : '本机 Host 未能启动');
-          const current = get();
-          const active = current.hosts.find(h => h.id === current.activeHostId);
-          const port = localHostPort(active?.relayUrl || '');
-          if (active && active.id === originalHost && port && status.running && status.directUrl === `http://127.0.0.1:${port}` &&
-              transport.state === 'disconnected' && (!transport.activeRelayUrl || transport.activeRelayUrl === active.relayUrl)) {
-            await current.connectSavedHost(active.id);
-          }
+          status = await startHost(relay, opts?.port, { relaySecret: opts?.relaySecret, hostName: opts?.hostName });
         } catch (err) {
-          get().showToast(`启动本机 Host 失败：${err instanceof Error ? err.message : String(err)}`);
+          const message = err instanceof Error ? err.message : String(err);
+          set({ desktopHostStartError: message });
+          get().showToast(`启动本机 Host 失败：${message}`);
+          return;
+        }
+        await recordHostStatus(status);
+        if (!status.running) {
+          set({ desktopHostStartError: '本机 Host 未能启动' });
+          get().showToast('本机 Host 未能启动');
+          return;
+        }
+        get().showToast(`本机 Host 已启动 (${status.directUrl || '7788'})`);
+        const current = get();
+        const active = current.hosts.find(h => h.id === current.activeHostId);
+        const port = localHostPort(active?.relayUrl || '');
+        if (active && active.id === originalHost && port && status.directUrl === `http://127.0.0.1:${port}` &&
+            transport.state === 'disconnected' && (!transport.activeRelayUrl || transport.activeRelayUrl === active.relayUrl)) {
+          try {
+            await current.connectSavedHost(active.id);
+          } catch {
+            get().showToast('本机 Host 已启动，自动重连失败，请手动重连');
+          }
         }
       });
     },

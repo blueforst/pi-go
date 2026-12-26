@@ -1,4 +1,4 @@
-use super::command_capture;
+use super::{command_capture, startup_diagnostics};
 use command_group::GroupChild;
 use serde::Serialize;
 use serde_json::Value;
@@ -35,6 +35,15 @@ impl Drop for ManagedHost {
     fn drop(&mut self) {
         // Include the daemon and its Pi workers, not just the supervisor.
         command_capture::terminate(&mut self.process);
+        // The supervisor can exit a few milliseconds before the daemon
+        // releases its listener. Bound the wait if another app took over.
+        let until = Instant::now() + Duration::from_millis(500);
+        while let Err(e) = TcpListener::bind(("127.0.0.1", self.port)) {
+            if e.kind() != std::io::ErrorKind::AddrInUse || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -106,37 +115,56 @@ impl LocalHostState {
         };
         check_host_port(port)?;
         let mut command = prepare()?;
-        {
+        let problems = {
             let mut slot = self.slot.lock().unwrap();
             // A stop while preparing the command must prevent a late spawn.
             if slot.generation != generation {
                 return Err(CANCELLED.into());
             }
-            let process = command_capture::spawn_group(&mut command)
-                .map_err(|e| format!("启动本机 pi-go-host 失败 ({e})"))?;
-            slot.child = Some(ManagedHost {
+            let process =
+                command_capture::spawn_group(command.stderr(std::process::Stdio::piped()))
+                    .map_err(|e| format!("启动本机 pi-go-host 失败 ({e})"))?;
+            let mut host = ManagedHost {
                 process,
                 port,
                 ready: false,
-            });
-        }
+            };
+            let stderr = host
+                .process
+                .inner()
+                .stderr
+                .take()
+                .ok_or("无法读取 Host 启动状态")?;
+            let problems = startup_diagnostics::watch(stderr)
+                .map_err(|e| format!("无法检测 Host 启动状态 ({e})"))?;
+            slot.child = Some(host);
+            problems
+        };
         // The installation guard excludes a replacement until this attempt
         // completes. Only stop() can remove the child while we probe it.
-        let result = self.wait_ready(port);
+        let result = self.wait_ready(port, problems);
         if result.is_err() {
             self.slot.lock().unwrap().child = None;
         }
         result
     }
 
-    fn wait_ready(&self, port: u16) -> Result<LocalHostStatus, String> {
+    fn wait_ready(
+        &self,
+        port: u16,
+        problems: std::sync::mpsc::Receiver<startup_diagnostics::Problem>,
+    ) -> Result<LocalHostStatus, String> {
         let deadline = Instant::now() + Duration::from_secs(15);
+        let mut previous = None;
         while Instant::now() < deadline {
             let ready = probe_healthz(port);
             {
                 let mut slot = self.slot.lock().unwrap();
                 let host = slot.child.as_mut().ok_or(CANCELLED)?;
                 if let Some(exit) = host.process.try_wait().map_err(|e| e.to_string())? {
+                    if let Some(problem) = problems.try_recv().ok().or(previous) {
+                        return Err(problem.message());
+                    }
                     return Err(format!("本机 pi-go-host 在端口 {port} 提前退出 ({exit})"));
                 }
                 if ready {
@@ -144,7 +172,18 @@ impl LocalHostState {
                     return Ok(host.status());
                 }
             }
+            // Allow a transient read error to recover. A second matching
+            // failure from the next probe or supervisor retry is actionable.
+            if let Ok(problem) = problems.try_recv() {
+                if previous == Some(problem) {
+                    return Err(problem.message());
+                }
+                previous = Some(problem);
+            }
             std::thread::sleep(Duration::from_millis(120));
+        }
+        if let Some(problem) = previous {
+            return Err(problem.message());
         }
         Err(format!(
             "本机 Host 未能在 15 秒内就绪，请检查 Node.js 版本、Host 配置和端口 {port}"
@@ -349,6 +388,57 @@ setTimeout(() => process.exit(1), 10000);
     }
 
     #[cfg(feature = "bundled-host")]
+    fn bundled_command(root: &std::path::Path, port: u16) -> Command {
+        let install = host_bundle::install(root, None, &Default::default()).unwrap();
+        assert_eq!(install.source, "bundled");
+        let mut cmd = background_command("node");
+        cmd.arg(install.path.unwrap())
+            .arg("supervisor")
+            .env("PIGO_CONFIG_DIR", root.join("config"))
+            .env("PI_CODING_AGENT_DIR", root.join("agent"))
+            .env("PI_GO_LISTEN_PORT", port.to_string())
+            .env("PI_GO_AUTO_UPDATE", "0")
+            .env("PI_OFFLINE", "1")
+            .env_remove("PI_GO_RELAY_URL")
+            .env_remove("RELAY_SECRET")
+            .env_remove("PI_GO_WORKSPACES")
+            .stdin(Stdio::null());
+        cmd
+    }
+
+    #[cfg(feature = "bundled-host")]
+    #[test]
+    fn names_damaged_registries_without_exposing_contents_or_overwriting_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let config = root.join("config");
+        std::fs::create_dir(&config).unwrap();
+        let state = LocalHostState::default();
+        let port = free_port();
+        for name in ["config.json", "devices.json", "workspaces.json"] {
+            let file = config.join(name);
+            let original = r#"{"private":"never display","incomplete":"#;
+            std::fs::write(&file, original).unwrap();
+            let error = state
+                .start(port, || Ok(bundled_command(root, port)))
+                .unwrap_err();
+            assert!(error.contains(name), "{error}");
+            assert!(!error.contains("never display"));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+            assert!(!state.status().running);
+            std::fs::rename(&file, file.with_extension("damaged")).unwrap();
+            check_host_port(port).unwrap();
+        }
+        assert!(
+            state
+                .start(port, || Ok(bundled_command(root, port)))
+                .unwrap()
+                .running
+        );
+        state.stop();
+    }
+
+    #[cfg(feature = "bundled-host")]
     #[test]
     fn bundled_supervisor_stops_its_daemon_and_reuses_the_port() {
         let temp = tempfile::Builder::new()
@@ -359,20 +449,7 @@ setTimeout(() => process.exit(1), 10000);
         let port = free_port();
         let state = LocalHostState::default();
         for _ in 0..2 {
-            let install = host_bundle::install(root, None, &Default::default()).unwrap();
-            assert_eq!(install.source, "bundled");
-            let mut cmd = background_command("node");
-            cmd.arg(install.path.unwrap())
-                .arg("supervisor")
-                .env("PIGO_CONFIG_DIR", root.join("config"))
-                .env("PI_CODING_AGENT_DIR", root.join("agent"))
-                .env("PI_GO_LISTEN_PORT", port.to_string())
-                .env("PI_GO_AUTO_UPDATE", "0")
-                .env("PI_OFFLINE", "1")
-                .env_remove("PI_GO_RELAY_URL")
-                .env_remove("RELAY_SECRET")
-                .env_remove("PI_GO_WORKSPACES")
-                .stdin(Stdio::null());
+            let cmd = bundled_command(root, port);
             check_host_port(port).unwrap();
             let status = state.start(port, || Ok(cmd)).unwrap();
             assert!(status.running);
@@ -392,10 +469,6 @@ setTimeout(() => process.exit(1), 10000);
             state.stop();
             assert!(!state.status().running);
             assert!(state.pair().is_err());
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while check_host_port(port).is_err() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
             check_host_port(port).unwrap();
         }
     }

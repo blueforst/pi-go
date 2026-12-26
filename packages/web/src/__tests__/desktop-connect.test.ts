@@ -451,6 +451,43 @@ describe('Desktop routing', () => {
     }
   });
 
+  it('keeps a launch diagnosis on the Host card until retry and distinguishes a reconnect failure', async () => {
+    const { useAppStore, liveTransport } = await import('../store/useAppStore');
+    const initial = useAppStore.getState();
+    const message = 'Host 的 devices.json 格式异常，请保留原件并检查内容或从备份恢复';
+    const bridge = {
+      kind: 'desktop-tauri',
+      getDesktopEnvStatus: vi.fn().mockResolvedValue({ hostInstalled: true, hostRunning: false }),
+      startLocalHost: vi.fn().mockRejectedValueOnce(message)
+        .mockResolvedValueOnce({ running: true, directUrl: 'http://127.0.0.1:7788' })
+    };
+    vi.stubGlobal('window', { __PIGO_NATIVE_BRIDGE__: bridge });
+    const connectSavedHost = vi.fn().mockRejectedValue(new Error('not connected'));
+    vi.spyOn(liveTransport, 'activeRelayUrl', 'get').mockReturnValue('');
+    const showToast = vi.fn();
+    useAppStore.setState({
+      activeHostId: 'pc', hosts: [{ id: 'pc', relayUrl: 'ws://127.0.0.1:7788/ws/direct' } as typeof initial.hosts[number]],
+      showToast, connectSavedHost, desktopInstallLog: 'Installed'
+    });
+    try {
+      const actions = useAppStore.getState();
+      await actions.fetchDesktopEnvStatus();
+      await actions.startDesktopLocalHost();
+      expect(useAppStore.getState().desktopHostStartError).toBe(message);
+      expect(useAppStore.getState().desktopInstallLog).toBe('Installed');
+      expect(connectSavedHost).not.toHaveBeenCalled();
+      const retry = actions.startDesktopLocalHost();
+      expect(useAppStore.getState().desktopHostStartError).toBe('');
+      await retry;
+      expect(connectSavedHost).toHaveBeenCalledOnce();
+      expect(showToast).toHaveBeenLastCalledWith(expect.stringContaining('自动重连失败'));
+      expect(useAppStore.getState().desktopHostStartError).toBe('');
+      expect(useAppStore.getState().desktopEnv?.hostRunning).toBe(true);
+    } finally {
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('uses native start and stop results without rechecking installed tools or dropping version info', async () => {
     const { useAppStore } = await import('../store/useAppStore');
     const initial = useAppStore.getState();

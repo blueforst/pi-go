@@ -4,6 +4,8 @@
 
 ## Host 存储异常
 
+在桌面端启动本机 Host 时，如果连续检测到同一配置文件异常，Host 卡片会显示文件名和处理建议。提示保留至重试或重新安装。配置文件 `config.json` 中包含宿主机身份，`pending-revocations.json` 保存待同步的设备撤销记录。不要清空文件或把内容粘贴到公开日志。
+
 若 Host 本地 `/healthz` 返回 HTTP 503 和 `Host registry unavailable`，先看 Host 日志中的文件路径，检查磁盘、挂载和权限。设备列表读取失败时 Host 会推迟向 Relay 注册，避免用空列表覆盖已配对设备的授权状态。存储恢复后会自动重试。
 
 遇到 `HOST_STORE_UNREADABLE` 或 `HOST_STORE_INVALID`，先保留原文件副本，再处理读取错误或从备份恢复。默认目录是 `~/.config/pi-go`，设置了 `PIGO_CONFIG_DIR` 时以该目录为准。`devices.json` 保存配对设备，`workspaces.json` 保存工作区，`session-meta.json` 保存置顶和归档标记。切勿用空文件覆盖它们。会话标记异常时查看会话列表也可能失败。
