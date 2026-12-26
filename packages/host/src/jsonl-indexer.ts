@@ -468,13 +468,16 @@ export function compactToolArgValue(val: unknown, limit = COMPACT_TOOL_ARG_STRIN
 
 function compactBinaryPart(p: Record<string, unknown>): Record<string, unknown> | null {
   let nextP: Record<string, unknown> | null = null;
-  if (typeof p.data === 'string' && p.data.length > COMPACT_BINARY_DATA_LIMIT) {
+  // Browser clients use the text and attachment metadata. Even small images
+  // would otherwise be retransmitted in every replay and history response.
+  const limit = p.type === 'image' ? 0 : COMPACT_BINARY_DATA_LIMIT;
+  if (typeof p.data === 'string' && p.data.length > limit) {
     nextP = { ...p, data: `[omitted binary payload: ${p.data.length} chars]` };
   }
   const src = p.source;
   if (src && typeof src === 'object') {
     const srcObj = src as Record<string, unknown>;
-    if (typeof srcObj.data === 'string' && srcObj.data.length > COMPACT_BINARY_DATA_LIMIT) {
+    if (typeof srcObj.data === 'string' && srcObj.data.length > (srcObj.type === 'base64' ? 0 : limit)) {
       nextP = {
         ...(nextP ?? p),
         source: { ...srcObj, data: `[omitted binary payload: ${srcObj.data.length} chars]` }

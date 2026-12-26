@@ -1,3 +1,4 @@
+import type { AttachmentRequest } from './attachments.js';
 import type { HandshakeAckMessage, HandshakeInitMessage } from './channel.js';
 import type { MagicContextConfigUpdateParams, MagicContextSettings } from './magic-context.js';
 import type { PiProfileEnvelope, PiRuntimeProfile, PiSettingsState } from './pi-settings.js';
@@ -478,6 +479,7 @@ export interface MagicContextConfigResult {
 }
 
 export type ClientRpcRequest =
+  | AttachmentRequest
   | { id: string; method: 'host.info' }
   | { id: string; method: 'host.updateSettings'; params: { titleSummaryModel?: string; autoUpdate?: boolean } }
   | { id: string; method: 'host.updateStatus' }
@@ -522,8 +524,8 @@ export type ClientRpcRequest =
       params: MagicContextConfigUpdateParams;
     }
   | { id: string; method: 'sessions.operation'; params: { operationId: string } }
-  | { id: string; operationId?: string; method: 'sessions.create'; params: { workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }
-  | { id: string; operationId?: string; method: 'sessions.prompt'; params: { sessionId: string; text: string; streamingBehavior?: 'steer' | 'followUp' } }
+  | { id: string; operationId?: string; method: 'sessions.create'; params: { attachmentIds?: string[]; workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }
+  | { id: string; operationId?: string; method: 'sessions.prompt'; params: { attachmentIds?: string[]; sessionId: string; text: string; streamingBehavior?: 'steer' | 'followUp' } }
   | { id: string; method: 'sessions.abort'; params: { sessionId: string } }
   | { id: string; method: 'sessions.compact'; params: { sessionId: string } }
   | { id: string; method: 'sessions.rename'; params: { sessionId: string; title: string } }

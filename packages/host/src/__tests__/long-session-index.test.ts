@@ -405,6 +405,8 @@ describe('Long session resource bounds', () => {
         role: 'user',
         content: [
           { type: 'text', text: 'check screenshot' },
+          { type: 'image', mimeType: 'image/png', data: 'small-image-1' },
+          { type: 'image', source: { type: 'base64', data: 'small-image-2' } },
           { type: 'image', data: hugeB64 },
           { type: 'image', source: { type: 'base64', data: hugeB64 } }
         ]
@@ -412,6 +414,9 @@ describe('Long session resource bounds', () => {
     });
     fs.writeFileSync(path.join(dir, 's-img.jsonl'), [imgHeader, imgUser, ''].join('\n'));
     const page = indexer.readSessionPage('s-img', { tailTurns: 1, compactToolResults: true });
+    expect(JSON.stringify(page.entries)).not.toContain('small-image');
+    expect(JSON.stringify(page.entries)).toContain('image/png');
+    expect(JSON.stringify(indexer.readSessionEntries('s-img'))).toContain('small-image-1');
     expect(Buffer.byteLength(JSON.stringify(page.entries))).toBeLessThan(2048);
   });
 

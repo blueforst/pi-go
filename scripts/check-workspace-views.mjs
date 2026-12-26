@@ -27,10 +27,10 @@ export async function checkWorkspaceViews(browser, host, root, until) {
   const original = host.runRpc;
   const calls = [];
   let gate;
-  host.runRpc = async function (req) {
+  host.runRpc = async function (req, device) {
     calls.push(req);
     const delay = gate && req.method === gate.method && req.params.workspaceId === first.id ? gate : null;
-    const result = await original.call(this, req);
+    const result = await original.call(this, req, device);
     if (delay) {
       delay.ready = true;
       await delay.wait;

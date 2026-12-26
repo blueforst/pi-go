@@ -1,3 +1,4 @@
+import { AttachmentStore, attachmentTargetKey } from './attachments.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -117,6 +118,7 @@ export class PiGoHostDaemon {
   readonly piConfig: PiConfigManager;
   readonly indexer: ReadOnlySessionIndexer;
   readonly piRuntime: PiRuntimeManager;
+  private readonly attachments: AttachmentStore;
   readonly pool: SessionPool;
   readonly updater: HostUpdater;
   config: HostConfig;
@@ -156,6 +158,7 @@ export class PiGoHostDaemon {
     this.heartbeatMs = opts.heartbeatMs ?? 15_000;
     this.store = opts.store ?? new HostStore();
     this.config = this.store.loadOrCreateConfig();
+    this.attachments = new AttachmentStore(this.store.configDir);
     this.piConfig = opts.piConfig ?? new PiConfigManager();
     this.indexer = opts.indexer ?? new ReadOnlySessionIndexer();
     this.requireSasConfirm = opts.requireSasConfirm ?? false;
@@ -278,6 +281,7 @@ export class PiGoHostDaemon {
     if (this.config.relayUrl && this.config.relaySecret) {
       this.connectRelay();
     }
+    this.attachments.start();
     this.updater.start();
     if (process.env.PI_GO_SUPERVISED === '1' && typeof process.send === 'function') {
       const st = this.updater.getStatus();
@@ -294,6 +298,7 @@ export class PiGoHostDaemon {
     this.stopping = true;
     this.activePairCode = null;
     this.desktopPairCode = null;
+    this.attachments.stop();
     this.updater.stop();
     if (this.relayReconnectTimer) {
       clearTimeout(this.relayReconnectTimer);
@@ -1211,12 +1216,12 @@ export class PiGoHostDaemon {
   private async dispatchRpc(req: ClientRpcRequest, device = 'local'): Promise<unknown> {
     if (req.method === 'sessions.operation') return this.operations.status(device, req.params.operationId);
     if (req.method === 'sessions.create' || req.method === 'sessions.prompt') {
-      return this.operations.execute(device, req, () => this.runRpc(req));
+      return this.operations.execute(device, req, () => this.runRpc(req, device));
     }
-    return this.runRpc(req);
+    return this.runRpc(req, device);
   }
 
-  private async runRpc(req: ClientRpcRequest): Promise<unknown> {
+  private async runRpc(req: ClientRpcRequest, device: string): Promise<unknown> {
     const sid = 'params' in req && req.params && 'sessionId' in req.params ? req.params.sessionId : undefined;
     // A setup or fork may itself be waiting for an extension dialog.
     const dialog = req.method === 'extensionUi.respond' || req.method === 'extensionUi.list';
@@ -1226,22 +1231,37 @@ export class PiGoHostDaemon {
     if (sid && (req.method === 'sessions.delete' || req.method === 'sessions.rewind' || req.method === 'sessions.fork')) {
       this.sessionMutations.add(sid);
       try {
-        return await this.applyRpc(req);
+        return await this.applyRpc(req, device);
       } finally {
         this.sessionMutations.delete(sid);
       }
     }
-    return this.applyRpc(req);
+    return this.applyRpc(req, device);
   }
 
-  private async applyRpc(req: ClientRpcRequest): Promise<unknown> {
+  private async applyRpc(req: ClientRpcRequest, device: string): Promise<unknown> {
     switch (req.method) {
+      case 'attachments.begin': {
+        const target = req.params.target;
+        attachmentTargetKey(target);
+        if (target.sessionId) this.resolveSessionCwd(target.sessionId);
+        else this.resolveWorkspaceDirForCreate(target.workspaceId);
+        return this.attachments.begin(device, req.params);
+      }
+      case 'attachments.write':
+        return this.attachments.write(device, req.params.uploadId, req.params.offset, req.params.data);
+      case 'attachments.finish':
+        return this.attachments.finish(device, req.params.uploadId);
+      case 'attachments.cancel':
+        return this.attachments.cancel(device, req.params.uploadId);
+
       case 'host.info': {
         const updateStatus = this.updater.getStatus();
         return {
           hostId: this.config.identity.id,
           hostName: this.config.hostName,
           hostSignPub: this.config.identity.publicKey,
+          attachmentsVersion: 1,
           platform: process.platform,
           relayUrl: this.config.relayUrl,
           relayConnected: this.relayRegistered && this.relayWs?.readyState === WebSocket.OPEN,
@@ -1473,6 +1493,9 @@ export class PiGoHostDaemon {
           throw new Error(`MODEL_CONFIG_INVALID: 模型格式无效 (${rawModel})，应为 provider/modelId`);
         }
 
+        const prompt = req.params.attachmentIds === undefined ? { message: req.params.prompt } :
+          this.attachments.claim(device, { workspaceId: req.params.workspaceId },
+            req.params.prompt, req.params.attachmentIds, this.getEffectivePiProfile().blockImages);
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
         this.pool.ensureWorker(sessionId, cwd, { create: true });
 
@@ -1511,8 +1534,7 @@ export class PiGoHostDaemon {
         }
 
         const res = await this.pool.sendRpc(sessionId, cwd, {
-          type: 'prompt',
-          message: req.params.prompt
+          type: 'prompt', ...prompt
         });
         void this.maybeAutoSummarizeTitle(sessionId, cwd, req.params.prompt);
         return { sessionId, result: res };
@@ -1520,9 +1542,11 @@ export class PiGoHostDaemon {
 
       case 'sessions.prompt': {
         const cwd = this.resolveSessionCwd(req.params.sessionId);
+        const prompt = req.params.attachmentIds === undefined ? { message: req.params.text } :
+          this.attachments.claim(device, { sessionId: req.params.sessionId },
+            req.params.text, req.params.attachmentIds, this.getEffectivePiProfile().blockImages);
         return this.pool.sendRpc(req.params.sessionId, cwd, {
-          type: 'prompt',
-          message: req.params.text,
+          type: 'prompt', ...prompt,
           ...(req.params.streamingBehavior ? { streamingBehavior: req.params.streamingBehavior } : {})
         });
       }
