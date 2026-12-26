@@ -4,6 +4,7 @@ import { containsPath, workerPath, workspaceLookup } from './workspace/paths.js'
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { piAgentDir } from './pi-directories.js';
+import { encodePiCommand, type PiCommand, writeParts } from './pi-input.js';
 import path from 'node:path';
 import { attachmentSummary, isTerminalSessionEvent, type CtxStatusResult, type SessionSummary, type SlashCommandInfo, type WorkspaceRecord } from '@pi-go/protocol';
 import {
@@ -61,6 +62,7 @@ interface WorkerEntry {
   createdAt: string;
   proc: ChildProcessWithoutNullStreams | null;
   watchdog?: ReturnType<typeof setTimeout>;
+  writing?: Promise<void>;
   compacting?: boolean;
   lastProgressAt?: number;
   mockMode: boolean;
@@ -1074,11 +1076,21 @@ export class SessionPool {
     });
   }
 
-  private writeToWorker(worker: WorkerEntry, proc: ChildProcessWithoutNullStreams, line: string): boolean {
+  private writeToWorker(worker: WorkerEntry, proc: ChildProcessWithoutNullStreams, line: PiCommand): boolean {
     const fail = (err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
       this.failAndRemoveWorker(worker, `PI_PIPE_ERROR: 写入 Pi 管道失败 (${message})`, { emitError: true });
     };
+    if (worker.writing || typeof line !== 'string') {
+      const active = () => !worker.terminated && worker.proc === proc;
+      const send = () => writeParts(proc.stdin, line, active);
+      const pending = (worker.writing ?? Promise.resolve()).then(send).catch(fail);
+      worker.writing = pending;
+      void pending.then(() => {
+        if (worker.writing === pending) worker.writing = undefined;
+      });
+      return true;
+    }
     try {
       // A false return from write() is backpressure, not a delivery failure.
       proc.stdin.write(line + '\n', err => { if (err) fail(err); });
@@ -1146,17 +1158,18 @@ export class SessionPool {
     }
 
     const id = `rpc-${worker.rpcSeq++}`;
-    const raw = JSON.stringify({ ...payload, id });
+    const raw = encodePiCommand(payload, id);
+    const compact = payload.type === 'compact';
     return new Promise((resolve, reject) => {
       if (!this.isWorkerBusy(worker)) worker.lastProgressAt = Date.now();
-      if (payload.type === 'compact') worker.compacting = true;
+      if (compact) worker.compacting = true;
       worker.pendingRpc.set(id, {
         resolve: data => {
-          if (payload.type === 'compact') worker.compacting = false;
+          if (compact) worker.compacting = false;
           resolve(data);
         },
         reject: err => {
-          if (payload.type === 'compact') worker.compacting = false;
+          if (compact) worker.compacting = false;
           reject(err);
         }
       });

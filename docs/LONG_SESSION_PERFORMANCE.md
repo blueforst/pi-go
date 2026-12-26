@@ -8,6 +8,8 @@
 
 ## 大图附件
 
+发送图片时，Host 将超过 256 KiB 的图片编码分块写入 Pi，每次等管道写完再继续。中文提示与图片不会合并成超大字符串。Pi 仍接收完整的一行 JSON，连续发送、取消和扩展回复按顺序写入。运行 `pnpm --filter @pi-go/host exec vitest run src/__tests__/pi-input.test.ts` 可验证转义、慢速管道和中途断开。
+
 运行 `pnpm --filter @pi-go/host exec vitest run src/__tests__/long-session-index.test.ts`。列表、会话树和紧凑分页读取大图时，只解析图片数据两端的分块，保留原始长度、文本和文件偏移。字段不属于消息图片或无法确认结构时，按原始记录重新解析。原始导出和撤回使用完整记录。
 
 测试覆盖行尾没有换行、CRLF、Unicode、内嵌图片、插件同名字段和损坏的 JSON。它还检查撤回之后保留的记录与原文件前缀逐字节一致。
