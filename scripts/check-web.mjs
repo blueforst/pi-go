@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { checkUsage } from './check-web-usage.mjs';
 import { checkChatUpload } from './check-chat-upload.mjs';
 import { checkWorkspaceViews } from './check-workspace-views.mjs';
 import { checkLocalPairing } from './check-local-pairing.mjs';
@@ -103,15 +104,26 @@ async function checkViewport(browser, relay, host, config, width) {
       .map(item => ({ path: new URL(item.name).pathname, size: item.decodedBodySize })));
     assert(!startup.some(item => /mermaid|SettingsPane/i.test(item.path)), 'Unexpected eager JS dependency');
     const firstSocket = [...relay.clients][0].ws;
+    // A module preload can retry automatically. Simulate the entire outage
+    // until the user explicitly requests a retry.
+    let offline = true;
     let loads = 0;
-    await page.route('**/assets/SettingsPane-*.js', route => ++loads === 1
-      ? route.fulfill({ status: 503, contentType: 'text/plain', body: 'Offline' })
-      : route.continue());
+    await page.route('**/assets/SettingsPane-*.js', route => {
+      loads++;
+      return offline ? route.fulfill({ status: 503, contentType: 'text/plain', body: 'Offline' }) : route.continue();
+    });
     await openSettings();
     await page.getByText(/暂时无法打开设置/).first().waitFor();
+    const failedLoads = loads;
+    offline = false;
     await button('重试').click();
     await text('模型与供应商').waitFor();
-    assert.equal(loads, 2);
+    assert(failedLoads > 0 && loads > failedLoads);
+    await text('使用统计').click();
+    await main.locator('.usage-view').waitFor();
+    assert.equal(await main.locator('.usage-view').evaluate(el => getComputedStyle(el).containerType), 'inline-size');
+    await page.keyboard.press('Escape');
+    await text('模型与供应商').waitFor();
     assert.equal([...relay.clients][0].ws, firstSocket);
 
     for (const name of ['Pi 配置', '标题总结模型', '工作区目录', '插件', '主题', '远程主机',
@@ -306,19 +318,21 @@ try {
   const { PiGoHostDaemon, HostStore, PiConfigManager, ReadOnlySessionIndexer } = await import('../packages/host/dist/index.js');
   const { PiGoRelayServer } = await import('../packages/relay/dist/index.js');
   browser = await chromium.launch({ headless: true, executablePath });
-  for (const width of [1380, 390]) {
+  const onlyUsage = process.argv.includes('--usage');
+  const widths = onlyUsage && process.env.PI_GO_USAGE_WIDTHS ? process.env.PI_GO_USAGE_WIDTHS.split(',').map(Number) : [1380, 390];
+  for (const width of widths) {
     const relaySecret = randomUUID();
     const relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret, webDistDir, updatePollMs: 0 });
     let host;
     try {
       const { port } = await relay.start();
       const store = new HostStore(join(root, 'config-' + width));
-      store.loadOrCreateConfig({ hostName: '测试 Host', listenPort: 0, listenHost: '127.0.0.1',
+      store.loadOrCreateConfig({ hostName: onlyUsage ? '示例宿主机' : '测试 Host', listenPort: 0, listenHost: '127.0.0.1',
         relayUrl: 'http://127.0.0.1:' + port, relaySecret });
       const dir = join(agent, String(width));
       mkdirSync(dir, { recursive: true });
       const config = new PiConfigManager(dir);
-      writeFileSync(config.modelsPath, '{"providers":[]}');
+      writeFileSync(config.modelsPath, onlyUsage ? '{}' : '{"providers":[]}');
       store.addWorkspace(dir);
       host = new PiGoHostDaemon({
         store, piConfig: config, indexer: new ReadOnlySessionIndexer(join(dir, 'sessions')), forceMockPi: true
@@ -326,6 +340,11 @@ try {
       const { listenPort } = await host.start();
       await until(() => relay.getHubSnapshot().hosts.length === 1, 'Host registration');
       const onlyUploads = process.argv.includes('--attachments');
+      if (!onlyUploads) {
+        await checkUsage(browser, host, width, until);
+        await until(() => host.peers.size === 0 && relay.clients.size === 0, 'usage disconnect');
+      }
+      if (onlyUsage) continue;
       if (!onlyUploads && width === 1380) {
         await checkLocalPairing(browser, 'http://127.0.0.1:' + port, listenPort);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'desktop disconnect');

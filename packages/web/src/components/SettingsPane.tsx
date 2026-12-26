@@ -15,6 +15,7 @@ import { PiSettingsPage } from './settings/PiSettingsPage';
 import { PluginsPage } from './settings/PluginsPage';
 import { RelayPage } from './settings/RelayPage';
 import { SettingsHome } from './settings/SettingsHome';
+import { UsagePage } from './settings/usage/UsagePage';
 import { StoragePage } from './settings/StoragePage';
 import { TitleSummaryPage } from './settings/TitleSummaryPage';
 import { UpdatesPage } from './settings/UpdatesPage';
@@ -207,7 +208,7 @@ export function SettingsPane() {
             key={catalog ? 'catalog' : settingsPage}
             disabled={providerSaving}
             aria-busy={providerSaving}
-            className={`min-w-0 max-w-[640px] mx-auto space-y-3.5 ${pageAnimClass}`}
+            className={`min-w-0 w-full ${settingsPage === 'usage' ? 'max-w-[896px]' : 'max-w-[640px]'} mx-auto space-y-3.5 ${pageAnimClass}`}
           >
             {activeSaveState?.conflict && (
               <div role="alert" className="dsh-glass-card p-3 text-xs rounded-xl" style={{ color: 'var(--dsh-warn)' }}>
@@ -226,6 +227,7 @@ export function SettingsPane() {
             {settingsPage === 'plugin-magic-context' && <MagicContextPage onSaveState={setSaveState} />}
             {settingsPage === 'pi-settings' && <PiSettingsPage onSaveState={setSaveState} />}
             {settingsPage === 'title-summary' && <TitleSummaryPage onSaveState={setSaveState} />}
+            {settingsPage === 'usage' && <UsagePage />}
             {settingsPage === 'data' && <StoragePage />}
             {settingsPage === 'about' && (
               <UpdatesPage onOpenRelayAdmin={() => {

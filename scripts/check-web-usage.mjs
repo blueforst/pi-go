@@ -1,0 +1,156 @@
+// Use real encrypted RPCs to an isolated Host. All figures are test fixtures.
+import assert from 'node:assert/strict';
+import { appendFileSync, mkdirSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+
+function sampleHistory() {
+  const models = [
+    ['OpenCode Go', 'GLM-5.1'], ['Anthropic', 'Claude Sonnet 4.6'], ['OpenAI', 'GPT-5.4'],
+    ['OpenCode Go', 'DeepSeek V4 Flash'], ['Local', 'local-model-with-an-extra-long-name-for-mobile-layout']
+  ];
+  const rows = [];
+  let monthly = 0;
+  let today = 0;
+  for (let day = 365; day >= 0; day--) {
+    if (day > 6 && day % 7 === 2) continue;
+    const date = new Date();
+    date.setDate(date.getDate() - day);
+    const point = (idx, role, extra) => {
+      date.setHours(9 + idx, 22, 0, 0);
+      rows.push(JSON.stringify({ type: 'message', id: 'fixture-' + day + '-' + idx + '-' + role,
+        timestamp: date.toISOString(), message: { role, content: 'private-' + role, ...extra } }));
+    };
+    point(0, 'user');
+    for (const [i, [provider, model]] of models.entries()) {
+      if (i && day % (i + 4) === 3) continue;
+      const volume = (day * day * (8 - i) + 299 * (6 - i) + 47 * day) % (2100 - i * 250) + 4;
+      const usage = { input: volume * 139, output: volume * 52, cacheRead: volume * 287, cacheWrite: volume * 12,
+        ...(i === 4 ? {} : { cost: { total: volume * (i + 1) / 3300 } }) };
+      if (day < 30) monthly += volume * 490;
+      if (!day) today += volume * 490;
+      point(i, 'assistant', { provider, model, usage });
+    }
+  }
+  return { lines: rows.join('\n') + '\n', monthly, today };
+}
+
+export async function checkUsage(browser, host, width, until) {
+  const capture = process.env.PI_GO_SCREENSHOTS;
+  const height = capture ? (width < 700 ? 1750 : 1550) : 850;
+  const context = await browser.newContext({ viewport: { width, height }, locale: 'zh-CN', reducedMotion: 'reduce' });
+  const { pairLink } = host.startPairWindow(90);
+  const page = await context.newPage();
+  page.setDefaultTimeout(8500);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+  const summary = page.getByRole('region', { name: '用量汇总' });
+  const report = page.locator('.usage-view');
+  const ready = () => page.locator('.usage-view[aria-busy="false"]').waitFor();
+  const snap = async tag => {
+    if (!capture) return;
+    mkdirSync(capture, { recursive: true });
+    if (tag === 'overview') await page.locator('.dsh-toast[data-open=true]').waitFor({ state: 'hidden' });
+    await page.screenshot({ path: join(capture, 'usage-' + width + '-' + tag + '.png') });
+  };
+  let reject = false;
+  let held;
+  let release;
+  const original = host.runRpc;
+  host.runRpc = async function(req, device) {
+    if (req.method !== 'host.usage') return original.call(this, req, device);
+    if (reject) {
+      reject = false;
+      throw new Error('模拟统计读取失败');
+    }
+    const result = await original.call(this, req, device);
+    if (held && req.params.range === 7) {
+      held.started = true;
+      await held.wait;
+    }
+    return result;
+  };
+  try {
+    await context.route('**/*', route => new URL(route.request().url()).origin === new URL(pairLink).origin ? route.continue() : route.abort());
+    await page.goto(pairLink);
+    await button('连接并绑定宿主机').click();
+    await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+    if (!await button('设置').isVisible()) await page.getByTitle('展开侧边栏').first().click();
+    await button('设置').click();
+    const open = () => page.getByText('使用统计', { exact: true }).first().click();
+    await page.getByPlaceholder('搜索设置…').fill('Token');
+    await open();
+    await page.getByText('所选时段暂无模型用量').waitFor();
+    const file = host.indexer.createSessionFile('stats-' + width, host.store.listWorkspaces()[0].path);
+    const { lines, monthly, today } = sampleHistory();
+    appendFileSync(file, lines);
+    await button('刷新使用统计').click();
+    await page.getByText('用量明细', { exact: true }).waitFor();
+    await ready();
+    assert.equal(await report.locator('.usage-days button').count(), 365);
+    assert.equal(await report.locator('.usage-row').count(), 5);
+    assert(!await report.innerText().then(text => text.includes('private-')));
+    assert(await report.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'usage page overflows');
+    const curves = report.getByRole('slider').locator('svg path');
+    assert.equal(await curves.count(), 5);
+    assert(await curves.evaluateAll(paths => paths.every(p => p.getAttribute('d').includes('C') && p.getTotalLength() > 0)));
+    await snap('overview');
+    await button('精确数值').click();
+    await summary.getByText(monthly.toLocaleString('zh-CN'), { exact: true }).waitFor();
+    await button('每周').click();
+    assert.equal(await report.locator('.usage-weeks button').count(), 53);
+    await button('累计').click();
+    await report.locator('.usage-weeks button').last().focus();
+    await page.keyboard.press('ArrowLeft');
+    assert(await report.locator('.usage-weeks button').nth(51).evaluate(el => el === document.activeElement));
+    await button('每日').click();
+    await button('费用').click();
+    const slider = report.getByRole('slider');
+    await slider.focus();
+    await page.keyboard.press('Home');
+    assert.equal(await slider.getAttribute('aria-valuenow'), '0');
+    await report.locator('.usage-popover').waitFor();
+    await button('供应商').click();
+    assert.equal(await report.locator('.usage-row').count(), 4);
+    await button('按费用排序').click();
+    await report.locator('.usage-row summary').first().click();
+    await report.getByText('调用次数', { exact: true }).first().waitFor();
+    await snap('detail');
+    held = { wait: new Promise(resolve => { release = resolve; }) };
+    await button('7 天').click();
+    await until(() => held.started, 'delayed usage report');
+    await button('今日').click();
+    await summary.waitFor();
+    await button('简化数值').waitFor();
+    await summary.getByText(today.toLocaleString('zh-CN'), { exact: true }).waitFor();
+    release();
+    reject = true;
+    await button('刷新使用统计').click();
+    await page.getByText(/模拟统计读取失败/).first().waitFor();
+    await summary.getByText(today.toLocaleString('zh-CN'), { exact: true }).waitFor();
+    await button('重试').click();
+    await ready();
+    assert.equal(await slider.getAttribute('aria-valuemax'), '23');
+    await page.keyboard.press('Escape');
+    await page.getByPlaceholder('搜索设置…').fill('');
+    await page.getByText('主题', { exact: true }).first().click();
+    await button('深色').click();
+    await page.keyboard.press('Escape');
+    await open();
+    await page.getByText('用量明细', { exact: true }).waitFor();
+    await ready();
+    await snap('dark');
+    unlinkSync(file);
+    await button('刷新使用统计').click();
+    await page.getByText('所选时段暂无模型用量').waitFor();
+    assert.deepEqual(errors, []);
+    console.log('PASS', width + 'px Host usage: totals, search, heatmap, trend, models, stale ranges, retry, dark theme and deletion');
+  } catch (error) {
+    await snap('error');
+    throw error;
+  } finally {
+    release?.();
+    host.runRpc = original;
+    await context.close();
+  }
+}

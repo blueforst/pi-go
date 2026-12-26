@@ -4,6 +4,7 @@ import { ToggleSwitch } from '../ui/ToggleSwitch';
 import React, { useMemo } from 'react';
 import {
   CaretRight,
+  ChartBar,
   CloudArrowUp,
   Cpu,
   Database,
@@ -48,6 +49,7 @@ export function SettingsHome({ hubQuery, setHubQuery }: { hubQuery: string; setH
 
   const onlineCount = useAppStore(state => state.hosts.filter(h => h.status === 'online').length);
   const archivedCount = useAppStore(state => selectActiveHost(state)?.chats.filter(c => c.archived).length ?? 0);
+  const query = hubQuery.trim().toLowerCase();
   const mode = resolveThemeMode(themePref);
   const titleSummaryLabel = useMemo(() => {
     if (!titleSummaryModel) return '未启用';
@@ -188,6 +190,12 @@ export function SettingsHome({ hubQuery, setHubQuery }: { hubQuery: string; setH
           hue: HUE.data,
           rows: [
             {
+              title: '使用统计',
+              val: '费用、Token 与活动趋势',
+              icon: <ChartBar size={18} />,
+              onClick: () => setSettingsPage('usage')
+            },
+            {
               title: '数据管理',
               val:
                 archivedCount > 0
@@ -222,7 +230,8 @@ export function SettingsHome({ hubQuery, setHubQuery }: { hubQuery: string; setH
       ]
         .map((g) => ({
           ...g,
-          rows: g.rows.filter((r) => !hubQuery.trim() || r.title.toLowerCase().includes(hubQuery.trim().toLowerCase()))
+          rows: g.rows.filter(r => !query || r.title.toLowerCase().includes(query) ||
+            ('val' in r && r.val?.toLowerCase().includes(query)))
         }))
         .filter((g) => g.rows.length > 0)
         .map((g) => (

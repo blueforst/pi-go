@@ -1,0 +1,144 @@
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowClockwise, CaretDown, ChartBar, Desktop, WarningCircle } from '@phosphor-icons/react';
+import { type HostUsageReport, type UsageRange } from '@pi-go/protocol';
+import { useAppFields, useHostInfo } from '../../../store/useAppFields';
+import { useHostRequest } from '../../useHostRequest';
+import { Segmented } from '../../ui/Segmented';
+import { Activity } from './Activity';
+import { Breakdown } from './Breakdown';
+import { Summary } from './Summary';
+import { Trend } from './Trend';
+import { count } from './format';
+
+const ranges = [
+  { value: 1, label: '今日' }, { value: 7, label: '7 天' }, { value: 30, label: '30 天' },
+  { value: 90, label: '90 天' }, { value: 365, label: '近一年' }, { value: 'all', label: '全部' }
+] as const;
+
+function updateTime(report: HostUsageReport) {
+  const date = new Date(report.generatedAt);
+  try {
+    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', timeZone: report.timeZone });
+  } catch {
+    // The Host may have a newer time-zone database than an embedded WebView.
+    return report.generatedAt.slice(11, 16) + ' UTC';
+  }
+}
+
+function Notes({ report }: { report: HostUsageReport }) {
+  const { diagnostics: d, timeZone, range } = report;
+  return (
+    <details className="usage-notes dsh-text-sec text-xs leading-relaxed">
+      <summary className="flex items-center gap-1 cursor-pointer font-medium w-fit">
+        统计口径与数据来源 <CaretDown size={12} />
+      </summary>
+      <ul className="list-disc pl-5 mt-2 space-y-1">
+        <li>按宿主机时区 {timeZone} 统计保留的 Pi 会话，包含归档和子智能体。分叉复制的消息按 ID 与时间去重，删除或撤回后会重新计算。</li>
+        <li>每条有用量的模型回复记一次调用，一轮提问可能触发多次调用。缓存命中率为缓存读取占输入、缓存读取和缓存写入之和的比例。</li>
+        <li>费用取自 Pi 会话记录的美元估算值。零费用也可能源于模型未配置单价，实际扣费以供应商账单为准。</li>
+        {d.duplicates > 0 && <li>已排除 {count(d.duplicates)} 条重复记录。</li>}
+        {d.missingDates > 0 && <li>{count(d.missingDates)} 条记录日期缺失或异常，{range === 'all' ? '计入汇总，未计入图表' : '仅计入全部历史汇总'}。</li>}
+        {d.missingUsage > 0 && <li>{count(d.missingUsage)} 条模型回复没有可统计的用量，包括未返回用量的中止请求。</li>}
+      </ul>
+    </details>
+  );
+}
+
+function Report({ data }: { data: HostUsageReport }) {
+  const { diagnostics, totals } = data;
+  return (
+    <>
+      {(diagnostics.invalidEntries > 0 || diagnostics.unreadableFiles > 0) && (
+        <p role="status" className="usage-warning">
+          <WarningCircle size={16} className="shrink-0" />
+          统计结果可能不完整，已跳过 {count(diagnostics.unreadableFiles)} 个无法读取的文件和 {count(diagnostics.invalidEntries)} 条无效记录。
+        </p>
+      )}
+      <Summary report={data} />
+      <Activity report={data} />
+      {totals.requests > 0 ? (
+        <>
+          <Trend report={data} />
+          <Breakdown report={data} />
+        </>
+      ) : (
+        <div className="dsh-glass-card usage-card text-center space-y-2 py-8">
+          <ChartBar className="mx-auto dsh-text-ter" size={28} />
+          <h3>所选时段暂无模型用量</h3>
+          <p className="text-xs dsh-text-sec">可以切换时间范围，或在 Pi 完成对话后刷新。</p>
+        </div>
+      )}
+      <Notes report={data} />
+    </>
+  );
+}
+
+function ConnectedUsage({ hostId, name }: { hostId: string; name: string }) {
+  const [range, setRange] = useState<UsageRange>(30);
+  const { data, loading, run, error } = useHostRequest<HostUsageReport>(hostId, 120_000);
+  const [unsupported, setUnsupported] = useState(false);
+  const load = useCallback((refresh: boolean) => {
+    void run({ method: 'host.usage', params: { range, refresh } }, next => {
+      setUnsupported(!next?.totals || !Array.isArray(next.trend));
+    });
+  }, [run, range]);
+  useEffect(() => { load(false); }, [load]);
+  const report = !unsupported && (!error || data?.range === range) ? data : null;
+  const switching = report && report.range !== range;
+  const failure = unsupported ? '此宿主机暂不支持使用统计，请先更新 Host。' : error;
+  return (
+    <div className="usage-view" aria-busy={loading}>
+      <div className="usage-head">
+        <div className="flex items-center gap-2 min-w-0">
+          <Desktop size={17} className="shrink-0 dsh-text-sec" />
+          <strong className="truncate text-sm font-semibold" title={name}>{name}</strong>
+          {report && (
+            <span className="text-[11.5px] dsh-text-sec whitespace-nowrap shrink-0" title={report.timeZone}>
+              {updateTime(report)} 更新
+            </span>
+          )}
+        </div>
+        <Segmented label="统计时间范围" value={range} onChange={setRange} options={ranges} className="usage-ranges" />
+        <button type="button" onClick={() => load(true)} disabled={loading}
+          className="usage-refresh dsh-glass-pill rounded-full inline-flex items-center justify-center gap-1 px-3 h-8 text-xs pressable"
+          aria-label="刷新使用统计" title="重新读取宿主机会话记录">
+          <ArrowClockwise size={14} className={loading ? 'animate-spin' : ''} /> 刷新
+        </button>
+      </div>
+      {failure && (
+        <div className="usage-warning" role="alert">
+          <WarningCircle size={16} className="shrink-0" />
+          <span className="break-all">{report ? '刷新失败，保留上次统计。' : ''}{failure}</span>
+          <button type="button" className="underline ml-auto shrink-0" onClick={() => load(true)}>重试</button>
+        </div>
+      )}
+      {report && (
+        <div className={switching ? 'usage-content usage-pending' : 'usage-content'}>
+          <Report data={report} />
+        </div>
+      )}
+      {(!report || switching) && !failure && (
+        <div role="status" className="usage-card dsh-glass-card flex justify-center items-center min-h-48 gap-2 text-xs dsh-text-sec">
+          <span className="quiet-arc" /> 正在读取宿主机会话历史…
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function UsagePage() {
+  const host = useHostInfo();
+  const { connectedHostId, setActiveSheet } = useAppFields('connectedHostId', 'setActiveSheet');
+  if (!host || connectedHostId !== host.id) {
+    return (
+      <div className="dsh-glass-card rounded-2xl p-8 text-center space-y-3 text-sm">
+        <Desktop size={30} className="mx-auto dsh-text-ter" />
+        <p>连接宿主机后即可查看本机的费用与 Token 用量。</p>
+        <button type="button" className="dsh-accent-btn h-8 rounded-full text-xs px-4" onClick={() => setActiveSheet('pair')}>
+          连接宿主机
+        </button>
+      </div>
+    );
+  }
+  return <ConnectedUsage key={host.id} hostId={host.id} name={host.name} />;
+}

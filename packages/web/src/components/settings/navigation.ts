@@ -14,6 +14,7 @@ export const settingsRoutes: Record<SettingsPage, SettingsRoute> = {
   'model-detail': { title: '模型详情', parent: 'provider-detail' },
   workspaces: { title: '工作区目录', parent: 'hub' },
   appearance: { title: '主题', parent: 'hub' },
+  usage: { title: '使用统计', parent: 'hub' },
   data: { title: '数据管理', parent: 'hub' },
   'local-env': { title: '本机 Host 与 Pi 内核', parent: 'hub' },
   hosts: { title: '远程主机', parent: 'hub' },

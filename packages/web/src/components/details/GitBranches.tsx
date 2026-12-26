@@ -4,11 +4,11 @@ import type { WorkspaceGitBranchesResult } from '@pi-go/protocol';
 import { useAppFields } from '../../store/useAppFields';
 import { Collapse } from '../ui/Collapse';
 import { useCopyFeedback } from '../useCopyFeedback';
-import { useInspectorRequest } from './useInspectorRequest';
+import { useHostRequest } from '../useHostRequest';
 import type { WorkspaceViewProps } from './workspace';
 
 export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps & { running: boolean }) {
-  const { data: branchData, loading: branchLoading, error: branchError, run } = useInspectorRequest<WorkspaceGitBranchesResult>(hostId);
+  const { data: branchData, loading: branchLoading, error: branchError, run } = useHostRequest<WorkspaceGitBranchesResult>(hostId);
   const { copiedKey, copyText } = useCopyFeedback();
   const { showToast } = useAppFields('showToast');
   const workspaceId = workspace?.id;

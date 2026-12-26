@@ -5,7 +5,7 @@ import { formatCount, formatTokenLimit } from '../../lib/format';
 import { useAppFields } from '../../store/useAppFields';
 import { isPendingChatId } from '../../store/sessionSelectors';
 import type { ChatItem } from '../../store/types';
-import { useInspectorRequest } from './useInspectorRequest';
+import { useHostRequest } from '../useHostRequest';
 
 interface UsageProps {
   tab: string;
@@ -17,7 +17,7 @@ export function SessionUsage({ tab, hostId, chat }: UsageProps) {
   const { providers, activeModelKey, sendMessageOrCommand, openSettings } = useAppFields(
     'providers', 'activeModelKey', 'sendMessageOrCommand', 'openSettings'
   );
-  const { data: treeData, run } = useInspectorRequest<SessionTreeResult>(hostId);
+  const { data: treeData, run } = useHostRequest<SessionTreeResult>(hostId);
   const lastCompaction = useRef<number | null>(null);
   const sessionId = chat?.id;
   const compactionCount = chat?.compactionCount ?? 0;

@@ -3,7 +3,7 @@ import { ArrowClockwise, CaretRight, Check, Copy, GitBranch, GitDiff } from '@ph
 import type { WorkspaceGitChange, WorkspaceGitChangesResult } from '@pi-go/protocol';
 import { Collapse } from '../ui/Collapse';
 import { useCopyFeedback } from '../useCopyFeedback';
-import { useInspectorRequest } from './useInspectorRequest';
+import { useHostRequest } from '../useHostRequest';
 import { splitFilePath, type WorkspaceViewProps } from './workspace';
 
 function DiffBlock({ diff }: { diff: string }) {
@@ -50,7 +50,7 @@ function DiffBlock({ diff }: { diff: string }) {
 }
 
 export function GitChanges({ hostId, workspace, running, turns }: WorkspaceViewProps & { running: boolean; turns: number }) {
-  const { data: gitData, loading: gitLoading, error: gitError, run } = useInspectorRequest<WorkspaceGitChangesResult>(hostId);
+  const { data: gitData, loading: gitLoading, error: gitError, run } = useHostRequest<WorkspaceGitChangesResult>(hostId);
   const [expandedDiffPath, setExpandedDiffPath] = useState<string | null>(null);
   const { copiedKey, copyText } = useCopyFeedback();
   const workspaceId = workspace?.id;

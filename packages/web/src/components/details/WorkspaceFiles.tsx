@@ -5,7 +5,7 @@ import { formatBytes } from '../../lib/format';
 import { tokenizeCode } from '../../lib/markdown';
 import { useAppFields } from '../../store/useAppFields';
 import { useCopyFeedback } from '../useCopyFeedback';
-import { useInspectorRequest } from './useInspectorRequest';
+import { useHostRequest } from '../useHostRequest';
 import { splitFilePath, type WorkspaceViewProps } from './workspace';
 
 function inferLang(filePath: string): string {
@@ -67,8 +67,8 @@ interface Directory {
 }
 
 export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
-  const { data, loading: filesLoading, error: filesError, run: list } = useInspectorRequest<Directory>(hostId);
-  const { data: previewFile, loading: previewLoading, run: preview, reset: closePreview } = useInspectorRequest<WorkspaceFileReadResult>(hostId);
+  const { data, loading: filesLoading, error: filesError, run: list } = useHostRequest<Directory>(hostId);
+  const { data: previewFile, loading: previewLoading, run: preview, reset: closePreview } = useHostRequest<WorkspaceFileReadResult>(hostId);
   const [fileSearch, setFileSearch] = useState('');
   const { copiedKey, copyText } = useCopyFeedback();
   const { showToast } = useAppFields('showToast');

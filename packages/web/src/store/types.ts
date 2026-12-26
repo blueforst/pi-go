@@ -170,6 +170,7 @@ export type SettingsPage =
   | 'model-detail'
   | 'workspaces'
   | 'appearance'
+  | 'usage'
   | 'data'
   | 'local-env'
   | 'hosts'

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { liveTransport } from '../../lib/runtime';
-import type { HostRequest } from '../../store/actionContext';
-import { useAppStore } from '../../store/useAppStore';
+import { liveTransport } from '../lib/runtime';
+import type { HostRequest } from '../store/actionContext';
+import { useAppStore } from '../store/useAppStore';
 
 interface Resource<T> {
   data: T | null;
@@ -17,7 +17,7 @@ function targets(hostId: string | null) {
 
 /** One mounted panel owns the current request for one resource. A new request,
  * explicit reset or leaving the panel retires both success and error callbacks. */
-export function useInspectorRequest<T>(hostId: string | null) {
+export function useHostRequest<T>(hostId: string | null, timeoutMs?: number) {
   const [state, setState] = useState<Resource<T>>({ data: null, loading: false, error: null });
   const generation = useRef(0);
   useLayoutEffect(() => () => { ++generation.current; }, [hostId]);
@@ -34,7 +34,9 @@ export function useInspectorRequest<T>(hostId: string | null) {
     setState(prev => ({ ...prev, loading: true, error: null }));
     let data: T;
     try {
-      data = await liveTransport.rpc<T>(request);
+      data = timeoutMs === undefined
+        ? await liveTransport.rpc<T>(request)
+        : await liveTransport.rpc<T>(request, { timeoutMs });
     } catch (err) {
       if (!current()) return;
       const error = err instanceof Error ? err.message : String(err);
@@ -45,7 +47,7 @@ export function useInspectorRequest<T>(hostId: string | null) {
     if (!current()) return;
     setState({ data, loading: false, error: null });
     onSuccess?.(data);
-  }, [hostId]);
+  }, [hostId, timeoutMs]);
 
   return { ...state, run, reset };
 }
