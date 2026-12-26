@@ -822,10 +822,27 @@ export class ReadOnlySessionIndexer {
   }
 
   readLatestCtxStatus(sessionId: string) {
+    return this.observeCtxStatus(sessionId).status;
+  }
+
+  /** Only poll the known file while Pi responds. A change is a hint to
+   * resolve the ID again, never permission to bypass conflict checks. */
+  observeCtxStatus(sessionId: string) {
     const file = this.findSessionFile(sessionId);
-    if (!file) return { count: 0, entry: null };
-    const info = this.metadata(file, fs.statSync(file));
-    return { count: info.validEntries, entry: info.latestStatus };
+    if (!file) return { status: { count: 0, entry: null }, changed: () => false };
+    const stat = fs.lstatSync(file);
+    const signature = statSignature(stat);
+    const info = this.metadata(file, stat);
+    return {
+      status: { count: info.validEntries, entry: info.latestStatus },
+      changed: () => {
+        try {
+          return statSignature(fs.lstatSync(file)) !== signature;
+        } catch {
+          return true;
+        }
+      }
+    };
   }
 
   /** Warm the shared index in short slices before taking a fresh sidebar

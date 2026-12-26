@@ -968,9 +968,8 @@ export class SessionPool {
       });
     }
 
-    const readLatest = () => this.indexer.readLatestCtxStatus(sessionId);
-
-    const before = readLatest();
+    let observation = this.indexer.observeCtxStatus(sessionId);
+    const before = observation.status;
 
     // When Magic Context's SQLite DB is present (real Pi + @cortexkit/pi-magic-context),
     // reading it directly is instant (< 5ms), works during active turns, and avoids Pi 1.10
@@ -1004,13 +1003,16 @@ export class SessionPool {
 
       const deadline = Date.now() + 2600;
       while (Date.now() < deadline) {
-        const current = readLatest();
         const w = this.workers.get(sessionId);
+        const hasNewNotify = Boolean(w?.lastCtxStatusNotify && w.lastCtxStatusNotify.receivedAt > prevNotifyAt);
+        if (hasNewNotify || observation.changed()) {
+          observation = this.indexer.observeCtxStatus(sessionId);
+        }
+        const current = observation.status;
         const hasNewEntry =
           current.entry &&
           (current.count > before.count ||
             (current.entry.timestamp ?? 0) > (before.entry?.timestamp ?? 0));
-        const hasNewNotify = Boolean(w?.lastCtxStatusNotify && w.lastCtxStatusNotify.receivedAt > prevNotifyAt);
         if (hasNewEntry || hasNewNotify) {
           return buildCtxStatusResult({
             installed: true,
@@ -1024,7 +1026,8 @@ export class SessionPool {
       }
     }
 
-    const after = readLatest();
+    // Re-resolve on timeout too. Other files may now claim the same ID.
+    const after = shouldRefresh ? this.indexer.readLatestCtxStatus(sessionId) : before;
     const w = this.workers.get(sessionId);
     return buildCtxStatusResult({
       installed: true,
