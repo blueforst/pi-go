@@ -152,6 +152,8 @@ pnpm build
 pnpm test
 ```
 
+Run `pnpm check:web` after a build for desktop and mobile browser smoke tests. It uses a temporary Host and Relay on loopback, with no model calls. Set `PI_GO_CHROMIUM` to the executable path if Chrome, Chromium or Edge is installed in a nonstandard location.
+
 Start the self-hosted relay:
 
 ```bash

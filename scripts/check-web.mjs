@@ -1,0 +1,171 @@
+// Run after pnpm build. Set PI_GO_CHROMIUM to a local Chrome, Chromium or Edge executable if needed.
+// Real browser and loopback Host + Relay, isolated files. No browser download or model requests.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const executablePath = [
+  process.env.PI_GO_CHROMIUM, '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ...[process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean)
+    .flatMap(base => ['Google/Chrome', 'Microsoft/Edge'].map(name =>
+      join(base, name, 'Application', name === 'Google/Chrome' ? 'chrome.exe' : 'msedge.exe'))),
+  chromium.executablePath()
+].find(file => file && existsSync(file));
+assert(executablePath, 'Install Chrome/Chromium or set PI_GO_CHROMIUM to a browser executable');
+const webDistDir = fileURLToPath(new URL('../packages/web/dist/', import.meta.url));
+assert(existsSync(join(webDistDir, 'index.html')), 'Run pnpm build first');
+
+const root = mkdtempSync(join(tmpdir(), 'pi-go-web-'));
+const agent = join(root, 'agent');
+Object.assign(process.env, {
+  HOME: root, USERPROFILE: root, PI_CODING_AGENT_DIR: agent, PI_GO_AUTO_UPDATE: '0', PI_OFFLINE: '1'
+});
+
+async function until(check, name) {
+  const timeout = Date.now() + 12_000;
+  while (!check()) {
+    if (Date.now() > timeout) throw new Error('Timeout waiting for ' + name);
+    await delay(40);
+  }
+}
+
+async function checkViewport(browser, relay, host, config, width) {
+  const mobile = width < 700;
+  const context = await browser.newContext({
+    viewport: { width, height: mobile ? 844 : 890 }, locale: 'zh-CN', reducedMotion: 'reduce'
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(12_000);
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  const main = page.locator('main');
+  const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+  const text = name => main.getByText(name, { exact: true }).filter({ visible: true }).first();
+  const input = name => main.getByPlaceholder(name).first();
+  const openSettings = async () => {
+    if (mobile) await page.getByTitle('展开侧边栏').first().click();
+    await button('设置').click();
+  };
+  try {
+    const { pairLink } = host.startPairWindow(90);
+    const origin = new URL(pairLink).origin;
+    // Prevent accidental contact with external providers during this test.
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await page.goto(pairLink);
+    await button('连接并绑定宿主机').click();
+    await until(() => relay.clients.size === 1 && host.peers.size === 1, 'pairing');
+    await page.getByText(/部分 Pi 配置读取失败/).first().waitFor();
+    const startup = await page.evaluate(() => performance.getEntriesByType('resource')
+      .filter(item => item.name.endsWith('.js'))
+      .map(item => ({ path: new URL(item.name).pathname, size: item.decodedBodySize })));
+    assert(!startup.some(item => /mermaid|SettingsPane/i.test(item.path)), 'Unexpected eager JS dependency');
+    const firstSocket = [...relay.clients][0].ws;
+    let loads = 0;
+    await page.route('**/assets/SettingsPane-*.js', route => ++loads === 1
+      ? route.fulfill({ status: 503, contentType: 'text/plain', body: 'Offline' })
+      : route.continue());
+    await openSettings();
+    await page.getByText(/暂时无法打开设置/).first().waitFor();
+    await button('重试').click();
+    await text('模型与供应商').waitFor();
+    assert.equal(loads, 2);
+    assert.equal([...relay.clients][0].ws, firstSocket);
+
+    for (const name of ['Pi 配置', '标题总结模型', '工作区目录', '插件', '主题', '远程主机',
+      '自托管 Relay', '已信任设备', '数据管理', '关于与更新']) {
+      await text(name).click();
+      await button('返回上一页').waitFor();
+      await main.locator('fieldset').first().waitFor();
+      assert(await main.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Horizontal overflow on ' + name);
+      if (name === '插件') {
+        await page.getByTitle('配置 Magic Context').first().click();
+        await text('Magic Context').waitFor();
+        await page.keyboard.press('Escape');
+        await page.getByTitle('配置 Magic Context').first().waitFor();
+      }
+      await page.keyboard.press('Escape');
+      await text('模型与供应商').waitFor();
+    }
+
+    // A failed write must keep the draft and leave existing files intact.
+    await text('模型与供应商').click();
+    await text('部分 Pi 配置无法读取').waitFor();
+    await button('＋ 自定义').click();
+    await input('显示名称（如 My Proxy）').fill('Test provider');
+    await input('Provider ID（如 my-proxy）').fill('ui-check');
+    await input('Base URL（https://.../v1）').fill('https://test.invalid/v1');
+    await input('API Key（可选）').fill('draft-only');
+    await button('创建并进入').click();
+    await page.getByText(/保存配置失败/).first().waitFor();
+    assert.equal(await input('API Key（可选）').inputValue(), 'draft-only');
+    assert(!existsSync(config.authPath));
+    assert.equal(readFileSync(config.modelsPath, 'utf8'), '{"providers":[]}');
+    writeFileSync(config.modelsPath, '{}');
+    await button('创建并进入').click();
+    await input('Model ID（如').fill('test-model');
+    await button('添加并勾选').click();
+    await until(() => existsSync(config.settingsPath) &&
+      JSON.parse(readFileSync(config.settingsPath, 'utf8')).enabledModels?.includes('ui-check/test-model'), 'model pin');
+    await button('修改').click();
+    const key = input('输入 API Key（留空保持原密钥）');
+    await key.fill('second-draft');
+    firstSocket.terminate();
+    await until(() => relay.clients.size === 1 && [...relay.clients][0].ws !== firstSocket && host.peers.size === 1, 'reconnect');
+    await page.getByText(/已连接宿主机/).first().waitFor();
+    assert.equal(await key.inputValue(), 'second-draft');
+    await page.keyboard.press('Control+s');
+    await until(() => JSON.parse(readFileSync(config.authPath, 'utf8'))['ui-check'].key === 'second-draft', 'provider save');
+    await button('修改').waitFor();
+    assert.equal(await key.inputValue(), '');
+    await page.reload();
+    await page.getByText(/已连接宿主机/).first().waitFor();
+    await openSettings();
+    await text('模型与供应商').click();
+    await text('Test provider').waitFor();
+    assert.deepEqual(errors, []);
+    console.log(`PASS ${width}px, ${startup.reduce((n, f) => n + f.size, 0)} initial JS bytes, settings, 503 recovery, drafts and reconnect`);
+  } finally {
+    await context.close();
+  }
+}
+
+let browser;
+try {
+  const { PiGoHostDaemon, HostStore, PiConfigManager, ReadOnlySessionIndexer } = await import('../packages/host/dist/index.js');
+  const { PiGoRelayServer } = await import('../packages/relay/dist/index.js');
+  browser = await chromium.launch({ headless: true, executablePath });
+  for (const width of [1380, 390]) {
+    const relaySecret = randomUUID();
+    const relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret, webDistDir, updatePollMs: 0 });
+    let host;
+    try {
+      const { port } = await relay.start();
+      const store = new HostStore(join(root, 'config-' + width));
+      store.loadOrCreateConfig({ hostName: '测试 Host', listenPort: 0, listenHost: '127.0.0.1',
+        relayUrl: 'http://127.0.0.1:' + port, relaySecret });
+      const dir = join(agent, String(width));
+      mkdirSync(dir, { recursive: true });
+      const config = new PiConfigManager(dir);
+      writeFileSync(config.modelsPath, '{"providers":[]}');
+      store.addWorkspace(dir);
+      host = new PiGoHostDaemon({
+        store, piConfig: config, indexer: new ReadOnlySessionIndexer(join(dir, 'sessions')), forceMockPi: true
+      });
+      await host.start();
+      await until(() => relay.getHubSnapshot().hosts.length === 1, 'Host registration');
+      await checkViewport(browser, relay, host, config, width);
+    } finally {
+      await host?.stop();
+      await relay.stop();
+    }
+  }
+} finally {
+  await browser?.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}

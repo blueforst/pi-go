@@ -12,6 +12,7 @@
     "build": "pnpm -r --workspace-concurrency=1 build",
     "test": "pnpm -r --workspace-concurrency=1 test",
     "typecheck": "pnpm -r typecheck",
+    "check:web": "node scripts/check-web.mjs",
     "dev:relay": "pnpm --filter @pi-go/relay dev",
     "dev:host": "pnpm --filter @pi-go/host dev",
     "dev:web": "pnpm --filter @pi-go/web dev",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "playwright-core": "1.62.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

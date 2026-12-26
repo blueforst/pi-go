@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ChatPane } from './components/ChatPane';
 import { RightPanel } from './components/RightPanel';
-import { SettingsPane } from './components/SettingsPane';
+import { SettingsView } from './components/SettingsView';
 import { Sheets } from './components/Sheets';
 import { Sidebar } from './components/Sidebar';
 import { clampNum, computeTier, LAYOUT_LIMITS, resolveAdaptiveLayout } from './lib/layout';
@@ -287,7 +287,7 @@ export function App() {
       <main className="flex-1 flex min-w-0 relative h-full overflow-hidden">
         <div key={settingsOpen ? 'settings' : 'chat'} className="flex-1 flex min-w-0 h-full dsh-view-enter">
           {settingsOpen ? (
-            <SettingsPane />
+            <SettingsView />
           ) : (
             <ChatPane plan={plan} onToggleLeft={handleToggleLeft} onToggleRight={handleToggleRight} />
           )}

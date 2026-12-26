@@ -152,6 +152,8 @@ pnpm build
 pnpm test
 ```
 
+构建后可运行 `pnpm check:web` 检查桌面和手机宽度下的浏览器交互。测试使用本地临时 Host 和 Relay，不调用模型。如果 Chrome、Chromium 或 Edge 安装在非默认位置，可将 `PI_GO_CHROMIUM` 指向浏览器可执行文件。
+
 启动自托管中继：
 
 ```bash

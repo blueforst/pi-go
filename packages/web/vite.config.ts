@@ -59,14 +59,7 @@ export default defineConfig({
     __PIGO_BUILD_ID__: JSON.stringify(appBuildId)
   },
   plugins: [react(), tailwindcss(), emitVersionJsonPlugin()],
-  build: {
-    outDir: 'dist',
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          mermaid: ['mermaid']
-        }
-      }
-    }
-  }
+  // Let Rollup isolate shared helpers. Forcing the full Mermaid graph into
+  // a manual chunk makes it a startup dependency of the chat view.
+  build: { outDir: 'dist' }
 });
