@@ -315,12 +315,32 @@ export async function checkChatUpload(browser, relay, host, root, width, until) 
     await tray.getByText(/已上传/).waitFor();
     assert.equal(await editor.inputValue(), '');
     await editor.fill('再看一下');
+    if (width > 800) {
+      await choose({ name: '补充.txt', mimeType: 'text/plain', buffer: Buffer.from('additional') });
+      await tray.getByText('补充.txt', { exact: true }).waitFor();
+      hold();
+      await button('发送').click();
+      await until(() => gate.ready, 'pause an added file alongside a recalled image');
+      await button('取消上传').click();
+      await until(() => calls.slice(saved).includes('attachments.cancel'), 'cancel the new upload');
+      free();
+      await tray.getByText(/已上传/).waitFor();
+      assert.equal(await editor.inputValue(), '再看一下');
+    }
     await button('发送').click();
-    await until(() => sent.length === 4, 'edit a recalled image-only message');
-    assert.equal(calls.length, saved, 'recalled files were uploaded twice');
+    await until(() => sent.length === 4, 'edit a recalled message after cancellation');
+    assert.deepEqual(calls.slice(saved), width > 800 ? [
+      'attachments.begin', 'attachments.write', 'attachments.cancel',
+      'attachments.begin', 'attachments.write', 'attachments.finish'
+    ] : [], 'only the added file should be transferred and cancelled');
     assert.equal(sent[3].images[0].data, png);
     assert.equal(splitAttachmentPrompt(sent[3].message).text, '再看一下');
     assert.equal(splitAttachmentPrompt(sent[3].message).files[0].path, retainedPath);
+    if (width > 800) {
+      const added = splitAttachmentPrompt(sent[3].message).files[1];
+      assert.equal(readFileSync(added.path, 'utf8'), 'additional');
+      console.log('PASS cancelling an added file preserves the recalled image for retry');
+    }
     if (width > 800 && process.argv.includes('--large')) {
       const path = join(root, '上限测试.iso');
       const content = randomBytes(ATTACHMENT_FILE_BYTES);

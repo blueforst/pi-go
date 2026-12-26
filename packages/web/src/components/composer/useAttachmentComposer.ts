@@ -65,9 +65,11 @@ export function useAttachmentComposer(scope: ComposerScope, createFailed: boolea
   function cancel() {
     active.current?.abort();
     active.current = null;
-    discardUploads(liveTransport, hostId, files);
+    // Only local files can start a new upload. Cancelling a recalled
+    // attachment would revoke the draft's only handle to the original.
+    discardUploads(liveTransport, hostId, files.filter(item => !('uploadId' in item.file)));
     setProgress(null);
-    setError('已取消上传，文件仍保留在本机草稿中');
+    setError('已取消上传，附件仍保留在草稿中');
   }
 
   async function submit(original: string) {
