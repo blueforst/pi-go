@@ -1514,9 +1514,9 @@ export class PiGoHostDaemon {
 
       case 'sessions.ctxStatus': {
         const sid = req.params?.sessionId;
-        let cwd: string;
+        let cwd: string | (() => string);
         if (sid) {
-          cwd = this.resolveSessionCwd(sid);
+          cwd = () => this.resolveSessionCwd(sid);
         } else if (req.params?.workspaceId) {
           cwd = this.resolveWorkspaceDirForCreate(req.params.workspaceId);
         } else {

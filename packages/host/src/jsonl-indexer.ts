@@ -806,18 +806,23 @@ export class ReadOnlySessionIndexer {
   }
 
   readLatestCtxStatus(sessionId: string) {
-    return this.observeCtxStatus(sessionId).status;
+    return this.observeStatusFile(this.findSessionFile(sessionId)).status;
+  }
+
+  async observeCtxStatus(sessionId: string, signal?: AbortSignal) {
+    const lookup = await this.lookup.forRead(sessionId, signal);
+    return this.observeStatusFile(this.checkedFile(sessionId, lookup));
   }
 
   /** Only poll the known file while Pi responds. A change is a hint to
    * resolve the ID again, never permission to bypass conflict checks. */
-  observeCtxStatus(sessionId: string) {
-    const file = this.findSessionFile(sessionId);
-    if (!file) return { status: { count: 0, entry: null }, changed: () => false };
+  private observeStatusFile(file: string | null) {
+    if (!file) return { present: false, status: { count: 0, entry: null }, changed: () => false };
     const stat = fs.lstatSync(file);
     const signature = statSignature(stat);
     const info = this.metadata(file, stat);
     return {
+      present: true,
       status: { count: info.validEntries, entry: info.latestStatus },
       changed: () => {
         try {

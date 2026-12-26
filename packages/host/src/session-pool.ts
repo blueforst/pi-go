@@ -949,9 +949,11 @@ export class SessionPool {
 
   async queryCtxStatus(
     sessionId: string | undefined,
-    cwd: string,
+    cwd: string | (() => string),
     opts: { refresh?: boolean } = {}
   ): Promise<CtxStatusResult> {
+    const signal = this.getShutdownSignal?.();
+    signal?.throwIfAborted();
     const installed = isMagicContextInstalled(this.agentDir) || this.forceMock;
     if (!installed) {
       return buildCtxStatusResult({
@@ -960,10 +962,9 @@ export class SessionPool {
       });
     }
 
-    const existingWorker = sessionId ? this.workers.get(sessionId) : undefined;
     const dbSnapshot = await readMagicContextFromDb({
       sessionId: sessionId ?? null,
-      statusLine: existingWorker?.lastMagicStatusLine
+      statusLine: sessionId ? this.workers.get(sessionId)?.lastMagicStatusLine : undefined
     });
 
     if (!sessionId) {
@@ -974,7 +975,10 @@ export class SessionPool {
       });
     }
 
-    let observation = this.indexer.observeCtxStatus(sessionId);
+    const observe = () => this.indexer.observeCtxStatus(sessionId, signal);
+    let observation = await observe();
+    const existingWorker = this.workers.get(sessionId);
+    if (!observation.present && !existingWorker) throw new SessionNotFoundError(sessionId);
     const before = observation.status;
 
     // When Magic Context's SQLite DB is present (real Pi + @cortexkit/pi-magic-context),
@@ -996,7 +1000,9 @@ export class SessionPool {
     if (shouldRefresh) {
       const prevNotifyAt = existingWorker?.lastCtxStatusNotify?.receivedAt ?? 0;
       try {
-        await this.sendRpc(sessionId, cwd, { type: 'prompt', message: '/ctx-status' });
+        // A passive status read never starts Pi or needs its working tree.
+        const dir = typeof cwd === 'function' ? cwd() : cwd;
+        await this.sendRpc(sessionId, dir, { type: 'prompt', message: '/ctx-status' });
       } catch (err) {
         return buildCtxStatusResult({
           installed: true,
@@ -1009,10 +1015,11 @@ export class SessionPool {
 
       const deadline = Date.now() + 2600;
       while (Date.now() < deadline) {
+        signal?.throwIfAborted();
         const w = this.workers.get(sessionId);
         const hasNewNotify = Boolean(w?.lastCtxStatusNotify && w.lastCtxStatusNotify.receivedAt > prevNotifyAt);
         if (hasNewNotify || observation.changed()) {
-          observation = this.indexer.observeCtxStatus(sessionId);
+          observation = await observe();
         }
         const current = observation.status;
         const hasNewEntry =
@@ -1033,7 +1040,7 @@ export class SessionPool {
     }
 
     // Re-resolve on timeout too. Other files may now claim the same ID.
-    const after = shouldRefresh ? this.indexer.readLatestCtxStatus(sessionId) : before;
+    const after = shouldRefresh ? (await observe()).status : before;
     const w = this.workers.get(sessionId);
     return buildCtxStatusResult({
       installed: true,
