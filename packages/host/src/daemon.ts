@@ -782,9 +782,10 @@ export class PiGoHostDaemon {
     this.relayRegistered = false;
     this.sentRevocations.clear();
     monitorSocket(ws, this.heartbeatMs, () => this.relayWs === ws && this.relayRegistered);
-    ws.on('pong', () => {
-      // Also pick up removals made by the separate CLI process.
-      if (this.relayWs === ws) this.flushPendingRevocations();
+    ws.on('pong', data => {
+      // Check for CLI removals on the periodic heartbeat, not on every
+      // progress pong during a large history transfer.
+      if (!data.length && this.relayWs === ws) this.flushPendingRevocations();
     });
 
     ws.on('open', () => {
