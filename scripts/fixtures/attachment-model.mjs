@@ -35,11 +35,11 @@ export function createAttachmentModel({ pauseThirdRequest = false } = {}) {
     const path = read ? firstFile(messages) : undefined;
     if (read && !path) throw new Error('Missing local test attachment');
     let action = read && { name: 'read', arguments: JSON.stringify({ path, limit: 1 }) };
-    if (pauseThirdRequest && [4, 6].includes(requests.length)) {
+    const last = messages.at(-1);
+    const sessionId = last?.role === 'user' && JSON.stringify(last.content).match(/sess-[\w-]+/)?.[0];
+    if (sessionId) {
       const names = tools.map(t => t.function.name);
       if (!names.includes('read_session')) throw new Error('Missing read_session in ' + names.join(', '));
-      const sessionId = JSON.stringify(messages.filter(m => m.role === 'user').at(-1)).match(/sess-[\w-]+/)?.[0];
-      if (!sessionId) throw new Error('No session ID');
       action = { name: 'read_session', arguments: JSON.stringify({ sessionId }) };
     }
     const turn = action ? { tool_calls: [{ index: 0, id: 'call_' + requests.length, type: 'function',

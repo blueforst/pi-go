@@ -153,6 +153,20 @@ try {
   console.log('PASS', process.platform, 'Host usage from Pi: 2 turns, 3 calls, 360 tokens, 120 cached, $0.00072, branch reopened and counted once');
   assert.deepEqual(readdirSync(workspace), [], 'The upload wrote into the Git workspace');
   console.log('PASS', process.platform, 'Pi', info.currentVersion, 'multi-chunk read, image, receipt, compact history, regenerate, changed text and image rejection');
+  // Run the same test against the desktop Host bundle under Windows. Pi has
+  // to load the Host extension and resolve its imports outside the workspace.
+  await host.pool.stopWorkerAndWait(sessionId);
+  const count = requests.length;
+  await request('sessions.create', { workspaceId, prompt: sessionId }, randomUUID());
+  await settled(count + 2);
+  const sent = requests[count].filter(m => m.role === 'user').at(-1).content;
+  assert.equal(typeof sent === 'string' ? sent : sent.map(p => p.text).join(''), sessionId);
+  const tool = requests.at(-1).at(-1);
+  assert.equal(tool.role, 'tool');
+  const body = JSON.stringify(tool.content);
+  assert(body.includes(first.prompt) && body.includes(pathMessage), body.slice(0, 500));
+  assert(!body.includes(marker) && !body.includes(png) && !body.includes(again.path));
+  console.log('PASS', process.platform, 'Pi read_session by plain ID after worker shutdown, no attachment data');
 } finally {
   fixture.stop();
   if (host) {
