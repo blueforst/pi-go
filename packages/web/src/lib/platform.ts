@@ -1,9 +1,7 @@
 import { relayAddress } from './connectionAddress';
+import { createMobileRelayUpdater, type CapacitorUpdaterPluginLike } from './mobileUpdate';
 import {
-  fetchUpdateManifest,
   generateIdentityKeyPair,
-  isNewerVersion,
-  resolveRelayUpdateUrl,
   type DesktopEnvProbe,
   type DesktopEnvStatus,
   type DesktopInstallResult,
@@ -14,8 +12,7 @@ import {
   type LocalHostStatus,
   type LocalPairing,
   type LocalPiInstaller,
-  type IdentityKeyPair,
-  type SignedUpdateManifest
+  type IdentityKeyPair
 } from '@pi-go/protocol';
 
 export type PlatformKind = 'web' | 'desktop-tauri' | 'mobile-capacitor';
@@ -73,12 +70,6 @@ const IDENTITY_STORAGE_KEY = 'pigo_device_identity_v1';
 interface TauriInternalsLike {
   transformCallback?: unknown;
   invoke?: typeof import('@tauri-apps/api/core').invoke;
-}
-
-interface CapacitorUpdaterPluginLike {
-  download(options: { url: string; version: string }): Promise<{ id: string; version: string }>;
-  set(options: { id: string }): Promise<void>;
-  notifyAppReady(): Promise<void>;
 }
 
 declare global {
@@ -186,58 +177,11 @@ export function initNativeBridge(): void {
     const plat = win.Capacitor.getPlatform?.() || 'Mobile';
     const appVersion = getCompiledAppVersion();
     const appBuildId = getCompiledBuildId();
-    let stagedBundleId: string | null = null;
     win.__PIGO_NATIVE_BRIDGE__ = {
       kind: 'mobile-capacitor',
       deviceName: `Pi-Go ${plat}`,
       appVersion,
-      checkAppUpdate: async (relayUrl: string): Promise<NativeAppUpdateInfo | null> => {
-        const url = resolveRelayUpdateUrl(relayUrl, '/updates/mobile/manifest.json');
-        const raw = await fetchUpdateManifest(url) as SignedUpdateManifest | undefined;
-        const payload = raw?.payload;
-        if (!payload || payload.target !== 'mobile' || !payload.version) return null;
-        if (!isNewerVersion(payload.version, appVersion, payload.buildId, appBuildId)) {
-          return { available: false, version: payload.version, buildId: payload.buildId, mode: 'web-ota' };
-        }
-        const entry = payload.artifact ?? payload.platforms?.['web-bundle'];
-        if (!entry) return null;
-        return {
-          available: true,
-          version: payload.version,
-          buildId: payload.buildId,
-          notes: payload.notes,
-          mode: 'web-ota',
-          downloadUrl: resolveRelayUpdateUrl(relayUrl, entry.url),
-          sha256: entry.sha256,
-          minNativeVersion: payload.minNativeVersion,
-          requiresNativeUpgrade: false
-        };
-      },
-      downloadAppUpdate: async (info: NativeAppUpdateInfo, onProgress?: (pct: number) => void) => {
-        const updater = win.Capacitor?.Plugins?.CapacitorUpdater;
-        if (!updater) throw new Error('当前移动壳未安装 CapacitorUpdater 热更新插件');
-        if (!info.downloadUrl) throw new Error('缺少移动端更新包地址');
-        onProgress?.(15);
-        const downloaded = await updater.download({
-          url: info.downloadUrl,
-          version: info.buildId ? `${info.version}-${info.buildId}` : info.version
-        });
-        stagedBundleId = downloaded.id;
-        onProgress?.(100);
-      },
-      installAppUpdateAndRestart: async (info?: NativeAppUpdateInfo) => {
-        if (info?.requiresNativeUpgrade && info.downloadUrl) {
-          win.open(info.downloadUrl, '_blank', 'noopener');
-          return;
-        }
-        const updater = win.Capacitor?.Plugins?.CapacitorUpdater;
-        if (!updater || !stagedBundleId) throw new Error('尚无已下载就绪的热更新包');
-        await updater.set({ id: stagedBundleId });
-      },
-      notifyAppReady: async () => {
-        const updater = win.Capacitor?.Plugins?.CapacitorUpdater;
-        if (updater) await updater.notifyAppReady();
-      }
+      ...createMobileRelayUpdater({ webVersion: appVersion, webBuildId: appBuildId })
     };
   }
 }
@@ -351,13 +295,11 @@ export function detectPlatformBridge(): PlatformBridge {
       return resolveNative()?.installOrUpdateLocalPi;
     },
 
-    get checkAppUpdate(): ((relayUrl: string) => Promise<NativeAppUpdateInfo | null>) | undefined {
+    get checkAppUpdate(): PlatformBridge['checkAppUpdate'] {
       return resolveNative()?.checkAppUpdate;
     },
 
-    get downloadAppUpdate():
-      | ((info: NativeAppUpdateInfo, onProgress?: (pct: number) => void) => Promise<void>)
-      | undefined {
+    get downloadAppUpdate(): PlatformBridge['downloadAppUpdate'] {
       return resolveNative()?.downloadAppUpdate;
     },
 

@@ -17,13 +17,27 @@ Pi-Go 将自托管 `@pi-go/relay` 作为 **Host 控制中枢（Control Hub）** 
 | **Host 宿主机集群** | `/updates/host/manifest.json` + `/api/hub/*` | 所有在线 Host 实时上报版本、Pi 内核、活跃会话数与更新状态；由 Relay 统一管理策略（`auto`/`manual`/`paused`）与 **逐台滚动 / 并行** 调度，会话空闲时退出码 `42` 原子切换，失败回滚并熔断。 |
 | **Web / PWA** | `/version.json`（由 Vite 构建自动生成） | 打开/切回前台/定时/WS 推送感知新版本 → 顶栏与侧栏亮起更新图标 → 点击刷新页面生效。 |
 | **Desktop (Tauri v2)** | `/updates/desktop/manifest.json` + `/updates/desktop/latest.json` | 检测到对应平台（`darwin-aarch64` / `linux-x86_64` / `windows-x86_64` 等）新版后自动后台下载并校验 SHA-256 → 顶栏/侧栏亮起更新图标 → 点击自动安装并重启。 |
-| **Mobile (Capacitor / PWA)** | `/updates/mobile/manifest.json` + Web bundle `.zip`（+ 可选 Android `.apk` / iOS 商店链接） | 兼容当前原生壳时自动后台下载 Web OTA 包，点击秒切新版本（10s 内未上报 `notifyAppReady` 自动回滚）；若 `minNativeVersion` 提高则引导下载 APK 或跳转 TestFlight/App Store。 |
+| **Mobile (Capacitor)** | `/updates/mobile/manifest.json`、Web 热更新包 `.zip`，可选 Android `.apk` 和 iOS 商店链接 | 原生壳版本足够时，后台下载并校验，点击后应用。启动 10 秒内未上报 `notifyAppReady` 会回滚。原生壳版本过低时引导升级。 |
 
 ## 切换宿主机时的更新来源
 
 Web 和 PWA 从当前网页所在的部署目录检查版本。桌面端和移动原生壳优先使用当前宿主机的 Relay，直连本机或尚未选择宿主机时使用设置里保存的默认地址。启动时先恢复绑定，再检查更新。
 
 切换到另一个 Relay 会清除旧的更新提示。新连接建立后，客户端会检查新来源。仍在返回的旧清单、下载进度和完成通知都会被忽略。Windows 的 WebView2 会取消原来的流式下载。桌面端安装前会核对所选更新包的 SHA-256，并重新校验本地文件。
+
+## 发布移动端更新
+
+首次在 `mobile/` 下用 `pnpm exec cap add android` 或 `pnpm exec cap add ios` 生成对应的原生工程。iOS 需要 macOS、Xcode 和 CocoaPods。回到仓库根目录后运行 `pnpm --filter @pi-go/mobile sync` 同步 Web 构建、插件和配置。已有设备若缺少 CapacitorUpdater 插件，需先安装一次带插件的新原生客户端。插件使用手动模式，关闭了自带的自动更新和统计上报。
+
+```bash
+# 从同一次 Web 构建打包，生成本地 updates/mobile/ 目录
+pnpm --filter @pi-go/web build
+pnpm hub publish-mobile --out ./updates --min-native 0.1.0
+```
+
+发布脚本默认读取打包后的 `version.json`，也可用 `--bundle` 指定已有 ZIP。声明的版本或构建 ID 与包内不一致时停止发布。旧包缺少该文件时，请用 `--version` 和 `--build-id` 传入「关于与更新」显示的实际值。不同内容使用不同下载地址，避免缓存串包。若提供了远程发布环境变量，发布命令还会向对应 Relay 上传。
+
+`--min-native` 指原生应用的最低版本。版本不足时，Android 使用 `--apk` 指定的安装包，iOS 使用 `--ios-url` 指定的 HTTPS 链接。两者均可选。热更新包应由 HTTPS Relay 分发。启动后只复用版本、构建 ID 和 SHA-256 一致且下载完成的包。切换 Relay 后，即使旧请求在原生后台完成，也不会替换当前选中的包。
 
 ## 远程升级前的检查
 

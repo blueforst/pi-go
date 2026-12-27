@@ -23,6 +23,9 @@ importers:
       vitest:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@22.20.8)(lightningcss@1.33.0)
+      yauzl:
+        specifier: 3.4.0
+        version: 3.4.0
 
   desktop:
     dependencies:
@@ -45,9 +48,18 @@ importers:
 
   mobile:
     dependencies:
+      '@capacitor/android':
+        specifier: 6.2.4
+        version: 6.2.4(@capacitor/core@6.2.4)
       '@capacitor/core':
         specifier: ^6.2.0
         version: 6.2.4
+      '@capacitor/ios':
+        specifier: 6.2.4
+        version: 6.2.4(@capacitor/core@6.2.4)
+      '@capgo/capacitor-updater':
+        specifier: 6.54.14
+        version: 6.54.14(@capacitor/core@6.2.4)
       '@pi-go/protocol':
         specifier: workspace:*
         version: link:../packages/protocol
@@ -241,6 +253,11 @@ packages:
   '@braintree/sanitize-url@7.1.2':
     resolution: {integrity: sha512-jigsZK+sMF/cuiB7sERuo9V7N9jx+dhmHHnQyDSVdpZwVutaBu7WvNYqMDLSgFgfB30n452TP3vjDAvFC973mA==}
 
+  '@capacitor/android@6.2.4':
+    resolution: {integrity: sha512-0rNdEkBMus/Fkx27b1apKaJhZfO/BgUOOLQo0F2ezE3gWIOESbvWw7YHJB6VDnttIPG5e+QRN8QxLWmdGgI9rA==}
+    peerDependencies:
+      '@capacitor/core': ^6.2.0
+
   '@capacitor/cli@6.2.4':
     resolution: {integrity: sha512-FdGiOT2h1TaxEzJuFy3lBNv2yz13AXoSvnapVyLoJq//gQSS3oCC1VCxTiprcNuXhLyqVRW4CNbH5ejZAqESew==}
     engines: {node: '>=18.0.0'}
@@ -248,6 +265,16 @@ packages:
 
   '@capacitor/core@6.2.4':
     resolution: {integrity: sha512-9AvlC4PE4KErHfVsYNTTQT71gVfKZVk3N4SDYme0fyFbmgL3enjzwJYZxabMuVAcXbGTCzo48SjEcRYg1ByQbw==}
+
+  '@capacitor/ios@6.2.4':
+    resolution: {integrity: sha512-aZVNpfs1UKhuDpOGt9ZB7wOU4hY2yHkKwhL8jT5TkoTznt5oX13WoyAI7ojDMb1yawtCmNUm0k40X4Y2TVUl7A==}
+    peerDependencies:
+      '@capacitor/core': ^6.2.0
+
+  '@capgo/capacitor-updater@6.54.14':
+    resolution: {integrity: sha512-i82U+9D4yIsGOvrgRDKUaJV9oy9LAwrCuCybj1Vw0TWw5d4whJn9Nkdqm92zCEK8HTvW3/AJt6ngnRbjK9FtGQ==}
+    peerDependencies:
+      '@capacitor/core': ^6.0.0
 
   '@chevrotain/types@11.1.2':
     resolution: {integrity: sha512-U+HFai5+zmJCkK86QsaJtoITlboZHBqrVketcO2ROv865xfCMSFpELQoz1GkX5GzME8pTa+3kbKrZHQtI0gdbw==}
@@ -2273,6 +2300,10 @@ packages:
   yauzl@2.10.0:
     resolution: {integrity: sha512-p4a9I6X6nu6IhoGmBqAcbJy1mlC4j27vEPZX9F4L4/vZT3Lyq1VkFHw/V/PUcB9Buo+DG3iHkT0x3Qya58zc3g==}
 
+  yauzl@3.4.0:
+    resolution: {integrity: sha512-jIH9yLR9wqr0wOS0TpBvo/g/2UgZH5qePVbjgRliiF0BYvOZyaBknKsF+x9Iht0O6sqgnB93rCICdOZFecJuDw==}
+    engines: {node: '>=12'}
+
   zustand@5.1.0:
     resolution: {integrity: sha512-ciJZlP48M1PTQbVQq81CGVFxHTLpZNrFjKqwjtCU34AWuXTZT/jrF3p9+fI84Cf1eSCMLapxqBy/SNTfwOBuqA==}
     engines: {node: '>=12.20.0'}
@@ -2412,6 +2443,10 @@ snapshots:
 
   '@braintree/sanitize-url@7.1.2': {}
 
+  '@capacitor/android@6.2.4(@capacitor/core@6.2.4)':
+    dependencies:
+      '@capacitor/core': 6.2.4
+
   '@capacitor/cli@6.2.4':
     dependencies:
       '@ionic/cli-framework-output': 2.2.8
@@ -2437,6 +2472,14 @@ snapshots:
   '@capacitor/core@6.2.4':
     dependencies:
       tslib: 2.9.1
+
+  '@capacitor/ios@6.2.4(@capacitor/core@6.2.4)':
+    dependencies:
+      '@capacitor/core': 6.2.4
+
+  '@capgo/capacitor-updater@6.54.14(@capacitor/core@6.2.4)':
+    dependencies:
+      '@capacitor/core': 6.2.4
 
   '@chevrotain/types@11.1.2': {}
 
@@ -4212,6 +4255,10 @@ snapshots:
     dependencies:
       buffer-crc32: 0.2.13
       fd-slicer: 1.1.0
+
+  yauzl@3.4.0:
+    dependencies:
+      pend: 1.2.0
 
   zustand@5.1.0(@types/react@19.3.4)(react@19.3.1):
     optionalDependencies:

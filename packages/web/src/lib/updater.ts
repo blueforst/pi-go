@@ -129,10 +129,15 @@ export async function runClientUpdateCheck(params: {
       const remote = await fetchUpdateManifest(url, { fetchImpl, signal }) as Partial<WebVersionInfo> | undefined;
       if (signal?.aborted) return cancelled();
       const checkedAt = new Date().toISOString();
-      if (!remote?.version || !remote.buildId) {
+      if (remote === undefined) {
         const out: ClientUpdateStatus = { ...base, phase: 'idle', lastCheckedAt: checkedAt };
         params.onStatus(out);
         return out;
+      }
+      if (typeof remote?.version !== 'string' || !remote.version.trim() ||
+          typeof remote.buildId !== 'string' || !remote.buildId.trim() ||
+          (remote.notes !== undefined && typeof remote.notes !== 'string')) {
+        throw new Error('Web 更新清单无效，请检查 version.json');
       }
       const newer = isNewerVersion(remote.version, currentVersion, remote.buildId, currentBuildId);
       if (!newer) {

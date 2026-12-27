@@ -12,7 +12,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@capacitor/android": "6.2.4",
     "@capacitor/core": "^6.2.0",
+    "@capacitor/ios": "6.2.4",
+    "@capgo/capacitor-updater": "6.54.14",
     "@pi-go/protocol": "workspace:*"
   },
   "devDependencies": {

@@ -34,6 +34,8 @@ export interface UpdateManifestPayload {
   platforms?: Record<string, UpdateArtifactEntry>;
   /** Minimum native shell version required before applying OTA web bundle */
   minNativeVersion?: string;
+  /** External TestFlight or App Store navigation, independent of downloadable artifacts. */
+  iosStoreUrl?: string;
 }
 
 export interface SignedUpdateManifest {
@@ -327,6 +329,16 @@ export function isUpdateTarget(value: unknown): value is UpdateTarget {
   return typeof value === 'string' && (UPDATE_TARGETS as readonly string[]).includes(value);
 }
 
+function isMobileStoreLink(value: unknown): boolean {
+  if (typeof value !== 'string' || !/^https:\/\//i.test(value) || /[\\\s\0]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 function validateManifestPayload(
   payload: unknown,
   expectedTarget?: UpdateTarget
@@ -343,6 +355,7 @@ function validateManifestPayload(
     !p.version.trim() ||
     typeof p.buildId !== 'string' ||
     !p.buildId.trim() ||
+    (p.notes !== undefined && typeof p.notes !== 'string') ||
     typeof p.publishedAt !== 'string' ||
     !p.publishedAt.trim()
   ) {
@@ -351,6 +364,12 @@ function validateManifestPayload(
 
   if (p.artifact !== undefined && !isValidArtifactEntry(p.artifact)) {
     return { ok: false, code: 'INVALID_FORMAT', error: 'Invalid artifact entry in manifest' };
+  }
+  if (p.iosStoreUrl !== undefined && (p.target !== 'mobile' || !isMobileStoreLink(p.iosStoreUrl))) {
+    return { ok: false, code: 'INVALID_FORMAT', error: 'Invalid iOS store URL in manifest' };
+  }
+  if (p.minNativeVersion !== undefined && (typeof p.minNativeVersion !== 'string' || !p.minNativeVersion.trim())) {
+    return { ok: false, code: 'INVALID_FORMAT', error: 'Invalid minimum native version in manifest' };
   }
   if (p.platforms !== undefined) {
     if (!p.platforms || typeof p.platforms !== 'object' || Array.isArray(p.platforms)) {

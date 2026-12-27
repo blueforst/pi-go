@@ -230,6 +230,27 @@ describe('@pi-go/protocol E2EE & framing', () => {
     expect(extractPiPackageName('@mariozechner/pi-coding-agent@0.73.1')).toBe('@mariozechner/pi-coding-agent');
   });
 
+  it('signs the iOS link separately from artifacts, rejects malformed update metadata', async () => {
+    const { createRelayManifest, validateRelayTrustedManifest } = await import('../index.js');
+    const payload = {
+      schemaVersion: 1, target: 'mobile', version: '0.2.0', buildId: 'one',
+      publishedAt: '2026-12-23T12:00:00.000Z', iosStoreUrl: 'https://testflight.apple.com/join/Example',
+      artifact: { url: '/updates/mobile/ui.zip', size: 20, sha256: 'a'.repeat(64) }
+    } as const;
+    const signer = generateIdentityKeyPair();
+    const signed = signUpdateManifest(payload, signer);
+    expect(verifyUpdateManifest(signed, [signer.publicKey], 'mobile').ok).toBe(true);
+    expect(verifyUpdateManifest({ ...signed, payload: { ...payload, iosStoreUrl: 'https://example.com' } },
+      [signer.publicKey], 'mobile').ok).toBe(false);
+    for (const invalid of [
+      { target: 'desktop' }, { minNativeVersion: 1 }, { notes: { text: 'new' } },
+      { platforms: { 'ios-store': { ...payload.artifact, size: 0 } } },
+      ...['http://store.test', 'https://name@store.test', '/store', 'javascript:void(0)'].map(iosStoreUrl => ({ iosStoreUrl }))
+    ]) {
+      expect(validateRelayTrustedManifest({ ...createRelayManifest(payload), payload: { ...payload, ...invalid } }).ok).toBe(false);
+    }
+  });
+
   it('validates Relay-trusted manifests while keeping verifyUpdateManifest strictly signed-only', async () => {
     const { createRelayManifest, validateRelayTrustedManifest } = await import('../index.js');
     const relayManifest = createRelayManifest({

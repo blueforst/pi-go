@@ -11,7 +11,7 @@
  *   bundle-host     (local-only archive embedded by the desktop build)
  *   publish-host    [--key <path>] [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--build-id <id>] [--notes "..."]
  *   publish-desktop [--key <path>] --platform <os-arch> --file <artifact> [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--build-id <id>] [--native-sig "..."] [--notes "..."]
- *   publish-mobile  [--key <path>] [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--min-native <ver>] [--bundle <zip>] [--apk <apk>] [--ios-url <url>] [--notes "..."]
+ *   publish-mobile  [--key <path>] [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--build-id <id>] [--min-native <ver>] [--bundle <zip>] [--apk <apk>] [--ios-url <url>] [--notes "..."]
  *
  * Relay Host Hub Commands (`--ssh` reads remote ~/pi-go/.env without any local secret;
  *   or use `--relay` + `--secret` / $PI_GO_RELAY_URL + $RELAY_SECRET):
@@ -31,7 +31,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -40,7 +39,8 @@ import {
   generateIdentityKeyPair,
   normalizeRelayHttpBase,
   sha256Hex,
-  signUpdateManifest
+  signUpdateManifest,
+  validateRelayTrustedManifest
 } from '../packages/protocol/dist/index.js';
 import { defaultBuildId } from './build-id.mjs';
 
@@ -310,7 +310,7 @@ function collectFilesRecursively(baseDir, tarPrefix, entries, filter = () => tru
       } else if (dirent.isFile()) {
         const st = fs.statSync(full);
         entries.push({
-          path: `${tarPrefix}/${rel}`,
+          path: tarPrefix ? `${tarPrefix}/${rel}` : rel,
           content: fs.readFileSync(full),
           mode: st.mode & 0o111 ? 0o755 : 0o644
         });
@@ -339,85 +339,6 @@ function resolvePackageDir(pkgName, fromPkgJson) {
     cur = path.dirname(cur);
   }
   throw new Error(`Could not resolve package directory for ${pkgName}`);
-}
-
-/** Minimal deflate ZIP writer (no external `zip` binary required) for Capacitor web bundles */
-function createZipBuffer(files) {
-  const crcTable = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let j = 0; j < 8; j++) {
-      c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    crcTable[i] = c >>> 0;
-  }
-  const crc32 = (buf) => {
-    let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i++) {
-      c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-    }
-    return (c ^ 0xffffffff) >>> 0;
-  };
-
-  const localParts = [];
-  const centralParts = [];
-  let offset = 0;
-
-  for (const file of files) {
-    const nameBuf = Buffer.from(file.path.replace(/\\/g, '/'), 'utf8');
-    const raw = Buffer.from(file.content);
-    const data = zlib.deflateRawSync(raw, { level: 6 });
-    const crc = crc32(raw);
-
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 6);
-    local.writeUInt16LE(8, 8);
-    local.writeUInt16LE(0, 10);
-    local.writeUInt16LE(0, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(raw.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(0, 28);
-    localParts.push(local, nameBuf, data);
-
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0, 8);
-    central.writeUInt16LE(8, 10);
-    central.writeUInt16LE(0, 12);
-    central.writeUInt16LE(0, 14);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(raw.length, 24);
-    central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt16LE(0, 30);
-    central.writeUInt16LE(0, 32);
-    central.writeUInt16LE(0, 34);
-    central.writeUInt16LE(0, 36);
-    central.writeUInt32LE(0, 38);
-    central.writeUInt32LE(offset, 42);
-    centralParts.push(central, nameBuf);
-
-    offset += local.length + nameBuf.length + data.length;
-  }
-
-  const centralBuf = Buffer.concat(centralParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(files.length, 8);
-  eocd.writeUInt16LE(files.length, 10);
-  eocd.writeUInt32LE(centralBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
 function cmdKeygen(args) {
@@ -555,6 +476,13 @@ async function cmdPublishHost(args) {
   }
 }
 
+// Relay package URLs are immutable. Rebuilt files need distinct names, and
+// local filenames can contain spaces or characters unsupported by the Relay.
+function artifactName(name, sha256) {
+  const base = path.basename(name).replace(/[^A-Za-z0-9._+-]/g, '_').replace(/\.{2,}/g, '_');
+  return sha256.slice(0, 16) + '-' + base.slice(-160);
+}
+
 async function cmdPublishDesktop(args) {
   const key = loadOptionalSigningKey(getArg(args, '--key'));
   const transport = resolveRelayTransport(args, false);
@@ -591,9 +519,7 @@ async function cmdPublishDesktop(args) {
   const nativeSig = getArg(args, '--native-sig');
 
   const outDir = path.join(outRoot, 'desktop');
-  // Relay artifacts are immutable. A same-version rebuild needs a distinct URL.
-  const base = path.basename(srcFile).replace(/[^A-Za-z0-9._+-]/g, '_').replace(/\.{2,}/g, '_');
-  const fileName = sha256.slice(0, 16) + '-' + base.slice(-160);
+  const fileName = artifactName(srcFile, sha256);
 
   const manifestPath = path.join(outDir, 'manifest.json');
   let previous;
@@ -660,9 +586,7 @@ async function cmdPublishMobile(args) {
   const writeLocal = Boolean(outArg || transport.mode === 'none');
   const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
 
-  const mobilePkg = readJson(path.join(repoRoot, 'mobile/package.json'));
-  const version = getArg(args, '--version') || mobilePkg.version || '0.1.0';
-  const buildId = getArg(args, '--build-id') || defaultBuildId();
+  const { createZipBuffer, readBundleVersion } = await import('./web-bundle.mjs');
   const minNativeVersion = getArg(args, '--min-native') || '0.1.0';
   const notes = getArg(args, '--notes');
   const explicitBundle = getArg(args, '--bundle');
@@ -670,31 +594,35 @@ async function cmdPublishMobile(args) {
   const iosUrl = getArg(args, '--ios-url');
 
   const outDir = path.join(outRoot, 'mobile');
-  const safeVer = version.replace(/[^0-9A-Za-z._-]/g, '_');
-  const safeBuild = buildId.replace(/[^0-9A-Za-z._-]/g, '_');
   let bundleBytes;
-  let bundleFileName;
-
   if (explicitBundle) {
-    const src = path.resolve(explicitBundle);
-    bundleBytes = fs.readFileSync(src);
-    bundleFileName = path.basename(src);
+    bundleBytes = fs.readFileSync(path.resolve(explicitBundle));
   } else {
     const webDistDir = path.join(repoRoot, 'packages/web/dist');
     if (!fs.existsSync(path.join(webDistDir, 'index.html'))) {
       throw new Error('Build @pi-go/web first (`pnpm --filter @pi-go/web build`).');
     }
-    const zipEntries = [];
-    collectFilesRecursively(webDistDir, '', zipEntries);
-    const cleaned = zipEntries.map((e) => ({ ...e, path: e.path.replace(/^\/+/, '') }));
-    bundleBytes = createZipBuffer(cleaned);
-    bundleFileName = `pi-go-mobile-web-${safeVer}-${safeBuild}.zip`;
+    const files = [];
+    collectFilesRecursively(webDistDir, '', files);
+    bundleBytes = createZipBuffer(files);
   }
-
+  // Compare against the running Web build. Generating a new timestamp here
+  // would keep offering exactly the same update after every OTA restart.
+  const embedded = await readBundleVersion(bundleBytes);
+  const version = getArg(args, '--version') || embedded?.version || readJson(path.join(repoRoot, 'mobile/package.json')).version;
+  const buildId = getArg(args, '--build-id') || embedded?.buildId || process.env.PI_GO_BUILD_ID?.trim() || defaultBuildId();
+  if (embedded && (embedded.version !== version || embedded.buildId !== buildId)) {
+    throw new Error('Version or build ID differs from the embedded mobile Web build');
+  }
+  if (!embedded && !getArg(args, '--build-id') && !process.env.PI_GO_BUILD_ID?.trim()) {
+    console.warn('No version.json in the Web bundle. Supply --build-id from About to prevent repeat updates.');
+  }
+  const bundleSha = sha256Hex(bundleBytes);
+  const bundleFileName = artifactName(explicitBundle || `pi-go-mobile-web-${version}-${buildId}.zip`, bundleSha);
   const platforms = {
     'web-bundle': {
       url: `/updates/mobile/${bundleFileName}`,
-      sha256: sha256Hex(bundleBytes),
+      sha256: bundleSha,
       size: bundleBytes.byteLength
     }
   };
@@ -703,20 +631,13 @@ async function cmdPublishMobile(args) {
   if (apkArg) {
     const apkSrc = path.resolve(apkArg);
     const apkBytes = fs.readFileSync(apkSrc);
-    const apkName = path.basename(apkSrc);
+    const apkSha = sha256Hex(apkBytes);
+    const apkName = artifactName(apkSrc, apkSha);
     apkUpload = { name: apkName, bytes: apkBytes };
     platforms['android-apk'] = {
       url: `/updates/mobile/${apkName}`,
-      sha256: sha256Hex(apkBytes),
+      sha256: apkSha,
       size: apkBytes.byteLength
-    };
-  }
-
-  if (iosUrl) {
-    platforms['ios-store'] = {
-      url: iosUrl,
-      sha256: '0'.repeat(64),
-      size: 0
     };
   }
 
@@ -728,12 +649,16 @@ async function cmdPublishMobile(args) {
       buildId,
       publishedAt: new Date().toISOString(),
       minNativeVersion,
+      ...(iosUrl ? { iosStoreUrl: iosUrl } : {}),
       ...(notes ? { notes } : {}),
       artifact: platforms['web-bundle'],
       platforms
     },
     key
   );
+
+  const checked = validateRelayTrustedManifest(manifest, 'mobile');
+  if (!checked.ok) throw new Error(checked.error);
 
   if (writeLocal) {
     fs.mkdirSync(outDir, { recursive: true });

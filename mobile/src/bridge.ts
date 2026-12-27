@@ -2,7 +2,7 @@ import type { IdentityKeyPair } from '@pi-go/protocol';
 import {
   createMobileRelayUpdater,
   type MobileRelayUpdaterOptions,
-  type MobileUpdateInfo
+  type MobileRelayUpdater
 } from './updater.js';
 
 export * from './updater.js';
@@ -19,17 +19,13 @@ export interface MobileBridgeAdapters {
   updater?: MobileRelayUpdaterOptions;
 }
 
-export interface MobileNativeBridge {
+export interface MobileNativeBridge extends MobileRelayUpdater {
   readonly kind: 'mobile-capacitor';
   readonly deviceName: string;
   getOrCreateIdentity?: () => Promise<IdentityKeyPair>;
   scanQrCode?: () => Promise<string | null>;
   hapticTap?: () => void;
   defaultRelayUrl?: () => string;
-  checkAppUpdate: (relayUrl: string) => Promise<MobileUpdateInfo | null>;
-  downloadAppUpdate: (info: MobileUpdateInfo, onProgress?: (pct: number) => void) => Promise<void>;
-  installAppUpdateAndRestart: (info?: MobileUpdateInfo) => Promise<void>;
-  notifyAppReady: () => Promise<void>;
 }
 
 export function createMobileBridge(adapters: MobileBridgeAdapters = {}): MobileNativeBridge {
@@ -41,10 +37,7 @@ export function createMobileBridge(adapters: MobileBridgeAdapters = {}): MobileN
     scanQrCode: adapters.scanQrCode,
     hapticTap: adapters.hapticTap,
     defaultRelayUrl: adapters.defaultRelayUrl,
-    checkAppUpdate: updater.checkAppUpdate,
-    downloadAppUpdate: updater.downloadAppUpdate,
-    installAppUpdateAndRestart: updater.installAppUpdateAndRestart,
-    notifyAppReady: updater.notifyAppReady
+    ...updater
   };
 }
 

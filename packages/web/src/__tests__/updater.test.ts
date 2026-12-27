@@ -21,6 +21,16 @@ function makeBridge(overrides: Partial<PlatformBridge> = {}): PlatformBridge {
 }
 
 describe('@pi-go/web client self-updater', () => {
+  it('rejects malformed metadata before it reaches the update card', async () => {
+    for (const invalid of [{ notes: { text: 'new' } }, { buildId: [] }, { version: 42 }, { version: ' ' }]) {
+      const result = await runClientUpdateCheck({
+        bridge: makeBridge(), relayUrl: 'https://relay.test', onStatus: vi.fn(),
+        fetchImpl: async () => Response.json({ version: '2.0.0', buildId: 'web', ...invalid })
+      });
+      expect(result).toMatchObject({ phase: 'error', failureStage: 'check', notes: undefined });
+    }
+  });
+
   it('leaves a stalled Web check and allows the next check to succeed', async () => {
     vi.useFakeTimers();
     try {

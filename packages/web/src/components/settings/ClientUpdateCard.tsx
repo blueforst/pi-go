@@ -33,7 +33,9 @@ function details(status: ClientUpdateStatus): string {
     return '发现更新后自动下载并校验，确认后安装。';
   }
   if (status.platform === 'mobile-capacitor') {
-    return status.phase === 'native_required' ? '请升级原生客户端。' : '启动失败时会自动回退到上一版本。';
+    if (status.phase !== 'native_required') return '启动失败时会自动回退到上一版本。';
+    const version = status.minNativeVersion ? '至 v' + status.minNativeVersion + ' 或更高版本' : '';
+    return '请升级原生客户端' + version + '。' + (status.downloadUrl ? '' : '此 Relay 未提供安装链接。');
   }
   return '发现更新后可刷新页面加载新版本。';
 }
@@ -92,7 +94,7 @@ export function ClientUpdateCard() {
           <button type="button" onClick={() => void applyClientUpdate()}
             className="w-full h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable bg-[var(--dsh-accent)]">
             {phase === 'native_required' ? <ArrowCircleDown size={15} /> : <ArrowCircleUp size={15} weight="fill" />}
-            {phase === 'native_required' ? '下载新版本安装包' : action}
+            {phase === 'native_required' ? (status.nativeInfo?.mode === 'external' ? '前往应用商店' : '下载新版本安装包') : action}
           </button>
         )}
       </div>
