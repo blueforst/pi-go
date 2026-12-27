@@ -61,10 +61,10 @@ function releaseFixture() {
 function setup(managedBySupervisor = true, intercept?: (url: string, options?: RequestInit) => Promise<Response> | undefined) {
   const { bytes, manifest } = releaseFixture();
   const restart = vi.fn();
-  const state = { active: 0, published: true, piUpdating: false, buildId: manifest.payload.buildId, blocker: '' };
+  const state = { active: 0, published: true, piUpdating: false, buildId: manifest.payload.buildId, blocker: '', auto: true };
   const updater = new HostUpdater({
     configDir: root, getRelayUrl: () => 'https://relay.test', getTrustedPublicKeys: () => [],
-    getAutoUpdate: () => true, isRelayTrusted: () => true, managedBySupervisor,
+    getAutoUpdate: () => state.auto, isRelayTrusted: () => true, managedBySupervisor,
     getActiveWorkerCount: () => state.active, isPiUpdating: () => state.piUpdating,
     getRestartBlocker: () => state.blocker,
     currentIdentity: { version: '1.0.0', buildId: 'old' },
@@ -168,6 +168,69 @@ it('rejects late responses from a previous Host lifetime after restarting', asyn
   await vi.advanceTimersByTimeAsync(100);
   expect(updater.getStatus()).toMatchObject({ state: 'staged', stagedBuildId: 'next' });
   expect(restart).not.toHaveBeenCalled();
+  updater.stop();
+});
+
+it.each(['checking', 'downloading', 'waiting_idle', 'restarting'])(
+  'honors disabling automatic updates while %s without deleting the staged build', async phase => {
+    let disabled = false;
+    const { updater, state, restart } = setup(true, () => {
+      if (!disabled && updater.getStatus().state === phase) disable();
+      return undefined;
+    });
+    function disable() {
+      disabled = true;
+      state.auto = false;
+      updater.onConfigChanged();
+    }
+    if (phase === 'waiting_idle') state.active = 1;
+    await updater.checkForUpdate();
+    if (phase === 'waiting_idle' || phase === 'restarting') {
+      expect(updater.getStatus().state).toBe(phase);
+      disable();
+    }
+    state.active = 0;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(updater.getStatus()).toMatchObject({ autoUpdate: false, state: 'staged', stagedBuildId: 'next' });
+    expect(updater.releases.load().pending).toBeUndefined();
+    expect(restart).not.toHaveBeenCalled();
+    state.auto = true;
+    updater.onConfigChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(restart).toHaveBeenCalledOnce();
+    updater.stop();
+  }
+);
+
+it('keeps an explicit install request across a settings change and a manual refresh', async () => {
+  const { updater, state, restart } = setup();
+  state.active = 1;
+  await updater.applyStagedUpdate();
+  state.auto = false;
+  updater.onConfigChanged();
+  expect((await updater.checkForUpdate({ applyIfAvailable: false })).state).toBe('waiting_idle');
+  state.active = 0;
+  await vi.advanceTimersByTimeAsync(300);
+  expect(restart).toHaveBeenCalledOnce();
+  updater.stop();
+});
+
+it('lets Relay take over a local automatic wait and requires explicit dispatch even in auto mode', async () => {
+  const { updater, state, restart } = setup();
+  state.active = 1;
+  await updater.checkForUpdate();
+  expect(updater.getStatus().state).toBe('waiting_idle');
+  updater.setRelayPolicy({
+    hostUpdateMode: 'auto', rolloutStrategy: 'rolling', pauseOnRollback: true,
+    piAutoUpdate: false, updatedAt: new Date().toISOString()
+  });
+  state.active = 0;
+  expect((await updater.checkForUpdate()).state).toBe('staged');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(restart).not.toHaveBeenCalled();
+  await updater.checkForUpdate({ applyIfAvailable: true });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(restart).toHaveBeenCalledOnce();
   updater.stop();
 });
 

@@ -85,6 +85,8 @@ export interface HostUpdaterOptions {
   fetchImpl?: typeof fetch;
 }
 
+type RestartIntent = 'local-auto' | 'explicit' | 'forced';
+
 export class HostUpdater {
   readonly releases: ReleaseStateManager;
   private readonly opts: HostUpdaterOptions;
@@ -100,6 +102,7 @@ export class HostUpdater {
   private lastCheckedAt?: string;
   private lastError?: string;
   private waitingReason?: string;
+  private pendingRestart?: RestartIntent;
   private relayPolicy: RelayHubPolicy | null = null;
 
   private inFlightCheck: Promise<HostUpdateStatus> | null = null;
@@ -140,6 +143,7 @@ export class HostUpdater {
 
   setRelayPolicy(policy: RelayHubPolicy | null): void {
     this.relayPolicy = policy ? { ...policy } : null;
+    this.cancelDisallowedRestart();
     if (this.canTrustUpdates() && this.state === 'disabled') {
       this.state = 'idle';
     }
@@ -206,7 +210,7 @@ export class HostUpdater {
           }
           return;
         }
-        void this.checkForUpdate({ applyIfAvailable: this.opts.getAutoUpdate() });
+        void this.checkForUpdate();
       }, pollMs);
       this.pollTimer.unref();
     }
@@ -221,17 +225,10 @@ export class HostUpdater {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
-    if (this.idleTimer) {
-      clearInterval(this.idleTimer);
-      this.idleTimer = null;
-    }
-    if (this.restartTimer) {
-      clearTimeout(this.restartTimer);
-      this.restartTimer = null;
-    }
   }
 
   onConfigChanged(): void {
+    this.cancelDisallowedRestart();
     const canTrust = this.canTrustUpdates();
     if (!canTrust && this.state === 'idle') {
       this.state = 'disabled';
@@ -245,7 +242,7 @@ export class HostUpdater {
       this.state === 'staged' &&
       this.managedBySupervisor
     ) {
-      void this.applyStagedUpdate({ force: false });
+      void this.checkRelease('local-auto', this.stagedSlot);
       return;
     }
     this.emitStatus();
@@ -267,47 +264,56 @@ export class HostUpdater {
 
     if (this.stagedSlot && this.stagedSlot.version === version && this.stagedSlot.buildId === buildId) {
       if (this.isEffectiveAutoUpdateEnabled() && this.managedBySupervisor && this.state === 'staged') {
-        void this.applyStagedUpdate({ force: false });
+        void this.checkRelease('local-auto', this.stagedSlot);
       }
       return;
     }
-    void this.checkForUpdate({ applyIfAvailable: this.isEffectiveAutoUpdateEnabled() });
+    void this.checkForUpdate();
   }
 
   checkForUpdate(options: { applyIfAvailable?: boolean; force?: boolean } = {}): Promise<HostUpdateStatus> {
-    // Keep an outstanding idle wait tied to the exact build that was requested.
+    // Keep outstanding waits tied to their original build and authority.
+    // Relay-managed Hosts may check locally but only install on request.
     const waiting = this.state === 'waiting_idle' ? this.stagedSlot : null;
-    const apply = Boolean(waiting) || (options.applyIfAvailable ?? this.isEffectiveAutoUpdateEnabled());
-    return this.checkRelease(apply, Boolean(options.force), waiting);
+    let intent = waiting ? this.pendingRestart : undefined;
+    if (options.applyIfAvailable) intent = options.force ? 'forced' : 'explicit';
+    else if (!waiting && options.applyIfAvailable === undefined && !this.relayPolicy && this.opts.getAutoUpdate()) {
+      intent = 'local-auto';
+    }
+    return this.checkRelease(intent, waiting, options.force);
   }
 
   applyStagedUpdate(options: { force?: boolean } = {}): Promise<HostUpdateStatus> {
     // Revalidate the manifest before an explicit or deferred install. The
     // release could have been withdrawn or superseded during a long task.
-    return this.checkRelease(true, Boolean(options.force), this.stagedSlot);
+    return this.checkRelease(options.force ? 'forced' : 'explicit', this.stagedSlot);
   }
 
-  private async checkRelease(apply: boolean, force: boolean, expected: HostReleaseSlot | null): Promise<HostUpdateStatus> {
+  private async checkRelease(
+    intent: RestartIntent | undefined, expected: HostReleaseSlot | null, forceCheck = false
+  ): Promise<HostUpdateStatus> {
     if (this.stopped || this.state === 'restarting' || this.releases.load().readError) return this.getStatus();
     const { signal } = this.lifetime;
     if (!this.inFlightCheck) {
-      this.inFlightCheck = this.runCheckForUpdate(force, signal).finally(() => {
+      this.inFlightCheck = this.runCheckForUpdate(forceCheck || intent === 'forced', signal).finally(() => {
         if (!signal.aborted) this.inFlightCheck = null;
       });
     }
     await this.inFlightCheck;
     if (signal.aborted) return this.getStatus();
     const slot = this.stagedSlot;
-    if (!apply || !slot || this.state !== 'staged') return this.getStatus();
+    if (!intent || !slot || this.state !== 'staged') return this.getStatus();
     if (expected && (expected.version !== slot.version || expected.buildId !== slot.buildId || expected.sha256 !== slot.sha256)) {
+      this.clearRestart();
       this.lastError = '更新清单已变更，已取消原切换请求，请确认新版本';
       this.emitStatus();
       return this.getStatus();
     }
-    return this.scheduleRestart(force);
+    return this.scheduleRestart(intent);
   }
 
   private resetAvailable(): void {
+    this.clearRestart();
     this.stagedSlot = null;
     this.availableVersion = undefined;
     this.availableBuildId = undefined;
@@ -526,29 +532,52 @@ export class HostUpdater {
     return this.opts.getRestartBlocker?.();
   }
 
-  private canRestart(slot: HostReleaseSlot, force: boolean): boolean {
+  private restartAllowed(slot: HostReleaseSlot, intent: RestartIntent): boolean {
+    if (intent === 'forced') return true;
+    if (intent === 'local-auto' && (this.relayPolicy || !this.opts.getAutoUpdate())) return false;
+    return this.relayPolicy?.pausedReleaseId !== slot.releaseId && this.relayPolicy?.hostUpdateMode !== 'paused';
+  }
+
+  private cancelDisallowedRestart(): void {
+    if (!this.stagedSlot || !this.pendingRestart || this.restartAllowed(this.stagedSlot, this.pendingRestart)) return;
+    if (this.state !== 'waiting_idle' && !this.restartTimer) return;
+    this.clearRestart();
+    this.state = 'staged';
+  }
+
+  private clearRestart(): void {
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    if (this.idleTimer) clearInterval(this.idleTimer);
+    this.restartTimer = null;
+    this.idleTimer = null;
+    this.pendingRestart = undefined;
+    this.waitingReason = undefined;
+  }
+
+  private canRestart(slot: HostReleaseSlot, intent: RestartIntent): boolean {
     if (this.stopped || this.stagedSlot !== slot) return false;
     if (!this.managedBySupervisor) {
       this.lastError = '单进程模式无法自动重启，请先以 supervisor 模式启动宿主机';
-    } else if (!force && (this.relayPolicy?.pausedReleaseId === slot.releaseId ||
-                          this.relayPolicy?.hostUpdateMode === 'paused')) {
-      this.lastError = 'Relay 已暂停此版本的更新';
+    } else if (!this.restartAllowed(slot, intent)) {
+      this.lastError = intent === 'local-auto' ? undefined : 'Relay 已暂停此版本的更新';
     } else {
-      this.waitingReason = force ? undefined : this.restartBlocker();
+      this.pendingRestart = intent;
+      this.waitingReason = intent === 'forced' ? undefined : this.restartBlocker();
       if (!this.waitingReason) return true;
       this.state = 'waiting_idle';
       this.ensureIdleWaitTimer();
       this.emitStatus();
       return false;
     }
+    this.clearRestart();
     this.state = 'staged';
     this.emitStatus();
     return false;
   }
 
-  private scheduleRestart(force: boolean): HostUpdateStatus {
+  private scheduleRestart(intent: RestartIntent): HostUpdateStatus {
     const slot = this.stagedSlot;
-    if (!slot || this.restartTimer || !this.canRestart(slot, force)) return this.getStatus();
+    if (!slot || this.restartTimer || !this.canRestart(slot, intent)) return this.getStatus();
     this.state = 'restarting';
     this.lastError = undefined;
     this.emitStatus();
@@ -557,7 +586,7 @@ export class HostUpdater {
       this.restartTimer = null;
       // A new prompt may have arrived while the RPC acknowledgement was in flight.
       // Persist pending only at the last idle check, immediately before stopping.
-      if (!this.canRestart(slot, force)) return;
+      if (!this.canRestart(slot, intent)) return;
       try {
         const prevState = this.releases.loadForUpdate();
         if (prevState.pending) throw new Error('另一版本正在等待启动确认，请稍后重试');
@@ -597,7 +626,7 @@ export class HostUpdater {
           clearInterval(this.idleTimer);
           this.idleTimer = null;
         }
-        void this.applyStagedUpdate({ force: false });
+        void this.checkRelease(this.pendingRestart, this.stagedSlot);
       } else if (reason !== this.waitingReason) {
         this.waitingReason = reason;
         this.emitStatus();

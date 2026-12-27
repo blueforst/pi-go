@@ -717,7 +717,7 @@ export class PiGoHostDaemon {
               st.state === 'restarting'
                 ? `正在重启切换至 v${st.stagedVersion} (${st.stagedBuildId})`
                 : st.state === 'waiting_idle'
-                  ? `已就绪 v${st.stagedVersion}，等待 ${st.activeWorkerCount} 个会话空闲后重启`
+                  ? `已就绪 v${st.stagedVersion}，${st.waitingReason || '等待宿主机空闲后重启'}`
                   : st.state === 'staged'
                     ? `新版本 v${st.stagedVersion} 已下载并暂存`
                     : `已是最新 v${st.currentVersion} (${st.currentBuildId})`;
@@ -736,7 +736,7 @@ export class PiGoHostDaemon {
                 st.state === 'restarting'
                   ? `正在切换至 v${st.stagedVersion} 并重启`
                   : st.state === 'waiting_idle'
-                    ? `等待 ${st.activeWorkerCount} 个活跃会话空闲后自动切换`
+                    ? st.waitingReason || '等待宿主机空闲后自动切换'
                     : `当前状态: ${st.state}`
             });
           }
@@ -1490,7 +1490,7 @@ export class PiGoHostDaemon {
           autoUpdate: nextConfig.autoUpdate
         };
         if (autoUpdateChanged) {
-          queueMicrotask(() => this.updater.onConfigChanged());
+          this.updater.onConfigChanged();
         }
         return {
           titleSummaryModel: this.config.titleSummaryModel || '',
