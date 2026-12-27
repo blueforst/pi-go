@@ -91,6 +91,8 @@ export interface HostUpdateStatus {
   availableNotes?: string;
   stagedVersion?: string;
   stagedBuildId?: string;
+  /** Why a staged Host cannot restart yet. No session or device details. */
+  waitingReason?: string;
   lastCheckedAt?: string;
   lastError?: string;
   rollbackFrom?: string;

@@ -38,6 +38,18 @@ describe('Host update and Pi runtime isolation', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it('explains deferred restarts, including for hosts that do not send a reason', async () => {
+    const waiting: HostUpdateStatus = { ...status, stagedVersion: '2', state: 'waiting_idle' };
+    const waitingReason = '有附件尚未发送';
+    vi.spyOn(wire, 'rpc').mockResolvedValueOnce({ ...waiting, waitingReason }).mockResolvedValueOnce(waiting);
+    await state().applyHostUpdate();
+    expect(state().hostUpdate?.waitingReason).toBe(waitingReason);
+    expect(toast).toHaveBeenLastCalledWith(expect.stringContaining(waitingReason));
+    await state().applyHostUpdate();
+    expect(state().hostUpdate?.waitingReason).toBeUndefined();
+    expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('空闲后'));
+  });
+
   it('will not send an install or change settings on another Host during a switch', async () => {
     vi.spyOn(wire, 'targetHostId', 'get').mockReturnValue('host-b');
     const rpc = vi.spyOn(wire, 'rpc').mockRejectedValue(new Error('wrong host'));

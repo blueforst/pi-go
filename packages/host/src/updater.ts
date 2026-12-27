@@ -74,6 +74,7 @@ export interface HostUpdaterOptions {
   getAutoUpdate: () => boolean;
   getActiveWorkerCount: () => number;
   isPiUpdating?: () => boolean;
+  getRestartBlocker?: () => string | undefined;
   managedBySupervisor?: boolean;
   currentIdentity?: HostReleaseIdentity;
   pollIntervalMs?: number;
@@ -98,6 +99,7 @@ export class HostUpdater {
   private stagedSlot: HostReleaseSlot | null = null;
   private lastCheckedAt?: string;
   private lastError?: string;
+  private waitingReason?: string;
   private relayPolicy: RelayHubPolicy | null = null;
 
   private inFlightCheck: Promise<HostUpdateStatus> | null = null;
@@ -171,6 +173,7 @@ export class HostUpdater {
       ...(this.availableBuildId ? { availableBuildId: this.availableBuildId } : {}),
       ...(this.availableNotes ? { availableNotes: this.availableNotes } : {}),
       ...(this.stagedSlot ? { stagedVersion: this.stagedSlot.version, stagedBuildId: this.stagedSlot.buildId } : {}),
+      ...(effectiveState === 'waiting_idle' && this.waitingReason ? { waitingReason: this.waitingReason } : {}),
       ...(this.lastCheckedAt ? { lastCheckedAt: this.lastCheckedAt } : {}),
       ...(lastError ? { lastError } : {}),
       ...(releaseState.rollbackFrom ? { rollbackFrom: releaseState.rollbackFrom } : {}),
@@ -517,8 +520,10 @@ export class HostUpdater {
     }
   }
 
-  private busy(): boolean {
-    return this.opts.getActiveWorkerCount() > 0 || Boolean(this.opts.isPiUpdating?.());
+  private restartBlocker(): string | undefined {
+    if (this.opts.isPiUpdating?.()) return '正在更新 Pi 内核';
+    if (this.opts.getActiveWorkerCount() > 0) return '正在处理会话或等待扩展确认';
+    return this.opts.getRestartBlocker?.();
   }
 
   private canRestart(slot: HostReleaseSlot, force: boolean): boolean {
@@ -528,13 +533,13 @@ export class HostUpdater {
     } else if (!force && (this.relayPolicy?.pausedReleaseId === slot.releaseId ||
                           this.relayPolicy?.hostUpdateMode === 'paused')) {
       this.lastError = 'Relay 已暂停此版本的更新';
-    } else if (!force && this.busy()) {
+    } else {
+      this.waitingReason = force ? undefined : this.restartBlocker();
+      if (!this.waitingReason) return true;
       this.state = 'waiting_idle';
       this.ensureIdleWaitTimer();
       this.emitStatus();
       return false;
-    } else {
-      return true;
     }
     this.state = 'staged';
     this.emitStatus();
@@ -586,12 +591,16 @@ export class HostUpdater {
         }
         return;
       }
-      if (!this.busy()) {
+      const reason = this.restartBlocker();
+      if (!reason) {
         if (this.idleTimer) {
           clearInterval(this.idleTimer);
           this.idleTimer = null;
         }
         void this.applyStagedUpdate({ force: false });
+      } else if (reason !== this.waitingReason) {
+        this.waitingReason = reason;
+        this.emitStatus();
       }
     }, interval);
     this.idleTimer.unref();

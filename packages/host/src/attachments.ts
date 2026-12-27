@@ -69,6 +69,14 @@ export class AttachmentStore {
     this.retained = new RetainedAttachments(this.root);
   }
 
+  // Upload IDs and restored draft references only exist in this process.
+  // An abandoned draft must not hold a rolling update indefinitely.
+  hasPendingUploads(now = Date.now()): boolean {
+    if (this.claiming.size || this.waitingForSpace.size) return true;
+    for (const upload of this.pending.values()) if (now - upload.touched < PENDING_MS) return true;
+    return this.retained.hasPendingSince(now - PENDING_MS, now);
+  }
+
   start() {
     if (this.timer) return;
     if (fs.existsSync(this.root)) this.sweep();
@@ -389,7 +397,9 @@ export class AttachmentStore {
             upload.dir = finalDir;
           }
         }
-        for (const id of ids) this.pending.delete(id);
+        for (const id of ids) {
+          if (!this.pending.delete(id)) this.retained.submitted(id);
+        }
         return { message: attachmentPrompt(text, files), ...(images.length ? { images } : {}) };
       });
     } finally {

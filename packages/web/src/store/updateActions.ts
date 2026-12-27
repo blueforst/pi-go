@@ -19,7 +19,9 @@ function updateNotice(status: HostUpdateStatus): string {
     case 'available': return `宿主机可更新至 ${target}`;
     case 'downloading': return `正在下载宿主机 ${target}`;
     case 'staged': return `宿主机 ${target} 已下载并通过验证`;
-    case 'waiting_idle': return '宿主机新版本已就绪，将在当前会话空闲后自动重启切换';
+    case 'waiting_idle': return status.waitingReason
+      ? `宿主机 ${target} 已就绪，${status.waitingReason}`
+      : '宿主机新版本已就绪，将在空闲后自动重启切换';
     case 'restarting': return `宿主机正在切换到 ${target} 并重启…`;
     case 'disabled': return status.lastError || '宿主机未启用自动更新';
     case 'error': return status.lastError || '检查宿主机更新失败';

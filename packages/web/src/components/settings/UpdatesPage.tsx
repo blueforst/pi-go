@@ -49,7 +49,7 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
     available: '发现新版本',
     downloading: '正在下载并验签…',
     staged: '新版本已就绪',
-    waiting_idle: '已就绪 · 等待会话空闲后自动重启',
+    waiting_idle: '已就绪 · 等待自动重启',
     restarting: '正在切换版本并重启…',
     error: '更新异常'
   };
@@ -157,6 +157,10 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
                       版本 <code className="font-mono">{hostUpdate.rollbackFrom}</code> 上次启动失败，Supervisor 已自动回滚至当前稳定版本。
                     </span>
                   </div>
+                )}
+
+                {hostUpdate.state === 'waiting_idle' && hostUpdate.waitingReason && (
+                  <div className="text-xs dsh-text-sec">{hostUpdate.waitingReason}</div>
                 )}
 
                 {hostUpdate.lastError && (

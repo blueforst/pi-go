@@ -3,6 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRelayManifest, sha256Hex, utf8ToBytes } from '@pi-go/protocol';
+import { PiGoHostDaemon } from '../daemon.js';
+import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
+import { PiConfigManager } from '../pi-config.js';
+import { HostStore } from '../store.js';
 import { runHostSupervisor, type SupervisorEvent } from '../supervisor.js';
 import { packTarGz } from '../tarball.js';
 import { HostUpdater, ReleaseStateManager } from '../updater.js';
@@ -43,7 +47,7 @@ it.each([
   expect(releases.load().rollbackFrom).toBe(pending.releaseId);
 });
 
-function setup(managedBySupervisor = true, intercept?: (url: string, options?: RequestInit) => Promise<Response> | undefined) {
+function releaseFixture() {
   vi.useFakeTimers();
   vi.stubEnv('PI_GO_UPDATE_REQUIRE_SIGNED', '');
   const bytes = packTarGz([{ path: 'entry.mjs', content: utf8ToBytes('process.exit(0)') }]);
@@ -51,12 +55,18 @@ function setup(managedBySupervisor = true, intercept?: (url: string, options?: R
     schemaVersion: 1, target: 'host', version: '2.0.0', buildId: 'next', publishedAt: new Date().toISOString(),
     artifact: { url: '/updates/host/bundle.tar.gz', sha256: sha256Hex(bytes), size: bytes.length }
   });
+  return { bytes, manifest };
+}
+
+function setup(managedBySupervisor = true, intercept?: (url: string, options?: RequestInit) => Promise<Response> | undefined) {
+  const { bytes, manifest } = releaseFixture();
   const restart = vi.fn();
-  const state = { active: 0, published: true, piUpdating: false, buildId: manifest.payload.buildId };
+  const state = { active: 0, published: true, piUpdating: false, buildId: manifest.payload.buildId, blocker: '' };
   const updater = new HostUpdater({
     configDir: root, getRelayUrl: () => 'https://relay.test', getTrustedPublicKeys: () => [],
     getAutoUpdate: () => true, isRelayTrusted: () => true, managedBySupervisor,
     getActiveWorkerCount: () => state.active, isPiUpdating: () => state.piUpdating,
+    getRestartBlocker: () => state.blocker,
     currentIdentity: { version: '1.0.0', buildId: 'old' },
     pollIntervalMs: 0, idleWaitPollMs: 100, restartDelayMs: 50, onRequestRestart: restart,
     fetchImpl: async (url, options) => intercept?.(String(url), options) ?? (String(url).endsWith('.json')
@@ -67,6 +77,58 @@ function setup(managedBySupervisor = true, intercept?: (url: string, options?: R
   });
   return { updater, state, restart };
 }
+
+it('protects a prompt during cold lookup, a pending upload and a damaged session across the restart deadline', async () => {
+  const { bytes, manifest } = releaseFixture();
+  const store = new HostStore(path.join(root, 'host'));
+  store.loadOrCreateConfig({ relayUrl: 'https://relay.test', relaySecret: 'local-test' });
+  const ws = store.addWorkspace(root, 'ws');
+  const indexer = new ReadOnlySessionIndexer(path.join(root, 'sessions'));
+  const file = indexer.createSessionFile('first', root);
+  let proceed!: () => void;
+  const hold = new Promise<void>(resolve => { proceed = resolve; });
+  vi.spyOn(indexer, 'withSessionLookup').mockImplementationOnce(async (_id, run) => {
+    await hold;
+    return run();
+  });
+  const exit = vi.fn();
+  const host = new PiGoHostDaemon({
+    store, indexer, managedBySupervisor: true, forceMockPi: true, onUpdateExit: exit,
+    currentReleaseIdentity: { version: '1.0.0', buildId: 'old' },
+    piConfig: new PiConfigManager(path.join(root, 'agent')),
+    fetchImpl: async url => String(url).endsWith('.json') ? Response.json(manifest) : new Response(Buffer.from(bytes))
+  });
+  const status = () => host.updater.getStatus();
+  try {
+    expect((await host.updater.applyStagedUpdate()).state).toBe('restarting');
+    const pending = host['dispatchRpc']({
+      id: 'send', method: 'sessions.prompt', params: { sessionId: 'first', text: 'hello' }
+    });
+    await vi.advanceTimersByTimeAsync(260);
+    expect(status()).toMatchObject({ state: 'waiting_idle', activeWorkerCount: 0 });
+    expect(status().waitingReason).toContain('会话');
+    const params = { target: { workspaceId: ws.id }, name: 'draft', size: 0, sha256: sha256Hex(new Uint8Array()) };
+    const upload = await host['dispatchRpc']({ id: 'begin', method: 'attachments.begin', params }) as { uploadId: string };
+    proceed();
+    await expect(pending).resolves.toMatchObject({ disposition: 'started' });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(status().waitingReason).toContain('附件');
+    const saved = fs.readFileSync(file);
+    fs.writeFileSync(file, '');
+    await host['dispatchRpc']({ id: 'cancel', method: 'attachments.cancel', params: upload });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(status().waitingReason).toContain('会话文件');
+    expect(exit).not.toHaveBeenCalled();
+    expect(host.updater.releases.load().pending).toBeUndefined();
+    fs.writeFileSync(file, saved);
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(exit).toHaveBeenCalledOnce();
+    expect(host.updater.releases.load().pending?.buildId).toBe('next');
+  } finally {
+    proceed();
+    await host.stop();
+  }
+});
 
 it('cancels a partial package on stop without writing it or scheduling a restart', async () => {
   const cancel = vi.fn();
@@ -121,6 +183,25 @@ it('rechecks idle status at the actual restart and switches once after the new j
   await vi.advanceTimersByTimeAsync(300);
   expect(restart).toHaveBeenCalledTimes(1);
   expect(updater.releases.load().pending?.buildId).toBe('next');
+  updater.stop();
+});
+
+it('updates the waiting reason while an upload finishes and rechecks a withdrawn release before exit', async () => {
+  const { updater, state, restart } = setup();
+  expect((await updater.applyStagedUpdate()).state).toBe('restarting');
+  state.blocker = 'upload';
+  await vi.advanceTimersByTimeAsync(150);
+  expect(updater.getStatus()).toMatchObject({ state: 'waiting_idle', waitingReason: 'upload', activeWorkerCount: 0 });
+  state.blocker = 'writing';
+  await vi.advanceTimersByTimeAsync(100);
+  expect(updater.getStatus().waitingReason).toBe('writing');
+  state.published = false;
+  state.blocker = '';
+  await vi.advanceTimersByTimeAsync(300);
+  expect(restart).not.toHaveBeenCalled();
+  expect(updater.releases.load().pending).toBeUndefined();
+  expect(updater.getStatus().waitingReason).toBeUndefined();
+  expect(updater.getStatus().stagedVersion).toBeUndefined();
   updater.stop();
 });
 

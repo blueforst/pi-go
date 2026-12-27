@@ -123,6 +123,13 @@ function rawDataToUint8Array(data: RawData): Uint8Array {
   return new Uint8Array(data);
 }
 
+// These operations can yield before starting Pi or acquiring a worker
+// reservation, for example while looking up a session on a slow disk.
+const RESTART_SENSITIVE = new Set<ClientRpcRequest['method']>([
+  'sessions.create', 'sessions.prompt', 'sessions.rename', 'sessions.fork', 'sessions.rewind',
+  'sessions.delete', 'sessions.setModel', 'sessions.compact', 'workspaces.gitCheckout', 'attachments.begin'
+]);
+
 export class PiGoHostDaemon {
   readonly store: HostStore;
   readonly piConfig: PiConfigManager;
@@ -151,6 +158,7 @@ export class PiGoHostDaemon {
   private readonly startedAt = new Date().toISOString();
   private cachedPiInfo: PiRuntimeInfo | null = null;
   private piUpdating = false;
+  private pendingWrites = 0;
   private piInfoSequence = 0;
   private lastReportedWorkerCount = -1;
 
@@ -244,6 +252,11 @@ export class PiGoHostDaemon {
       getAutoUpdate: () => this.isAutoUpdateEnabled(),
       getActiveWorkerCount: () => this.pool.busyWorkerCount,
       isPiUpdating: () => this.piUpdating,
+      getRestartBlocker: () => {
+        if (this.pendingWrites) return '正在保存会话或工作区变更';
+        if (this.attachments.hasPendingUploads()) return '有附件尚未发送，发送、移除或过期后继续';
+        return this.pool.restartBlocker();
+      },
       managedBySupervisor: opts.managedBySupervisor,
       currentIdentity: opts.currentReleaseIdentity,
       pollIntervalMs: opts.updatePollIntervalMs,
@@ -1284,10 +1297,16 @@ export class PiGoHostDaemon {
 
   private async dispatchRpc(req: ClientRpcRequest, device = 'local'): Promise<unknown> {
     if (req.method === 'sessions.operation') return this.operations.status(device, req.params.operationId);
-    if (req.method === 'sessions.create' || req.method === 'sessions.prompt') {
-      return this.operations.execute(device, req, () => this.runRpc(req, device));
+    const writing = RESTART_SENSITIVE.has(req.method);
+    if (writing) this.pendingWrites++;
+    try {
+      if (req.method === 'sessions.create' || req.method === 'sessions.prompt') {
+        return await this.operations.execute(device, req, () => this.runRpc(req, device));
+      }
+      return await this.runRpc(req, device);
+    } finally {
+      if (writing) this.pendingWrites--;
     }
-    return this.runRpc(req, device);
   }
 
   private async runRpc(req: ClientRpcRequest, device: string): Promise<unknown> {

@@ -17,6 +17,7 @@ interface Retained {
   target: string;
   owner: string;
   expires: number;
+  pendingSince?: number;
   fd: null;
 }
 
@@ -42,6 +43,16 @@ export class RetainedAttachments {
   constructor(private readonly root: string) {}
 
   clear() { this.references.clear(); }
+  hasPendingSince(since: number, now: number): boolean {
+    for (const item of this.references.values()) {
+      if (item.pendingSince !== undefined && item.pendingSince > since && item.expires > now) return true;
+    }
+    return false;
+  }
+  submitted(id: string) {
+    const item = this.references.get(id);
+    if (item) item.pendingSince = undefined;
+  }
   discardTarget(key: string) {
     for (const [id, item] of this.references) if (item.target === key) this.references.delete(id);
   }
@@ -94,7 +105,7 @@ export class RetainedAttachments {
     await verifyAttachmentFile(this.root, dir, file, record.sha256);
     const uploadId = 'ref-' + randomBytes(18).toString('base64url');
     return {
-      dir, owner, expires, target: 'session:' + sessionId, expected: record.sha256, fd: null,
+      dir, owner, expires, pendingSince: Date.now(), target: 'session:' + sessionId, expected: record.sha256, fd: null,
       file: { uploadId, name: file.name, path: local, size: file.size, imageType: record.imageType }
     };
   }

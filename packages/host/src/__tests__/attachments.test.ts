@@ -42,6 +42,24 @@ afterEach(() => {
 });
 
 describe('verified chat attachments', () => {
+  it('holds an update only while unsubmitted uploads are current or a claim is in progress', async () => {
+    const { uploadId } = await start(Buffer.alloc(0));
+    expect(store.hasPendingUploads()).toBe(true);
+    store.finish(device, uploadId);
+    expect(store.hasPendingUploads()).toBe(true);
+    const expiry = Date.now() + 30 * 60_000;
+    expect(store.hasPendingUploads(expiry)).toBe(false);
+    await store.withVerified(device, target, '', [uploadId], false, publish => {
+      publish();
+      expect(store.hasPendingUploads(expiry)).toBe(true);
+    });
+    expect(store.hasPendingUploads()).toBe(false);
+    const next = await start(Buffer.alloc(0));
+    expect(store.hasPendingUploads()).toBe(true);
+    store.cancel(device, next.uploadId);
+    expect(store.hasPendingUploads()).toBe(false);
+  });
+
   it('rejects incomplete, out-of-order and oversized chunks and can resume after a lost receipt', async () => {
     const bytes = randomBytes(ATTACHMENT_CHUNK_BYTES + 155);
     const { uploadId } = await start(bytes);
@@ -163,6 +181,8 @@ describe('verified chat attachments', () => {
     store = new AttachmentStore(root);
     store.start();
     const [copy] = (await store.retained.restore(device, 'fork', first.message, true))!;
+    expect(store.hasPendingUploads()).toBe(true);
+    expect(store.hasPendingUploads(Date.now() + 30 * 60_000)).toBe(false);
     expect(copy?.uploadId).not.toBe(upload.uploadId);
     expect(copy?.path).toBe(upload.path);
     const ids = [copy!.uploadId];
@@ -171,6 +191,7 @@ describe('verified chat attachments', () => {
     await expect(store.claim(device, target, '', ids, false)).rejects.toThrow();
     await expect(store.claim(device, scope, '', ids, true)).rejects.toThrow(/禁用/);
     expect((await store.claim(device, scope, 'again', ids, false)).images).toEqual(first.images);
+    expect(store.hasPendingUploads()).toBe(false);
     store.cancel(device, ids[0]!);
     await expect(store.claim(device, scope, '', ids, false)).rejects.toThrow();
     expect(fs.readFileSync(upload.path)).toEqual(image);

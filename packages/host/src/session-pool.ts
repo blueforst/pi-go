@@ -377,6 +377,18 @@ export class SessionPool {
     return this.workers.size;
   }
 
+  // File checks belong at update boundaries, not in per-token telemetry.
+  restartBlocker(): string | undefined {
+    for (const worker of this.workers.values()) {
+      if (!this.isIdle(worker)) return '正在处理会话';
+      if (!hasSessionFile(worker)) {
+        return worker.unmaterializedFork ? '有分支尚未保存，请先发送消息或删除空分支'
+          : '会话文件无法恢复，请检查并还原原文件';
+      }
+    }
+    return undefined;
+  }
+
   rebindWorkerSession(
     oldSessionId: string,
     newSessionId: string,
