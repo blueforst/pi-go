@@ -8,7 +8,7 @@ import {
   Palette, PuzzlePiece, SidebarSimple, SlidersHorizontal, Sparkle, Stack, TerminalWindow, TextAa,
   type Icon
 } from '@phosphor-icons/react';
-import { ChoiceButtons } from '../ui/ChoiceButtons';
+import { ChoiceButtons, RunningMessageChoice } from '../ui/ChoiceButtons';
 import { settingsRoutes } from './navigation';
 import type { SettingsPage } from '../../store/types';
 import { DSH_PRESETS } from '../../lib/theme';
@@ -135,10 +135,7 @@ export function SettingsHome({ hubQuery, clearQuery }: { hubQuery: string; clear
         link('title-summary', TextAa, titleSummaryLabel, '自动命名 摘要'),
         {
           title: '运行中发消息', icon: SlidersHorizontal, keywords: '策略 排队 插话',
-          control: <ChoiceButtons label="运行中发消息" value={steerMode} onChange={toggleSteerMode} options={[
-            { id: 'queue', label: '排队', hint: '等当前回答完成后发送' },
-            { id: 'steer', label: '插话', hint: '在当前任务中尽快发送' }
-          ]} />
+          control: <RunningMessageChoice value={steerMode} onToggle={toggleSteerMode} />
         }
       ]
     },

@@ -20,3 +20,12 @@ export function ChoiceButtons<T extends string>({ label, value, options, onChang
     </div>
   );
 }
+
+export function RunningMessageChoice({ value, onToggle }: { value: 'queue' | 'steer'; onToggle: () => void }) {
+  return (
+    <ChoiceButtons label="运行中发消息" value={value} onChange={onToggle} options={[
+      { id: 'queue', label: '排队', hint: '等当前回答完成后发送' },
+      { id: 'steer', label: '插话', hint: '在当前任务中尽快发送' }
+    ]} />
+  );
+}

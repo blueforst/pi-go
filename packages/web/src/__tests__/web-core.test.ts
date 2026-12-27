@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { resolveAdaptiveLayout } from '../lib/layout';
 import { parseMarkdownBlocks, tokenizeCode } from '../lib/markdown';
 import { DEFAULT_OVERVIEW_WIDGET_IDS } from '../lib/overviewCatalog';
-import { BUILTIN_OVERVIEW_WIDGETS, resolveOrderedOverviewWidgets } from '../lib/overviewWidgets';
+import { BUILTIN_OVERVIEW_WIDGETS } from '../components/inspector/OverviewCards';
+import { resolveOrderedOverviewWidgets } from '../lib/overviewWidgets';
 import { PluginRegistry } from '../lib/plugins';
 
 describe('@pi-go/web layout & markdown core', () => {

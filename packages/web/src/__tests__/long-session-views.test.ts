@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createInspectorSelector, createSidebarSelector, selectActiveChat } from '../store/sessionSelectors';
+import { createInspectorSelector, createSidebarSelector, selectActiveChat, turnLabel } from '../store/sessionSelectors';
 import {
   countTurnSteps,
   DEFAULT_SESSION_PAGE_ENTRIES,
@@ -65,6 +65,14 @@ function fixture(turns: ChatTurn[], patch: Partial<ChatItem> = {}) {
 }
 
 describe('long session rendering', () => {
+  it('labels turns consistently across inspector views after paging in either direction', () => {
+    const tail = { turns: [first, first], totalTurns: 102, hasOlderTurns: true };
+    expect(turnLabel(tail, 1)).toBe('#102');
+    expect(turnLabel({ ...tail, totalTurns: undefined }, 0)).toBe('本页 1');
+    expect(turnLabel({ ...tail, hasNewerTurns: true }, 1)).toBe('本页 2');
+    expect(turnLabel({ ...tail, hasNewerTurns: true, hasOlderTurns: false }, 1)).toBe('#2');
+  });
+
   it('routes 1000 deltas only to the transcript while keeping tools, usage and search reactive', () => {
     const inspector = createInspectorSelector();
     const sidebar = createSidebarSelector();

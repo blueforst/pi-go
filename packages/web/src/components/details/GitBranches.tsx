@@ -1,11 +1,12 @@
 import { isImeKey } from '../../lib/keyboard';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowClockwise, CaretRight, GitBranch, GitCommit, Plus } from '@phosphor-icons/react';
+import { CaretRight, GitBranch, GitCommit, Plus } from '@phosphor-icons/react';
 import { WORKSPACE_BRANCH_PAGE_SIZE as PAGE } from '@pi-go/protocol';
 import { PageNav } from '../ui/PageNav';
 import { Collapse } from '../ui/Collapse';
 import { useCopyFeedback } from '../useCopyFeedback';
 import { ListFilter } from '../ui/ListFilter';
+import { WorkspaceToolbar } from './WorkspaceToolbar';
 import { useGitBranches } from './useGitBranches';
 import type { WorkspaceViewProps } from './workspace';
 
@@ -36,48 +37,21 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
 
   return (
     <div className="space-y-2.5">
-      {/* Quiet branch header + create new branch */}
       <div className="space-y-2">
-        <div className="px-1.5 flex items-center justify-between gap-2 text-[11.5px]">
-          <div className="min-w-0 flex items-center gap-1.5">
-            <GitBranch size={13} className="dsh-text-sec opacity-75 shrink-0" />
-            <span className={`truncate font-medium ${branchData?.isGitRepo ? 'font-mono text-[var(--dsh-text)]' : 'dsh-text-sec'}`}>
-              {branchData?.isGitRepo
-                ? branchData.currentBranch || 'HEAD'
-                : workspace?.name || 'Git 分支'}
-            </span>
-            {branchData?.detached && (
-              <span
-                className="px-1.5 py-0.5 rounded-full text-[10px] shrink-0"
-                style={{ background: 'color-mix(in srgb, var(--dsh-warn) 14%, transparent)', color: 'var(--dsh-warn)' }}
-              >
-                游离 HEAD
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            {branchData?.isGitRepo && (
-              <button
-                type="button"
-                onClick={() => setCreatingBranch((v) => !v)}
-                className="dsh-key-btn h-7 px-2 text-[11px] font-medium inline-flex items-center gap-1"
-                style={creatingBranch ? { background: 'var(--dsh-active-row)', color: 'var(--dsh-accent)' } : undefined}
-              >
-                <Plus size={11} />
-                <span>{creatingBranch ? '收起' : '新建'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={!isConnected || branchLoading || switchingBranch !== null}
-              onClick={refresh}
-              className="dsh-key-btn w-7 h-7 flex items-center justify-center disabled:opacity-50"
-              title="刷新分支"
-            >
-              <ArrowClockwise size={13} className={branchLoading ? 'animate-spin' : ''} />
+        <WorkspaceToolbar icon={GitBranch} label="刷新分支" loading={branchLoading}
+          disabled={!isConnected || switchingBranch !== null} onRefresh={refresh}
+          actions={branchData?.isGitRepo && (
+            <button type="button" className="dsh-key-btn" aria-expanded={creatingBranch}
+              onClick={() => setCreatingBranch(v => !v)}>
+              <Plus size={14} className={creatingBranch ? 'rotate-45' : ''} />
+              {creatingBranch ? '收起' : '新建'}
             </button>
-          </div>
-        </div>
+          )}>
+          <span title={branchData?.currentBranch} className={branchData?.isGitRepo ? 'font-mono truncate' : 'truncate'}>
+            {branchData?.isGitRepo ? branchData.currentBranch || 'HEAD' : workspace?.name || 'Git 分支'}
+          </span>
+          {branchData?.detached && <span className="shrink-0 text-xs text-[var(--dsh-warn)]">游离 HEAD</span>}
+        </WorkspaceToolbar>
 
         <Collapse open={creatingBranch}>
           <div className="dsh-glass-card rounded-[14px] p-2 flex items-center gap-1.5">
@@ -144,10 +118,10 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
       ) : (
         <>
           {/* Local branches */}
-          <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-            <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
+          <div className="inspector-list">
+            <div className="inspector-list-header dsh-hair-b">
               <span className="font-semibold">本地分支</span>
-              <span className="text-[11px] dsh-text-ter tabular">{localTotal}</span>
+              <span className="text-xs dsh-text-sec tabular">{localTotal}</span>
             </div>
             <PageNav label="本地分支" total={localTotal} limit={PAGE} offset={page.localOffset} onChange={goLocal} disabled={busy} />
             {localBranches.length === 0 ? (
@@ -157,7 +131,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
             ) : (
               <div className="divide-y divide-[var(--dsh-hairline)]">
                 {localBranches.map((b) => (
-                  <div key={b.name} className="px-2.5 py-1.5 flex items-start justify-between gap-1.5 text-xs">
+                  <div key={b.name} className="px-3 py-2.5 flex items-center justify-between gap-2 text-[12.5px]">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span title={b.name} className={`font-mono truncate ${b.current ? 'font-semibold' : 'font-medium'}`}>
@@ -182,13 +156,13 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] dsh-text-ter truncate">
-                        <span className="font-mono mr-1.5">{b.lastCommitHash}</span>
-                        <span>{b.lastCommitSubject}</span>
+                      <div className="text-[11.5px] dsh-text-sec truncate" title={b.lastCommitSubject}>
+                        {b.lastCommitSubject}
                       </div>
-                      {b.lastCommitDate && (
-                        <div className="text-[10.5px] dsh-text-ter opacity-75">{b.lastCommitDate}</div>
-                      )}
+                      <div className="text-[11px] dsh-text-ter truncate">
+                        <span className="font-mono">{b.lastCommitHash}</span>
+                        {b.lastCommitDate && <span> · {b.lastCommitDate}</span>}
+                      </div>
                     </div>
                     {!b.current && (
                       <button
@@ -196,7 +170,7 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
                         disabled={running || busy}
                         title={`切换到 ${b.name}`}
                         onClick={() => void handleCheckoutBranch(b.name, false)}
-                        className="dsh-soft-btn px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0 disabled:opacity-50"
+                        className="dsh-key-btn h-8 px-2 -mr-1.5 text-xs font-medium text-[var(--dsh-accent)] shrink-0 disabled:opacity-50"
                       >
                         {switchingBranch === b.name ? '切换中' : '切换'}
                       </button>
@@ -209,17 +183,17 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
 
           {/* Recent commits on current branch */}
           {!branchQuery.trim() && recentCommits.length > 0 && (
-            <div className="dsh-glass-card rounded-[14px] overflow-hidden">
-              <div className="px-2.5 py-1.5 dsh-hair-b flex items-center justify-between text-xs">
+            <div className="inspector-list">
+              <div className="inspector-list-header dsh-hair-b">
                 <span className="font-semibold flex items-center gap-1.5">
                   <GitCommit size={14} className="dsh-text-sec" />
                   <span>最近提交</span>
                 </span>
-                <span className="text-[11px] dsh-text-ter tabular">{recentCommits.length}</span>
+                <span className="text-xs dsh-text-sec tabular">{recentCommits.length}</span>
               </div>
               <div className="divide-y divide-[var(--dsh-hairline)]">
                 {recentCommits.map((c) => (
-                  <div key={c.hash} className="px-2.5 py-1.5 flex items-start justify-between gap-1.5 text-xs">
+                  <div key={c.hash} className="px-3 py-2.5 flex items-center justify-between gap-2 text-[12.5px]">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="text-[12px] font-medium line-clamp-2 leading-snug">{c.subject}</div>
                       <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5 truncate">
@@ -245,14 +219,14 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
 
           {/* Remote branches (collapsible) */}
           {remoteTotal > 0 && (
-            <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+            <div className="inspector-list">
               <button
                 ref={remoteHeader}
                 type="button"
                 aria-expanded={remoteOpen}
                 disabled={busy}
                 onClick={toggleRemote}
-                className="w-full px-2.5 py-1.5 flex items-center justify-between text-xs hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                className="inspector-list-header w-full hover:bg-[var(--dsh-pill-bg)]"
               >
                 <span className="font-semibold">远程分支（{remoteTotal}）</span>
                 <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${remoteOpen ? 'rotate-90' : ''}`} />
@@ -263,8 +237,8 @@ export function GitBranches({ hostId, workspace, running }: WorkspaceViewProps &
                     onChange={goRemote} disabled={busy} />
                   <div className="dsh-hair-t divide-y divide-[var(--dsh-hairline)]">
                     {remoteBranches.map((rb) => (
-                      <div key={rb.name} className="px-2.5 py-1.5 space-y-0.5 text-xs">
-                        <div title={rb.name} className="font-mono text-[11.5px] truncate">{rb.name}</div>
+                      <div key={rb.name} className="px-3 py-2.5 space-y-0.5 text-xs">
+                        <div title={rb.name} className="font-mono text-[12.5px] truncate">{rb.name}</div>
                         <div className="text-[10.5px] dsh-text-ter truncate">
                           <span className="font-mono mr-1.5">{rb.lastCommitHash}</span>
                           <span>{rb.lastCommitSubject}</span>

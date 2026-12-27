@@ -1,202 +1,153 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { attachmentSummary } from '@pi-go/protocol';
-import { CaretRight, Check, Copy, TerminalWindow, WarningCircle } from '@phosphor-icons/react';
-import type { ChatItem } from '../../store/types';
-import { Collapse } from '../ui/Collapse';
+import { CaretRight, Check, Copy, Path, TerminalWindow, WarningCircle } from '@phosphor-icons/react';
+import { turnLabel } from '../../store/sessionSelectors';
+import type { ChatItem, ChatStep, ChatTurn } from '../../store/types';
+import { InspectorCard } from '../inspector/InspectorCard';
 import { useCopyFeedback } from '../useCopyFeedback';
 
-export function Trajectory({ chat }: { chat: ChatItem | null }) {
-  const { copiedKey, copyText } = useCopyFeedback();
-  const [openStepKey, setOpenStepKey] = useState<string | null>(null);
-  const [turnOpenMap, setTurnOpenMap] = useState<Record<string, boolean>>({});
-  const [trajectoryLimit, setTrajectoryLimit] = useState(30);
-  const [turnStepLimits, setTurnStepLimits] = useState<Record<string, number>>({});
+const PAGE_SIZE = 30;
 
-  const { trajectoryTurns, totalStepCount, runningStepCount } = useMemo(() => {
-    const turns = chat?.turns ?? [];
-    const list: Array<{
-      turn: (typeof turns)[number];
-      turnNumber: number;
-      steps: Array<{ st: (typeof turns)[number]['steps'][number]; sIdx: number }>;
-    }> = [];
-    let totalSteps = 0;
-    let runningSteps = 0;
-    for (let tIdx = turns.length - 1; tIdx >= 0; tIdx--) {
-      const turn = turns[tIdx]!;
-      if (turn.steps.length === 0) continue;
-      totalSteps += turn.steps.length;
-      const steps = turn.steps.map((st, sIdx) => {
-        if (st.running) runningSteps += 1;
-        return { st, sIdx };
-      });
-      list.push({ turn, turnNumber: tIdx + 1, steps });
+function summarizeTools(turns: ChatTurn[]) {
+  const groups: { turn: ChatTurn; index: number; running: number; failed: boolean }[] = [];
+  let total = 0;
+  let active = 0;
+  for (let index = turns.length - 1; index >= 0; index--) {
+    const turn = turns[index]!;
+    if (!turn.steps.length) continue;
+    let running = 0;
+    let failed = false;
+    for (const step of turn.steps) {
+      if (step.running) running++;
+      if (step.isError) failed = true;
     }
-    return { trajectoryTurns: list, totalStepCount: totalSteps, runningStepCount: runningSteps };
-  }, [chat?.turns]);
+    total += turn.steps.length;
+    active += running;
+    groups.push({ turn, index, running, failed });
+  }
+  return { groups, total, active };
+}
 
-  const latestTrajectoryTurnId = trajectoryTurns[0]?.turn.id ?? null;
-
-  useEffect(() => {
-    setTurnOpenMap({});
-  }, [chat?.id, latestTrajectoryTurnId]);
-
-  const visibleTrajectory =
-    trajectoryTurns.length > trajectoryLimit ? trajectoryTurns.slice(0, trajectoryLimit) : trajectoryTurns;
-  const remainingTrajectory = trajectoryTurns.length - visibleTrajectory.length;
-
+export function Trajectory({ chat }: { chat: ChatItem | null }) {
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [openStep, setOpenStep] = useState<string | null>(null);
+  const { groups, total, active } = useMemo(() => summarizeTools(chat?.turns ?? []), [chat?.turns]);
+  const remaining = groups.length - limit;
+  const partial = chat?.hasOlderTurns || chat?.hasNewerTurns;
+  const counter = (
+    <>
+      {active > 0 && <span className="quiet-arc" style={{ width: 12, height: 12 }} />}
+      <span className="tabular">{active ? active + ' 项运行中' : (partial ? '已加载 ' : '共 ') + total + ' 步'}</span>
+    </>
+  );
+  if (!groups.length) return (
+    <InspectorCard title="工具执行轨迹" icon={Path} actions={counter}>
+      <p className="inspector-empty">{partial ? '当前已加载的轮次没有工具调用' : '暂无工具调用记录'}</p>
+    </InspectorCard>
+  );
   return (
-    <div className="space-y-3">
-      {/* Quiet header */}
-      <div className="px-1.5 flex items-center justify-between text-[11.5px]">
-        <span className="font-medium dsh-text-sec">工具执行轨迹</span>
-        <span className="text-[11px] dsh-text-ter tabular flex items-center gap-1.5">
-          {runningStepCount > 0 && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
-          <span>{runningStepCount > 0 ? `${runningStepCount} 项运行中` : `共 ${totalStepCount} 步`}</span>
-        </span>
-      </div>
-
-      {totalStepCount === 0 ? (
-        <div className="dsh-glass-card rounded-[14px] px-4 py-5 text-center space-y-1">
-          <div className="text-xs font-medium">暂无工具调用记录</div>
-          <div className="text-[11.5px] dsh-text-ter leading-relaxed">
-            当 Pi 调用工具时，每一步的参数与输出会实时记录在这里。
-          </div>
-        </div>
-      ) : (
-        <>
-        {visibleTrajectory.map(({ turn, turnNumber, steps }) => {
-          const isLatest = turn.id === latestTrajectoryTurnId;
-          const isTurnOpen = turnOpenMap[turn.id] ?? isLatest;
-          const hasRunning = steps.some(({ st }) => st.running);
-          const hasError = steps.some(({ st }) => st.isError);
-          const stepLimit = turnStepLimits[turn.id] ?? 30;
-          const hiddenTurnSteps = Math.max(0, steps.length - stepLimit);
-          const visibleTurnSteps = hiddenTurnSteps > 0 ? steps.slice(hiddenTurnSteps) : steps;
-          return (
-            <div key={turn.id} className="dsh-glass-card rounded-[14px] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setTurnOpenMap((prev) => ({ ...prev, [turn.id]: !isTurnOpen }))}
-                className={`w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-left text-[11.5px] hover:bg-[var(--dsh-pill-bg)] transition-colors ${
-                  isTurnOpen ? 'dsh-hair-b' : ''
-                }`}
-              >
-                <span className="font-medium truncate min-w-0 flex-1">
-                  <span className="dsh-text-ter mr-1.5 tabular">#{turnNumber}</span>
-                  {attachmentSummary(turn.userText) || '对话轮次'}
-                </span>
-                <span className="dsh-text-ter shrink-0 tabular inline-flex items-center gap-1.5">
-                  {hasRunning && <span className="quiet-arc" style={{ width: 11, height: 11 }} />}
-                  {!hasRunning && hasError && <WarningCircle size={12} style={{ color: 'var(--dsh-err)' }} />}
-                  <span>{steps.length} 步</span>
-                  <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${isTurnOpen ? 'rotate-90' : ''}`} />
-                </span>
-              </button>
-              <Collapse open={isTurnOpen}>
-                {isTurnOpen && (
-                  <div className="divide-y divide-[var(--dsh-hairline)]">
-                    {hiddenTurnSteps > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setTurnStepLimits((prev) => ({ ...prev, [turn.id]: (prev[turn.id] ?? 30) + 30 }))
-                        }
-                        className="w-full px-2.5 py-1.5 text-center text-[11px] font-medium hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                        style={{ color: 'var(--dsh-accent)' }}
-                      >
-                        显示更早 {Math.min(30, hiddenTurnSteps)} 步（还有 {hiddenTurnSteps} 步）
-                      </button>
-                    )}
-                    {visibleTurnSteps.map(({ st, sIdx }) => {
-                      const key = `${turn.id}:${sIdx}`;
-                      const open = openStepKey === key;
-                      const hasMeta = Boolean(st.toolName || st.running || st.durationMs !== undefined || st.isError);
-                      return (
-                        <div key={key}>
-                          <button
-                            type="button"
-                            onClick={() => setOpenStepKey(open ? null : key)}
-                            className="w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                              <span
-                                className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
-                                style={{
-                                  background: st.isError
-                                    ? 'color-mix(in srgb, var(--dsh-err) 14%, transparent)'
-                                    : 'var(--dsh-pill-bg)',
-                                  color: st.isError ? 'var(--dsh-err)' : 'var(--dsh-text-secondary)'
-                                }}
-                              >
-                                {st.isError ? <WarningCircle size={13} /> : <TerminalWindow size={13} />}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <div className="text-xs font-mono truncate">{st.text}</div>
-                                {hasMeta && (
-                                  <div className="text-[10.5px] dsh-text-ter flex items-center gap-1.5">
-                                    {st.toolName && <span className="font-mono">{st.toolName}</span>}
-                                    {st.running && <span>{st.toolName ? '· 运行中' : '运行中'}</span>}
-                                    {!st.running && st.durationMs !== undefined && (
-                                      <span className="tabular">{st.toolName ? `· ${st.durationMs}ms` : `${st.durationMs}ms`}</span>
-                                    )}
-                                    {st.isError && (
-                                      <span style={{ color: 'var(--dsh-err)' }}>
-                                        {st.toolName || st.running || st.durationMs !== undefined ? '· 失败' : '失败'}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {st.running ? (
-                                <span className="quiet-arc" style={{ width: 12, height: 12 }} />
-                              ) : st.detail ? (
-                                <CaretRight size={13} className={`dsh-text-ter dsh-chevron ${open ? 'rotate-90' : ''}`} />
-                              ) : null}
-                            </div>
-                          </button>
-                          {st.detail && open && (
-                            <div className="px-2.5 pb-2 pt-1 space-y-1.5 dsh-tab-enter">
-                              <div className="flex items-center justify-between text-[10.5px] dsh-text-ter">
-                                <span>参数与输出</span>
-                                <button
-                                  type="button"
-                                  onClick={() => copyText(key, st.detail!)}
-                                  className="inline-flex items-center gap-1 hover:text-[var(--dsh-text)]"
-                                >
-                                  {copiedKey === key ? <Check size={11} /> : <Copy size={11} />}
-                                  <span>{copiedKey === key ? '已复制' : '复制'}</span>
-                                </button>
-                              </div>
-                              <pre
-                                className="text-[11px] font-mono dsh-text-sec whitespace-pre-wrap break-all rounded-xl p-2.5 max-h-56 overflow-y-auto quiet-scroll select-text"
-                                style={{ background: 'var(--dsh-code-bg)', border: '1px solid var(--dsh-hairline)' }}
-                              >
-                                {st.detail}
-                              </pre>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </Collapse>
-            </div>
-          );
-        })}
-        {remainingTrajectory > 0 && (
-          <button
-            type="button"
-            onClick={() => setTrajectoryLimit((n) => n + 30)}
-            className="w-full py-2 rounded-full dsh-glass-pill text-[11.5px] font-medium dsh-text-sec pressable"
-          >
-            显示更早 {Math.min(30, remainingTrajectory)} 轮（剩余 {remainingTrajectory} 轮）
-          </button>
-        )}
-        </>
+    <section aria-label="工具执行轨迹" className="space-y-2.5">
+      <h3 className="inspector-workspace-toolbar">
+        <span className="inline-flex items-center gap-2"><Path size={17} className="text-[var(--dsh-accent)]" />工具执行轨迹</span>
+        <span className="inspector-actions">{counter}</span>
+      </h3>
+      {groups.slice(0, limit).map(({ turn, index, running, failed }, position) => (
+        <ToolGroup key={turn.id} turn={turn} label={turnLabel(chat, index)} latest={position === 0}
+          running={running > 0} failed={failed} openStep={openStep} setOpenStep={setOpenStep} />
+      ))}
+      {remaining > 0 && (
+        <button type="button" onClick={() => setLimit(n => n + PAGE_SIZE)}
+          className="w-full py-2 dsh-key-btn dsh-text-sec text-xs font-medium">
+          显示更早 {Math.min(PAGE_SIZE, remaining)} 轮（剩余 {remaining} 轮）
+        </button>
       )}
+    </section>
+  );
+}
+
+function ToolGroup({ turn, label, latest, running, failed, openStep, setOpenStep }: {
+  turn: ChatTurn;
+  label: string;
+  latest: boolean;
+  running: boolean;
+  failed: boolean;
+  openStep: string | null;
+  setOpenStep: (key: string | null) => void;
+}) {
+  const [expanded, setExpanded] = useState<boolean>();
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const show = expanded ?? latest;
+  const hidden = Math.max(0, turn.steps.length - limit);
+  const title = attachmentSummary(turn.userText) || '对话轮次';
+  return (
+    <div className="inspector-list">
+      <button type="button" aria-expanded={show} onClick={() => setExpanded(!show)}
+        className="inspector-list-header w-full gap-2 text-left hover:bg-[var(--dsh-pill-bg)]">
+        <span className="truncate" title={title}>
+          <span className="dsh-text-sec tabular font-normal mr-1.5">{label}</span>{title}
+        </span>
+        <span className="inspector-actions">
+          {running ? <span className="quiet-arc" style={{ width: 11, height: 11 }} /> :
+            failed && <WarningCircle size={14} className="text-[var(--dsh-err)]" aria-label="有失败的步骤" />}
+          <span className="tabular">{turn.steps.length} 步</span>
+          <CaretRight size={13} className={show ? 'rotate-90' : ''} />
+        </span>
+      </button>
+      {show && (
+        <ol className="dsh-hair-t divide-y divide-[var(--dsh-hairline)]">
+          {hidden > 0 && (
+            <li>
+              <button type="button" onClick={() => setLimit(n => n + PAGE_SIZE)}
+                className="w-full py-2 text-xs dsh-key-btn text-[var(--dsh-accent)]">
+                显示更早 {Math.min(PAGE_SIZE, hidden)} 步（还有 {hidden} 步）
+              </button>
+            </li>
+          )}
+          {turn.steps.slice(hidden).map((step, i) => {
+            const key = turn.id + ':' + (i + hidden);
+            return <ToolStep key={key} step={step} open={openStep === key}
+              toggle={() => setOpenStep(openStep === key ? null : key)} />;
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function ToolStep({ step, open, toggle }: { step: ChatStep; open: boolean; toggle: () => void }) {
+  const { detail, running, durationMs, isError, text, toolName } = step;
+  const status = running ? '运行中' : durationMs !== undefined ? durationMs + ' ms' : '';
+  const info = [toolName, status, isError && '失败'].filter(Boolean).join(' · ');
+  return (
+    <li>
+      <button type="button" className="inspector-step" onClick={toggle} disabled={!detail} aria-expanded={detail ? open : undefined}>
+        {isError ? <WarningCircle size={16} className="text-[var(--dsh-err)]" /> : <TerminalWindow size={16} className="dsh-text-sec" />}
+        <span className="min-w-0 flex-1">
+          <span className="block font-mono truncate" title={text}>{text}</span>
+          {info && <span className="block dsh-text-sec text-[11.5px] mt-0.5 truncate">{info}</span>}
+        </span>
+        {running && <span className="quiet-arc" style={{ width: 12, height: 12 }} />}
+        {detail && <CaretRight size={13} className={open ? 'rotate-90 dsh-text-sec' : 'dsh-text-sec'} />}
+      </button>
+      {detail && open && <StepOutput detail={detail} />}
+    </li>
+  );
+}
+
+function StepOutput({ detail }: { detail: string }) {
+  const { copiedKey, copyText } = useCopyFeedback();
+  return (
+    <div className="px-3 pb-3 space-y-1.5 dsh-tab-enter">
+      <div className="flex items-center justify-between text-xs dsh-text-sec">
+        <span>参数与输出</span>
+        <button type="button" onClick={() => copyText('output', detail)} className="dsh-key-btn inline-flex items-center gap-1 p-1">
+          {copiedKey ? <Check size={13} /> : <Copy size={13} />}
+          {copiedKey ? '已复制' : '复制'}
+        </button>
+      </div>
+      <pre className="text-[11.5px] font-mono whitespace-pre-wrap break-all rounded-lg p-2.5 max-h-56 overflow-y-auto quiet-scroll select-text bg-[var(--dsh-code-bg)]">
+        {detail}
+      </pre>
     </div>
   );
 }

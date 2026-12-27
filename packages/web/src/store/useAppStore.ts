@@ -878,13 +878,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   moveOverviewWidget: (widgetId, dir, currentActiveIds) => {
     const idx = currentActiveIds.indexOf(widgetId);
-    const target = idx + dir;
-    if (idx < 0 || target < 0 || target >= currentActiveIds.length) return;
-    const nextIds = [...currentActiveIds];
-    const [item] = nextIds.splice(idx, 1);
-    nextIds.splice(target, 0, item!);
-    saveStrArray(OVERVIEW_WIDGETS_KEY, nextIds);
-    set({ overviewWidgetIds: nextIds });
+    if (idx >= 0) get().reorderOverviewWidget(widgetId, idx + dir, currentActiveIds);
   },
   reorderOverviewWidget: (widgetId, toIndex, currentActiveIds) => {
     const fromIndex = currentActiveIds.indexOf(widgetId);

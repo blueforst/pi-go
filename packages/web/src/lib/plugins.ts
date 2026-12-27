@@ -60,6 +60,8 @@ export interface OverviewWidgetContext {
   } | null;
   steerMode: 'steer' | 'queue';
   actions: {
+    /** Available once the current session has a stable, copyable ID. */
+    copySessionId?: () => void;
     openDetailTab: (tabId: string) => void;
     openSettings: (page?: string, providerId?: string | null, modelId?: string | null) => void;
     openSheet: (sheet: 'features' | 'pair' | 'picker') => void;

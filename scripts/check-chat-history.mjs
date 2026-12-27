@@ -257,6 +257,20 @@ export async function checkChatHistory(browser, host, width) {
     await page.getByText('40%', { exact: true }).first().waitFor();
     await page.getByRole('button', { name: '上下文', exact: true }).filter({ visible: true }).first().click();
     await page.getByText(/^100 \/ .*剩/).first().waitFor();
+    const panel = page.getByRole('complementary', { name: '对话侧栏' });
+    await panel.getByRole('button', { name: '轨迹', exact: true }).click();
+    const trajectory = panel.getByRole('region', { name: '工具执行轨迹' });
+    const group = trajectory.getByRole('button', { name: /#27.*查看步骤和代码.*27 步/ });
+    await group.waitFor();
+    assert.equal(await trajectory.getByRole('listitem').count(), 27);
+    assert.equal(await trajectory.locator('pre').count(), 0);
+    await trajectory.getByRole('listitem').last().getByRole('button').click();
+    await trajectory.locator('pre').filter({ hasText: 'value-from-26' }).waitFor();
+    await group.click();
+    assert.equal(await trajectory.locator('li,pre').count(), 0);
+    await group.click();
+    await trajectory.locator('pre').filter({ hasText: 'value-from-26' }).waitFor();
+    assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'inspector overflows horizontally');
     assert.deepEqual(errors, []);
     console.log('PASS', width + 'px sidebar cancel, 27 tools, dense code, offscreen history and restored expansion');
   } catch (err) {

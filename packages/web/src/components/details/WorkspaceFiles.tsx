@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowClockwise, ArrowLeft, CaretRight, FileCode, FolderSimple } from '@phosphor-icons/react';
+import { ArrowLeft, CaretRight, FileCode, FolderOpen, FolderSimple } from '@phosphor-icons/react';
 import type { WorkspaceFileListing, WorkspaceFileReadResult } from '@pi-go/protocol';
 import { formatBytes } from '../../lib/format';
 import { directoryPage } from '../../lib/directoryPage';
+import { WorkspaceToolbar } from './WorkspaceToolbar';
 import { FilePreview } from './FilePreview';
 import { useAppFields } from '../../store/useAppFields';
 import { ListFilter } from '../ui/ListFilter';
@@ -57,12 +58,13 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
   return (
     <div className="space-y-2.5">
       <div className="space-y-2">
-        <div className="px-1.5 flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1 min-w-0 overflow-x-auto quiet-scroll text-[11.5px]">
+        <WorkspaceToolbar icon={FolderOpen} label="刷新目录" loading={filesLoading} disabled={!isConnected}
+          onRefresh={() => loadFiles(fileDir, fileSearch, offset)}>
+          <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto quiet-scroll">
             <button
               type="button"
               onClick={() => void loadFiles('')}
-              className="font-medium dsh-text-sec hover:text-[var(--dsh-text)] shrink-0 transition-colors"
+              className="hover:underline shrink-0" title={workspace?.path}
             >
               {workspace?.name || '工作区'}
             </button>
@@ -74,7 +76,7 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
                   <button
                     type="button"
                     onClick={() => void loadFiles(target)}
-                    className="font-mono hover:underline truncate max-w-[110px]"
+                    className="font-mono font-medium hover:underline truncate shrink-0 max-w-[150px]" title={target}
                   >
                     {seg}
                   </button>
@@ -82,16 +84,7 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
               );
             })}
           </div>
-          <button
-            type="button"
-            disabled={!isConnected || filesLoading}
-            onClick={() => loadFiles(fileDir, fileSearch, offset)}
-            className="dsh-key-btn w-7 h-7 flex items-center justify-center shrink-0 disabled:opacity-50"
-            title="刷新目录"
-          >
-            <ArrowClockwise size={13} className={filesLoading ? 'animate-spin' : ''} />
-          </button>
-        </div>
+        </WorkspaceToolbar>
         {isConnected && workspace && (
           <ListFilter label="过滤当前目录文件" maxLength={512} value={fileSearch}
             onChange={query => loadFiles(fileDir, query, 0, 'filter')} />
@@ -117,7 +110,7 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
           <span>{previewLoading ? '正在加载文件内容…' : '正在加载目录…'}</span>
         </div>
       ) : (
-        <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+        <div className="inspector-list">
           <PageNav label="目录文件" total={total} offset={offset} limit={pageSize}
             onChange={next => loadFiles(fileDir, fileSearch, next, 'page')} />
           {fileDir && (
@@ -128,10 +121,10 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
                   const parent = segments.slice(0, -1).join('/');
                   void loadFiles(parent);
                 }}
-                className="w-full px-2.5 h-8 flex items-center gap-1.5 text-xs dsh-text-sec hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                className="inspector-file-row" title="返回上级目录"
               >
                 <ArrowLeft size={13} />
-                <span className="font-mono">..</span>
+                <span className="flex-1 dsh-text-sec">上一级</span>
               </button>
               <div className="dsh-hair-t" />
             </>
@@ -155,22 +148,22 @@ export function WorkspaceFiles({ hostId, workspace }: WorkspaceViewProps) {
                       void openFilePreview(ent.relativePath);
                     }
                   }}
-                  className="w-full px-2.5 h-8 flex items-center justify-between gap-1.5 text-left hover:bg-[var(--dsh-pill-bg)] transition-colors"
+                  className="inspector-file-row"
                 >
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     {ent.isDir ? (
-                      <FolderSimple size={15} className="dsh-text-sec shrink-0" weight="fill" />
+                      <FolderSimple size={17} className="text-[var(--dsh-accent)] shrink-0" weight="duotone" />
                     ) : (
-                      <FileCode size={15} className="dsh-text-ter shrink-0" />
+                      <FileCode size={16} className="dsh-text-sec shrink-0" />
                     )}
-                    <span className="text-xs font-mono truncate">{ent.name}</span>
+                    <span className="font-mono truncate">{ent.name}</span>
                   </div>
                   {ent.unavailable ? (
                     <span className="text-[11px] dsh-text-ter shrink-0">不可用</span>
                   ) : ent.isDir ? (
                     <CaretRight size={13} className="dsh-text-ter shrink-0" />
                   ) : (
-                    <span className="text-[10.5px] dsh-text-ter tabular shrink-0">{formatBytes(ent.size)}</span>
+                    <span className="text-[11.5px] dsh-text-sec tabular shrink-0">{formatBytes(ent.size)}</span>
                   )}
                 </button>
               </React.Fragment>

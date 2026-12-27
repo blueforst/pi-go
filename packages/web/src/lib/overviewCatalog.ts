@@ -6,7 +6,7 @@ export const overviewPresets = {
   sessionSummary: {
     id: 'session-summary',
     title: '会话概览',
-    description: '展示对话轮次、执行步数、会话运行时间与改动文件数',
+    description: '复制会话 ID，查看轮次、步数、耗时和改动',
     category: 'builtin',
     defaultEnabled: true,
     order: 10,
@@ -14,7 +14,7 @@ export const overviewPresets = {
   contextWindow: {
     id: 'context-window',
     title: '上下文',
-    description: '展示上下文窗口占用率、Token 消耗、缓存命中率、TPS 与压缩次数',
+    description: '窗口占用、Token 用量、缓存命中率与生成速度',
     category: 'builtin',
     defaultEnabled: true,
     order: 15,
@@ -22,7 +22,7 @@ export const overviewPresets = {
   quickSettings: {
     id: 'quick-settings',
     title: '环境与运行设置',
-    description: '工作区目录、当前模型、执行主机与运行中发消息策略',
+    description: '工作区、模型、主机和消息发送方式',
     category: 'builtin',
     defaultEnabled: true,
     order: 20,
@@ -30,7 +30,7 @@ export const overviewPresets = {
   changedFiles: {
     id: 'changed-files',
     title: '改动文件预览',
-    description: '实时展示本次会话修改的文件与增删行摘要',
+    description: '本次会话修改的文件和增删行数',
     category: 'builtin',
     defaultEnabled: true,
     order: 30,
@@ -38,7 +38,7 @@ export const overviewPresets = {
   modelContext: {
     id: 'model-context',
     title: '模型参数与能力',
-    description: '显示当前模型的上下文窗口、最大输出、多模态与推理档位',
+    description: '窗口上限、最大输出、多模态和推理深度',
     category: 'builtin',
     defaultEnabled: false,
     order: 40,
@@ -46,7 +46,7 @@ export const overviewPresets = {
   recentActivity: {
     id: 'recent-activity',
     title: '最近工具轨迹',
-    description: '紧凑展示最近执行的读/改/命令步骤与运行状态',
+    description: '最近四次工具调用和运行状态',
     category: 'builtin',
     defaultEnabled: false,
     order: 50,
@@ -54,7 +54,7 @@ export const overviewPresets = {
   quickCommands: {
     id: 'quick-commands',
     title: '快捷指令',
-    description: '一键触发 /compact、/fork、/tree 与新建对话',
+    description: '压缩、分叉、查看分支树和新建对话',
     category: 'builtin',
     defaultEnabled: false,
     order: 60,

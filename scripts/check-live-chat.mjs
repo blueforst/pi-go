@@ -5,6 +5,59 @@ import { readdirSync } from 'node:fs';
 import { png } from './fixtures/attachment-model.mjs';
 import { selectExistingWorkspace } from './check-directory-picker.mjs';
 
+async function checkOverview(page, button) {
+  if (!await button('概览').isVisible()) await button('打开对话概览与详情').click();
+  await button('概览').click();
+  await button('复制会话 ID').click();
+  await page.getByText('已复制会话 ID', { exact: true }).first().waitFor();
+  const id = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(id, /^sess-[\w-]+$/);
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+
+  await button('自定义概览组件').click();
+  const list = page.getByRole('region', { name: '已启用组件' }).locator('.inspector-widgets');
+  const rows = list.locator('[data-widget]');
+  await rows.first().waitFor();
+  const ids = () => rows.evaluateAll(els => els.map(el => el.dataset.widget));
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('pigo_overview_widgets_v1') || 'null'));
+  const before = await ids();
+  const original = await saved();
+  assert.deepEqual(before.slice(0, 2), ['session-summary', 'context-window']);
+  const swapped = [before[1], before[0], ...before.slice(2)];
+  const drag = async () => {
+    const grip = await rows.first().locator('[data-grip]').boundingBox();
+    const next = await rows.nth(1).boundingBox();
+    const x = grip.x + grip.width / 2;
+    await page.mouse.move(x, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, next.y + next.height / 2 + 6, { steps: 8 });
+    await rows.nth(1).locator('[data-grip][aria-label*="会话概览"]').waitFor();
+    assert.deepEqual(await ids(), swapped);
+    assert.deepEqual(await saved(), original);
+  };
+  await drag();
+  await list.dispatchEvent('pointercancel', { pointerId: 1, pointerType: 'mouse', bubbles: true });
+  await page.mouse.up();
+  assert.deepEqual(await ids(), before);
+  assert.deepEqual(await saved(), original);
+  await drag();
+  await page.mouse.up();
+  assert.deepEqual(await saved(), swapped);
+  assert.equal(await list.locator('[data-dragging]').count(), 0);
+  await button('拖动调整 会话概览 顺序').press('ArrowUp');
+  assert.deepEqual(await saved(), before);
+  await button('移除 会话概览').click();
+  assert.deepEqual(await ids(), before.slice(1));
+  await button('添加 会话概览').click();
+  assert.deepEqual(await ids(), [...before.slice(1), before[0]]);
+  await button('恢复默认概览布局').click();
+  assert.deepEqual(await ids(), before);
+  assert.equal(await saved(), null);
+  await button('完成').click();
+  await button('收起右侧栏').click();
+  return id;
+}
+
 export async function checkLiveChat({ browser, host, relay, width, until, fixture, workspace }) {
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width, height: 920 }, reducedMotion: 'reduce' });
   const page = await context.newPage();
@@ -56,6 +109,10 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
     await until(() => !host.pool.busyWorkerCount, 'second Pi turn to settle');
     assert.equal(requests.length, 3);
     assert.equal(await editor.inputValue(), '尚未发送的下一条草稿');
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    const inspectorId = await checkOverview(page, button);
+    assert.equal(await editor.inputValue(), '尚未发送的下一条草稿');
+    console.log('PASS', width + 'px overview controls, pointer cancel, drop, keyboard, restore and draft');
 
     if (!await button('设置').isVisible()) await page.getByTitle('展开侧边栏').first().click();
     await button('设置').click();
@@ -70,12 +127,12 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
     // A copied ID stays plain text. The model must request history through Pi.
     await page.keyboard.press('Escape');
     await button('关闭设置').click();
-    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
     if (!await button('新对话').isVisible()) await page.getByTitle('展开侧边栏').first().click();
     await page.locator('.dsh-session-tile[data-active="true"]').filter({ has: page.getByTitle('更多操作') }).first().hover();
     await page.getByRole('button', { name: /^更多操作「/ }).first().click();
     await page.getByRole('menuitem', { name: '复制会话 ID' }).click();
     const id = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(id, inspectorId);
     assert.match(id, /^sess-[\w-]+$/);
     assert(host.indexer.findSessionFile(id));
     await button('新对话').click();

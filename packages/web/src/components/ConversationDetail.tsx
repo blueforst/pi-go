@@ -1,3 +1,4 @@
+import type { OverviewWidgetContext } from '../lib/plugins';
 import type { ChatItem, HostItem, WorkspaceItem } from '../store/types';
 import { useAppStore } from '../store/useAppStore';
 import { GitBranches } from './details/GitBranches';
@@ -8,12 +9,13 @@ import { WorkspaceFiles } from './details/WorkspaceFiles';
 
 interface DetailProps {
   tab: string;
+  model: OverviewWidgetContext['activeModel'];
   host: Omit<HostItem, 'chats'> | null;
   chat: ChatItem | null;
   workspace: WorkspaceItem | null;
 }
 
-export function ConversationDetail({ tab, host, chat, workspace }: DetailProps) {
+export function ConversationDetail({ tab, host, chat, workspace, model }: DetailProps) {
   const hostId = useAppStore(s => host && s.activeHostId === host.id && s.connectedHostId === host.id ? host.id : null);
   // Never carry a file preview, staged branch name or outstanding request
   // across workspace boundaries. A reconnect refreshes the same directory.
@@ -31,6 +33,6 @@ export function ConversationDetail({ tab, host, chat, workspace }: DetailProps) 
     case 'trajectory':
       return <Trajectory key={sessionKey} chat={chat} />;
     default:
-      return <SessionUsage key={hostId + sessionKey} hostId={hostId} tab={tab} chat={chat} />;
+      return <SessionUsage key={hostId + sessionKey} model={model} hostId={hostId} tab={tab} chat={chat} />;
   }
 }

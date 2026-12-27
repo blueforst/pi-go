@@ -4,6 +4,14 @@ export function isPendingChatId(id?: string | null): boolean {
   return Boolean(id && id.startsWith('pending-'));
 }
 
+// A history window in the middle of a chat only has message cursors.
+// Give page-relative positions until we know either end of the conversation.
+export function turnLabel(chat: Pick<ChatItem, 'turns' | 'totalTurns' | 'hasNewerTurns' | 'hasOlderTurns'> | null, index: number) {
+  if (!chat?.hasOlderTurns) return '#' + (index + 1);
+  if (chat.hasNewerTurns || chat.totalTurns === undefined) return '本页 ' + (index + 1);
+  return '#' + (Math.max(0, chat.totalTurns - chat.turns.length) + index + 1);
+}
+
 type SessionState = Pick<AppState, 'hosts' | 'activeHostId' | 'activeChatId' | 'sidebarSearch'>;
 
 // Keep high-frequency reply/thinking changes local to the conversation pane.
