@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect } from 'react';
 import { create } from 'zustand';
-import { clearSessionAttachments, rebindAttachmentDraft, setAttachmentDraft } from './attachmentDrafts';
+import { getAttachmentDraft, rebindAttachmentDraft, setAttachmentDraft } from './attachmentDrafts';
 import { composerKey, type ComposerScope } from './composerScope';
 
 // Keep drafts in this tab's memory only. A separate store avoids invalidating
@@ -44,16 +44,20 @@ export function restoreDraftText(key: string, text: string, force = false): void
   }
 }
 
+function removeDraft(key: string) {
+  const files = getAttachmentDraft(key);
+  setAttachmentDraft(key, []);
+  setDraftText(key, '');
+  return files;
+}
+
 export function removeComposerDraft(hostId: string, chatId: string) {
-  clearSessionAttachments(hostId, chatId);
-  setComposerDraft(hostId, chatId, '');
+  return removeDraft(keyFor(hostId, chatId));
 }
 
 export function removeWorkspaceDraft(hostId: string, workspaceId: string) {
   if (!workspaceId) return;
-  const key = composerKey({ hostId, chatId: null, workspaceId });
-  setAttachmentDraft(key, []);
-  setDraftText(key, '');
+  removeDraft(composerKey({ hostId, chatId: null, workspaceId }));
 }
 
 function moveDraft(from: string, to: string) {

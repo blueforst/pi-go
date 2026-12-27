@@ -1,5 +1,6 @@
 import { createInterfacePreferences } from './interfacePreferences';
 import { composerKey } from './composerScope';
+import { discardUploads } from '../lib/attachmentTransfer';
 import { recalledInput, restoreAttachmentDraft, type PreparedAttachments } from './attachmentDrafts';
 import type { ProviderSnapshot } from './providerActions';
 import { isPendingChatId, selectWorkspace } from './sessionSelectors';
@@ -497,6 +498,13 @@ function removeUnstartedPrompt(chat: ChatItem, turnId: string): ChatItem {
     status: 'idle', queuedMsg: null, turns: chat.turns.slice(0, -1),
     ...(chat.totalTurns !== undefined ? { totalTurns: Math.max(0, chat.totalTurns - 1) } : {})
   };
+}
+
+function discardChatDraft(hostId: string, chatId: string) {
+  const files = removeComposerDraft(hostId, chatId);
+  // A failed create has no remote session to delete. Its uploads still
+  // belong to the workspace, which may have other unrelated drafts.
+  if (isPendingChatId(chatId)) discardUploads(liveTransport, hostId, files);
 }
 
 function promptParams(text: string, batch?: PreparedAttachments) {
@@ -1971,7 +1979,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     const isDraft = isPendingChatId(chatId);
 
     const removeLocalChat = () => {
-      removeComposerDraft(hostId, chatId);
+      discardChatDraft(hostId, chatId);
       if (get().activeHostId === hostId && generation === hydrationSeq) {
         pendingCreateControls.delete(chatId);
         earlySessionEvents.delete(chatId);
@@ -2078,7 +2086,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
 
     if (persistedIds.length > 0 && !currentHostConnection(hostId, generation)) {
       if (draftIds.length > 0) {
-        for (const id of draftIds) removeComposerDraft(hostId, id);
+        for (const id of draftIds) discardChatDraft(hostId, id);
         set((cur) => ({
           activeChatId: cur.activeHostId === hostId && cur.activeChatId && removedIds.has(cur.activeChatId) ? null : cur.activeChatId,
           hosts: cur.hosts.map((h) =>
@@ -2125,7 +2133,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     }
 
     if (removedIds.size > 0) {
-      for (const id of removedIds) removeComposerDraft(hostId, id);
+      for (const id of removedIds) discardChatDraft(hostId, id);
       if (get().activeHostId === hostId && generation === hydrationSeq) {
         for (const id of removedIds) {
           pendingCreateControls.delete(id);
@@ -2719,7 +2727,7 @@ export const useAppStore = create<AppState>((set, get, api) => ({
     }
 
     if (evType === 'session_deleted') {
-      removeComposerDraft(connectedId, sessionId);
+      discardChatDraft(connectedId, sessionId);
       earlySessionEvents.delete(sessionId);
       resyncingSessions.delete(sessionId);
       clearPendingStreamDeltas(sessionId);

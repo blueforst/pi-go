@@ -1,5 +1,6 @@
 import { composerKey } from '../store/composerScope';
 import { isSlashCommand } from '../lib/commands';
+import { uploadAttachments } from '../lib/attachmentTransfer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getAttachmentDraft, newAttachment, setAttachmentDraft, type PreparedAttachments
@@ -120,6 +121,27 @@ describe('composer drafts and asynchronous controls', () => {
     expect(getAttachmentDraft(composerKey(other))).toEqual(other.files);
     expect(getComposerDraft('h', 'a')).toBe('keep me');
     expect(getAttachmentDraft(composerKey(prepare('a')))).toHaveLength(1);
+  });
+
+  it.each(['h', 'other'])('discards only a failed draft’s uploads on its own Host (connected to %s)', async connected => {
+    const batch = prepare('pending-local');
+    const target = vi.spyOn(liveTransport, 'targetHostId', 'get').mockReturnValue('h');
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValueOnce({ uploadId: 'file-handle', offset: 5 })
+      .mockResolvedValueOnce(batch.receipts[0]).mockResolvedValue({ ok: true });
+    await uploadAttachments({
+      transport: liveTransport, hostId: 'h', target: { workspaceId: 'w' }, files: batch.files,
+      signal: new AbortController().signal, onProgress() {}
+    });
+    const other = prepare(null);
+    setAttachmentDraft(composerKey(other), other.files);
+    setAttachmentDraft(composerKey(batch), batch.files);
+    target.mockReturnValue(connected);
+    rpc.mockClear();
+    expect(await app.getState().deleteChat('pending-local')).toBe(true);
+    expect(getAttachmentDraft(composerKey(batch))).toHaveLength(0);
+    expect(getAttachmentDraft(composerKey(other))).toEqual(other.files);
+    expect(rpc.mock.calls.map(([req]) => req)).toEqual(connected === 'h'
+      ? [{ method: 'attachments.cancel', params: { uploadId: 'file-handle' } }] : []);
   });
 
   it('preserves files during pending-to-real transitions, even without text, and releases them on deletion', async () => {

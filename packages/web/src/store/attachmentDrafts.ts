@@ -66,7 +66,3 @@ export function rebindAttachmentDraft(from: string, to: string) {
   merge(to, existing);
   setAttachmentDraft(from, empty);
 }
-
-export function clearSessionAttachments(hostId: string, chatId: string) {
-  setAttachmentDraft(composerKey({ hostId, chatId, workspaceId: '' }), empty);
-}
