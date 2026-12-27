@@ -17,7 +17,7 @@ import {
   SessionNotFoundError,
   SessionReadError
 } from './jsonl-indexer.js';
-import { liveEventSplitter } from './jsonl-lines.js';
+import { jsonlLines, liveEventSplitter, parseEntry } from './jsonl-lines.js';
 import {
   buildCtxStatusResult,
   isMagicContextInstalled,
@@ -37,12 +37,36 @@ export interface ExtensionUiDialogRequest {
 
 const DIALOG_UI_METHODS = new Set<string>(['select', 'confirm', 'input', 'editor']);
 const PIPE_DRAIN_MS = 500;
+const DEFAULT_WORKER_IDLE_MS = 30 * 60_000;
 // Only these calls should finish while Pi is idle. A prompt can still be
 // inside an extension, even if get_state reports no active model or queue.
 const CONTROL_RPCS = new Set([
   'get_state', 'get_fork_messages', 'set_model', 'set_thinking_level', 'set_session_name'
 ]);
 const IDLE_CONTROL_PROBES = 3;
+
+function reportsIdle(reply: Record<string, unknown>): boolean {
+  const state = reply.data as Record<string, unknown> | undefined;
+  return reply.success === true && reply.command === 'get_state' &&
+    state?.isStreaming === false && state.isCompacting === false && state.pendingMessageCount === 0;
+}
+
+function canResumeSession(worker: WorkerEntry, reply: Record<string, unknown>): boolean {
+  const state = reply.data as { sessionId?: string; sessionFile?: string } | undefined;
+  if (!worker.sessionFile || (state?.sessionId && state.sessionId !== worker.sessionId)) return false;
+  try {
+    if (state?.sessionFile && path.relative(worker.sessionFile, state.sessionFile)) return false;
+    const stat = fs.lstatSync(worker.sessionFile);
+    if (!stat.isFile() || stat.size < worker.sessionFileSize) return false;
+    // A readable path alone is insufficient after external truncation or
+    // replacement. Only inspect this session's header, never the full library.
+    const [first] = jsonlLines(worker.sessionFile, 0, 256 * 1024, { blockSize: 8192 });
+    const header = first && parseEntry(first.line);
+    return header?.type === 'session' && header.id === worker.sessionId && !header.isSubagent;
+  } catch {
+    return false;
+  }
+}
 
 interface PendingUiEntry {
   kind: ExtensionUiDialogKind;
@@ -77,6 +101,7 @@ interface WorkerEntry {
   proc: ChildProcessWithoutNullStreams | null;
   watchdog?: ReturnType<typeof setTimeout>;
   healthProbe?: { id: string; idle: boolean };
+  idleProbeId?: string;
   idleControlProbes: number;
   writing?: Promise<void>;
   compacting?: boolean;
@@ -117,6 +142,8 @@ export class SessionPool {
   private streamSeq = 0;
   private readonly commandCache = new Map<string, SlashCommandInfo[]>();
   private readonly maxWorkers: number;
+  private readonly workerIdleMs: number;
+  private idleSweep?: ReturnType<typeof setInterval>;
   private readonly rpcIdleMs: number;
   private readonly probeMs: number;
   private readonly piCommand: string;
@@ -133,6 +160,7 @@ export class SessionPool {
 
   constructor(opts: {
     maxWorkers?: number;
+    workerIdleMs?: number;
     rpcIdleMs?: number;
     probeMs?: number;
     piCommand?: string;
@@ -148,6 +176,8 @@ export class SessionPool {
     forceMock?: boolean;
   }) {
     this.maxWorkers = opts.maxWorkers ?? 4;
+    const idle = opts.workerIdleMs ?? Number(process.env.PI_GO_WORKER_IDLE_MS?.trim() || DEFAULT_WORKER_IDLE_MS);
+    this.workerIdleMs = Number.isSafeInteger(idle) && idle >= 0 ? idle : DEFAULT_WORKER_IDLE_MS;
     this.rpcIdleMs = opts.rpcIdleMs ?? 20_000;
     this.probeMs = opts.probeMs ?? 5_000;
     this.piCommand = opts.piCommand ?? 'pi';
@@ -322,7 +352,9 @@ export class SessionPool {
     this.recordSessionSeq(oldSessionId, worker.ring.maxSeq);
     const oldSessionFile = worker.sessionFile;
     this.workers.delete(oldSessionId);
+    worker.idleProbeId = undefined;
     worker.sessionId = newSessionId;
+    worker.sessionFileSize = 0;
     worker.parentSessionFile = oldSessionFile;
     if (newSessionFile && newSessionFile.trim()) {
       worker.sessionFile = path.resolve(newSessionFile);
@@ -418,6 +450,25 @@ export class SessionPool {
     return w.running || w.pendingRpc.size > 0 || w.pendingUiRequests.size > 0;
   }
 
+  private canRetireIdle(worker: WorkerEntry): boolean {
+    return !worker.terminated && !this.isWorkerBusy(worker) && !worker.compacting && !worker.writing &&
+      !worker.unmaterializedFork && Date.now() - Math.max(worker.lastActiveAt, worker.lastProgressAt ?? 0) >= this.workerIdleMs;
+  }
+
+  // A quiet pipe alone is not enough. Ask Pi whether it still has queued
+  // messages or background work. Never stack probes when it doesn't answer.
+  private watchIdleWorkers(): void {
+    if (!this.workerIdleMs || this.idleSweep) return;
+    this.idleSweep = setInterval(() => {
+      for (const worker of this.workers.values()) {
+        if (worker.idleProbeId || !canSend(worker.proc) || !this.canRetireIdle(worker)) continue;
+        worker.idleProbeId = 'idle-' + worker.rpcSeq++;
+        this.writeToWorker(worker, worker.proc, JSON.stringify({ type: 'get_state', id: worker.idleProbeId }));
+      }
+    }, Math.min(this.workerIdleMs, 60_000));
+    this.idleSweep.unref();
+  }
+
   private ensureCapacityOrThrow(): void {
     while (this.workers.size >= this.maxWorkers) {
       let oldestIdle: WorkerEntry | null = null;
@@ -503,6 +554,10 @@ export class SessionPool {
     this.recordSessionSeq(worker.sessionId, worker.ring.maxSeq);
     if (this.workers.get(worker.sessionId) === worker) {
       this.workers.delete(worker.sessionId);
+      if (!this.workers.size) {
+        clearInterval(this.idleSweep);
+        this.idleSweep = undefined;
+      }
     }
     if (!opts?.discardUnmaterialized) {
       this.materializeUnmaterializedForkIfNeeded(worker);
@@ -544,6 +599,7 @@ export class SessionPool {
         if (create) {
           throw new Error(`会话已存在（${sessionId}）`);
         }
+        existing.idleProbeId = undefined;
         existing.lastActiveAt = Date.now();
         return existing;
       }
@@ -715,6 +771,7 @@ export class SessionPool {
     }
 
     this.workers.set(sessionId, worker);
+    this.watchIdleWorkers();
     return worker;
   }
 
@@ -860,12 +917,20 @@ export class SessionPool {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
         typeof parsed.type !== 'string' || !parsed.type.trim()) return;
     worker.hasResponded = true;
+    const idleId = worker.idleProbeId;
+    worker.idleProbeId = undefined;
+    if (idleId && parsed.type === 'response' && parsed.id === idleId) {
+      if (reportsIdle(parsed) && this.canRetireIdle(worker) && canResumeSession(worker, parsed)) {
+        this.stopWorkerGracefully(worker.sessionId);
+      } else {
+        worker.lastProgressAt = Date.now();
+      }
+      return;
+    }
     worker.lastProgressAt = Date.now();
     const probe = worker.healthProbe;
     if (probe && parsed.type === 'response' && parsed.id === probe.id) {
-      const state = parsed.data as Record<string, unknown> | undefined;
-      probe.idle = parsed.success === true && parsed.command === 'get_state' &&
-        state?.isStreaming === false && state.isCompacting === false && state.pendingMessageCount === 0;
+      probe.idle = reportsIdle(parsed);
       return;
     }
     // Any real progress invalidates the probe, even during its grace period.
@@ -896,8 +961,16 @@ export class SessionPool {
     }
     if (isTerminalSessionEvent(parsed)) {
       worker.running = false;
-      if (worker.unmaterializedFork && worker.sessionFile && fs.existsSync(worker.sessionFile)) {
-        worker.unmaterializedFork = false;
+      if (worker.sessionFile) {
+        try {
+          const current = fs.lstatSync(worker.sessionFile);
+          if (current.isFile()) {
+            worker.sessionFileSize = Math.max(worker.sessionFileSize, current.size);
+            worker.unmaterializedFork = false;
+          }
+        } catch {
+          // A fork may not have been persisted yet. Keep its last known size.
+        }
       }
     }
     if (parsed.type === 'extension_ui_request') {

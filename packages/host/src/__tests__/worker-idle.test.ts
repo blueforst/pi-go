@@ -1,0 +1,159 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
+import { SessionPool } from '../session-pool.js';
+
+const idle = { isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
+
+describe('Idle Pi process reclamation', () => {
+  let root: string;
+  let pool: SessionPool;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'pigo-idle-'));
+  });
+
+  afterEach(async () => {
+    await pool?.stopAll();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function start(workerIdleMs?: number) {
+    pool = new SessionPool({
+      indexer: new ReadOnlySessionIndexer(root), maxWorkers: 10, workerIdleMs, forceMock: true, onEvent() {}
+    });
+  }
+
+  function attach(id: string, create = true) {
+    const worker = pool.ensureWorker(id, root, { create });
+    const proc = Object.assign(new EventEmitter(), {
+      exitCode: null, signalCode: null, stdin: { end: vi.fn(), write: vi.fn((_raw: string) => true) },
+      kill: vi.fn(() => { proc.emit('exit'); })
+    });
+    worker.proc = proc as unknown as NonNullable<typeof worker.proc>;
+    const feed = (event: Record<string, unknown>) => pool['handleWorkerLine'](worker, event);
+    function report(data: Record<string, unknown> = idle) {
+      const request = JSON.parse(proc.stdin.write.mock.calls.at(-1)![0]);
+      expect(request.type).toBe('get_state');
+      feed({ type: 'response', command: 'get_state', id: request.id, success: true, data });
+    }
+    return { worker, proc, report, feed };
+  }
+
+  it('waits for positive confirmation, stops only the idle process and restarts checking on reuse', () => {
+    start(1000);
+    const one = attach('first');
+    one.feed({ type: 'agent_settled' });
+    const seq = one.worker.ring.maxSeq;
+    const original = fs.readFileSync(one.worker.sessionFile);
+    vi.advanceTimersByTime(999);
+    expect(one.proc.stdin.write).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(3001);
+    expect(one.proc.stdin.write).toHaveBeenCalledOnce();
+    expect(one.proc.kill).not.toHaveBeenCalled();
+    one.report();
+    expect(one.proc.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(fs.readFileSync(one.worker.sessionFile)).toEqual(original);
+    expect(pool.activeWorkerCount).toBe(0);
+    expect(pool.replay('first', 0)).toMatchObject({ mode: 'snapshot', maxSeq: seq });
+    expect(vi.getTimerCount()).toBe(0);
+
+    const restarted = attach('first', false);
+    restarted.feed({ type: 'agent_settled' });
+    expect(restarted.worker.ring.maxSeq).toBeGreaterThan(seq);
+    expect(restarted.worker.streamId).not.toBe(one.worker.streamId);
+    vi.advanceTimersByTime(1000);
+    restarted.report();
+    expect(pool.activeWorkerCount).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not probe active turns, pending operations, dialogs, compaction, file writes or unsaved forks', () => {
+    start(1000);
+    const children = ['stream', 'rpc', 'dialog', 'compact', 'write', 'fork', 'free'].map(id => attach(id));
+    children[0]!.worker.running = true;
+    children[1]!.worker.pendingRpc.set('cmd', { resolve() {}, reject() {} });
+    children[2]!.feed({ type: 'extension_ui_request', method: 'confirm', id: 'dlg' });
+    children[3]!.worker.compacting = true;
+    children[4]!.worker.writing = Promise.resolve();
+    children[5]!.worker.unmaterializedFork = true;
+    vi.advanceTimersByTime(5000);
+    for (const child of children.slice(0, -1)) expect(child.proc.stdin.write).not.toHaveBeenCalled();
+    children.at(-1)!.report();
+    expect(pool.activeWorkerCount).toBe(6);
+  });
+
+  it('ignores late idle reports after new use and while Pi reports ongoing work', () => {
+    start(1000);
+    const { worker, proc, report, feed } = attach('first');
+    vi.advanceTimersByTime(1000);
+    pool.ensureWorker('first', root);
+    report();
+    vi.advanceTimersByTime(1000);
+    feed({ type: 'agent_start' });
+    report();
+    expect(worker.running).toBe(true);
+    feed({ type: 'agent_settled' });
+    for (const state of [
+      { isStreaming: true }, { isCompacting: true }, { pendingMessageCount: 2 },
+      { pendingMessageCount: undefined }, { sessionId: 'different' }, { sessionFile: path.join(root, 'other') }
+    ]) {
+      vi.advanceTimersByTime(1000);
+      report({ ...idle, ...state });
+      expect(proc.kill).not.toHaveBeenCalled();
+    }
+    vi.advanceTimersByTime(1000);
+    report({ ...idle, sessionId: worker.sessionId, sessionFile: worker.sessionFile });
+    expect(proc.kill).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the live context if the session file disappears or is truncated', () => {
+    start(1000);
+    const { worker, proc, report, feed } = attach('first');
+    const header = fs.readFileSync(worker.sessionFile);
+    fs.appendFileSync(worker.sessionFile, '{"type":"message","message":{"role":"user","content":"test"}}\n');
+    feed({ type: 'agent_settled' });
+    const content = fs.readFileSync(worker.sessionFile);
+    for (const replacement of [null, '', header, content.toString().replace('first', 'another')]) {
+      if (replacement === null) fs.unlinkSync(worker.sessionFile);
+      else fs.writeFileSync(worker.sessionFile, replacement);
+      vi.advanceTimersByTime(1000);
+      report();
+      expect(proc.kill).not.toHaveBeenCalled();
+    }
+    fs.writeFileSync(worker.sessionFile, content);
+    vi.advanceTimersByTime(1000);
+    report();
+    expect(pool.activeWorkerCount).toBe(0);
+  });
+
+  it('supports disabling automatic release without affecting manual recycling', () => {
+    vi.stubEnv('PI_GO_WORKER_IDLE_MS', '0');
+    start();
+    const { proc } = attach('first');
+    vi.advanceTimersByTime(24 * 60 * 60_000);
+    expect(proc.stdin.write).not.toHaveBeenCalled();
+    expect(pool.recycleIdleWorkers()).toEqual({ recycled: 1, activeRunning: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('uses a thirty minute default for invalid settings and clears the shared timer on shutdown', async () => {
+    vi.stubEnv('PI_GO_WORKER_IDLE_MS', '-5');
+    start();
+    const a = attach('a');
+    const b = attach('b');
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(30 * 60_000 - 1);
+    expect(a.proc.stdin.write).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(b.proc.stdin.write).toHaveBeenCalledOnce();
+    await pool.stopAll();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
