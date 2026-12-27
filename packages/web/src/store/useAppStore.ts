@@ -1,5 +1,4 @@
 import { createInterfacePreferences } from './interfacePreferences';
-import { referenceIssue } from './sessionReferences';
 import { composerKey } from './composerScope';
 import { recalledInput, restoreAttachmentDraft, type PreparedAttachments } from './attachmentDrafts';
 import type { ProviderSnapshot } from './providerActions';
@@ -17,7 +16,6 @@ export {
 } from './sessionHistory';
 import {
   attachmentPrompt,
-  sessionReferences,
   parsePairingLink,
   splitAttachmentPrompt,
   type AttachmentReceipt,
@@ -498,11 +496,8 @@ function removeUnstartedPrompt(chat: ChatItem, turnId: string): ChatItem {
   };
 }
 
-function promptExtras(text: string, batch?: PreparedAttachments) {
-  return {
-    ...(sessionReferences(batch?.original ?? text).length ? { includeSessionReferences: true as const } : {}),
-    ...(batch ? { attachmentIds: batch.receipts.map(file => file.uploadId) } : {})
-  };
+function promptParams(text: string, batch?: PreparedAttachments) {
+  return batch ? { text: batch.original, attachmentIds: batch.receipts.map(file => file.uploadId) } : { text };
 }
 
 async function sendFollowUp(
@@ -513,7 +508,7 @@ async function sendFollowUp(
   if (!currentHostConnection(hostId, generation)) return;
   try {
     const result = await liveTransport.rpc<{ ok?: boolean; disposition?: string }>({
-      method: 'sessions.prompt', params: { sessionId, text: batch?.original ?? text, ...promptExtras(text, batch), streamingBehavior }
+      method: 'sessions.prompt', params: { sessionId, ...promptParams(text, batch), streamingBehavior }
     });
     if (result?.ok === false) throw new Error('宿主机未确认发送');
     if (result?.disposition === 'handled') {
@@ -1084,11 +1079,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       return false;
     }
 
-    const issue = referenceIssue(s, batch?.original ?? text);
-    if (issue) {
-      s.showToast(issue);
-      return false;
-    }
     const command = isSlashCommand(batch ? batch.original : text, s.hostCommands);
     if (batch) {
       const active = s.hosts.find(h => h.id === s.activeHostId);
@@ -1258,7 +1248,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           params: {
             workspaceId: wsId,
             prompt: batch?.original ?? text,
-            ...promptExtras(text, batch),
+            ...(batch ? { attachmentIds: batch.receipts.map(file => file.uploadId) } : {}),
             ...(s.activeModelKey ? { model: s.activeModelKey } : {}),
             ...(effectiveThinking ? { thinkingLevel: effectiveThinking } : {})
           }
@@ -1735,7 +1725,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     void liveTransport
-      .rpc<{ retried?: boolean; disposition?: string }>({ method: 'sessions.prompt', params: { sessionId: curChat.id, text: batch?.original ?? text, ...promptExtras(text, batch) } })
+      .rpc<{ retried?: boolean; disposition?: string }>({ method: 'sessions.prompt', params: { sessionId: curChat.id, ...promptParams(text, batch) } })
       .then((result) => {
         if (!currentHostConnection(host.id, generation)) return;
         if (result?.disposition === 'handled') {
@@ -1839,11 +1829,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (turnIndex < 0) return { ok: false };
     const targetTurn = chat.turns[turnIndex]!;
 
-    const referenceError = opts?.resendText && referenceIssue(s, opts.resendText);
-    if (referenceError) {
-      s.showToast(referenceError);
-      return { ok: false };
-    }
     const needsFiles = opts?.resendText !== undefined && splitAttachmentPrompt(targetTurn.userText).files.length > 0;
     if (needsFiles && !s.attachmentRecall) {
       s.showToast('当前宿主机不能恢复原附件，请先更新 Host，已保留原对话');
@@ -2334,7 +2319,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           platform: string;
           relayUrl?: string;
           titleSummaryModel?: string;
-          sessionReferencesVersion?: number;
           attachmentsVersion?: number;
           attachmentRecall?: boolean;
           version?: string;
@@ -2572,7 +2556,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         return {
           ...(s.activeHostId !== liveHost.id ? initialHostState() : {}),
           connectedHostId: liveHost.id,
-          sessionReferencesSupported: info.sessionReferencesVersion === 1,
           fileUploadsSupported: info.attachmentsVersion === 1,
           attachmentRecall: info.attachmentRecall === true,
           activeHostId: liveHost.id,

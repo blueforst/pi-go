@@ -27,3 +27,10 @@ export async function copyPlainText(text: string): Promise<void> {
     }
   }
 }
+
+export function copySessionId(id: string, notify: (message: string) => void) {
+  return copyPlainText(id).then(
+    () => notify('已复制会话 ID'),
+    () => notify('复制失败，请允许客户端访问剪贴板')
+  );
+}

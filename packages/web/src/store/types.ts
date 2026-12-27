@@ -214,7 +214,6 @@ export interface AppState {
   hosts: HostItem[];
   connectedHostId: string | null;
   usageRevision: number;
-  sessionReferencesSupported: boolean;
   fileUploadsSupported: boolean;
   attachmentRecall: boolean;
   activeHostId: string;

@@ -1,7 +1,7 @@
 // Optional Chromium → Relay → Host → real Pi → local streaming fixture check.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { png } from './fixtures/attachment-model.mjs';
 import { selectExistingWorkspace } from './check-directory-picker.mjs';
 
@@ -67,8 +67,7 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
     await summary.getByText('$0.00072', { exact: true }).waitFor();
     console.log('PASS', width + 'px real Pi: text + image, tool read, midstream reconnect, draft, 3 calls, 360 tokens, $0.00072');
 
-    // Use a real clipboard in the isolated Chromium context. Ensure that the
-    // next model request contains only the chosen source's visible transcript.
+    // A copied ID stays plain text. The model must request history through Pi.
     await page.keyboard.press('Escape');
     await button('关闭设置').click();
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
@@ -80,45 +79,31 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
     assert.match(id, /^sess-[\w-]+$/);
     assert(host.indexer.findSessionFile(id));
     await button('新对话').click();
-    await editor.fill('请读取 ');
     const paste = () => editor.press(process.platform === 'darwin' ? 'Meta+v' : 'Control+v');
-    await paste();
-    const refs = page.getByRole('region', { name: '引用会话' });
-    await refs.waitFor();
-    assert.equal(await editor.inputValue(), '请读取 @会话(' + id + ')');
-    await refs.getByRole('button', { name: /取消引用/ }).click();
-    assert.equal(await editor.inputValue(), '请读取 ' + id);
-    await editor.fill('请读取 ');
-    await paste();
-    await refs.getByLabel('起始轮次').fill('2');
-    const prompt = '请读取 @会话(' + id + '#2)';
-    assert.equal(await editor.inputValue(), prompt);
-    if (process.env.PI_GO_SCREENSHOTS) {
-      mkdirSync(process.env.PI_GO_SCREENSHOTS, { recursive: true });
-      await page.screenshot({ path: process.env.PI_GO_SCREENSHOTS + '/session-reference-' + width + '.png' });
-    }
-    await editor.press('Enter');
-    await page.getByText('received', { exact: true }).first().waitFor();
-    await until(() => requests.length === 4 && !host.pool.busyWorkerCount, 'reference in new session');
-    const quoted = JSON.stringify(requests[3]);
-    assert(quoted.includes(id) && quoted.includes('中断后继续') && quoted.includes('before-break-after-reconnect'));
-    assert(!quoted.includes(marker) && !quoted.includes(png) && !quoted.includes('读一下 & 100%') && !quoted.includes('读取附件'));
+    const read = async (prefix, index) => {
+      await editor.fill(prefix);
+      await paste();
+      assert.equal(await editor.inputValue(), prefix + id);
+      await editor.press('Enter');
+      await until(() => requests.length >= index + 1 && !host.pool.busyWorkerCount, 'session tool response');
+      const user = requests[index].filter(m => m.role === 'user').at(-1).content;
+      assert.equal(typeof user === 'string' ? user : user.map(p => p.text).join(''), prefix + id);
+      if (index === 3) assert(!JSON.stringify(requests[index]).includes('中断后继续'));
+      const result = JSON.stringify(requests[index + 1]?.at(-1)?.content ?? 'missing tool result');
+      assert.equal(requests[index + 1]?.at(-1)?.role, 'tool', result);
+      assert(result.includes('读取附件') && result.includes('中断后继续') && result.includes('before-break-after-reconnect'), result);
+      assert(!result.includes(marker) && !result.includes(png) && !result.includes('读一下 & 100%'));
+      assert.equal(requests.length, index + 2);
+    };
+    await read('', 3);
     await page.reload();
     await connected();
     if (!await button('新对话').isVisible()) await page.getByTitle('展开侧边栏').first().click();
-    await page.locator('.dsh-session-tile').getByText(prompt, { exact: true }).first().click();
-    await page.locator('main .dsh-user-bubble').filter({ hasText: prompt }).first().waitFor();
+    await page.locator('.dsh-session-tile').getByText(id, { exact: true }).first().click();
+    await page.locator('main .dsh-user-bubble').filter({ hasText: id }).first().waitFor();
     assert.equal(await page.locator('main .dsh-user-bubble').count(), 1);
-    assert.equal(await page.locator('main').getByText(/只读会话引用|before-break-after-reconnect/).count(), 0);
-    await editor.fill('再读完整对话 ');
-    await paste();
-    await refs.waitFor();
-    await editor.press('Enter');
-    await until(() => requests.length === 5 && !host.pool.busyWorkerCount, 'reference in existing session');
-    const full = JSON.stringify(requests[4].filter(m => m.role === 'user').at(-1));
-    assert(full.includes('读取附件') && full.includes('中断后继续') && full.includes('before-break-after-reconnect'));
-    assert(!full.includes(marker) && !full.includes(png) && !full.includes('读一下 & 100%'));
-    console.log('PASS', width + 'px session ID clipboard, reference opt-out, turn range, new/existing Pi prompt, reload and privacy');
+    await read('请接着这个会话做 ', 5);
+    console.log('PASS', width + 'px plain session IDs, read_session in new and existing chats, reload and privacy');
     assert.deepEqual(errors, []);
     assert.deepEqual(readdirSync(workspace.path), [], 'upload wrote into workspace');
   } finally {

@@ -622,7 +622,8 @@ export class SessionPool {
           cwd: effectiveCwd,
           env: {
             ...process.env,
-            PI_CODING_AGENT_DIR: this.agentDir
+            PI_CODING_AGENT_DIR: this.agentDir,
+            PI_GO_SESSION_ROOT: this.indexer.sessionsRoot
           },
           stdio: ['pipe', 'pipe', 'pipe']
         });

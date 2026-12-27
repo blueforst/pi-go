@@ -1,4 +1,4 @@
-import { readReferenceContext } from './session-references.js';
+import { fileURLToPath } from 'node:url';
 import { measureStorage } from './disk-usage.js';
 import { createUsageService, type UsageReader } from './usage/service.js';
 import { AttachmentStore, attachmentTargetKey } from './attachments.js';
@@ -157,7 +157,7 @@ export class PiGoHostDaemon {
 
   private readonly operations = new OperationLog();
   private readonly sessionMutations = new Set<string>();
-  private readonly preparingPrompts = new Set<string>();
+  private readonly checkingAttachments = new Set<string>();
   private readonly peers = new Map<string, ActivePeer>();
   private readonly pendingPairs = new Map<string, {
     request: PendingPairRequest;
@@ -195,7 +195,16 @@ export class PiGoHostDaemon {
       resolvePiCommand: () => this.piRuntime.resolveExecutable(this.config.piCommand)?.path ?? null,
       getShutdownSignal: () => this.shutdown.signal,
       agentDir: this.piConfig.agentDir,
-      getPiSpawnArgs: () => buildPiSpawnArgs(this.getEffectivePiProfile()),
+      getPiSpawnArgs: () => {
+        const profile = this.getEffectivePiProfile();
+        const args = buildPiSpawnArgs(profile);
+        if (profile.extensionsEnabled && profile.toolsEnabled && profile.enabledTools.includes('read') &&
+          !profile.excludeTools.includes('read')) {
+          const file = import.meta.url.endsWith('.ts') ? './read-session-extension.ts' : './read-session-extension.js';
+          args.push('--extension', fileURLToPath(new URL(file, import.meta.url)));
+        }
+        return args;
+      },
       indexer: this.indexer,
       forceMock: opts.forceMockPi,
       onPendingRpcChange: () => this.syncWorkerTelemetryIfChanged(),
@@ -1307,7 +1316,7 @@ export class PiGoHostDaemon {
     const mutating = req.method === 'sessions.delete' || req.method === 'sessions.rewind' || req.method === 'sessions.fork';
     const writingPrompt = mutating || req.method === 'sessions.prompt';
     if (sid && ((!dialog && this.sessionMutations.has(sid)) || this.pool.isStoppingForFileChange(sid) ||
-        (writingPrompt && this.preparingPrompts.has(sid)))) {
+        (writingPrompt && this.checkingAttachments.has(sid)))) {
       throw new Error('SESSION_BUSY: 会话正在变更，请稍后重试');
     }
     if (sid && mutating) {
@@ -1347,7 +1356,6 @@ export class PiGoHostDaemon {
           hostName: this.config.hostName,
           hostSignPub: this.config.identity.publicKey,
           attachmentsVersion: 1,
-          sessionReferencesVersion: 1,
           attachmentRecall: true,
           platform: process.platform,
           relayUrl: this.config.relayUrl,
@@ -1551,8 +1559,6 @@ export class PiGoHostDaemon {
         const target = { workspaceId: req.params.workspaceId };
         const ids = req.params.attachmentIds;
         if (ids !== undefined) this.attachments.validate(device, target, ids, this.getEffectivePiProfile().blockImages);
-        const context = req.params.includeSessionReferences === true
-          ? await readReferenceContext(this.indexer, req.params.prompt, undefined, this.shutdown.signal) : '';
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
         this.pool.ensureWorker(sessionId, cwd, { create: true });
 
@@ -1595,7 +1601,7 @@ export class PiGoHostDaemon {
         }
 
         const res = await this.pool.sendRpc(sessionId, cwd, {
-          type: 'prompt', ...prompt, message: prompt.message + context
+          type: 'prompt', ...prompt
         });
         void this.maybeAutoSummarizeTitle(sessionId, cwd, req.params.prompt);
         return { sessionId, result: res };
@@ -1605,20 +1611,16 @@ export class PiGoHostDaemon {
         const { sessionId, text, attachmentIds } = req.params;
         const cwd = this.resolveSessionCwd(sessionId);
         let prompt;
-        if (attachmentIds === undefined && req.params.includeSessionReferences !== true) {
+        if (attachmentIds === undefined) {
           prompt = { message: text };
         } else {
-          // Resolve references before consuming uploads. Readers and aborts
-          // remain available during asynchronous preparation.
-          this.preparingPrompts.add(sessionId);
+          // Serialize only conflicting writes. Readers and aborts remain
+          // available while a large attachment is being checked on disk.
+          this.checkingAttachments.add(sessionId);
           try {
-            const context = req.params.includeSessionReferences === true
-              ? await readReferenceContext(this.indexer, text, sessionId, this.shutdown.signal) : '';
-            const base = attachmentIds === undefined ? { message: text } :
-              await this.attachments.claim(device, { sessionId }, text, attachmentIds, this.getEffectivePiProfile().blockImages);
-            prompt = { ...base, message: base.message + context };
+            prompt = await this.attachments.claim(device, { sessionId }, text, attachmentIds, this.getEffectivePiProfile().blockImages);
           } finally {
-            this.preparingPrompts.delete(sessionId);
+            this.checkingAttachments.delete(sessionId);
           }
         }
         return this.pool.sendRpc(sessionId, cwd, {

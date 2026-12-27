@@ -73,7 +73,7 @@ flowchart LR
 ## Key Features
 
 ### 1. Frontend Client (`packages/web`)
-- **Session references** let you copy a session ID from the sidebar and paste it into another conversation on the same Host. Choose a starting turn or use the most recent 24. Only visible user and assistant text is included. The excerpt goes to the receiving model and becomes part of its session history.
+- **Read another session** by copying its ID from the sidebar and sending it to another chat on the same Host. Pi can look up the conversation using the ID alone. This requires a model with tool calling and a Host with Pi extensions and the read tool enabled.
 - [**Chat attachments**](docs/CHAT_ATTACHMENTS.md) support file selection, drag and drop, image paste, resumable uploads and reuse from history. Each message can include up to eight files of 20 MiB each, with a 40 MiB combined limit and a 12 MiB image limit.
 - [**Host usage**](docs/HOST_USAGE.md) in Settings shows a year of token activity, model trends, estimated USD costs, calls and cache hits. Group the breakdown by model or provider.
 - **DSH Go-Inspired Visual & Interaction Design**: Adapts the Mist/Fog semantic color palette and glassmorphic surface hierarchy from [DSH Go](https://github.com/ccch1mneyyy/dsh-go), with Light / Dark / System themes, borderless collapsed sidebars (floating trigger button only), resizable persisted pane widths, right-side `ConversationPanel` & `PanelCard` architecture, subtle edge scroll fades, and adaptive tablet/mobile layouts.
@@ -169,7 +169,7 @@ Run `pnpm check:web` after a build for desktop and mobile browser smoke tests. I
 | `pnpm check:pi-install` | Pi upgrade and rollback using a temporary local npm registry and test packages |
 | `node scripts/check-web.mjs --desktop` | Desktop settings with simulated Tauri commands, local dependency setup, Pi package selection and direct pairing over loopback |
 | `pnpm check:attachments` | File reads and images through an installed Pi CLI |
-| `pnpm check:live-chat` | Browser, Relay and installed Pi CLI with a midstream disconnect, usage checks and private session references |
+| `pnpm check:live-chat` | Browser, Relay and installed Pi CLI with a midstream disconnect, usage checks and session lookup by ID |
 
 The last two checks use a local model fixture. Set `PI_BIN` to select a Pi executable. No provider credentials are needed.
 

@@ -20,7 +20,6 @@ export function initialHostState() {
   return {
     ...idleHostRequests(),
     hostCommands: [],
-    sessionReferencesSupported: false,
     fileUploadsSupported: false,
     attachmentRecall: false,
     providers: [],

@@ -506,7 +506,8 @@ try {
         });
         mkdirSync(project);
         fixture = createAttachmentModel({ pauseThirdRequest: true });
-        await fixture.start(dir);
+        // Exercise both Pi defaults and the explicit list written by Host settings.
+        await fixture.start(dir, width >= 768 ? {} : { defaultTools: ['read', 'bash', 'edit', 'write'] });
       } else {
         writeFileSync(config.modelsPath, onlyUsage ? '{}' : '{"providers":[]}');
       }
