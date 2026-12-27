@@ -196,9 +196,56 @@ it('can serve from the builtin Host while keeping an unreadable release registry
   fs.writeFileSync(builtinEntryPath, 'process.exit(0)');
   const events: SupervisorEvent[] = [];
   await runHostSupervisor({ configDir: root, builtinEntryPath, onEvent: e => events.push(e) });
-  expect(events).toEqual([expect.objectContaining({ type: 'spawn', releaseId: 'builtin' })]);
+  expect(events).toEqual([
+    expect.objectContaining({ type: 'state_error', message: expect.stringContaining('state.json') }),
+    expect.objectContaining({ type: 'spawn', releaseId: 'builtin' })
+  ]);
   expect(() => releases.save({ bootAttempt: 0, updatedAt: new Date().toISOString() })).toThrow('state.json');
   expect(fs.readFileSync(releases.statePath, 'utf8')).toBe('interrupted write');
+});
+
+it.each(['attempt', 'promotion', 'rollback'])('keeps a known good Host running when saving %s fails', async phase => {
+  const releases = new ReleaseStateManager(root);
+  const previous = installed(releases, 'good');
+  const pending = installed(releases, 'new');
+  fs.writeFileSync(releases.resolveEntryPath(pending),
+    'process.send({type:"pigo_host_healthy"});setTimeout(() => process.exit(1), 1500)');
+  releases.save({ previous, pending, bootAttempt: phase === 'rollback' ? 2 : 0, updatedAt: pending.installedAt });
+  const original = ReleaseStateManager.prototype.save;
+  vi.spyOn(ReleaseStateManager.prototype, 'save').mockImplementation(function (this: ReleaseStateManager, next) {
+    if (phase === 'promotion' && next.pending) return original.call(this, next);
+    throw new Error('disk full');
+  });
+  const events: SupervisorEvent[] = [];
+  await runHostSupervisor({
+    configDir: root, builtinEntryPath: path.join(root, 'builtin.mjs'), healthConfirmDelayMs: 20,
+    crashBackoffMs: 0, onEvent: e => events.push(e), signal: AbortSignal.timeout(3_000)
+  });
+  expect(events.filter(e => e.type === 'state_error')).toEqual([{ type: 'state_error', message: 'disk full' }]);
+  expect(events.filter(e => e.type === 'spawn').map(e => e.releaseId)).toEqual(
+    phase === 'promotion' ? [pending.releaseId, previous.releaseId] : [previous.releaseId]);
+  expect(events.some(e => e.type === 'promoted' || e.type === 'rollback')).toBe(false);
+  expect(releases.load()).toMatchObject({ previous, pending });
+});
+
+it('bounds shutdown even if the daemon ignores termination', async () => {
+  const builtinEntryPath = path.join(root, 'builtin.mjs');
+  const ready = path.join(root, 'ready');
+  fs.writeFileSync(builtinEntryPath,
+    'import fs from "node:fs"; process.on("SIGTERM", () => {}); fs.writeFileSync(' +
+    JSON.stringify(ready) + ', "ready"); setTimeout(() => process.exit(0), 4500)');
+  const controller = new AbortController();
+  const running = runHostSupervisor({
+    configDir: root, builtinEntryPath, shutdownGraceMs: 80, signal: controller.signal
+  });
+  try {
+    await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), { timeout: 2000 });
+  } finally {
+    controller.abort();
+  }
+  const start = Date.now();
+  await running;
+  expect(Date.now() - start).toBeLessThan(2_000);
 });
 
 it('rechecks a staged entry after acknowledgement and can retry the same build', async () => {

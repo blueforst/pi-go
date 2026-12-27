@@ -38,6 +38,8 @@ async function main(): Promise<void> {
           );
         } else if (evt.type === 'update_restart') {
           console.log(`[pi-go-supervisor] Switching from ${evt.releaseId} to newly staged update`);
+        } else if (evt.type === 'state_error') {
+          console.warn('[pi-go-supervisor] Host 更新状态异常', evt.message);
         } else if (evt.type === 'crash') {
           console.warn(
             `[pi-go-supervisor] Host (${evt.releaseId}) exited unexpectedly (code=${evt.exitCode}, signal=${evt.signal})`

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {
   HOST_UPDATE_EXIT_CODE,
   ReleaseStateManager,
+  type HostReleaseState,
   type HostReleaseSlot
 } from './updater.js';
 
@@ -10,6 +11,7 @@ export type SupervisorEvent =
   | { type: 'spawn'; releaseId: string; entryPath: string; isPending: boolean; attempt: number }
   | { type: 'promoted'; releaseId: string }
   | { type: 'rollback'; failedReleaseId: string; restoredReleaseId: string }
+  | { type: 'state_error'; message: string }
   | { type: 'update_restart'; releaseId: string }
   | { type: 'crash'; releaseId: string; exitCode: number | null; signal: NodeJS.Signals | null };
 
@@ -21,6 +23,7 @@ export interface HostSupervisorOptions {
   healthConfirmDelayMs?: number;
   /** Maximum wait for the pending child to report ready via IPC. */
   healthFallbackMs?: number;
+  shutdownGraceMs?: number;
   crashBackoffMs?: number;
   extraEnv?: Record<string, string>;
   signal?: AbortSignal;
@@ -46,7 +49,7 @@ function slotEntryExists(releases: ReleaseStateManager, slot?: HostReleaseSlot):
   if (!slot) return null;
   try {
     const entry = releases.resolveEntryPath(slot);
-    return fs.existsSync(entry) && fs.statSync(entry).isFile() ? entry : null;
+    return fs.lstatSync(entry).isFile() ? entry : null;
   } catch {
     return null;
   }
@@ -61,18 +64,28 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
   const crashBackoffMs = opts.crashBackoffMs ?? 1_500;
 
   let activeChild: ChildProcess | null = null;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  let deferred: string | undefined;
   let shuttingDown = Boolean(opts.signal?.aborted);
+  const backoff = new AbortController();
+
+  const stopChild = (graceMs: number) => {
+    const child = activeChild;
+    if (!child || killTimer || child.exitCode !== null || child.signalCode !== null) return;
+    try { child.kill('SIGTERM'); } catch { /* still allow the force stop below */ }
+    killTimer = setTimeout(() => {
+      if (activeChild === child && child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      }
+    }, graceMs);
+    killTimer.unref();
+  };
 
   const forwardShutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    if (activeChild && activeChild.exitCode === null && !activeChild.killed) {
-      try {
-        activeChild.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-    }
+    backoff.abort();
+    stopChild(opts.shutdownGraceMs ?? 10_000);
   };
 
   opts.signal?.addEventListener('abort', forwardShutdown, { once: true });
@@ -88,53 +101,60 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
   try {
     while (!shuttingDown) {
       const state = releases.load();
-      let targetSlot: HostReleaseSlot | undefined;
-      let targetEntry = opts.builtinEntryPath;
+      if (state.readError) opts.onEvent?.({ type: 'state_error', message: state.readError });
+      const fallback = [state.active, state.previous].find(s =>
+        s && s.releaseId !== state.pending?.releaseId && slotEntryExists(releases, s));
+      let targetSlot = fallback;
+      let targetEntry = fallback ? releases.resolveEntryPath(fallback) : opts.builtinEntryPath;
       let isPending = false;
       let attempt = 0;
 
-      if (state.pending) {
+      // Never run a candidate we could not account for, or repeatedly start
+      // it on a full disk. Leave pending intact for a later supervisor start.
+      const persist = (next: HostReleaseState): boolean => {
+        try {
+          releases.save(next);
+          return true;
+        } catch (error) {
+          deferred = state.pending?.releaseId;
+          opts.onEvent?.({ type: 'state_error', message: error instanceof Error ? error.message : String(error) });
+          return false;
+        }
+      };
+
+      if (state.pending && state.pending.releaseId !== deferred) {
         const pendingEntry = slotEntryExists(releases, state.pending);
         if (!pendingEntry || state.bootAttempt >= maxBootAttempts) {
           // Automatic rollback to previous known-good slot (or built-in image)
           const failedId = state.pending.releaseId;
-          const restoredSlot = slotEntryExists(releases, state.previous) ? state.previous : undefined;
-          releases.save({
-            ...(restoredSlot ? { active: restoredSlot } : {}),
+          if (persist({
+            ...(fallback ? { active: fallback } : {}),
             bootAttempt: 0,
             rollbackFrom: failedId,
             updatedAt: new Date().toISOString()
-          });
-          opts.onEvent?.({
-            type: 'rollback',
-            failedReleaseId: failedId,
-            restoredReleaseId: restoredSlot?.releaseId ?? 'builtin'
-          });
-          continue;
+          })) {
+            opts.onEvent?.({
+              type: 'rollback',
+              failedReleaseId: failedId,
+              restoredReleaseId: fallback?.releaseId ?? 'builtin'
+            });
+          }
+        } else if (persist({ ...state, bootAttempt: state.bootAttempt + 1 })) {
+          attempt = state.bootAttempt + 1;
+          targetSlot = state.pending;
+          targetEntry = pendingEntry;
+          isPending = true;
         }
-        attempt = state.bootAttempt + 1;
-        releases.save({
-          ...state,
-          bootAttempt: attempt,
+      } else if (!state.pending && state.active && state.active !== fallback) {
+        persist({
+          ...(fallback ? { active: fallback } : {}),
+          bootAttempt: 0,
+          ...(state.rollbackFrom ? { rollbackFrom: state.rollbackFrom } : {}),
           updatedAt: new Date().toISOString()
         });
-        targetSlot = state.pending;
-        targetEntry = pendingEntry;
-        isPending = true;
-      } else if (state.active) {
-        const activeEntry = slotEntryExists(releases, state.active);
-        if (activeEntry) {
-          targetSlot = state.active;
-          targetEntry = activeEntry;
-        } else {
-          releases.save({
-            bootAttempt: 0,
-            ...(state.rollbackFrom ? { rollbackFrom: state.rollbackFrom } : {}),
-            updatedAt: new Date().toISOString()
-          });
-        }
       }
 
+      if (shuttingDown) break;
       const releaseId = targetSlot?.releaseId ?? 'builtin';
       opts.onEvent?.({
         type: 'spawn',
@@ -144,6 +164,7 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
         attempt
       });
 
+      if (shuttingDown) break;
       const child = spawn(process.execPath, [targetEntry, ...childArgs], {
         windowsHide: true,
         stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
@@ -164,15 +185,22 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
         if (!isPending || !targetSlot || promoted || shuttingDown) return;
         if (child.exitCode !== null || child.signalCode !== null || child.killed) return;
         const cur = releases.load();
-        if (cur.pending?.releaseId === targetSlot.releaseId) {
-          releases.save({
-            active: targetSlot,
-            ...(cur.previous ? { previous: cur.previous } : {}),
-            bootAttempt: 0,
-            updatedAt: new Date().toISOString()
-          });
+        if (cur.pending?.releaseId !== targetSlot.releaseId || cur.pending.sha256 !== targetSlot.sha256 ||
+            cur.bootAttempt !== attempt) {
+          opts.onEvent?.({ type: 'state_error', message: cur.readError ?? '候选版本的启动状态已变更' });
+          stopChild(2_000);
+          return;
+        }
+        if (persist({
+          active: targetSlot,
+          ...(cur.previous ? { previous: cur.previous } : {}),
+          bootAttempt: 0,
+          updatedAt: new Date().toISOString()
+        })) {
           promoted = true;
           opts.onEvent?.({ type: 'promoted', releaseId: targetSlot.releaseId });
+        } else {
+          stopChild(2_000);
         }
       };
 
@@ -180,15 +208,11 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
         // A hung bootstrap can keep Node alive without ever opening the Host port.
         bootTimer = setTimeout(() => {
           if (shuttingDown || child.exitCode !== null || child.signalCode !== null) return;
-          child.kill('SIGTERM');
-          bootTimer = setTimeout(() => {
-            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-          }, 2_000);
-          bootTimer.unref();
+          stopChild(2_000);
         }, healthFallbackMs);
         bootTimer.unref();
         child.on('message', (msg: unknown) => {
-          if (shuttingDown || child.killed || confirmTimer) return;
+          if (shuttingDown || activeChild !== child || child.killed || confirmTimer) return;
           if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'pigo_host_healthy') {
             if (bootTimer) clearTimeout(bootTimer);
             confirmTimer = setTimeout(promotePending, healthConfirmDelayMs);
@@ -202,11 +226,16 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
         exitSignal: NodeJS.Signals | null;
       }>((resolve) => {
         child.once('exit', (code, sig) => resolve({ exitCode: code, exitSignal: sig }));
-        child.once('error', () => resolve({ exitCode: 1, exitSignal: null }));
+        child.on('error', () => {
+          // A failed signal does not mean the process has exited.
+          if (!child.pid) resolve({ exitCode: 1, exitSignal: null });
+        });
       });
 
       if (confirmTimer) clearTimeout(confirmTimer);
       if (bootTimer) clearTimeout(bootTimer);
+      clearTimeout(killTimer);
+      killTimer = undefined;
       activeChild = null;
 
       if (shuttingDown) {
@@ -216,6 +245,8 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
       // Even exit(0) before confirmation is a failed attempt, unless the
       // supervisor itself is shutting down.
       const failedBoot = isPending && !promoted;
+      // An intentional stop after a failed commit has already been reported.
+      if (failedBoot && deferred === releaseId) continue;
       if (!failedBoot && exitCode === HOST_UPDATE_EXIT_CODE) {
         opts.onEvent?.({ type: 'update_restart', releaseId });
         continue;
@@ -231,7 +262,7 @@ export async function runHostSupervisor(opts: HostSupervisorOptions): Promise<vo
         exitCode,
         signal: exitSignal
       });
-      await sleep(crashBackoffMs, opts.signal);
+      await sleep(crashBackoffMs, backoff.signal);
     }
   } finally {
     if (bindProcessSignals) {
