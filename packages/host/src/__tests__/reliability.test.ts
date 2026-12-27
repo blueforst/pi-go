@@ -254,9 +254,11 @@ process.stdin.once('data', () => {
 
     function setup() {
       vi.useFakeTimers();
+      const busy: number[] = [];
       const pool = new SessionPool({
         indexer: new ReadOnlySessionIndexer(path.join(root, 'sessions')),
-        forceMock: true, rpcIdleMs: 50, probeMs: 25, maxWorkers: 1, onEvent() {}
+        forceMock: true, rpcIdleMs: 50, probeMs: 25, maxWorkers: 1, onEvent() {},
+        onPendingRpcChange: () => busy.push(pool.busyWorkerCount)
       });
       const worker = pool.ensureWorker('test', root, { create: true });
       const receive = (event: Record<string, unknown>) => pool['handleWorkerLine'](worker, event);
@@ -281,8 +283,74 @@ process.stdin.once('data', () => {
         await done;
         vi.useRealTimers();
       };
-      return { pool, worker, health, commands, send, receive, close };
+      return { pool, worker, health, commands, send, receive, busy, close };
     }
+
+    const ack = { type: 'response', id: 'rpc-1', command: 'prompt', success: true, data: { disposition: 'started' } };
+
+    it('holds the slot continuously from a started reply through delayed agent_start and settlement', async () => {
+      const { pool, worker, send, receive, health, busy, close } = setup();
+      try {
+        const result = send('prompt');
+        receive(ack);
+        expect(await result).toEqual(ack.data);
+        expect(busy).toEqual([1, 1]);
+        expect(pool.getRunningSessionIds().has('test')).toBe(true);
+        expect(pool.recycleIdleWorkers()).toEqual({ recycled: 0, activeRunning: 1 });
+        expect(pool.restartBlocker()).toBeTruthy();
+        expect(() => pool.ensureWorker('other', root, { create: true })).toThrow('WORKER_POOL_BUSY');
+        health.mockReturnValue({ ...idle, isStreaming: true });
+        await vi.advanceTimersByTimeAsync(400_000);
+        expect(worker.terminated).toBe(false);
+        receive({ type: 'agent_start' });
+        health.mockReturnValue(idle);
+        await vi.advanceTimersByTimeAsync(400_000);
+        expect(pool.busyWorkerCount).toBe(1);
+        receive({ type: 'agent_settled' });
+        expect(pool.busyWorkerCount).toBe(0);
+      } finally {
+        await close();
+      }
+    });
+
+    it.each(['handled', 'queued', 'late', 'failed'])('does not invent a run on a %s response', async disposition => {
+      const { pool, send, receive, close } = setup();
+      try {
+        const result = send('prompt');
+        if (disposition === 'late') {
+          receive({ type: 'agent_start' });
+          receive({ type: 'agent_settled' });
+          receive(ack);
+        } else {
+          receive({ ...ack, success: disposition !== 'failed', data: { disposition } });
+        }
+        await result;
+        expect(pool.busyWorkerCount).toBe(0);
+      } finally {
+        await close();
+      }
+    });
+
+    it('recovers a promised start only after repeated confirmed idle checks, without resending', async () => {
+      const { pool, worker, send, commands, receive, health, close } = setup();
+      try {
+        const result = send('prompt');
+        receive(ack);
+        await result;
+        await vi.advanceTimersByTimeAsync(240_025);
+        expect(health).toHaveBeenCalledTimes(2);
+        health.mockReturnValueOnce({ ...idle, pendingMessageCount: 1 });
+        for (let i = 0; i < 4; i++) {
+          receive({ type: 'extension_ui_request', id: 'clock', method: 'setStatus', statusText: 'tick' });
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(worker.terminated).toBe(i === 3);
+        }
+        expect(commands).toEqual(['prompt', ...Array(6).fill('get_state')]);
+        expect(pool.isStoppingForFileChange('test')).toBe(true);
+      } finally {
+        await close();
+      }
+    });
 
     it('reclaims a stalled model change without replaying it, keeping the old file locked until exit', async () => {
       const { pool, worker, send, commands, close } = setup();

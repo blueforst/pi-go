@@ -45,7 +45,7 @@ const CONTROL_RPCS = new Set([
   'get_state', 'get_fork_messages', 'set_model', 'set_thinking_level', 'set_session_name'
 ]);
 const SESSION_WRITES = new Set(['prompt', 'compact', 'fork', 'set_model', 'set_thinking_level', 'set_session_name']);
-const IDLE_CONTROL_PROBES = 3;
+const IDLE_CONFIRMATIONS = 3;
 
 function reportsIdle(reply: Record<string, unknown>): boolean {
   const state = reply.data as Record<string, unknown> | undefined;
@@ -130,6 +130,8 @@ interface WorkerEntry {
   sessionFile: string;
   sessionFileSize: number;
   hasResponded: boolean;
+  completedRuns: number;
+  awaitingAgentStart?: boolean;
   reloadPending?: boolean;
   expectsSettlement: boolean;
   parentSessionFile?: string;
@@ -141,7 +143,7 @@ interface WorkerEntry {
   watchdog?: ReturnType<typeof setTimeout>;
   healthProbe?: { id: string; idle: boolean };
   idleProbeId?: string;
-  idleControlProbes: number;
+  idleConfirmations: number;
   writing?: Promise<void>;
   compacting?: boolean;
   forking?: boolean;
@@ -560,7 +562,7 @@ export class SessionPool {
   }
 
   private idleExceptControls(worker: WorkerEntry): boolean {
-    if (worker.running || worker.compacting || worker.writing || worker.pendingUiRequests.size) return false;
+    if ((worker.running && !worker.awaitingAgentStart) || worker.compacting || worker.writing || worker.pendingUiRequests.size) return false;
     for (const rpc of worker.pendingRpc.values()) if (!rpc.control) return false;
     return true;
   }
@@ -799,7 +801,8 @@ export class SessionPool {
       sessionFile,
       sessionFileSize,
       hasResponded: false,
-      idleControlProbes: 0,
+      completedRuns: 0,
+      idleConfirmations: 0,
       expectsSettlement: capabilities?.agentSettled ?? false,
       createdAt: new Date().toISOString(),
       proc: null,
@@ -1085,17 +1088,17 @@ export class SessionPool {
     }
     // Any real progress invalidates the probe, even during its grace period.
     worker.healthProbe = undefined;
-    worker.idleControlProbes = 0;
+    worker.idleConfirmations = 0;
     if (parsed.type === 'response' && typeof parsed.id === 'string') {
       const pending = worker.pendingRpc.get(parsed.id);
       if (pending) {
         worker.pendingRpc.delete(parsed.id);
-        this.onPendingRpcChange?.();
         if (parsed.success === false) {
           pending.reject(new Error(String(parsed.error || 'Pi RPC error')));
         } else {
           pending.resolve(parsed.data ?? parsed);
         }
+        this.onPendingRpcChange?.();
       }
       return;
     }
@@ -1106,10 +1109,13 @@ export class SessionPool {
       parsed.awaitingSettlement = true;
     }
     if (parsed.type === 'agent_start' || parsed.type === 'auto_retry_start') {
+      worker.awaitingAgentStart = false;
       worker.running = true;
       this.watchWorker(worker);
     }
     if (isTerminalSessionEvent(parsed)) {
+      worker.completedRuns++;
+      worker.awaitingAgentStart = false;
       worker.running = false;
       recordSessionSize(worker);
     }
@@ -1381,10 +1387,10 @@ export class SessionPool {
           worker.healthProbe = undefined;
           if (!active()) return;
           // A responsive event loop can keep answering probes forever after
-          // dropping a control reply. Do not replay a possibly applied write.
-          const stalled = idle && worker.pendingRpc.size > 0 && this.idleExceptControls(worker);
-          worker.idleControlProbes = stalled ? worker.idleControlProbes + 1 : 0;
-          if (worker.idleControlProbes >= IDLE_CONTROL_PROBES) {
+          // dropping a control reply or a promised start. Never replay a write.
+          const stalled = idle && (worker.awaitingAgentStart || worker.pendingRpc.size > 0) && this.idleExceptControls(worker);
+          worker.idleConfirmations = stalled ? worker.idleConfirmations + 1 : 0;
+          if (worker.idleConfirmations >= IDLE_CONFIRMATIONS) {
             this.failAndRemoveWorker(worker, 'PI_WORKER_TIMEOUT: Pi 多次报告空闲但未返回操作结果，已释放会话名额', { emitError: true });
             return;
           }
@@ -1423,6 +1429,8 @@ export class SessionPool {
     const id = `rpc-${worker.rpcSeq++}`;
     const raw = encodePiCommand(payload, id);
     const compact = payload.type === 'compact';
+    const completed = worker.completedRuns;
+    const prompt = payload.type === 'prompt';
     return new Promise((resolve, reject) => {
       if (!this.hasPiWork(worker)) {
         // Don't inherit the previous run's much longer streaming timer.
@@ -1431,12 +1439,21 @@ export class SessionPool {
         worker.lastProgressAt = Date.now();
       }
       worker.healthProbe = undefined;
-      worker.idleControlProbes = 0;
+      worker.idleConfirmations = 0;
       if (compact) worker.compacting = true;
       worker.pendingRpc.set(id, {
         control: CONTROL_RPCS.has(String(payload.type)),
         resolve: data => {
           if (compact) worker.compacting = false;
+          // Pi acknowledges preflight before agent_start handlers finish.
+          // Transfer the reservation before notifying observers. A late
+          // response after the terminal event must not reopen a finished run.
+          if (prompt && !worker.running && worker.completedRuns === completed &&
+              (data as { disposition?: unknown } | undefined)?.disposition === 'started') {
+            worker.running = true;
+            worker.awaitingAgentStart = true;
+            this.watchWorker(worker);
+          }
           resolve(data);
         },
         reject: err => {
