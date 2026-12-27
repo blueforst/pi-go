@@ -7,13 +7,8 @@ import {
 
 export * from './updater.js';
 
-export interface ParsedPairingLink {
-  relayUrl?: string;
-  code?: string;
-  directUrl?: string;
-  hostId?: string;
-  hostPubKey?: string;
-}
+// Native QR/deep-link handlers accept the same complete links as the Web client.
+export { parsePairingLink as parsePairingUri, type PairingTarget as ParsedPairingLink } from '@pi-go/protocol';
 
 export interface MobileBridgeAdapters {
   deviceName?: string;
@@ -35,46 +30,6 @@ export interface MobileNativeBridge {
   downloadAppUpdate: (info: MobileUpdateInfo, onProgress?: (pct: number) => void) => Promise<void>;
   installAppUpdateAndRestart: (info?: MobileUpdateInfo) => Promise<void>;
   notifyAppReady: () => Promise<void>;
-}
-
-/**
- * Parses QR / deep-link pairing URIs produced by `pi-go pair`:
- * - `pigo://pair?relay=https://pi.example.com&code=7K4M-9P2Q`
- * - `https://pi.example.com/#pair=7K4M-9P2Q`
- * - Raw 8-char Crockford Base32 rolling code (`7K4M-9P2Q`)
- */
-export function parsePairingUri(raw: string): ParsedPairingLink | null {
-  const text = raw.trim();
-  if (!text) return null;
-
-  if (/^[0-9A-Za-z]{4}-?[0-9A-Za-z]{4}$/.test(text)) {
-    return { code: text.toUpperCase() };
-  }
-
-  try {
-    const url = new URL(text);
-    if (url.protocol === 'pigo:') {
-      const relayUrl = url.searchParams.get('relay') || undefined;
-      const code = url.searchParams.get('code')?.toUpperCase() || undefined;
-      const directUrl = url.searchParams.get('direct') || undefined;
-      const hostId = url.searchParams.get('hostId') || undefined;
-      const hostPubKey = url.searchParams.get('pub') || undefined;
-      if (!relayUrl && !code && !directUrl) return null;
-      return { relayUrl, code, directUrl, hostId, hostPubKey };
-    }
-    if (url.protocol === 'http:' || url.protocol === 'https:') {
-      const hash = url.hash.replace(/^#/, '');
-      const hashParams = new URLSearchParams(hash);
-      const code = (hashParams.get('pair') || url.searchParams.get('code') || '').toUpperCase() || undefined;
-      return {
-        relayUrl: url.origin,
-        code
-      };
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 export function createMobileBridge(adapters: MobileBridgeAdapters = {}): MobileNativeBridge {

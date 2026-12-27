@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { createClientHello, generateIdentityKeyPair, hashShortCode } from '@pi-go/protocol';
+import { createClientHello, generateIdentityKeyPair, parsePairingLink } from '@pi-go/protocol';
 import { PiGoHostDaemon } from '../daemon.js';
 import { HostStore } from '../store.js';
 
@@ -32,7 +32,7 @@ describe('Host connection lifecycle', () => {
     return { host, open, listenPort };
   }
 
-  it('checks the target and body before issuing local CLI codes', async () => {
+  it('checks the target and body before issuing local CLI links', async () => {
     const { host, listenPort } = await start();
     const url = 'http://127.0.0.1:' + listenPort + '/__local/pair/start';
     const post = (body: string, headers?: Record<string, string>) => fetch(url, { method: 'POST', body, headers });
@@ -45,7 +45,13 @@ describe('Host connection lifecycle', () => {
     const response = await post(JSON.stringify({ hostId: host.config.identity.id, ttlSec: 75 }));
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    const { expiresAt } = await response.json() as { expiresAt: number };
+    const result = await response.json() as { expiresAt: number; pairLink: string };
+    expect(Object.keys(result).sort()).toEqual(['expiresAt', 'pairLink']);
+    const { expiresAt, pairLink } = result;
+    expect(parsePairingLink(pairLink)).toMatchObject({
+      hostId: host.config.identity.id,
+      relayUrl: 'ws://127.0.0.1:' + listenPort + '/ws/direct'
+    });
     expect(expiresAt - Date.now()).toBeGreaterThan(70_000);
     expect(opened).toHaveReturnedTimes(1);
   });
@@ -112,7 +118,7 @@ describe('Host connection lifecycle', () => {
     const identity = generateIdentityKeyPair();
     const { hello } = createClientHello({
       connId: 'manual', hostId: 'pending-pair', identity,
-      pairCodeHash: hashShortCode(host.startPairWindow().code)
+      pairCodeHash: parsePairingLink(host.startPairWindow().pairLink)!.credentialHash
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
@@ -138,7 +144,7 @@ describe('Host connection lifecycle', () => {
 
   it('reserves a one-time code for only one manual approval', async () => {
     const { host, open } = await start({ requireSasConfirm: true });
-    const pairCodeHash = hashShortCode(host.startPairWindow().code);
+    const pairCodeHash = parsePairingLink(host.startPairWindow().pairLink)!.credentialHash;
     const send = (ws: WebSocket, connId: string) => {
       const { hello } = createClientHello({ connId, hostId: 'pending-pair', identity: generateIdentityKeyPair(), pairCodeHash });
       ws.send(JSON.stringify(hello));
@@ -157,21 +163,21 @@ describe('Host connection lifecycle', () => {
     expect(host.listPendingPairs()).toEqual([]);
   });
 
-  it('keeps an approved connection alive past the confirmation deadline and preserves a newer code', async () => {
+  it('keeps an approved connection alive past the confirmation deadline and preserves a newer link', async () => {
     const { host, open } = await start({ requireSasConfirm: true });
     const first = await open();
     const second = await open();
-    const send = (ws: WebSocket, connId: string, code: string) => {
+    const send = (ws: WebSocket, connId: string, link: string) => {
       const { hello } = createClientHello({
-        connId, hostId: 'pending-pair', identity: generateIdentityKeyPair(), pairCodeHash: hashShortCode(code)
+        connId, hostId: 'pending-pair', identity: generateIdentityKeyPair(), pairCodeHash: parsePairingLink(link)!.credentialHash
       });
       ws.send(JSON.stringify(hello));
       return once(ws, 'message');
     };
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
-      await send(first, 'first', host.startPairWindow().code);
-      const next = host.startPairWindow().code;
+      await send(first, 'first', host.startPairWindow().pairLink);
+      const next = host.startPairWindow().pairLink;
       const request = host.listPendingPairs()[0]!;
       const approved = once(first, 'message');
       expect(host.decidePair(request.pendingId, true)).toBe(true);
@@ -194,7 +200,7 @@ describe('Host connection lifecycle', () => {
     const pending = await open();
     const { hello } = createClientHello({
       connId: 'pending', hostId: 'pending-pair', identity: generateIdentityKeyPair(),
-      pairCodeHash: hashShortCode(host.startPairWindow().code)
+      pairCodeHash: parsePairingLink(host.startPairWindow().pairLink)!.credentialHash
     });
     pending.send(JSON.stringify(hello));
     await once(pending, 'message');

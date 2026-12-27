@@ -279,7 +279,7 @@ fn request_local_pairing(port: u16) -> Result<LocalPairing, String> {
     let code = data["code"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or("本机配对码无效")?;
+        .ok_or("本机连接凭据无效")?;
     let key = data["hostSignPub"]
         .as_str()
         .filter(|s| !s.is_empty())

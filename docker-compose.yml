@@ -29,7 +29,8 @@ services:
     environment:
       PI_GO_HOST_NAME: ${PI_GO_HOST_NAME:-pi-go-docker-host}
       PI_GO_RELAY_URL: ${PI_GO_RELAY_URL:-ws://relay:8787}
-      PI_GO_PUBLIC_RELAY_URL: ${PI_GO_PUBLIC_RELAY_URL:-}
+      # Pairing links must use the address reachable by the client, outside the Compose network.
+      PI_GO_PUBLIC_RELAY_URL: ${PI_GO_PUBLIC_RELAY_URL:-${PI_GO_RELAY_URL:-http://127.0.0.1:8787}}
       RELAY_SECRET: ${RELAY_SECRET:?Set RELAY_SECRET in .env}
       PI_GO_WORKSPACES: ${PI_GO_WORKSPACES:-/workspace}
       PI_GO_UPDATE_PUBLIC_KEYS: ${PI_GO_UPDATE_PUBLIC_KEYS:-}

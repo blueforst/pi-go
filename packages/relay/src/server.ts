@@ -820,7 +820,7 @@ export class PiGoRelayServer {
       }
 
       if (msg.type === 'host_pair_code_register') {
-        this.shortCodes.register(session.hostId, msg.codeHash, msg.ttlSec);
+        this.shortCodes.register(session.hostId, msg.codeHash, msg.ttlSec, msg.linkVersion);
         return;
       }
 

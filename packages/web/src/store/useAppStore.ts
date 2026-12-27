@@ -1,6 +1,5 @@
 import { composerKey } from './composerScope';
 import { recalledInput, restoreAttachmentDraft, type PreparedAttachments } from './attachmentDrafts';
-import { parsePairingLink } from '../lib/pairingLink';
 import type { ProviderSnapshot } from './providerActions';
 import { isPendingChatId, selectWorkspace } from './sessionSelectors';
 import { create } from 'zustand';
@@ -16,6 +15,7 @@ export {
 } from './sessionHistory';
 import {
   attachmentPrompt,
+  parsePairingLink,
   splitAttachmentPrompt,
   type AttachmentReceipt,
   clampThinkingLevel,
@@ -658,12 +658,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   toastText: null,
   pendingUiRequests: [],
 
-  bootstrapConnection: async () => {
-    void platformBridge.notifyAppReady?.().catch(() => {});
-
-    // 1. Handle one-click pair link hash `#pair=<base64url>`
+  // Handle an incoming link without reconnecting or discarding the current session.
+  consumePairingLink: () => {
     if (typeof window !== 'undefined' && window.location.hash.startsWith('#pair=')) {
-      const pairingHint = parsePairingLink(window.location.hash, get().relayUrl);
+      const pairingHint = parsePairingLink(window.location.href);
       if (pairingHint) set({ pairingHint, activeSheet: 'pair' });
       else get().showToast('配对链接无效，请重新获取');
       try {
@@ -672,8 +670,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Some embedded pages do not support changing the history entry.
       }
     }
+  },
 
-    // 2. Restore saved paired hosts & auto-reconnect via Ed25519 Challenge-Response
+  bootstrapConnection: async () => {
+    void platformBridge.notifyAppReady?.().catch(() => {});
+    get().consumePairingLink();
+
+    // Restore saved hosts and reconnect with their trusted identities.
     const saved = loadSavedHosts();
     void get().checkClientUpdate({ silent: true });
     if (saved.length === 0) return;

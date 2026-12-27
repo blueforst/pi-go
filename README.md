@@ -33,7 +33,7 @@ flowchart LR
 
     subgraph HostMachine["Host Machine (Linux / NAS / Docker / macOS)"]
         subgraph Host["pi-go-host Daemon (packages/host)"]
-            CryptoH["Host E2EE & Device Auth\n(One-Time Pairing Code / Ed25519)"]
+            CryptoH["Host E2EE & Device Auth\n(One-Time Pairing Link / Ed25519)"]
             Daemon["Session Pool · Config Sync · Plugin RPC\n(Title Summary / Model Probe / Read-Only Stats)"]
             CryptoH <--> Daemon
         end
@@ -93,7 +93,7 @@ flowchart LR
 ### 3. Zero-Database Self-Hosted E2EE Relay (`packages/relay`)
 - Single container hosting both `packages/web` static assets (with automatic same-origin relay discovery) and blind WebSocket ciphertext routing.
 - End-to-end encryption using **X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM**.
-- **Initial pairing** uses an eight-character, single-use code. The CLI prints its lifetime. Use `pi-go pair --ttl 90` for a 90-second pairing window.
+- **Initial pairing** uses a single-use link. Run `pi-go pair` on the Host, then paste the complete URL into Pi-Go or open it in a browser and confirm the destination. Keep the link private. Use `pi-go pair --ttl 90` for a 90-second pairing window.
 - **Seamless Reconnection**: Paired clients reconnect via Ed25519 challenge-response; hosts can revoke any paired device and kick active sessions immediately.
 
 ---
@@ -137,11 +137,13 @@ docker compose up -d --build
 # 3. Verify health (hostsOnline: 1 confirms the host is connected to the relay)
 curl -sf http://127.0.0.1:8787/healthz
 
-# 4. Generate an 8-character one-time pairing code on the host, then open http://127.0.0.1:8787 to pair
+# 4. Generate a one-time pairing link and open or paste the complete URL
 docker exec -it pi-go-host node packages/host/dist/cli.js pair
 ```
 
-> **Tip**: Because `relay` and `host` are fully decoupled, you can deploy `relay` once on a public server and run `pi-go-host` on as many private dev boxes or NAS machines as you like—pointing each to the same `PI_GO_RELAY_URL`.
+For remote clients, set `PI_GO_PUBLIC_RELAY_URL=https://relay.example.com/pi-go` in `.env` before starting the Host. Include the full reverse proxy prefix. The default Compose link uses the published loopback port on the Docker machine.
+
+> Because `relay` and `host` are fully decoupled, you can deploy `relay` once on a public server and run `pi-go-host` on as many private dev boxes or NAS machines as you like—pointing each to the same `PI_GO_RELAY_URL`.
 
 ### Option 2: Run & Develop from Source
 
@@ -192,7 +194,7 @@ node packages/host/dist/cli.js init \
 node packages/host/dist/cli.js workspaces add /path/to/your/project
 node packages/host/dist/cli.js daemon
 
-# In another terminal, generate a pairing code (or print a systemd user unit)
+# In another terminal, generate a pairing link (or print a systemd user unit)
 node packages/host/dist/cli.js pair
 node packages/host/dist/cli.js service install
 ```

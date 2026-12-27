@@ -15,7 +15,7 @@ import {
   TerminalWindow,
   WarningCircle
 } from '@phosphor-icons/react';
-import { compareSemver, DEFAULT_PI_PACKAGE } from '@pi-go/protocol';
+import { compareSemver, DEFAULT_PI_PACKAGE, hashShortCode } from '@pi-go/protocol';
 import { DEFAULT_HOST_LISTEN_PORT } from '../../lib/platform';
 import { isLocalHostRoute, localHostPort } from '../../lib/connectionAddress';
 import { platformBridge } from '../../lib/runtime';
@@ -45,11 +45,11 @@ export function LocalRuntimePage() {
   const {
     hosts, relayUrl, desktopEnv, desktopEnvLoading, desktopRuntimeTask, repairDesktopDependencies,
     desktopInstallLog, desktopInstallProgress, desktopInstallCancel, fetchDesktopEnvStatus, installDesktopLocalHost, installOrUpdateDesktopPi,
-    pairHostWithShortCode, startDesktopLocalHost, stopDesktopLocalHost, desktopHostStartError, showToast
+    pairHost, startDesktopLocalHost, stopDesktopLocalHost, desktopHostStartError, showToast
   } = useAppFields(
     'hosts', 'relayUrl', 'desktopEnv', 'desktopEnvLoading', 'desktopRuntimeTask', 'repairDesktopDependencies',
     'desktopInstallLog', 'desktopInstallProgress', 'desktopInstallCancel', 'fetchDesktopEnvStatus', 'installDesktopLocalHost',
-    'installOrUpdateDesktopPi', 'pairHostWithShortCode', 'startDesktopLocalHost',
+    'installOrUpdateDesktopPi', 'pairHost', 'startDesktopLocalHost',
     'stopDesktopLocalHost', 'desktopHostStartError', 'showToast'
   );
   const host = useHostInfo();
@@ -101,10 +101,10 @@ export function LocalRuntimePage() {
       const pair = await platformBridge.pairLocalHost();
       if (signal.aborted) return;
       if (!isLocalHostRoute(pair.directUrl) || !pair.hostSignPub) throw new Error('本机 Host 返回的配对信息无效');
-      await pairHostWithShortCode({
+      await pairHost({
         signal,
         relayUrl: pair.directUrl,
-        code: pair.code,
+        credentialHash: hashShortCode(pair.code),
         expectedHostSignPub: pair.hostSignPub,
         onPaired: () => setPairingLocal(false),
         onError: (message) => {

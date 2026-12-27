@@ -26,7 +26,7 @@ export interface HandshakeInitMessage {
   clientEphPub: string;
   /** Ed25519 signature over `hello|connId|hostId|deviceId|clientEphPub` */
   signature: string;
-  /** Optional pairing short code hash when establishing a first-time pair */
+  /** Optional one-time credential hash when establishing a first-time pair */
   pairCodeHash?: string;
   deviceName?: string;
   platform?: string;

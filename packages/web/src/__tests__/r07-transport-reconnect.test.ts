@@ -208,12 +208,12 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     vi.restoreAllMocks();
   });
 
-  it('closes an unsuccessful lookup immediately without replaying the one-time code', async () => {
+  it('closes an unsuccessful lookup immediately without replaying the one-time link', async () => {
     const transport = new PiGoTransport();
     const error = vi.fn();
     try {
-      await transport.pairViaShortCode({
-        relayUrl: 'ws://relay.test', code: 'ABCD-2345', identity: generateIdentityKeyPair(),
+      await transport.pair({
+        relayUrl: 'ws://relay.test', credentialHash: 'a'.repeat(64), identity: generateIdentityKeyPair(),
         platform: 'web', deviceName: 'web', callbacks: { onError: error }
       });
       await new Promise(resolve => setTimeout(resolve, 5));
@@ -247,8 +247,8 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     const error = vi.fn();
     const connected = vi.fn();
     try {
-      await transport.pairViaShortCode({
-        relayUrl: 'ws://relay.test', code: 'ABCD-2345', identity: generateIdentityKeyPair(),
+      await transport.pair({
+        relayUrl: 'ws://relay.test', credentialHash: 'a'.repeat(64), identity: generateIdentityKeyPair(),
         platform: 'web', deviceName: 'web', callbacks: { onSasReady: sas, onError: error, onConnected: connected }
       });
       await vi.advanceTimersByTimeAsync(1000);
@@ -505,7 +505,7 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     transport.disconnect();
   });
 
-  it('first-time pairViaShortCode enters trusted lifecycle: recovers on Host restart without reload and produces exactly one active connection', async () => {
+  it('first-time pair enters trusted lifecycle: recovers on Host restart without reload and produces exactly one active connection', async () => {
     const hostIdObj = generateIdentityKeyPair();
     const clientIdObj = generateIdentityKeyPair();
     FakeRelaySocket.hosts.set(hostIdObj.id, {
@@ -525,9 +525,9 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     const disconnects: Array<{ reason: string; intentional: boolean }> = [];
     const sasCodes: string[] = [];
 
-    await transport.pairViaShortCode({
+    await transport.pair({
       relayUrl: 'ws://relay.test',
-      code: 'ABCD-2345',
+      credentialHash: 'a'.repeat(64),
       identity: clientIdObj,
       deviceName: 'Web Client',
       platform: 'web',
@@ -591,9 +591,9 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     const errors: string[] = [];
     const disconnects: Array<{ reason: string; intentional: boolean }> = [];
 
-    await transport.pairViaShortCode({
+    await transport.pair({
       relayUrl: 'ws://relay.test',
-      code: 'WXYZ-9876',
+      credentialHash: 'a'.repeat(64),
       identity: clientIdObj,
       deviceName: 'Revoked Device',
       platform: 'web',
@@ -670,8 +670,8 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
       identity: host, online: true, channels: new Map(), rpcHandler: () => 'hang'
     });
     try {
-      await transport.pairViaShortCode({
-        relayUrl: 'ws://relay.test', code: 'ABCD-2345', identity: generateIdentityKeyPair(),
+      await transport.pair({
+        relayUrl: 'ws://relay.test', credentialHash: 'a'.repeat(64), identity: generateIdentityKeyPair(),
         deviceName: 'mobile', platform: 'web', callbacks: { onConnected: connected }
       });
       await vi.advanceTimersByTimeAsync(0);

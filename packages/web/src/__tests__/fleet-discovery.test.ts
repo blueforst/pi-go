@@ -159,20 +159,20 @@ describe('Web Relay auto-discovery & fleet trusted-device sync controls', () => 
   });
 
   it('leaves the active connection intact on invalid pairing input', async () => {
-    const start = vi.spyOn(liveTransport, 'pairViaShortCode');
+    const start = vi.spyOn(liveTransport, 'pair');
     useAppStore.setState({ connectedHostId: 'host-a' });
-    const pair = useAppStore.getState().pairHostWithShortCode;
-    await expect(pair({ relayUrl: 'https://relay.example.com', code: 'bad' })).rejects.toThrow('8 位配对码');
-    await expect(pair({ relayUrl: 'http://tauri.localhost', code: 'ABCD2345' })).rejects.toThrow('Relay 地址');
+    const pair = useAppStore.getState().pairHost;
+    await expect(pair({ relayUrl: 'https://relay.example.com', expectedHostSignPub: 'test-pin', credentialHash: 'bad' })).rejects.toThrow('配对链接');
+    await expect(pair({ relayUrl: 'http://tauri.localhost', expectedHostSignPub: 'test-pin', credentialHash: 'a'.repeat(64) })).rejects.toThrow('Relay 地址');
     expect(start).not.toHaveBeenCalled();
     expect(useAppStore.getState().connectedHostId).toBe('host-a');
   });
 
-  it('discovers sibling hosts immediately after pairing with one host via short code', async () => {
+  it('discovers sibling hosts immediately after pairing with one host via a link', async () => {
     let onPresenceCb: ((onlineIds: string[], hosts?: DiscoveredRelayHost[]) => void) | undefined;
     let onConnectedCb: ((hid: string, hostSignPub: string) => void) | undefined;
 
-    vi.spyOn(liveTransport, 'pairViaShortCode').mockImplementation(async (params) => {
+    vi.spyOn(liveTransport, 'pair').mockImplementation(async (params) => {
       onPresenceCb = params.callbacks.onPresence;
       onConnectedCb = params.callbacks.onConnected;
     });
@@ -191,9 +191,9 @@ describe('Web Relay auto-discovery & fleet trusted-device sync controls', () => 
       return null as never;
     });
 
-    await useAppStore.getState().pairHostWithShortCode({
+    await useAppStore.getState().pairHost({
       relayUrl: 'https://relay.example.com',
-      code: 'ABCD2345'
+      expectedHostSignPub: 'test-pin', credentialHash: 'a'.repeat(64)
     });
     onConnectedCb?.('host-a', 'pub-a');
     onPresenceCb?.(

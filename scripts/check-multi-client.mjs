@@ -26,7 +26,7 @@ async function until(check, label) {
 async function main() {
   const { PiGoHostDaemon, HostStore, PiConfigManager, ReadOnlySessionIndexer } = await import('../packages/host/dist/index.js');
   const { PiGoRelayServer } = await import('../packages/relay/dist/index.js');
-  const { generateIdentityKeyPair, hashShortCode } = await import('../packages/protocol/dist/index.js');
+  const { generateIdentityKeyPair, parsePairingLink } = await import('../packages/protocol/dist/index.js');
   const { PiGoTransport } = await import('../packages/web/src/lib/transport.ts');
   const { useAppStore: app, liveTransport: wire, MAX_LOADED_TURNS_IN_MEMORY } = await import('../packages/web/src/store/useAppStore.ts');
   const relaySecret = randomUUID();
@@ -50,14 +50,14 @@ async function main() {
     const ready = () => wire.isConnected && state().connectedHostId === identity.id && !wire.pendingCount;
     const chat = () => state().hosts.find(h => h.id === identity.id)?.chats.find(c => c.id === state().activeChatId);
     const idle = () => ready() && chat()?.loaded && chat().status === 'idle';
-    const pairCode = async () => {
-      const { code } = host.startPairWindow(60);
-      await until(() => relay.shortCodes.codes.has(hashShortCode(code)), 'short code registration');
-      return code;
+    const pairTarget = async () => {
+      const target = parsePairingLink(host.startPairWindow(60).pairLink);
+      await until(() => relay.shortCodes.codes.has(target.credentialHash), 'link registration');
+      return target;
     };
     await host.start();
     await until(() => relay.getHubSnapshot().hosts.length === 1, 'Host registration');
-    await state().pairHostWithShortCode({ relayUrl, code: await pairCode(), onError: console.error });
+    await state().pairHost({ ...await pairTarget(), onError: console.error });
     await until(ready, 'Web client');
     const firstSocket = [...relay.clients][0].ws;
     assert(state().sendMessageOrCommand('first question'));
@@ -65,8 +65,8 @@ async function main() {
     const sessionId = chat().id;
     const answer = chat().turns[0].reply;
     assert.match(answer, /first question/);
-    await peer.pairViaShortCode({
-      relayUrl, code: await pairCode(), identity: generateIdentityKeyPair(),
+    await peer.pair({
+      ...await pairTarget(), identity: generateIdentityKeyPair(),
       deviceName: 'second device', platform: 'web', callbacks: { onError: console.error }
     });
     await until(() => peer.isConnected, 'second client');

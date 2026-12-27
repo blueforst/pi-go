@@ -7,7 +7,7 @@ import {
   completeClientHandshake,
   createClientHello,
   generateIdentityKeyPair,
-  hashShortCode,
+  parsePairingLink,
   signB64,
   utf8ToBytes,
   wrapRelayBinary,
@@ -244,7 +244,7 @@ describe('Fleet trusted-device sync & authenticated Relay host auto-discovery', 
     const clientId = generateIdentityKeyPair();
     const strangerId = generateIdentityKeyPair();
 
-    // 1. Pair client with Host A via 8-char short code
+    // 1. Pair client with Host A via a one-time link
     const pairWin = hostA.daemon.startPairWindow(120);
     const pairWs = await openWs(`ws://127.0.0.1:${relayPort}/ws/client`);
     cleanups.push(() => pairWs.close());
@@ -255,7 +255,7 @@ describe('Fleet trusted-device sync & authenticated Relay host auto-discovery', 
       connId: pairConnId,
       hostId: hostA.info.hostId,
       identity: clientId,
-      pairCodeHash: hashShortCode(pairWin.code),
+      pairCodeHash: parsePairingLink(pairWin.pairLink)!.credentialHash,
       deviceName: 'Phone Web',
       platform: 'web'
     });
@@ -263,7 +263,7 @@ describe('Fleet trusted-device sync & authenticated Relay host auto-discovery', 
       JSON.stringify({
         type: 'client_pair_lookup',
         connId: pairConnId,
-        codeHash: hashShortCode(pairWin.code),
+        codeHash: parsePairingLink(pairWin.pairLink)!.credentialHash,
         hello: pairHello
       })
     );

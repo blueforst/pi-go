@@ -57,17 +57,17 @@ describe('pairing with an existing Host', () => {
 
   it('rejects expired and mismatched responses even after the right health check', async () => {
     const code = generateShortCode();
-    const payload = { v: 1, hostId: identity.id, hostSignPub: identity.publicKey, code };
+    const payload = { v: 1, relayUrl: 'http://127.0.0.1', hostId: identity.id, hostSignPub: identity.publicKey, code };
     const link = (data: typeof payload) => 'http://127.0.0.1/#pair=' + Buffer.from(JSON.stringify(data)).toString('base64url');
     let win = { code, expiresAt: Date.now() - 1, pairLink: link(payload) };
     const port = await listen((req, res) => {
       res.end(JSON.stringify(req.url === '/healthz' ? { ok: true, hostId: identity.id } : win));
     });
-    await expect(pairWithRunningHost(port, identity)).rejects.toThrow(/配对码/);
+    await expect(pairWithRunningHost(port, identity)).rejects.toThrow(/配对链接/);
     win = { code, expiresAt: Date.now() + 15_000, pairLink: link({ ...payload, hostSignPub: 'other' }) };
-    await expect(pairWithRunningHost(port, identity)).rejects.toThrow(/配对码/);
+    await expect(pairWithRunningHost(port, identity)).rejects.toThrow(/配对链接/);
     win.pairLink = link({ ...payload, code: 'wrong' });
-    await expect(pairWithRunningHost(port, identity)).rejects.toThrow(/配对码/);
+    await expect(pairWithRunningHost(port, identity)).rejects.toThrow(/配对链接/);
     win.pairLink = link(payload);
     await expect(pairWithRunningHost(port, identity)).resolves.toEqual(win);
   });

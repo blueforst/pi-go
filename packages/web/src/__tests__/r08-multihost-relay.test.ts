@@ -264,10 +264,10 @@ describe('R08: multi-host Relay URL isolation and stale hydration guard', () => 
     const restore = vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockResolvedValue(undefined);
     const disconnect = vi.spyOn(liveTransport, 'disconnect').mockImplementation(() => {});
     const attempt = new AbortController();
-    let callbacks!: Parameters<typeof liveTransport.pairViaShortCode>[0]['callbacks'];
-    vi.spyOn(liveTransport, 'pairViaShortCode').mockImplementation(async p => { callbacks = p.callbacks; });
-    await useAppStore.getState().pairHostWithShortCode({
-      relayUrl: 'https://relay-c.test', code: 'ABCD-2345', signal: attempt.signal, onError, onPaired
+    let callbacks!: Parameters<typeof liveTransport.pair>[0]['callbacks'];
+    vi.spyOn(liveTransport, 'pair').mockImplementation(async p => { callbacks = p.callbacks; });
+    await useAppStore.getState().pairHost({
+      relayUrl: 'https://relay-c.test', expectedHostSignPub: 'test-pin', credentialHash: 'a'.repeat(64), signal: attempt.signal, onError, onPaired
     });
     expect(useAppStore.getState().connectedHostId).toBeNull();
     if (outcome === 'cancel') attempt.abort();
@@ -288,9 +288,9 @@ describe('R08: multi-host Relay URL isolation and stale hydration guard', () => 
   it('leaves the working connection intact when cancelled before identity lookup completes', async () => {
     const attempt = new AbortController();
     useAppStore.setState({ connectedHostId: 'host-a' });
-    const pair = vi.spyOn(liveTransport, 'pairViaShortCode').mockResolvedValue(undefined);
-    const pending = useAppStore.getState().pairHostWithShortCode({
-      relayUrl: 'https://relay-c.test', code: 'ABCD-2345', signal: attempt.signal
+    const pair = vi.spyOn(liveTransport, 'pair').mockResolvedValue(undefined);
+    const pending = useAppStore.getState().pairHost({
+      relayUrl: 'https://relay-c.test', expectedHostSignPub: 'test-pin', credentialHash: 'a'.repeat(64), signal: attempt.signal
     });
     attempt.abort();
     await pending;
@@ -300,13 +300,13 @@ describe('R08: multi-host Relay URL isolation and stale hydration guard', () => 
 
   it('keeps the binding even when the app closes before first hydration finishes', async () => {
     const hydrate = vi.spyOn(useAppStore.getState(), 'hydrateFromLiveHost').mockResolvedValue(undefined);
-    vi.spyOn(liveTransport, 'pairViaShortCode').mockImplementation(async params => {
+    vi.spyOn(liveTransport, 'pair').mockImplementation(async params => {
       params.callbacks.onConnected?.('host-c', 'pub-c');
     });
     const attempt = new AbortController();
     const disconnect = vi.spyOn(liveTransport, 'disconnect').mockImplementation(() => {});
-    await useAppStore.getState().pairHostWithShortCode({
-      relayUrl: 'https://relay-c.test', code: 'ABCD-2345', signal: attempt.signal
+    await useAppStore.getState().pairHost({
+      relayUrl: 'https://relay-c.test', expectedHostSignPub: 'test-pin', credentialHash: 'a'.repeat(64), signal: attempt.signal
     });
     attempt.abort();
     expect(disconnect).not.toHaveBeenCalled();

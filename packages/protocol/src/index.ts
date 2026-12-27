@@ -1,4 +1,5 @@
 export * from './encoding.js';
+export * from './pairing.js';
 export * from './crypto.js';
 export * from './framing.js';
 export * from './channel.js';

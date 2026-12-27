@@ -20,7 +20,7 @@ export function FeatureMenu({ closing, close }: SheetProps) {
           { label: '工作区文件树', desc: '浏览远端文件与预览', action: () => { setRightOpen(true); setRightView('detail'); setDetailTab('files'); close(); } },
           { label: 'Git 分支', desc: '查看与切换工作区分支', action: () => { setRightOpen(true); setRightView('detail'); setDetailTab('tree'); close(); } },
           { label: '添加主机目录', desc: '远端目录选择器', action: () => setActiveSheet('picker') },
-          { label: '连接新主机', desc: '8 位滚动码 / 扫码', action: () => setActiveSheet('pair') }
+          { label: '连接新主机', desc: '粘贴宿主机生成的链接', action: () => setActiveSheet('pair') }
         ].map((item) => (
           <button key={item.label} type="button" onClick={item.action} className="dsh-glass-card rounded-xl p-2.5 space-y-0.5 pressable text-left hover:bg-[var(--dsh-pill-bg)]">
             <div className="font-semibold">{item.label}</div>

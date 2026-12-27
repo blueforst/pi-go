@@ -87,7 +87,9 @@ async function checkViewport(browser, relay, host, config, width) {
       const link = new URL(pairLink);
       const payload = JSON.parse(Buffer.from(link.hash.slice('#pair='.length), 'base64url').toString());
       const { generateIdentityKeyPair } = await import('../packages/protocol/dist/index.js');
-      payload.hostSignPub = generateIdentityKeyPair().publicKey;
+      const other = generateIdentityKeyPair();
+      payload.hostSignPub = other.publicKey;
+      payload.hostId = other.id;
       link.hash = 'pair=' + Buffer.from(JSON.stringify(payload)).toString('base64url');
       // A rolling deployment can briefly make the entry JS unavailable.
       // The HTML fallback must work before React or any JS bundle loads.
@@ -119,6 +121,13 @@ async function checkViewport(browser, relay, host, config, width) {
       .map(item => ({ path: new URL(item.name).pathname, size: item.decodedBodySize })));
     assert(!startup.some(item => /mermaid|SettingsPane|ConversationDetail|magicContextViews/i.test(item.path)), 'Unexpected eager JS dependency');
     const firstSocket = [...relay.clients][0].ws;
+    const sameTab = host.startPairWindow(90).pairLink;
+    await page.evaluate(url => { location.href = url; }, sameTab);
+    await button('连接并绑定宿主机').waitFor();
+    assert.equal(new URL(page.url()).hash, '');
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: '连接新主机' }).waitFor({ state: 'hidden' });
+    assert.equal([...relay.clients][0].ws, firstSocket, 'opening a second link must wait for confirmation');
     // A module preload can retry automatically. Simulate the entire outage
     // until the user explicitly requests a retry.
     let offline = true;
@@ -180,6 +189,37 @@ async function checkViewport(browser, relay, host, config, width) {
         await page.getByTitle('撤销未保存的修改').click();
         assert.equal(await main.getByText(/连接成功 ·/).count(), 0);
         assert(await button('保存').isDisabled());
+        const link = main.getByLabel('配对链接', { exact: true });
+        const pair = main.getByRole('button', { name: '连接', exact: true });
+        const next = host.startPairWindow(90).pairLink;
+        await link.fill(origin);
+        assert(await pair.isDisabled());
+        await link.evaluate((input, value) => {
+          const clipboardData = new DataTransfer();
+          clipboardData.setData('text/plain', ' ' + value + '\n');
+          input.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+        }, next);
+        assert.equal(await link.inputValue(), origin);
+        await main.getByText(/目标宿主机 · 测试 Host/).waitFor();
+        await address.fill(origin + '/draft');
+        await link.press('Enter');
+        await text('有未保存的更改').waitFor();
+        await page.keyboard.press('Escape');
+        assert.equal([...relay.clients][0].ws, original, 'cancelling navigation must keep the active client');
+        await page.getByTitle('撤销未保存的修改').click();
+        await link.press('Enter');
+        await main.getByText('已连接 测试 Host', { exact: true }).waitFor();
+        await until(() => relay.clients.size === 1 && [...relay.clients][0].ws !== original && host.peers.size === 1, 'settings link');
+        assert.equal(await link.inputValue(), '');
+        assert.equal(await saved(), before);
+        assert(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('#pair='));
+        await link.fill(next);
+        await pair.click();
+        await main.getByText(/链接无效、已使用或已过期/).waitFor();
+        await until(() => relay.clients.size === 1 && host.peers.size === 1, 'restore after spent link');
+        await button('清除链接').click();
+        assert.equal(await main.getByText(/链接无效、已使用或已过期/).count(), 0);
+        console.log('PASS link-only pairing, paste, Enter, draft protection and recovery on link reuse');
         console.log('PASS Relay test, failed prefix, unsaved draft, connection isolation and undo');
       }
       if (name === 'Pi 配置') {
@@ -250,16 +290,21 @@ async function checkViewport(browser, relay, host, config, width) {
         assert.equal(host.store.listWorkspaces().filter(w => w.path === path).length, 1);
       }
       if (name === '远程主机' && !mobile) {
-        // The previous link and its pin should not leak into a manual pairing.
+        // The previous link and its pin must not leak into a new pairing.
         const previous = [...relay.clients][0].ws;
-        const { code } = host.startPairWindow(90);
-        await button('＋ 连接新主机（8 位码 / 扫码 / 链接）').click();
-        const enterCode = page.getByLabel('8 位配对码');
-        assert.equal(await enterCode.inputValue(), '');
-        await enterCode.fill(code);
+        const { pairLink } = host.startPairWindow(90);
+        await button('＋ 通过链接连接新主机').click();
+        const link = page.getByLabel('配对链接', { exact: true });
+        assert.equal(await link.inputValue(), '');
+        await link.fill('ABCD-2345');
+        await page.getByText(/请粘贴 Host 生成的完整链接/).waitFor();
+        assert(await button('连接并绑定宿主机').isDisabled());
+        assert.equal([...relay.clients][0].ws, previous);
+        await link.fill(pairLink);
+        assert.equal(await link.inputValue(), origin);
         await button('连接并绑定宿主机').click();
-        await enterCode.waitFor({ state: 'hidden' });
-        await until(() => relay.clients.size === 1 && [...relay.clients][0].ws !== previous && host.peers.size === 1, 'manual pairing');
+        await link.waitFor({ state: 'hidden' });
+        await until(() => relay.clients.size === 1 && [...relay.clients][0].ws !== previous && host.peers.size === 1, 'pasted link');
         await page.getByText(/部分 Pi 配置读取失败/).first().waitFor();
         assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('pigo_paired_hosts_v1')).length), 1);
       }

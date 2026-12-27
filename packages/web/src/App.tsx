@@ -106,6 +106,8 @@ export function App() {
       }
     }, 10 * 60 * 1000);
     const network = (navigator as Navigator & { connection?: EventTarget }).connection;
+    const incomingLink = useAppStore.getState().consumePairingLink;
+    window.addEventListener('hashchange', incomingLink);
     window.addEventListener('online', resume);
     window.addEventListener('pageshow', resume);
     document.addEventListener('visibilitychange', resume);
@@ -113,6 +115,7 @@ export function App() {
     network?.addEventListener('change', resume);
     return () => {
       window.clearInterval(updateTimer);
+      window.removeEventListener('hashchange', incomingLink);
       window.removeEventListener('online', resume);
       window.removeEventListener('pageshow', resume);
       document.removeEventListener('visibilitychange', resume);

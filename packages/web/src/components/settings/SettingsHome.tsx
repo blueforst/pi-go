@@ -113,7 +113,7 @@ export function SettingsHome({ hubQuery, setHubQuery }: { hubQuery: string; setH
             <div className="min-w-0 flex-1">
               <div className="text-[16px] font-semibold truncate">{host ? host.name : '未连接宿主机'}</div>
               <div className="text-xs dsh-text-sec truncate mt-0.5">
-                {host ? host.detail : '点击连接你的 pi-go-host（8 位配对码）'}
+                {host ? host.detail : '使用宿主机生成的链接连接'}
               </div>
             </div>
             <CaretRight size={16} className="dsh-text-ter shrink-0" />

@@ -10,6 +10,7 @@ import {
 import { isLocalHostRoute, relayAddress } from '../../lib/connectionAddress';
 import { platformBridge } from '../../lib/runtime';
 import { useSettingsSave, type SettingsSaveListener } from '../settingsSave';
+import { PairingLinkForm } from '../PairingLinkForm';
 import { RelayConnectionTest } from './RelayConnectionTest';
 
 export function RelayPage({ onSaveState, openAdmin }: { onSaveState: SettingsSaveListener; openAdmin: boolean }) {
@@ -144,6 +145,11 @@ export function RelayPage({ onSaveState, openAdmin }: { onSaveState: SettingsSav
           </div>
         )}
       </div>
+
+      <section className="dsh-glass-card rounded-[14px] p-3 space-y-2">
+        <h2 className="text-xs font-semibold">链接直连</h2>
+        <PairingLinkForm />
+      </section>
 
       {/* Compact optional Relay Host Hub drawer (CLI/Agent primary, UI available on demand) */}
       <div className="dsh-glass-card rounded-[14px] overflow-hidden">

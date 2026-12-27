@@ -1,4 +1,3 @@
-import { normalizeShortCode } from '@pi-go/protocol';
 import { isLocalHostRoute, relayAddress } from '../lib/connectionAddress';
 import type { PlatformBridge } from '../lib/platform';
 import type { PiGoTransport, TransportCallbacks } from '../lib/transport';
@@ -9,9 +8,9 @@ import { loadSavedHosts, savePairedHost } from './preferences';
 import type { AppState } from './types';
 
 type Store = Pick<HostActionContext, 'get' | 'set'>;
-type Actions = Pick<AppState, 'connectSavedHost' | 'pairHostWithShortCode'>;
-type Pairing = Parameters<Actions['pairHostWithShortCode']>[0];
-type ConnectionTransport = Pick<PiGoTransport, 'connectTrustedViaRelay' | 'pairViaShortCode' | 'disconnect' |
+type Actions = Pick<AppState, 'connectSavedHost' | 'pairHost'>;
+type Pairing = Parameters<Actions['pairHost']>[0];
+type ConnectionTransport = Pick<PiGoTransport, 'connectTrustedViaRelay' | 'pair' | 'disconnect' |
   'isConnected' | 'targetHostId' | 'activeRelayUrl'>;
 type Bridge = Pick<PlatformBridge, 'getOrCreateIdentity' | 'deviceName' | 'kind'>;
 
@@ -142,13 +141,11 @@ export function createConnections(transport: ConnectionTransport, bridge: Bridge
         }
       },
 
-      pairHostWithShortCode: async params => {
+      pairHost: async params => {
         const relay = isLocalHostRoute(params.relayUrl) ? params.relayUrl : relayAddress(params.relayUrl);
         if (!relay) throw new Error('请输入有效的 Relay 地址，例如 https://pi.example.com');
-        try {
-          normalizeShortCode(params.code);
-        } catch {
-          throw new Error('请输入有效的 8 位配对码');
+        if (!params.expectedHostSignPub || !/^[a-f0-9]{64}$/.test(params.credentialHash)) {
+          throw new Error('配对链接无效，请重新获取');
         }
         if (params.signal?.aborted) return;
         const previous = attemptId;
@@ -174,8 +171,8 @@ export function createConnections(transport: ConnectionTransport, bridge: Bridge
         params.signal?.addEventListener('abort', cancel, { once: true });
         const attempt: Attempt = { id, relay, target: null, pair: { params, finish } };
         try {
-          await transport.pairViaShortCode({
-            relayUrl: relay, code: params.code, expectedHostSignPub: params.expectedHostSignPub,
+          await transport.pair({
+            relayUrl: relay, credentialHash: params.credentialHash, expectedHostSignPub: params.expectedHostSignPub,
             identity, deviceName: bridge.deviceName, platform: bridge.kind,
             watchedHostIds: saved.filter(h => h.relayUrl === relay).map(h => h.hostId),
             callbacks: callbacks(store, attempt)

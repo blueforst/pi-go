@@ -793,7 +793,7 @@ export function Sidebar({
               className="w-full py-1.5 rounded-[10px] text-xs font-medium pressable hover:bg-[var(--dsh-pill-bg)]"
               style={{ color: 'var(--dsh-accent)' }}
             >
-              ＋ 连接新主机（8 位码 / 扫码）
+              ＋ 通过链接连接新主机
             </button>
           </div>
 
@@ -814,7 +814,7 @@ export function Sidebar({
                   {host ? host.name : '未连接宿主机'}
                 </div>
                 <div className="text-[10.5px] dsh-text-ter truncate leading-tight mt-[1px]">
-                  {host ? host.detail : '点击输入 8 位配对码'}
+                  {host ? host.detail : '粘贴链接连接主机'}
                 </div>
               </div>
             </button>

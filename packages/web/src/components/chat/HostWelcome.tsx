@@ -59,19 +59,19 @@ function RemotePairing({ host }: { host: Host | null }) {
         </h1>
         <p className={hint}>
           {host
-            ? `${host.shortStatus} · 若宿主机已重置，请重新输入 8 位配对码绑定。`
-            : '连接宿主机上的 Pi，首次访问输入一次性 8 位配对码即可完成绑定。'}
+            ? `${host.shortStatus} · 若宿主机已重置，请使用新链接重新绑定。`
+            : '首次连接需要宿主机生成的一次性链接。'}
         </p>
       </div>
       <div className="dsh-glass-card rounded-[14px] p-3 text-left space-y-2 text-xs dsh-text-sec">
-        <div className="font-semibold text-[var(--dsh-text)]">配对步骤</div>
+        <div className="font-semibold text-[var(--dsh-text)]">如何连接</div>
         <div className="leading-relaxed space-y-1.5">
           <div>
             1. 在宿主机运行 <code className="dsh-inline-code whitespace-nowrap">pi-go pair</code>，Docker 环境运行：
           </div>
           <CopyableCommand command="docker exec -it pi-go-host node packages/host/dist/cli.js pair" />
         </div>
-        <div className="leading-relaxed">2. 点击下方按钮，填入一次性 8 位配对码（用后失效）</div>
+        <div className="leading-relaxed">2. 复制终端显示的完整链接，粘贴到下方的连接窗口。</div>
       </div>
     </>
   );
@@ -91,7 +91,7 @@ export function HostWelcome({ host }: { host: Host | null }) {
             {setup ? (
               <>
                 <h1 className="text-lg font-bold tracking-tight">在这台电脑上使用 Pi-Go</h1>
-                <p className={hint}>安装 Host 和 Pi 时会自动配置缺少的依赖。本机直连无需输入配对码。</p>
+                <p className={hint}>安装 Host 和 Pi 时会自动配置缺少的依赖，启动后可直接连接本机。</p>
                 <div>
                   <button type="button" className={primary} onClick={() => openSettings('local-env')}>
                     配置本机 Host 与 Pi
@@ -100,7 +100,7 @@ export function HostWelcome({ host }: { host: Host | null }) {
               </>
             ) : <RemotePairing host={host} />}
             <button type="button" onClick={() => setActiveSheet('pair')} className={setup ? secondary : primary}>
-              输入 8 位配对码连接宿主机
+              通过链接连接宿主机
             </button>
           </>
         )}

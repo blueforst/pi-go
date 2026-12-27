@@ -5,11 +5,12 @@ export interface PairCodeEntry {
   codeHash: string;
   expiresAt: number;
   failedAttempts: number;
+  linkVersion?: 2;
 }
 
 /**
- * In-memory rate limiter (5 attempts/min per IP) and short-code registry
- * with TTL expiration + 3-consecutive-failure circuit breaker.
+ * In-memory rate limiter (5 attempts/min per IP) and pairing registry
+ * with TTL expiration. Keep the legacy circuit breaker for short codes.
  */
 export class ShortCodeGuard {
   private readonly codes = new Map<string, PairCodeEntry>();
@@ -25,13 +26,14 @@ export class ShortCodeGuard {
     this.nowFn = opts?.now ?? (() => Date.now());
   }
 
-  register(hostId: string, codeHash: string, ttlSec = 60): void {
+  register(hostId: string, codeHash: string, ttlSec = 60, linkVersion?: 2): void {
     this.clearHost(hostId);
     const clampedTtl = Math.max(MIN_PAIR_TTL_SEC, Math.min(MAX_PAIR_TTL_SEC, Number.isFinite(ttlSec) ? ttlSec : 60));
     const entry: PairCodeEntry = {
       hostId,
       codeHash,
       expiresAt: this.nowFn() + clampedTtl * 1000,
+      linkVersion,
       failedAttempts: 0
     };
     this.codes.set(codeHash, entry);
@@ -68,19 +70,16 @@ export class ShortCodeGuard {
 
     const entry = this.codes.get(codeHash);
     if (!entry) {
-      // Increment failure counters on all active short codes to trip breaker against brute force
-      for (const active of [...this.codes.values()]) {
+      // A mistyped or expired link has no identifiable owner. Do not let
+      // unrelated failures invalidate 192-bit links issued by other Hosts.
+      for (const active of this.codes.values()) {
+        if (active.linkVersion === 2) continue;
         active.failedAttempts += 1;
         if (active.failedAttempts >= this.maxCodeFails) {
           this.clearHost(active.hostId);
         }
       }
-      return { ok: false, code: 'INVALID_OR_EXPIRED', message: '配对码无效或已过期' };
-    }
-
-    if (now >= entry.expiresAt) {
-      this.clearHost(entry.hostId);
-      return { ok: false, code: 'INVALID_OR_EXPIRED', message: '配对码已过期' };
+      return { ok: false, code: 'INVALID_OR_EXPIRED', message: '配对链接无效或已过期' };
     }
 
     return { ok: true, hostId: entry.hostId };

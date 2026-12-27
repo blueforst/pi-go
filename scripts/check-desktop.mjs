@@ -52,7 +52,7 @@ async function checkRealPi() {
 async function checkDesktop() {
   const { PiGoHostDaemon, HostStore, PiConfigManager, ReadOnlySessionIndexer } = await import('../packages/host/dist/index.js');
   const { PiGoRelayServer } = await import('../packages/relay/dist/index.js');
-  const { generateIdentityKeyPair, hashShortCode } = await import('../packages/protocol/dist/index.js');
+  const { generateIdentityKeyPair, hashShortCode, parsePairingLink } = await import('../packages/protocol/dist/index.js');
   const { PiGoTransport } = await import('../packages/web/src/lib/transport.ts');
   const relaySecret = randomUUID();
   const relay = new PiGoRelayServer({ host: '127.0.0.1', port: 0, relaySecret });
@@ -83,13 +83,13 @@ async function checkDesktop() {
     other.loadOrCreateConfig({ listenPort });
     const before = readFileSync(store.configPath, 'utf8');
     await assert.rejects(pair(other.configDir), e => e.stderr.includes('HOST_ID_MISMATCH'));
-    assert.equal(relay.shortCodes.codes.size, 0, 'another Host was asked to issue a pairing code');
+    assert.equal(relay.shortCodes.codes.size, 0, 'another Host was asked to issue a pairing link');
     const { stdout } = await pair(store.configDir);
     assert.equal(readFileSync(store.configPath, 'utf8'), before, 'pair rewrote the running Host configuration');
-    const code = /Pairing Code \(\d+s\)\s*:\s*([A-Z\d]{4}-[A-Z\d]{4})/.exec(stdout)?.[1];
-    assert(code, 'the CLI did not report a usable code');
-    const cli = { code };
-    await until(() => relay.shortCodes.codes.has(hashShortCode(cli.code)), 'CLI pairing code registration');
+    assert(!stdout.includes('Pairing Code'));
+    const cli = parsePairingLink(/One-Click Pair Link\s*:\s*(\S+)/.exec(stdout)?.[1] ?? '');
+    assert(cli && cli.expectedHostSignPub === identity.publicKey && cli.relayUrl === relayUrl);
+    await until(() => relay.shortCodes.codes.has(cli.credentialHash), 'CLI pairing link registration');
     const browser = await fetch(endpoint, { method: 'POST', headers: { Origin: 'http://localhost' } });
     assert.equal(browser.status, 403);
     const response = await fetch(endpoint, { method: 'POST' });
@@ -99,17 +99,17 @@ async function checkDesktop() {
     assert.equal(pairing.hostSignPub, identity.publicKey);
     const client = generateIdentityKeyPair();
     const localOptions = {
-      relayUrl: direct, code: pairing.code, expectedHostSignPub: pairing.hostSignPub,
+      relayUrl: direct, credentialHash: hashShortCode(pairing.code), expectedHostSignPub: pairing.hostSignPub,
       identity: client, deviceName: 'local desktop', platform: 'desktop-tauri'
     };
     const errors = [];
-    await desktop.pairViaShortCode({ ...localOptions, callbacks: { onError: msg => errors.push(msg) } });
+    await desktop.pair({ ...localOptions, callbacks: { onError: msg => errors.push(msg) } });
     await until(() => desktop.isConnected || errors.length, 'desktop handshake');
     assert.deepEqual(errors, []);
     const info = await desktop.rpc({ method: 'host.info' });
     assert.equal(info.hostId, identity.id);
     assert.equal(relay.shortCodes.codes.has(hashShortCode(pairing.code)), false);
-    assert.equal(relay.shortCodes.codes.has(hashShortCode(cli.code)), true);
+    assert.equal(relay.shortCodes.codes.has(cli.credentialHash), true);
     const workspace = join(root, '项目 & files 100%');
     mkdirSync(workspace);
     const dirs = await desktop.rpc({ method: 'directoryPicker.list', params: { path: root } });
@@ -117,14 +117,14 @@ async function checkDesktop() {
     const result = await desktop.rpc({ method: 'workspaces.add', params: { path: workspace } });
     assert.equal(result.workspace.name, '项目 & files 100%');
     let rejection = '';
-    await stranger.pairViaShortCode({
+    await stranger.pair({
       ...localOptions, identity: generateIdentityKeyPair(), callbacks: { onError: msg => { rejection = msg; } }
     });
     await until(() => rejection || stranger.isConnected, 'second use of desktop code');
     assert.match(rejection, /未授权/);
     assert.equal(store.listDevices().length, 1);
-    await peer.pairViaShortCode({
-      relayUrl, code: cli.code, identity: generateIdentityKeyPair(),
+    await peer.pair({
+      ...cli, identity: generateIdentityKeyPair(),
       deviceName: 'other device', platform: 'web', callbacks: { onError: console.error }
     });
     await until(() => peer.isConnected, 'independent CLI pairing through the Relay');

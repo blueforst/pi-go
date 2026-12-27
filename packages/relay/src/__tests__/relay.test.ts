@@ -150,6 +150,20 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     expect(ping).toBe(true);
   });
 
+  it('keeps opaque Host links independent of failed lookups but enforces TTL and IP limits', () => {
+    let now = 1000;
+    const guard = new ShortCodeGuard({ now: () => now });
+    guard.register('a', 'first', 60, 2);
+    guard.register('b', 'second', 60, 2);
+    guard.register('a', 'new', 60, 2);
+    for (let i = 0; i < 5; i++) expect(guard.lookup('first', 'same').ok).toBe(false);
+    expect(guard.lookup('new', 'same')).toMatchObject({ ok: false, code: 'RATE_LIMITED' });
+    expect(guard.lookup('second', 'other')).toEqual({ ok: true, hostId: 'b' });
+    expect(guard.lookup('new', 'other')).toEqual({ ok: true, hostId: 'a' });
+    now += 60_000;
+    expect(guard.lookup('new', 'other')).toMatchObject({ ok: false, code: 'INVALID_OR_EXPIRED' });
+  });
+
   it('expires short codes after 60s and trips circuit breaker after 3 failed guesses', () => {
     let now = 1_000_000;
     const guard = new ShortCodeGuard({ now: () => now, maxPerMin: 5, maxCodeFails: 3 });

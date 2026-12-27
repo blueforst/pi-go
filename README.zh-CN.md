@@ -33,7 +33,7 @@ flowchart LR
 
     subgraph HostMachine["宿主机环境 (Linux / NAS / Docker / macOS)"]
         subgraph Host["pi-go-host 守护进程 (packages/host)"]
-            CryptoH["宿主机 E2EE 与设备认证\n(一次性配对码 / Ed25519 鉴权)"]
+            CryptoH["宿主机 E2EE 与设备认证\n(一次性配对链接 / Ed25519 鉴权)"]
             Daemon["会话调度 · 配置同步 · 插件 RPC\n(标题总结 / 模型探测 / 只读统计)"]
             CryptoH <--> Daemon
         end
@@ -93,7 +93,7 @@ flowchart LR
 ### 3. 零数据库自托管 E2EE 中继（`packages/relay`）
 - 单容器同时提供 `packages/web` 静态资源托管（同源自动发现 Relay 地址）与 WebSocket 密文路由。
 - 全链路采用 **X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM** 端到端加密。
-- **首次绑定** 使用 Host 签发的 8 位一次性配对码。有效时间以命令输出为准。连接已有 Host 时可用 `pi-go pair --ttl 90` 指定 90 秒有效期。
+- **首次绑定** 在 Host 上执行 `pi-go pair`，将完整链接粘贴到客户端的「设置 → 自托管 Relay → 链接直连」，或在浏览器打开链接后确认目标。链接一次有效，请勿公开。连接已有 Host 时可用 `pi-go pair --ttl 90` 指定 90 秒有效期。
 - **已绑定重连**：Ed25519 Challenge-Response 无感重连；宿主机可随时吊销设备并实时踢下线。
 
 ---
@@ -137,11 +137,13 @@ docker compose up -d --build
 # 3. 检查服务健康状态（hostsOnline: 1 表示宿主机已连上中继）
 curl -sf http://127.0.0.1:8787/healthz
 
-# 4. 在宿主机容器生成 8 位一次性配对码，打开浏览器访问 http://127.0.0.1:8787 完成配对
+# 4. 在宿主机容器生成一次性配对链接，复制完整网址到客户端或在浏览器打开
 docker exec -it pi-go-host node packages/host/dist/cli.js pair
 ```
 
-> 提示：`relay` 与 `host` 完全解耦，你可以只在公网服务器运行 `relay`，在多台内网开发机或 NAS 上分别运行 `pi-go-host` 指向同一个 `PI_GO_RELAY_URL`。
+跨设备连接时，在启动容器前将 `PI_GO_PUBLIC_RELAY_URL=https://relay.example.com/pi-go` 写入 `.env`，保留完整的反向代理路径。Compose 默认链接使用 Docker 所在机器的回环地址和映射端口。
+
+> `relay` 与 `host` 完全解耦，你可以只在公网服务器运行 `relay`，在多台内网开发机或 NAS 上分别运行 `pi-go-host` 指向同一个 `PI_GO_RELAY_URL`。
 
 ### 方式二：从源码本地运行与开发
 
@@ -191,7 +193,7 @@ node packages/host/dist/cli.js init \
 node packages/host/dist/cli.js workspaces add /path/to/your/project
 node packages/host/dist/cli.js daemon
 
-# 另开终端生成配对码（或输出 systemd 用户服务配置）
+# 另开终端生成配对链接（或输出 systemd 用户服务配置）
 node packages/host/dist/cli.js pair
 node packages/host/dist/cli.js service install
 ```

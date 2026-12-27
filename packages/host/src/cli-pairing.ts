@@ -1,5 +1,5 @@
 import {
-  formatShortCode, MAX_PAIR_TTL_SEC, MIN_PAIR_TTL_SEC, type IdentityKeyPair, type PairingLinkPayload
+  hashShortCode, MAX_PAIR_TTL_SEC, MIN_PAIR_TTL_SEC, parsePairingLink, type IdentityKeyPair
 } from '@pi-go/protocol';
 import type { PiGoHostDaemon } from './daemon.js';
 
@@ -15,21 +15,20 @@ export function pairingTtl(value: string | undefined) {
 }
 
 export function printPairWindow(win: PairWindow) {
-  console.log(`[pi-go] One-Time Pairing Code (${Math.round((win.expiresAt - Date.now()) / 1000)}s) : ${win.code}`);
-  console.log(`[pi-go] One-Click Pair Link        : ${win.pairLink}`);
-  console.log('[pi-go] Valid code auto-approves immediately and is consumed after single use.');
+  const seconds = Math.max(0, Math.round((win.expiresAt - Date.now()) / 1000));
+  console.log('[pi-go] One-Click Pair Link : ' + win.pairLink);
+  console.log('[pi-go] Paste the complete link in Pi-Go. Single use, expires in ' + seconds + 's. Keep it private.');
 }
 
 function matchingWindow(value: unknown, identity: IdentityKeyPair): value is PairWindow {
   try {
     const win = value as PairWindow;
     if (!Number.isSafeInteger(win.expiresAt) || win.expiresAt <= Date.now() ||
-        typeof win.code !== 'string' || formatShortCode(win.code) !== win.code ||
         typeof win.pairLink !== 'string' || /[\x00-\x1f\x7f]/.test(win.pairLink)) return false;
-    const url = new URL(win.pairLink);
-    if (!['http:', 'https:'].includes(url.protocol) || !url.hash.startsWith('#pair=')) return false;
-    const link: PairingLinkPayload = JSON.parse(Buffer.from(url.hash.slice(6), 'base64url').toString('utf8'));
-    return link.v === 1 && link.code === win.code && link.hostId === identity.id && link.hostSignPub === identity.publicKey;
+    const target = parsePairingLink(win.pairLink);
+    if (!target || target.hostId !== identity.id || target.expectedHostSignPub !== identity.publicKey) return false;
+    // Older local daemons return the credential twice. Do not accept conflicting values.
+    return !('code' in win) || (typeof win.code === 'string' && hashShortCode(win.code) === target.credentialHash);
   } catch {
     return false;
   }
@@ -63,6 +62,6 @@ export async function pairWithRunningHost(
     body: JSON.stringify({ ttlSec, hostId: identity.id })
   }).catch(() => undefined);
   const win = result?.ok ? await result.json().catch(() => null) : undefined;
-  if (!matchingWindow(win, identity)) throw new Error('未取得有效的本机配对码，请检查 Host 状态并重试');
+  if (!matchingWindow(win, identity)) throw new Error('未取得有效的本机配对链接，请检查 Host 状态并重试');
   return win;
 }

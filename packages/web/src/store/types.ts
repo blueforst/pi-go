@@ -1,5 +1,4 @@
 import type { PreparedAttachments } from './attachmentDrafts';
-import type { PairingHint } from '../lib/pairingLink';
 import type {
   HostDirectoryListing,
   HostDiskUsageResult,
@@ -8,6 +7,7 @@ import type {
   LocalPiInstallOptions,
   MagicContextConfigResult,
   MagicContextConfigUpdateParams,
+  PairingTarget,
   PiModelEntry,
   PiProviderEntry,
   PiRuntimeInfo,
@@ -238,7 +238,7 @@ export interface AppState {
 
   // Relay & Devices & Plugins
   relayUrl: string;
-  pairingHint: PairingHint | null;
+  pairingHint: PairingTarget | null;
   trustedDevices: TrustedDeviceSummary[];
   hostFleetDeviceSync: boolean;
   relayFleetSyncEnabled: boolean;
@@ -307,11 +307,11 @@ export interface AppState {
   }) => Promise<PiRuntimeInfo | null>;
   updateHostPi: (packageSpec?: string) => Promise<PiUpdateResult | null>;
   connectSavedHost: (hostId: string, newRelayUrl?: string) => Promise<void>;
-  pairHostWithShortCode: (params: {
+  pairHost: (params: {
     signal?: AbortSignal;
     relayUrl: string;
-    code: string;
-    expectedHostSignPub?: string;
+    credentialHash: string;
+    expectedHostSignPub: string;
     onSasReady?: (sasCode: string, hostId: string) => void;
     onPaired?: (hostId: string) => void;
     onError?: (message: string) => void;
@@ -358,6 +358,7 @@ export interface AppState {
   toggleSteerMode: () => void;
   setActiveSheet: (s: null | 'features' | 'pair' | 'picker' | 'mermaid', svg?: string) => void;
   setRelayUrl: (url: string) => void;
+  consumePairingLink: () => void;
   clearPairingHint: () => void;
   // Chat interactions
   pendingDraftRestore: { hostId: string; chatId: string; text: string; seq: number; force?: boolean; focus?: boolean } | null;

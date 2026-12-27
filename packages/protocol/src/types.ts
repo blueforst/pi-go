@@ -12,23 +12,20 @@ import type {
 } from './updates.js';
 
 // ============================================================================
-// 1. Pairing Payload (QR / #pair=<base64url> / 8-char code)
+// 1. One-time pairing link (#pair=<base64url>)
 // ============================================================================
 /** Deadline for an already initiated manual pairing, independent of short code TTL. */
 export const PAIR_APPROVAL_TIMEOUT_MS = 120_000;
 export const MIN_PAIR_TTL_SEC = 15;
 export const MAX_PAIR_TTL_SEC = 300;
 
-export interface PairingLinkPayload {
-  v: 1;
+export type PairingLinkPayload = {
   hostId: string;
   hostName: string;
   hostSignPub: string;
   relayUrl?: string;
   lanUrls?: string[];
-  /** Optional 8-char Crockford Base32 one-time short code */
-  code?: string;
-}
+} & ({ v: 2; token: string } | { v: 1; code: string });
 
 // ============================================================================
 // 2. Relay Control Protocol (E2EE Blind Forwarding + Host Control Hub)
@@ -108,6 +105,7 @@ export type RelayHostToServerMessage =
     }
   | {
       type: 'host_pair_code_register';
+      linkVersion?: 2;
       codeHash: string;
       ttlSec: number;
     }

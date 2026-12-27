@@ -16,6 +16,7 @@ import {
   buildPiSpawnArgs,
   bytesToBase64Url,
   clonePiRuntimeProfile,
+  createPairingLink,
   E2EEChannel,
   generateShortCode,
   hashShortCode,
@@ -27,14 +28,12 @@ import {
   PAIR_APPROVAL_TIMEOUT_MS,
   randomBytes,
   unwrapRelayBinary,
-  utf8ToBytes,
   wrapRelayBinary,
   type ClientRpcRequest,
   type HandshakeInitMessage,
   type HostDiskUsageResult,
   type HostHubTelemetry,
   type HostRpcMessage,
-  type PairingLinkPayload,
   type PiProfileEnvelope,
   type PiRuntimeInfo,
   type PiUpdateResult,
@@ -96,7 +95,7 @@ export interface HostDaemonOptions {
   piConfig?: PiConfigManager;
   indexer?: ReadOnlySessionIndexer;
   forceMockPi?: boolean;
-  /** Default false: valid one-time 8-char pairing code auto-approves immediately and is consumed. */
+  /** Default false: a valid one-time pairing link auto-approves immediately and is consumed. */
   requireSasConfirm?: boolean;
   onPairRequest?: (req: PendingPairRequest) => void;
   updatePublicKeys?: string[];
@@ -164,7 +163,7 @@ export class PiGoHostDaemon {
     expiresAt: number;
     timer: ReturnType<typeof setTimeout>;
   }>();
-  private activePairCode: { code: string; codeHash: string; expiresAt: number } | null = null;
+  private activePairLink: { codeHash: string; expiresAt: number } | null = null;
   private desktopPairCode: { codeHash: string; expiresAt: number } | null = null;
   private readonly requireSasConfirm: boolean;
   private readonly onPairRequest?: (req: PendingPairRequest) => void;
@@ -335,7 +334,7 @@ export class PiGoHostDaemon {
     this.stopping = true;
     this.shutdown.abort();
     fs.unwatchFile(this.store.devicesPath, this.onDevicesChanged);
-    this.activePairCode = null;
+    this.activePairLink = null;
     this.desktopPairCode = null;
     this.attachments.stop();
     this.clearWorkspaceListings();
@@ -359,34 +358,23 @@ export class PiGoHostDaemon {
     ]);
   }
 
-  startPairWindow(ttlSec = 60): { code: string; expiresAt: number; pairLink: string } {
+  startPairWindow(ttlSec = 60): { expiresAt: number; pairLink: string } {
     if (!Number.isInteger(ttlSec) || ttlSec < MIN_PAIR_TTL_SEC || ttlSec > MAX_PAIR_TTL_SEC) {
-      throw new Error('Invalid pairing code lifetime');
+      throw new Error('Invalid pairing link lifetime');
     }
-    const code = generateShortCode();
-    const codeHash = hashShortCode(code);
-    const expiresAt = Date.now() + ttlSec * 1000;
-    this.activePairCode = { code, codeHash, expiresAt };
-
-    if (this.relayWs && this.relayWs.readyState === WebSocket.OPEN) {
-      this.relayWs.send(JSON.stringify({ type: 'host_pair_code_register', codeHash, ttlSec }));
-    }
-
-    const publicRelay = process.env.PI_GO_PUBLIC_RELAY_URL?.trim() || this.config.relayUrl;
-    const payload: PairingLinkPayload = {
-      v: 1,
+    const { pairLink, credentialHash: codeHash } = createPairingLink({
       hostId: this.config.identity.id,
       hostName: this.config.hostName,
       hostSignPub: this.config.identity.publicKey,
-      relayUrl: publicRelay,
-      lanUrls: [`http://127.0.0.1:${this.getBoundPort()}`],
-      code
-    };
-    const encoded = bytesToBase64Url(utf8ToBytes(JSON.stringify(payload)));
-    const base = publicRelay
-      ? publicRelay.replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')
-      : `http://127.0.0.1:${this.getBoundPort()}`;
-    return { code, expiresAt, pairLink: `${base}/#pair=${encoded}` };
+      relayUrl: process.env.PI_GO_PUBLIC_RELAY_URL?.trim() || this.config.relayUrl,
+      localPort: this.getBoundPort()
+    });
+    const expiresAt = Date.now() + ttlSec * 1000;
+    this.activePairLink = { codeHash, expiresAt };
+    if (this.relayWs?.readyState === WebSocket.OPEN) {
+      this.relayWs.send(JSON.stringify({ type: 'host_pair_code_register', linkVersion: 2, codeHash, ttlSec }));
+    }
+    return { pairLink, expiresAt };
   }
 
   listPendingPairs(): PendingPairRequest[] {
@@ -814,12 +802,13 @@ export class PiGoHostDaemon {
           telemetry: this.buildHubTelemetry()
         })
       );
-      if (this.activePairCode && Date.now() < this.activePairCode.expiresAt) {
-        const remSec = Math.ceil((this.activePairCode.expiresAt - Date.now()) / 1000);
+      if (this.activePairLink && Date.now() < this.activePairLink.expiresAt) {
+        const remSec = Math.ceil((this.activePairLink.expiresAt - Date.now()) / 1000);
         ws.send(
           JSON.stringify({
             type: 'host_pair_code_register',
-            codeHash: this.activePairCode.codeHash,
+            linkVersion: 2,
+            codeHash: this.activePairLink.codeHash,
             ttlSec: remSec
           })
         );
@@ -1094,17 +1083,19 @@ export class PiGoHostDaemon {
     }
     const localPair = params.via === 'direct' && params.loopback && this.desktopPairCode &&
       params.hello.pairCodeHash === this.desktopPairCode.codeHash;
-    const pairCode = localPair ? this.desktopPairCode : this.activePairCode;
+    const pairCode = localPair ? this.desktopPairCode : this.activePairLink;
     const pairValid = params.viaPairCode && pairCode && Date.now() < pairCode.expiresAt &&
       params.hello.pairCodeHash === pairCode.codeHash;
 
-    if (!trusted && !pairValid) {
+    // A trusted reconnect carries no pairing credential. A new pairing attempt
+    // must still consume a valid link even when the client is already trusted.
+    if ((!trusted || params.viaPairCode) && !pairValid) {
       if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
         this.relayWs.send(
           JSON.stringify({
             type: 'relay_signal',
             connId: params.connId,
-            payload: { type: 'pair_rejected', reason: '设备未授权或配对码已过期' }
+            payload: { type: 'pair_rejected', reason: '设备未授权或配对链接已过期' }
           })
         );
       } else {
@@ -1129,12 +1120,12 @@ export class PiGoHostDaemon {
       return;
     }
 
-    const consumeCode = () => {
+    const consumeCredential = () => {
       if (!pairValid) return;
       if (localPair) {
         this.desktopPairCode = null;
       } else {
-        this.activePairCode = null;
+        this.activePairLink = null;
         if (this.relayWs?.readyState === WebSocket.OPEN) {
           this.relayWs.send(JSON.stringify({ type: 'host_pair_code_clear' }));
         }
@@ -1152,7 +1143,7 @@ export class PiGoHostDaemon {
       } catch (error) {
         return rejectStorageFailure(error);
       }
-      consumeCode();
+      consumeCredential();
       this.peers.set(params.connId, {
         connId: params.connId,
         deviceId: params.hello.deviceId,
@@ -1174,14 +1165,14 @@ export class PiGoHostDaemon {
       this.pushTrustedDeviceToRelay(addedDevice);
       this.broadcastDevicesUpdated();
       console.log(
-        `[pi-go] Paired & trusted "${params.hello.deviceName || '新设备'}" (${params.hello.platform || 'web'}, IP ${params.clientIp}) via one-time code`
+        `[pi-go] Paired & trusted "${params.hello.deviceName || '新设备'}" (${params.hello.platform || 'web'}, IP ${params.clientIp}) via one-time pairing`
       );
       return;
     }
 
-    // A manual confirmation belongs to one request. A later code may be
-    // issued before it is approved, so reserve this code at handshake time.
-    consumeCode();
+    // A manual confirmation belongs to one request. A newer link can be
+    // issued before it is approved, so reserve this link at handshake time.
+    consumeCredential();
     if (params.via === 'relay' && this.relayWs?.readyState === WebSocket.OPEN) {
       this.relayWs.send(JSON.stringify({ type: 'relay_signal', connId: params.connId, payload: ack }));
     } else if (params.directWs?.readyState === WebSocket.OPEN) {

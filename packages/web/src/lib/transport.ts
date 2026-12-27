@@ -6,7 +6,6 @@ import {
   completeClientHandshake,
   createClientHello,
   E2EEChannel,
-  hashShortCode,
   PAIR_APPROVAL_TIMEOUT_MS,
   randomBytes,
   unwrapRelayBinary,
@@ -312,9 +311,9 @@ export class PiGoTransport {
     }
   }
 
-  async pairViaShortCode(params: {
+  async pair(params: {
     relayUrl: string;
-    code: string;
+    credentialHash: string;
     expectedHostSignPub?: string;
     identity: IdentityKeyPair;
     deviceName: string;
@@ -322,7 +321,7 @@ export class PiGoTransport {
     watchedHostIds?: string[];
     callbacks: TransportCallbacks;
   }): Promise<void> {
-    const codeHash = hashShortCode(params.code);
+    const codeHash = params.credentialHash;
     const socketUrl = clientSocketAddress(params.relayUrl);
     this.disconnect('Disconnected: switched connection', { notify: false });
     const myGen = ++this.generation;

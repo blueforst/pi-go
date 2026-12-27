@@ -9,7 +9,7 @@ import {
   completeClientHandshake,
   createClientHello,
   generateIdentityKeyPair,
-  hashShortCode,
+  parsePairingLink,
   wrapRelayBinary,
   type RelayServerToClientMessage
 } from '@pi-go/protocol';
@@ -272,7 +272,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     await expect(checkoutWorkspaceGitBranch(wsDir, '--bad-flag', false)).rejects.toThrow(/无效的分支名/);
   }, 20_000);
 
-  it('completes full Client <-> Relay <-> Headless Host 8-char code pair + SAS approval + E2EE RPC roundtrip', async () => {
+  it('completes full Client <-> Relay <-> Headless Host one-time link pair + SAS approval + E2EE RPC roundtrip', async () => {
     const cfgDir = makeTempDir('pigo-cfg-');
     const agentDir = makeTempDir('pigo-agent-');
     const sessDir = makeTempDir('pigo-sess-');
@@ -306,7 +306,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
     await new Promise((r) => setTimeout(r, 80));
     const pairWin = daemon.startPairWindow(60);
 
-    // Client connects to Relay using 8-char code hash
+    // Client connects to Relay using one-time link hash
     const clientWs = new WebSocket(`ws://127.0.0.1:${relayPort}/ws/client`);
     await new Promise<void>((res, rej) => {
       clientWs.once('open', () => res());
@@ -316,7 +316,7 @@ describe('@pi-go/host core & end-to-end Relay bridge', () => {
 
     const clientId = generateIdentityKeyPair();
     const connId = 'e2e-conn-1';
-    const codeHash = hashShortCode(pairWin.code);
+    const codeHash = parsePairingLink(pairWin.pairLink)!.credentialHash;
     const { hello, ephemeral } = createClientHello({
       connId,
       hostId: hostInfo.hostId,

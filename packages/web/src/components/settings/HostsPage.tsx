@@ -83,7 +83,7 @@ export function HostsPage() {
         })}
       </div>
       <button type="button" onClick={() => setActiveSheet('pair')} className="w-full h-12 rounded-full dsh-accent-btn text-sm font-semibold">
-        ＋ 连接新主机（8 位码 / 扫码 / 链接）
+        ＋ 通过链接连接新主机
       </button>
     </>
   );

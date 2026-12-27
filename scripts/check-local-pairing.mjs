@@ -83,7 +83,7 @@ async function checkRuntimeSetup(browser, origin) {
     const runtime = page.getByText('本机 Host 与 Pi 内核', { exact: true }).first();
     const tools = page.getByRole('group', { name: '本机依赖' });
     await page.goto(origin);
-    await button('输入 8 位配对码连接宿主机').waitFor();
+    await button('通过链接连接宿主机').waitFor();
     await button('配置本机 Host 与 Pi').click();
     await tools.getByText('Node 待配置').waitFor();
     assert.equal(await button('补齐依赖').count(), 0);
@@ -318,7 +318,7 @@ export async function checkLocalPairing(browser, origin, listenPort, host) {
     await page.reload();
     await button('启动并重连').waitFor();
     assert.deepEqual(sockets, [directUrl], 'stopped Host was contacted before manual start');
-    assert.equal(await button('输入 8 位配对码连接宿主机').count(), 0);
+    assert.equal(await button('通过链接连接宿主机').count(), 0);
     await button('启动并重连').click();
     await page.getByRole('alert').filter({ hasText: '测试端口被占用' }).first().waitFor();
     await button('启动并重连').click();

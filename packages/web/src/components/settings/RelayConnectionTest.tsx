@@ -38,7 +38,7 @@ export function RelayConnectionTest({ address, dirty }: { address: string; dirty
             </span>
           )
         ) : (
-          testing ? '正在验证 Relay 连接…' : '只用于新配对，已绑定主机保留各自的地址'
+          testing ? '正在验证 Relay 连接…' : '仅用于默认中继服务，不影响已绑定的主机'
         )}
       </div>
       <button type="button" disabled={testing || !address.trim()} aria-busy={testing}
