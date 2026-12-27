@@ -610,8 +610,8 @@ export type ClientRpcRequest =
       params: MagicContextConfigUpdateParams;
     }
   | { id: string; method: 'sessions.operation'; params: { operationId: string } }
-  | { id: string; operationId?: string; method: 'sessions.create'; params: { attachmentIds?: string[]; workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }
-  | { id: string; operationId?: string; method: 'sessions.prompt'; params: { attachmentIds?: string[]; sessionId: string; text: string; streamingBehavior?: 'steer' | 'followUp' } }
+  | { id: string; operationId?: string; method: 'sessions.create'; params: { includeSessionReferences?: true; attachmentIds?: string[]; workspaceId: string; prompt: string; model?: string; thinkingLevel?: string } }
+  | { id: string; operationId?: string; method: 'sessions.prompt'; params: { includeSessionReferences?: true; attachmentIds?: string[]; sessionId: string; text: string; streamingBehavior?: 'steer' | 'followUp' } }
   | { id: string; method: 'sessions.abort'; params: { sessionId: string } }
   | { id: string; method: 'sessions.compact'; params: { sessionId: string } }
   | { id: string; method: 'sessions.rename'; params: { sessionId: string; title: string } }

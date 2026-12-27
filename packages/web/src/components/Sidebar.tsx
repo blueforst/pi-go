@@ -1,3 +1,5 @@
+import { copyPlainText } from '../lib/clipboard';
+import { isPendingChatId } from '../store/sessionSelectors';
 import { isImeKey } from '../lib/keyboard';
 import { ActionMenu } from './ui/ActionMenu';
 import { useSessionListHosts } from '../store/useAppFields';
@@ -10,6 +12,7 @@ import {
   ChatsCircle,
   Check,
   ClockCounterClockwise,
+  Copy,
   DotsThree,
   FolderSimple,
   GearSix,
@@ -927,6 +930,23 @@ export function Sidebar({
           >
             <PencilSimple size={14} className="dsh-text-sec shrink-0" />
             <span>重命名</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={isPendingChatId(menuChat.id)}
+            onClick={() => {
+              setMenuState(null);
+              const { showToast } = useAppStore.getState();
+              void copyPlainText(menuChat.id).then(
+                () => showToast('已复制会话 ID，粘贴到另一个会话即可引用'),
+                () => showToast('复制失败，请允许客户端访问剪贴板')
+              );
+            }}
+            className="w-full h-8 px-2.5 rounded-[9px] flex items-center gap-2 text-xs text-left pressable hover:bg-[var(--dsh-pill-bg)] disabled:opacity-50"
+          >
+            <Copy size={14} className="dsh-text-sec shrink-0" />
+            <span>复制会话 ID</span>
           </button>
           <button
             type="button"

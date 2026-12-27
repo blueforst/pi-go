@@ -1,3 +1,4 @@
+import { referenceIssue } from '../../store/sessionReferences';
 import { composerKey, type ComposerScope } from '../../store/composerScope';
 import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { attachmentLimitError, type AttachmentTarget } from '@pi-go/protocol';
@@ -75,6 +76,8 @@ export function useAttachmentComposer(scope: ComposerScope, createFailed: boolea
 
   async function submit(original: string) {
     if (!ready() || !files.length) return;
+    const issue = referenceIssue(useAppStore.getState(), original);
+    if (issue) return showToast(issue);
     if (isSlashCommand(original, useAppStore.getState().hostCommands)) return showToast('请将斜杠指令和附件分开发送');
     if (!chatId && !workspaceId) {
       showToast('附件已保留在本机，请选择工作区后再次发送');

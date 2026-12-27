@@ -1,3 +1,4 @@
+import { originalPrompt } from './session-references.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { ImageLength } from './jsonl-images.js';
@@ -22,7 +23,7 @@ function previewOf(text: string, limit: number): string {
   return text.length > limit ? Buffer.from(text.slice(0, limit)).toString('utf8') : text;
 }
 
-type PageOptions = Omit<Extract<ClientRpcRequest, { method: 'sessions.get' }>['params'], 'sessionId' | 'streamId' | 'lastSeq'>;
+type PageOptions = Omit<Extract<ClientRpcRequest, { method: 'sessions.get' }>['params'], 'sessionId' | 'streamId' | 'lastSeq'> & { firstTurn?: number };
 
 export type DeleteSessionFileResult =
   | { status: 'deleted'; filePath: string }
@@ -109,7 +110,11 @@ function isWsCode(c: number): boolean {
 function extractPreviewFromContent(content: unknown, limit: number, collapseWhitespace: boolean, user: boolean): string {
   if (limit <= 0) return '';
   // A suffix beyond the preview cannot affect it. Avoid parsing large pastes.
-  const visible = (value: string) => user && value.slice(0, limit).includes('[') ? attachmentSummary(value) : value;
+  const visible = (value: string) => {
+    if (!user) return value;
+    const prompt = originalPrompt(value);
+    return prompt.slice(0, limit).includes('[') ? attachmentSummary(prompt) : prompt;
+  };
   let out = '';
   let pendingSpace = false;
 
@@ -452,10 +457,18 @@ export function compactMessagePayload(
     return compactToolResultValue(message) as Record<string, unknown>;
   }
 
+  if (role === 'user' && typeof content === 'string') {
+    const text = originalPrompt(content);
+    return text === content ? message : { ...message, content: text };
+  }
   if (role === 'user' && Array.isArray(content)) {
     let changed = false;
     const nextParts = content.map((part) => {
       if (!part || typeof part !== 'object') return part;
+      if (typeof part.text === 'string') {
+        const text = originalPrompt(part.text);
+        if (text !== part.text) { changed = true; return { ...part, text }; }
+      }
       const nextP = compactBinaryPart(part as Record<string, unknown>);
       if (nextP) {
         changed = true;
@@ -1028,7 +1041,7 @@ export class ReadOnlySessionIndexer {
         const entryId = typeof entry.id === 'string' ? entry.id.trim() || undefined : undefined;
         if (offset !== target.offset || entry.type !== 'message' || entry.message?.role !== 'user' ||
             entryId !== target.id) throw new Error('SESSION_CHANGED: 消息位置已变化，请刷新后重试');
-        const text = this.extractFullMessageText(entry.message.content);
+        const text = originalPrompt(this.extractFullMessageText(entry.message.content));
         if (!expected || expected === text.trim()) {
           match = { entryId, text, offset, entryIndex: target.entry, userIndex: index,
             totalUserTurns: turns.length, totalEntries: info.totalEntries };
@@ -1165,6 +1178,12 @@ export class ReadOnlySessionIndexer {
         : 0;
     const compact = Boolean(opts?.compactToolResults);
     const byteBudget = compact && maxEntries > 0 && !opts?.rangesOnly ? COMPACT_PAGE_INPUT_BYTES : Infinity;
+
+    // A citation can start at a specific one-based turn. Seek using the same
+    // index as history paging, without scanning earlier messages a second time.
+    if (opts?.firstTurn !== undefined && Number.isSafeInteger(opts.firstTurn) && opts.firstTurn > 0) {
+      opts = { ...opts, afterEntryIndex: turnStarts[opts.firstTurn - 1]?.entry ?? totalEntries };
+    }
 
     // Forward pagination: load turns starting at or after afterEntryIndex
     // (used when scrolling back down after reclaiming lower turns).

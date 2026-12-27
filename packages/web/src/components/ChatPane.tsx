@@ -1,5 +1,6 @@
 import { isImeKey } from '../lib/keyboard';
 import { AttachmentPicker, AttachmentTray, DropHint, UserMessage } from './composer/Attachments';
+import { pasteSessionId, SessionReferenceTray } from './composer/SessionReferences';
 import { useAttachmentComposer } from './composer/useAttachmentComposer';
 import { useHostInfo } from '../store/useAppFields';
 import { restoreComposerDraft, useComposerDraft } from '../store/composerDrafts';
@@ -1295,6 +1296,7 @@ export function ChatPane({
             ))}
           </div>
 
+          <SessionReferenceTray text={inputText} setText={setInputText} disabled={uploading} />
           <AttachmentTray composer={attachments} />
           <div
             className={`dsh-composer px-2 py-1.5 flex gap-1.5 ${
@@ -1335,7 +1337,10 @@ export function ChatPane({
               ref={inputRef}
               rows={1}
               value={inputText}
-              onPaste={attachments.onPaste}
+              onPaste={event => {
+                attachments.onPaste(event);
+                pasteSessionId(event, setInputText);
+              }}
               readOnly={uploading}
               onChange={(e) => {
                 setInputText(e.target.value);

@@ -10,6 +10,7 @@ export * from './thinking.js';
 export * from './pi-settings.js';
 export * from './magic-context.js';
 export * from './session-events.js';
+export * from './session-references.js';
 export * from './attachments.js';
 export * from './usage.js';
 export type * from './desktop.js';
