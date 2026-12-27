@@ -435,7 +435,8 @@ async function cmdPublishHost(args) {
   const notes = getArg(args, '--notes');
   const safeVer = version.replace(/[^0-9A-Za-z._-]/g, '_');
   const safeBuild = buildId.replace(/[^0-9A-Za-z._-]/g, '_');
-  const fileName = `pi-go-host-${safeVer}-${safeBuild}.tar.gz`;
+  const sha256 = sha256Hex(archiveBytes);
+  const fileName = artifactName(`pi-go-host-${safeVer}-${safeBuild}.tar.gz`, sha256);
   const manifest = wrapManifest(
     {
       schemaVersion: 1,
@@ -446,7 +447,7 @@ async function cmdPublishHost(args) {
       ...(notes ? { notes } : {}),
       artifact: {
         url: `/updates/host/${fileName}`,
-        sha256: sha256Hex(archiveBytes),
+        sha256,
         size: archiveBytes.byteLength
       }
     },

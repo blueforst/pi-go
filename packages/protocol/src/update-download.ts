@@ -1,7 +1,7 @@
 import { bytesToUtf8 } from './encoding.js';
 
 // Relay accepts 1 MiB JSON uploads. Allow room for reformatting on disk.
-const MANIFEST_LIMIT = 2 * 1024 * 1024;
+export const MAX_UPDATE_MANIFEST_BYTES = 2 * 1024 * 1024;
 export const MAX_HOST_BUNDLE_BYTES = 64 * 1024 * 1024;
 
 interface DownloadOptions {
@@ -20,7 +20,7 @@ async function readBytes(
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener('abort', cancel, { once: true });
   try {
-    const limit = size ?? MANIFEST_LIMIT;
+    const limit = size ?? MAX_UPDATE_MANIFEST_BYTES;
     const length = response.headers.has('content-encoding') ? 0 : Number(response.headers.get('content-length'));
     if (length > limit) throw new Error(label + '体积超出限制');
     let bytes = new Uint8Array(0);

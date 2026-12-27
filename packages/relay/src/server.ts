@@ -29,6 +29,7 @@ import {
 } from '@pi-go/protocol';
 import { ShortCodeGuard } from './short-code.js';
 import { sendFile } from './send-file.js';
+import { HttpPayloadTooLargeError, MAX_UPLOAD_ARTIFACT_BYTES } from './artifact-storage.js';
 import { RelayUpdateStore, type UpdateChangeEvent } from './updates.js';
 import { RelayHostHub, type HubDispatchIntent, type HubHostView, type RelayHubPolicyPatch } from './hub.js';
 
@@ -83,7 +84,6 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const MAX_HUB_JSON_BYTES = 1024 * 1024;
-const MAX_HUB_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 function sendHostJson(ws: WebSocket, msg: RelayServerToHostMessage): void {
   if (ws.readyState === WebSocket.OPEN) sendSocketFrame(ws, JSON.stringify(msg), 'shared');
@@ -99,16 +99,12 @@ function rawDataToUint8Array(data: RawData): Uint8Array {
   return new Uint8Array(data);
 }
 
-class HttpPayloadTooLargeError extends Error {
-  constructor(limitBytes: number) {
-    super(`Payload exceeds maximum limit of ${limitBytes} bytes`);
-  }
-}
-
 async function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  if (Number(req.headers['content-length']) > maxBytes) throw new HttpPayloadTooLargeError(maxBytes);
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of req) {
+  // Leave the response socket open long enough to return a 413.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
     total += buf.byteLength;
     if (total > maxBytes) {
@@ -169,6 +165,7 @@ export class PiGoRelayServer {
   private readonly clientWss: WebSocketServer;
   private readonly hosts = new Map<string, HostSession>();
   private readonly clients = new Set<ClientSession>();
+  private readonly publications = new Set<Promise<unknown>>();
   /** connId -> { client, hostId, clientPubKey, viaPairCode } */
   private readonly routes = new Map<
     string,
@@ -241,6 +238,7 @@ export class PiGoRelayServer {
     this.clients.clear();
     this.routes.clear();
     await closeSocketServer(this.httpServer, [...this.hostWss.clients, ...this.clientWss.clients]);
+    await Promise.allSettled(this.publications);
   }
 
   private getHubHostViews(): HubHostView[] {
@@ -418,6 +416,21 @@ export class PiGoRelayServer {
     return constantTimeEqual(utf8ToBytes(this.opts.relaySecret), utf8ToBytes(provided));
   }
 
+  private async trackPublication<T>(res: ServerResponse, publish: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (res.destroyed) throw new Error('Publication cancelled');
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once('close', cancel);
+    const task = publish(controller.signal);
+    this.publications.add(task);
+    try {
+      return await task;
+    } finally {
+      res.off('close', cancel);
+      this.publications.delete(task);
+    }
+  }
+
   private async handleHubHttp(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
     const method = (req.method || 'GET').toUpperCase();
     if (method === 'OPTIONS') {
@@ -532,7 +545,8 @@ export class PiGoRelayServer {
         }
 
         if (rawName === 'rollback' && method === 'POST') {
-          const restored = this.updates.rollbackManifest(rawTarget);
+          const restored = await this.trackPublication(res, signal =>
+            this.updates.publishManifest(rawTarget, { rollback: true }, signal));
           if (rawTarget === 'host') {
             this.hub.clearCircuitBreaker();
             this.broadcastHubPolicy();
@@ -565,7 +579,8 @@ export class PiGoRelayServer {
         if (filename === 'manifest.json') {
           const raw = await readRequestBody(req, MAX_HUB_JSON_BYTES);
           const parsed = JSON.parse(raw.toString('utf8')) as unknown;
-          const published = this.updates.writeManifest(rawTarget, parsed);
+          const published = await this.trackPublication(res, signal =>
+            this.updates.publishManifest(rawTarget, { raw: parsed }, signal));
           this.refreshUpdates();
           writeHubJson(res, 200, {
             ok: true,
@@ -580,14 +595,19 @@ export class PiGoRelayServer {
         }
 
         const expectedSha = req.headers['x-sha256']?.toString().trim() || undefined;
-        const bytes = await readRequestBody(req, MAX_HUB_UPLOAD_BYTES);
-        const result = this.updates.writeArtifact(rawTarget, filename, bytes, expectedSha);
+        if (Number(req.headers['content-length']) > MAX_UPLOAD_ARTIFACT_BYTES) {
+          throw new HttpPayloadTooLargeError(MAX_UPLOAD_ARTIFACT_BYTES);
+        }
+        const result = await this.trackPublication(res, signal =>
+          this.updates.writeArtifactStream(rawTarget, filename, req.iterator({ destroyOnReturn: false }), expectedSha, signal));
         writeHubJson(res, 200, { ok: true, ...result });
         return;
       }
 
       writeHubJson(res, 404, { ok: false, error: 'Hub endpoint not found' });
     } catch (err) {
+      if (res.destroyed) return;
+      if (!req.complete) res.shouldKeepAlive = false;
       if (err instanceof HttpPayloadTooLargeError) {
         writeHubJson(res, 413, { ok: false, error: err.message });
         return;

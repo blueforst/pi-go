@@ -1,16 +1,20 @@
 import fs from 'node:fs';
-import { sendFile } from './send-file.js';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { sendFile } from './send-file.js';
+import {
+  checkUploadSize, prunePartialUploads, stageUpload, verifyArtifacts, verifyArtifactsSync,
+  writeFileAtomic, writeReleaseFiles, type LocalArtifacts
+} from './artifact-storage.js';
 import {
   isUpdateTarget,
+  MAX_UPDATE_MANIFEST_BYTES,
   resolveRelayUpdateUrl,
-  sha256Hex,
   UPDATE_TARGETS,
   validateRelayTrustedManifest,
   type RelayHubTargetSummary,
   type SignedUpdateManifest,
-  type UpdateArtifactEntry,
   type UpdateManifestEnvelope,
   type UpdateTarget,
   type WebVersionInfo
@@ -29,7 +33,6 @@ const UPDATE_MIME_TYPES: Record<string, string> = {
   '.sig': 'text/plain; charset=utf-8'
 };
 
-const MAX_UPLOAD_ARTIFACT_BYTES = 256 * 1024 * 1024;
 const SAFE_ARTIFACT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,179}$/;
 const RESERVED_MANIFEST_FILENAMES = new Set(['manifest.json', 'manifest.prev.json', 'latest.json', 'version.json']);
 
@@ -56,20 +59,13 @@ export interface PublishedManifestResult {
   previousBackedUp: boolean;
 }
 
-function writeFileAtomic(filePath: string, content: Uint8Array | string, mode = 0o644): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
-  try {
-    fs.writeFileSync(tmp, content, { mode });
-    fs.renameSync(tmp, filePath);
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
+function readMetadata(file: string): string | undefined {
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  if (!stat.isFile() || stat.size > MAX_UPDATE_MANIFEST_BYTES) {
+    throw new Error(`Invalid or oversized update metadata: ${path.basename(file)}`);
   }
+  return fs.readFileSync(file, 'utf8');
 }
 
 export class RelayUpdateStore {
@@ -81,6 +77,11 @@ export class RelayUpdateStore {
     this.updatesDir = opts.updatesDir ? path.resolve(opts.updatesDir) : undefined;
     this.webDistDir = opts.webDistDir ? path.resolve(opts.webDistDir) : undefined;
     this.seedInitialSnapshot();
+    if (this.updatesDir) {
+      for (const target of UPDATE_TARGETS) {
+        void prunePartialUploads(path.join(this.updatesDir, target)).catch(() => {});
+      }
+    }
   }
 
   private seedInitialSnapshot(): void {
@@ -100,8 +101,9 @@ export class RelayUpdateStore {
 
     for (const file of candidates) {
       try {
-        if (!fs.existsSync(file)) continue;
-        const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<WebVersionInfo>;
+        const raw = readMetadata(file);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as Partial<WebVersionInfo>;
         if (typeof parsed.version === 'string' && parsed.version.trim() && typeof parsed.buildId === 'string' && parsed.buildId.trim()) {
           return {
             version: parsed.version.trim(),
@@ -117,16 +119,29 @@ export class RelayUpdateStore {
     return null;
   }
 
-  readManifest(target: UpdateTarget): { raw: string; manifest: UpdateManifestEnvelope; signed: boolean } | null {
+  private readStoredManifest(target: UpdateTarget, previous = false): {
+    raw: string; manifest: UpdateManifestEnvelope; signed: boolean
+  } | null {
     if (!this.updatesDir) return null;
-    const manifestPath = path.join(this.updatesDir, target, 'manifest.json');
+    const manifestPath = path.join(this.updatesDir, target, previous ? 'manifest.prev.json' : 'manifest.json');
+    const raw = readMetadata(manifestPath);
+    if (!raw) return null;
+    // A broken legacy manifest can be replaced by a verified release, but
+    // must never displace the last usable rollback copy. I/O errors propagate.
     try {
-      if (!fs.existsSync(manifestPath) || !fs.statSync(manifestPath).isFile()) return null;
-      const raw = fs.readFileSync(manifestPath, 'utf8');
       const parsed = JSON.parse(raw) as unknown;
       const checked = validateRelayTrustedManifest(parsed, target);
       if (!checked.ok) return null;
       return { raw, manifest: checked.manifest, signed: checked.signed };
+    } catch (error) {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }
+  }
+
+  readManifest(target: UpdateTarget): { raw: string; manifest: UpdateManifestEnvelope; signed: boolean } | null {
+    try {
+      return this.readStoredManifest(target);
     } catch {
       return null;
     }
@@ -196,138 +211,120 @@ export class RelayUpdateStore {
 
   isValidArtifactFilename(filename: string): boolean {
     if (!SAFE_ARTIFACT_FILENAME_RE.test(filename)) return false;
-    if (RESERVED_MANIFEST_FILENAMES.has(filename)) return false;
+    if (RESERVED_MANIFEST_FILENAMES.has(filename.toLowerCase())) return false;
     if (filename.includes('..') || filename.includes('/') || filename.includes('\\') || filename.includes('\0')) {
       return false;
     }
     return true;
   }
 
-  writeArtifact(
-    target: UpdateTarget,
-    filename: string,
-    bytes: Uint8Array,
-    expectedSha256?: string
+  private artifactPath(target: UpdateTarget, filename: string): string {
+    if (!this.updatesDir) throw new Error('Relay UPDATES_DIR is not configured');
+    if (!this.isValidArtifactFilename(filename)) throw new Error(`Invalid update artifact filename: ${filename}`);
+    return path.join(this.updatesDir, target, filename);
+  }
+
+  private localArtifacts(target: UpdateTarget, manifest: UpdateManifestEnvelope): LocalArtifacts {
+    const files: LocalArtifacts = new Map();
+    const { artifact, platforms } = manifest.payload;
+    const entries = Object.values(platforms ?? {});
+    if (artifact) entries.push(artifact);
+    const prefix = 'updates/' + target + '/';
+    for (const entry of entries) {
+      const url = entry.url.replace(/^\/+/, '');
+      if (!url.startsWith(prefix)) continue;
+      const file = this.artifactPath(target, url.slice(prefix.length));
+      const prior = files.get(file);
+      if (prior && (prior.size !== entry.size || prior.sha256.toLowerCase() !== entry.sha256.toLowerCase())) {
+        throw new Error(`Conflicting manifest entries for ${entry.url}`);
+      }
+      files.set(file, entry);
+    }
+    return files;
+  }
+
+  private prepareArtifact(
+    target: UpdateTarget, filename: string, size: number, sha256: string, expectedSha256?: string
   ): PublishedArtifactResult {
-    if (!this.updatesDir) {
-      throw new Error('Relay UPDATES_DIR is not configured');
+    if (expectedSha256 && expectedSha256.trim().toLowerCase() !== sha256) {
+      throw new Error(`Artifact SHA-256 mismatch: expected ${expectedSha256}, actual ${sha256}`);
     }
-    if (!this.isValidArtifactFilename(filename)) {
-      throw new Error(`Invalid update artifact filename: ${filename}`);
-    }
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_UPLOAD_ARTIFACT_BYTES) {
-      throw new Error(`Update artifact size out of bounds (${bytes.byteLength} bytes)`);
-    }
-    const actualSha = sha256Hex(bytes);
-    if (expectedSha256 && expectedSha256.trim().toLowerCase() !== actualSha) {
-      throw new Error(`Artifact SHA-256 mismatch: expected ${expectedSha256}, actual ${actualSha}`);
-    }
-
-    const targetDir = path.resolve(this.updatesDir, target);
-    const destPath = path.resolve(targetDir, filename);
-    if (!destPath.startsWith(targetDir + path.sep)) {
-      throw new Error('Artifact path escapes target directory');
-    }
-    writeFileAtomic(destPath, bytes, 0o644);
-    return {
-      target,
-      filename,
-      size: bytes.byteLength,
-      sha256: actualSha,
-      url: `/updates/${target}/${filename}`
-    };
-  }
-
-  private verifyReferencedArtifact(target: UpdateTarget, entry: UpdateArtifactEntry): void {
-    if (!this.updatesDir) return;
-    const prefix = `/updates/${target}/`;
-    if (!entry.url.startsWith(prefix)) return;
-    const filename = entry.url.slice(prefix.length);
-    if (!this.isValidArtifactFilename(filename)) {
-      throw new Error(`Manifest references invalid local artifact filename: ${filename}`);
-    }
-    const targetDir = path.resolve(this.updatesDir, target);
-    const full = path.resolve(targetDir, filename);
-    if (!full.startsWith(targetDir + path.sep) || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
-      throw new Error(`Referenced artifact not found on Relay: ${entry.url} (upload artifact before manifest)`);
-    }
-    const raw = fs.readFileSync(full);
-    if (raw.byteLength !== entry.size) {
-      throw new Error(`Artifact size mismatch for ${filename}: manifest=${entry.size}, disk=${raw.byteLength}`);
-    }
-    const actualSha = sha256Hex(raw);
-    if (actualSha !== entry.sha256.toLowerCase()) {
-      throw new Error(`Artifact SHA-256 mismatch for ${filename}: manifest=${entry.sha256}, disk=${actualSha}`);
-    }
-  }
-
-  writeManifest(target: UpdateTarget, rawManifest: unknown): PublishedManifestResult {
-    if (!this.updatesDir) {
-      throw new Error('Relay UPDATES_DIR is not configured');
-    }
-    const checked = validateRelayTrustedManifest(rawManifest, target);
-    if (!checked.ok) {
-      throw new Error(`${checked.code}: ${checked.error}`);
-    }
-    const { payload } = checked.manifest;
-    if (payload.artifact) {
-      this.verifyReferencedArtifact(target, payload.artifact);
-    }
-    if (payload.platforms) {
-      for (const entry of Object.values(payload.platforms)) {
-        this.verifyReferencedArtifact(target, entry);
+    // A retry can repair a missing or damaged package. Reusing its URL for
+    // different bytes would break installed clients and the rollback slot.
+    const file = this.artifactPath(target, filename);
+    for (const previous of [false, true]) {
+      const stored = this.readStoredManifest(target, previous);
+      const reference = stored && this.localArtifacts(target, stored.manifest).get(file);
+      if (reference && (reference.size !== size || reference.sha256.toLowerCase() !== sha256)) {
+        throw new Error(`Artifact ${filename} is referenced by a release. Publish different bytes under a new name.`);
       }
     }
+    return { target, filename, size, sha256, url: `/updates/${target}/${filename}` };
+  }
 
-    const targetDir = path.resolve(this.updatesDir, target);
-    const manifestPath = path.join(targetDir, 'manifest.json');
-    const prevPath = path.join(targetDir, 'manifest.prev.json');
+  writeArtifact(
+    target: UpdateTarget, filename: string, bytes: Uint8Array, expectedSha256?: string
+  ): PublishedArtifactResult {
+    const file = this.artifactPath(target, filename);
+    checkUploadSize(bytes.byteLength);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const result = this.prepareArtifact(target, filename, bytes.byteLength, sha256, expectedSha256);
+    writeFileAtomic(file, bytes);
+    return result;
+  }
 
-    let previousBackedUp = false;
-    const existing = this.readManifest(target);
-    if (
-      existing &&
-      (existing.manifest.payload.version !== payload.version || existing.manifest.payload.buildId !== payload.buildId)
-    ) {
-      writeFileAtomic(prevPath, existing.raw, 0o644);
-      previousBackedUp = true;
-    }
+  async writeArtifactStream(
+    target: UpdateTarget, filename: string, chunks: AsyncIterable<Uint8Array>, expectedSha256?: string, signal?: AbortSignal
+  ): Promise<PublishedArtifactResult> {
+    const file = this.artifactPath(target, filename);
+    return stageUpload(file, chunks, signal,
+      (size, sha256) => this.prepareArtifact(target, filename, size, sha256, expectedSha256));
+  }
 
-    writeFileAtomic(manifestPath, JSON.stringify(checked.manifest, null, 2) + '\n', 0o644);
-    return {
-      target,
-      manifest: checked.manifest,
-      signed: checked.signed,
-      previousBackedUp
+  private preparePublication(target: UpdateTarget, action: { raw: unknown } | { rollback: true }) {
+    if (!this.updatesDir) throw new Error('Relay UPDATES_DIR is not configured');
+    const dir = path.join(this.updatesDir, target);
+    const current = this.readStoredManifest(target);
+    const rollback = 'rollback' in action;
+    const previous = rollback ? this.readStoredManifest(target, true) : null;
+    if (rollback && !previous) throw new Error(`No previous manifest backup found for target "${target}"`);
+    const checked = validateRelayTrustedManifest(rollback ? previous?.manifest : structuredClone(action.raw), target);
+    if (!checked.ok) throw new Error(`${checked.code}: ${checked.error}`);
+    const { manifest, signed } = checked;
+    const next = previous?.raw ?? JSON.stringify(manifest, null, 2) + '\n';
+    if (Buffer.byteLength(next) > MAX_UPDATE_MANIFEST_BYTES) throw new Error('Update manifest is too large');
+    const { version, buildId } = manifest.payload;
+    const files = this.localArtifacts(target, manifest);
+    const commit = (): PublishedManifestResult => {
+      if (current?.raw !== this.readStoredManifest(target)?.raw ||
+          (rollback && previous?.raw !== this.readStoredManifest(target, true)?.raw)) {
+        throw new Error('Release changed during verification. Retry with the latest manifest.');
+      }
+      const backup = current && (rollback ||
+        current.manifest.payload.version !== version || current.manifest.payload.buildId !== buildId);
+      writeReleaseFiles(dir, next, backup ? current.raw : undefined);
+      return { target, manifest, signed, previousBackedUp: Boolean(backup) };
     };
+    return { files, commit };
+  }
+
+  writeManifest(target: UpdateTarget, raw: unknown): PublishedManifestResult {
+    const { files, commit } = this.preparePublication(target, { raw });
+    verifyArtifactsSync(files);
+    return commit();
   }
 
   rollbackManifest(target: UpdateTarget): PublishedManifestResult {
-    if (!this.updatesDir) {
-      throw new Error('Relay UPDATES_DIR is not configured');
-    }
-    const targetDir = path.resolve(this.updatesDir, target);
-    const manifestPath = path.join(targetDir, 'manifest.json');
-    const prevPath = path.join(targetDir, 'manifest.prev.json');
-    if (!fs.existsSync(prevPath) || !fs.statSync(prevPath).isFile()) {
-      throw new Error(`No previous manifest backup found for target "${target}"`);
-    }
-    const prevRaw = fs.readFileSync(prevPath, 'utf8');
-    const checked = validateRelayTrustedManifest(JSON.parse(prevRaw), target);
-    if (!checked.ok) {
-      throw new Error(`Backup manifest for "${target}" is invalid: ${checked.error}`);
-    }
-    const current = this.readManifest(target);
-    writeFileAtomic(manifestPath, prevRaw, 0o644);
-    if (current) {
-      writeFileAtomic(prevPath, current.raw, 0o644);
-    }
-    return {
-      target,
-      manifest: checked.manifest,
-      signed: checked.signed,
-      previousBackedUp: Boolean(current)
-    };
+    const { files, commit } = this.preparePublication(target, { rollback: true });
+    verifyArtifactsSync(files);
+    return commit();
+  }
+
+  async publishManifest(
+    target: UpdateTarget, action: { raw: unknown } | { rollback: true }, signal?: AbortSignal
+  ): Promise<PublishedManifestResult> {
+    const { files, commit } = this.preparePublication(target, action);
+    return verifyArtifacts(files, commit, signal);
   }
 
   private getRequestBaseUrl(req: IncomingMessage): string {
