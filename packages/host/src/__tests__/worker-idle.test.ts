@@ -198,6 +198,78 @@ describe('Idle Pi process reclamation', () => {
     expect(pool.activeWorkerCount).toBe(0);
   });
 
+  it('skips a damaged older session under pressure and during settings changes, then recovers', () => {
+    start(0, 2);
+    const oldest = attach('oldest');
+    const file = oldest.worker.sessionFile;
+    const header = fs.readFileSync(file);
+    fs.appendFileSync(file, '{"type":"message","message":{"role":"user","content":"saved"}}\n');
+    oldest.feed({ type: 'agent_settled' });
+    const saved = fs.readFileSync(file);
+    fs.writeFileSync(file, header);
+    vi.advanceTimersByTime(1);
+    const other = attach('other');
+    const next = attach('next');
+    expect(other.proc.kill).toHaveBeenCalledOnce();
+    expect(oldest.proc.kill).not.toHaveBeenCalled();
+    next.worker.running = true;
+    const before = fs.readdirSync(root, { recursive: true });
+    for (const replacement of [null, '', saved.toString().replace('oldest', 'another')]) {
+      if (replacement === null) fs.unlinkSync(file);
+      else fs.writeFileSync(file, replacement);
+      expect(() => attach('blocked')).toThrow(/WORKER_POOL_BUSY: .*会话文件/);
+      expect(pool.recycleIdleWorkers().recycled).toBe(0);
+      expect(oldest.proc.kill).not.toHaveBeenCalled();
+      expect(next.proc.kill).not.toHaveBeenCalled();
+    }
+    expect(fs.readdirSync(root, { recursive: true })).toEqual(before);
+    fs.writeFileSync(file, saved);
+    expect(pool.recycleIdleWorkers().recycled).toBe(1);
+    expect(oldest.proc.kill).toHaveBeenCalledOnce();
+    expect(attach('blocked').worker.terminated).toBe(false);
+  });
+
+  it('keeps an unsaved fork when writing its header fails, without replacing an unrelated file', () => {
+    start(0, 1);
+    const original = attach('original');
+    const dir = path.join(root, 'destination');
+    const file = path.join(dir, 'fork.jsonl');
+    expect(pool.rebindWorkerSession('original', 'fork', file)).toBe(true);
+    fs.writeFileSync(dir, 'occupied');
+    expect(() => attach('second')).toThrow('WORKER_POOL_BUSY');
+    expect(original.worker.unmaterializedFork).toBe(true);
+    fs.unlinkSync(dir);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(file, '{"type":"session","id":"unrelated"}\n');
+    expect(pool.recycleIdleWorkers().recycled).toBe(0);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"type":"session","id":"unrelated"}\n');
+    expect(original.proc.kill).not.toHaveBeenCalled();
+    fs.unlinkSync(file);
+    attach('second');
+    expect(original.proc.kill).toHaveBeenCalledOnce();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ id: 'fork', type: 'session', version: 3 });
+  });
+
+  it('refuses writes to a replaced file but allows read-only checks, abort and recovery', async () => {
+    start(0, 1);
+    const { worker } = attach('live');
+    const file = worker.sessionFile;
+    const header = fs.readFileSync(file, 'utf8');
+    const wrong = header.replace('"live"', '"other"');
+    fs.writeFileSync(file, wrong);
+    for (const type of ['prompt', 'compact', 'fork', 'set_model', 'set_thinking_level', 'set_session_name']) {
+      await expect(pool.sendRpc('live', root, { type, message: 'test' })).rejects.toThrow('SESSION_FILE_CHANGED');
+    }
+    await expect(pool.sendRpc('live', root, { type: 'get_state' })).resolves.toBeDefined();
+    await expect(pool.sendRpc('live', root, { type: 'abort' })).resolves.toMatchObject({ aborted: true });
+    expect(fs.readFileSync(file, 'utf8')).toBe(wrong);
+    fs.unlinkSync(file);
+    await expect(pool.sendRpc('live', root, { type: 'prompt', message: 'test' })).rejects.toThrow('SESSION_FILE_CHANGED');
+    expect(fs.existsSync(file)).toBe(false);
+    fs.writeFileSync(file, header);
+    await expect(pool.sendRpc('live', root, { type: 'prompt', message: 'test' })).resolves.toMatchObject({ disposition: 'started' });
+  });
+
   it('supports disabling automatic release without affecting manual recycling', () => {
     vi.stubEnv('PI_GO_WORKER_IDLE_MS', '0');
     start();

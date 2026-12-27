@@ -44,6 +44,7 @@ const DEFAULT_WORKER_IDLE_MS = 30 * 60_000;
 const CONTROL_RPCS = new Set([
   'get_state', 'get_fork_messages', 'set_model', 'set_thinking_level', 'set_session_name'
 ]);
+const SESSION_WRITES = new Set(['prompt', 'compact', 'fork', 'set_model', 'set_thinking_level', 'set_session_name']);
 const IDLE_CONTROL_PROBES = 3;
 
 function reportsIdle(reply: Record<string, unknown>): boolean {
@@ -52,12 +53,18 @@ function reportsIdle(reply: Record<string, unknown>): boolean {
     state?.isStreaming === false && state.isCompacting === false && state.pendingMessageCount === 0;
 }
 
-function canResumeSession(worker: WorkerEntry, reply: Record<string, unknown>): boolean {
-  const state = reply.data as { sessionId?: string; sessionFile?: string } | undefined;
-  if (!worker.sessionFile || (state?.sessionId && state.sessionId !== worker.sessionId)) return false;
+export class SessionFileChangedError extends Error {
+  constructor() {
+    super('SESSION_FILE_CHANGED: 会话文件缺失、损坏或已被替换，已暂停写入。请还原原文件后重试');
+  }
+}
+
+function hasSessionFile(worker: WorkerEntry, allowNewFork = false): boolean {
+  const mayCreate = allowNewFork && worker.unmaterializedFork === true;
+  if (!worker.sessionFile) return mayCreate;
   try {
-    if (state?.sessionFile && path.relative(worker.sessionFile, state.sessionFile)) return false;
-    const stat = fs.lstatSync(worker.sessionFile);
+    const stat = fs.lstatSync(worker.sessionFile, { throwIfNoEntry: false });
+    if (!stat) return mayCreate;
     if (!stat.isFile() || stat.size < worker.sessionFileSize) return false;
     // A readable path alone is insufficient after external truncation or
     // replacement. Only inspect this session's header, never the full library.
@@ -66,6 +73,32 @@ function canResumeSession(worker: WorkerEntry, reply: Record<string, unknown>): 
     return header?.type === 'session' && header.id === worker.sessionId && !header.isSubagent;
   } catch {
     return false;
+  }
+}
+
+function canResumeSession(worker: WorkerEntry, reply: Record<string, unknown>): boolean {
+  const state = reply.data as { sessionId?: unknown; sessionFile?: unknown } | undefined;
+  if (state?.sessionId && state.sessionId !== worker.sessionId) return false;
+  if (state?.sessionFile && (typeof state.sessionFile !== 'string' || path.relative(worker.sessionFile, state.sessionFile))) {
+    return false;
+  }
+  return hasSessionFile(worker);
+}
+
+function assertWritable(worker: WorkerEntry): void {
+  if (!hasSessionFile(worker, true)) throw new SessionFileChangedError();
+}
+
+function recordSessionSize(worker: WorkerEntry): void {
+  if (!worker.sessionFile) return;
+  try {
+    const current = fs.lstatSync(worker.sessionFile);
+    if (current.isFile()) {
+      worker.sessionFileSize = Math.max(worker.sessionFileSize, current.size);
+      worker.unmaterializedFork = false;
+    }
+  } catch {
+    // A fork may not have been persisted yet. Keep the last known size.
   }
 }
 
@@ -249,6 +282,7 @@ export class SessionPool {
     const w = this.workers.get(sessionId);
     if (w && title.trim()) {
       this.indexer.noteSessionWrite(w.sessionFile);
+      recordSessionSize(w);
       w.title = title.trim();
       w.explicitTitle = true;
       w.lastActiveAt = Date.now();
@@ -362,7 +396,8 @@ export class SessionPool {
     } else {
       worker.sessionFile = '';
     }
-    worker.unmaterializedFork = !worker.sessionFile || !fs.existsSync(worker.sessionFile);
+    worker.unmaterializedFork = true;
+    recordSessionSize(worker);
     if (opts?.title?.trim()) {
       worker.title = opts.title.trim();
       worker.explicitTitle = false;
@@ -457,9 +492,22 @@ export class SessionPool {
     return true;
   }
 
+  private isIdle(worker: WorkerEntry): boolean {
+    return !worker.terminated && !this.isWorkerBusy(worker) && !worker.compacting && !worker.writing;
+  }
+
   private canRetireIdle(worker: WorkerEntry): boolean {
-    return !worker.terminated && !this.isWorkerBusy(worker) && !worker.compacting && !worker.writing &&
+    return this.isIdle(worker) &&
       !worker.unmaterializedFork && Date.now() - Math.max(worker.lastActiveAt, worker.lastProgressAt ?? 0) >= this.workerIdleMs;
+  }
+
+  // A settings change or a new session must not discard the only surviving
+  // copy of a conversation. A first-turn fork may still need its header.
+  private prepareForRelease(worker: WorkerEntry): boolean {
+    this.materializeUnmaterializedForkIfNeeded(worker);
+    if (!hasSessionFile(worker)) return false;
+    worker.unmaterializedFork = false;
+    return true;
   }
 
   // A quiet pipe alone is not enough. Ask Pi whether it still has queued
@@ -486,13 +534,13 @@ export class SessionPool {
       throw new Error('WORKER_POOL_BUSY: 正在等待之前的 Pi 进程退出，请稍后重试');
     }
     while (this.workers.size >= this.maxWorkers) {
-      let oldestIdle: WorkerEntry | null = null;
-      for (const w of this.workers.values()) {
-        if (!this.isWorkerBusy(w) && (!oldestIdle || w.lastActiveAt < oldestIdle.lastActiveAt)) {
-          oldestIdle = w;
-        }
-      }
+      const candidates = [...this.workers.values()].filter(w => this.isIdle(w));
+      const oldestIdle = candidates.sort((a, b) => a.lastActiveAt - b.lastActiveAt)
+        .find(w => this.prepareForRelease(w));
       if (!oldestIdle) {
+        if (candidates.length) {
+          throw new Error('WORKER_POOL_BUSY: 会话文件异常，暂时无法释放名额。请还原文件或等待其他会话空闲后重试');
+        }
         throw new Error(
           `WORKER_POOL_BUSY: 当前并发会话已达上限 (${this.maxWorkers}) 且均处于忙碌或等待扩展确认状态，请等待已有任务或扩展弹窗完成后再试`
         );
@@ -503,7 +551,6 @@ export class SessionPool {
 
   private materializeUnmaterializedForkIfNeeded(worker: WorkerEntry): void {
     if (!worker.unmaterializedFork) return;
-    worker.unmaterializedFork = false;
     try {
       const rootResolved = path.resolve(this.indexer.sessionsRoot);
       const headerObj: Record<string, unknown> = {
@@ -526,15 +573,11 @@ export class SessionPool {
       }
 
       const candidate = worker.sessionFile ? path.resolve(worker.sessionFile) : '';
-      if (candidate && candidate.startsWith(rootResolved + path.sep)) {
+      if (candidate && containsPath(rootResolved, candidate)) {
         if (fs.existsSync(candidate)) return;
         fs.mkdirSync(path.dirname(candidate), { recursive: true });
-        try {
-          fs.writeFileSync(candidate, lines.join('\n') + '\n', { encoding: 'utf8', flag: 'wx' });
-          return;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException | null)?.code === 'EEXIST') return;
-        }
+        fs.writeFileSync(candidate, lines.join('\n') + '\n', { flag: 'wx', mode: 0o600 });
+        return;
       }
 
       // Fallback when Pi did not provide a sessionFile path inside sessionsRoot
@@ -547,7 +590,7 @@ export class SessionPool {
         worker.sessionFile = created;
       }
     } catch {
-      // best-effort persistence on eviction/exit
+      // Release checks the file before stopping. Exit is best-effort.
     }
   }
 
@@ -603,7 +646,7 @@ export class SessionPool {
     }
   }
 
-  ensureWorker(sessionId: string, cwd: string, opts?: { create?: boolean }): WorkerEntry {
+  ensureWorker(sessionId: string, cwd: string, opts?: { create?: boolean; write?: boolean }): WorkerEntry {
     if (this.getShutdownSignal?.().aborted) throw new Error('HOST_STOPPING: Host 正在停止，无法启动 Pi');
     if (this.isStoppingForFileChange(sessionId)) throw new Error('SESSION_BUSY: 正在等待 Pi 会话进程退出');
     const create = Boolean(opts?.create);
@@ -618,6 +661,7 @@ export class SessionPool {
         if (create) {
           throw new Error(`会话已存在（${sessionId}）`);
         }
+        if (opts?.write) assertWritable(existing);
         existing.idleProbeId = undefined;
         existing.lastActiveAt = Date.now();
         return existing;
@@ -696,6 +740,7 @@ export class SessionPool {
       rpcSeq: 1
     };
 
+    if (!create && opts?.write) assertWritable(worker);
     if (command) {
       let proc: ChildProcessWithoutNullStreams;
       try {
@@ -992,17 +1037,7 @@ export class SessionPool {
     }
     if (isTerminalSessionEvent(parsed)) {
       worker.running = false;
-      if (worker.sessionFile) {
-        try {
-          const current = fs.lstatSync(worker.sessionFile);
-          if (current.isFile()) {
-            worker.sessionFileSize = Math.max(worker.sessionFileSize, current.size);
-            worker.unmaterializedFork = false;
-          }
-        } catch {
-          // A fork may not have been persisted yet. Keep its last known size.
-        }
-      }
+      recordSessionSize(worker);
     }
     if (parsed.type === 'extension_ui_request') {
       const method = String(parsed.method || '');
@@ -1298,9 +1333,11 @@ export class SessionPool {
     payload: Record<string, unknown>,
     opts?: { create?: boolean }
   ): Promise<unknown> {
-    const worker = this.ensureWorker(sessionId, cwd, opts);
+    const worker = this.ensureWorker(sessionId, cwd, { ...opts, write: SESSION_WRITES.has(String(payload.type)) });
     if (this.forceMock && worker.mockMode) {
-      return this.handleMockRpc(worker, payload);
+      const result = this.handleMockRpc(worker, payload);
+      if (payload.type === 'prompt') recordSessionSize(worker);
+      return result;
     }
 
     const proc = worker.proc;
@@ -1531,7 +1568,7 @@ export class SessionPool {
     let activeRunning = 0;
     for (const worker of [...this.workers.values()]) {
       if (worker.terminated) continue;
-      if (this.isWorkerBusy(worker)) {
+      if (!this.isIdle(worker) || !this.prepareForRelease(worker)) {
         activeRunning += 1;
         continue;
       }

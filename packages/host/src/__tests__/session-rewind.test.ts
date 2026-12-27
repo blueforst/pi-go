@@ -81,6 +81,26 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
     expect(fs.existsSync(file.path)).toBe(true);
   });
 
+  it('leaves the upload and the replaced file untouched if a new session changes during model setup', async () => {
+    const { daemon, ws, dispatch } = setupHost();
+    const params = { target: { workspaceId: ws.id }, name: 'log', size: 0, sha256: sha256Hex(new Uint8Array()) };
+    const { uploadId } = await dispatch({ id: 'b', method: 'attachments.begin', params }) as AttachmentReceipt;
+    const receipt = await dispatch({ id: 'f', method: 'attachments.finish', params: { uploadId } }) as AttachmentReceipt;
+    const create = { workspaceId: ws.id, prompt: '', attachmentIds: [uploadId], model: 'provider/id' };
+    let destination = '';
+    const replacement = '{"type":"session","id":"unrelated"}\n';
+    vi.spyOn(daemon.pool, 'sendRpc').mockImplementationOnce(async id => {
+      destination = daemon.pool.getActiveWorkerInfo(id)!.sessionFile;
+      fs.writeFileSync(destination, replacement);
+      return { ok: true };
+    });
+    await expect(dispatch({ id: 'c', method: 'sessions.create', params: create })).rejects.toThrow('SESSION_FILE_CHANGED');
+    expect(fs.readFileSync(destination, 'utf8')).toBe(replacement);
+    expect(fs.existsSync(receipt.path)).toBe(false);
+    await dispatch({ id: 'c2', method: 'sessions.create', params: { ...create, model: undefined } });
+    expect(fs.existsSync(receipt.path)).toBe(true);
+  });
+
   function seed() {
     const ctx = setupHost();
     const sessionId = 'sess-guard';
@@ -114,6 +134,30 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
     await expect(prompt('retry')).resolves.toMatchObject({ disposition: 'started' });
     expect(fs.existsSync(receipt.path)).toBe(true);
     await expect(prompt('again')).rejects.toThrow(/失效/);
+  });
+
+  it('blocks writes into a truncated live session before consuming an upload, then allows retry', async () => {
+    const { daemon, sessionId, ws, dispatch, before, file } = seed();
+    const worker = daemon.pool.ensureWorker(sessionId, ws.path);
+    const params = { target: { sessionId }, name: 'log', size: 0, sha256: sha256Hex(new Uint8Array()) };
+    const { uploadId } = await dispatch({ id: 'b', method: 'attachments.begin', params }) as AttachmentReceipt;
+    const receipt = await dispatch({ id: 'f', method: 'attachments.finish', params: { uploadId } }) as AttachmentReceipt;
+    const prompt = (operationId: string) => dispatch({
+      id: operationId, operationId, method: 'sessions.prompt', params: { sessionId, text: 'read', attachmentIds: [uploadId] }
+    });
+    const header = before.subarray(0, before.indexOf(10) + 1);
+    fs.writeFileSync(file, header);
+    await expect(prompt('broken')).rejects.toThrow('SESSION_FILE_CHANGED');
+    expect(fs.existsSync(receipt.path)).toBe(false);
+    await expect(dispatch({
+      id: 'rename', method: 'sessions.rename', params: { sessionId, title: 'new name' }
+    })).rejects.toThrow('SESSION_FILE_CHANGED');
+    expect(worker.title).toBeUndefined();
+    expect(fs.readFileSync(file)).toEqual(header);
+    fs.writeFileSync(file, before);
+    await expect(prompt('recovered')).resolves.toMatchObject({ disposition: 'started' });
+    expect(fs.existsSync(receipt.path)).toBe(true);
+    expect(fs.readFileSync(file).subarray(0, before.length)).toEqual(before);
   });
 
   it('checks a new chat attachment before allocating a Pi slot or writing the session', async () => {

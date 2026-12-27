@@ -58,7 +58,7 @@ import { createHostDirectory, listHostDirectory } from './workspace/directory-pi
 import { workspaceLookup } from './workspace/paths.js';
 import { PiConfigManager, preloadPiBuiltinCatalog } from './pi-config.js';
 import { OperationLog } from './operations.js';
-import { SessionPool } from './session-pool.js';
+import { SessionFileChangedError, SessionPool } from './session-pool.js';
 import { HostStore, type HostConfig } from './store.js';
 import {
   checkoutWorkspaceGitBranch,
@@ -1378,8 +1378,11 @@ export class PiGoHostDaemon {
       stage = 'attachments';
       this.shutdown.signal.throwIfAborted();
       if (worker.terminated) throw new Error('PI_WORKER_STOPPED: 启动会话时 Pi 已退出');
+      if (publish) this.pool.ensureWorker(sessionId, cwd, { write: true });
       prompt = publish ? publish() : { message: req.params.prompt };
     } catch (err) {
+      // The file may no longer belong to this attempt. Never roll it back.
+      if (err instanceof SessionFileChangedError) throw err;
       const reason = stage === 'attachments' ? '无法提交附件' : stage === 'model'
         ? `MODEL_SET_FAILED: 无法切换到指定模型 ${rawModel}`
         : `THINKING_LEVEL_SET_FAILED: 无法设置推理等级 ${rawThinking}`;
@@ -1663,7 +1666,7 @@ export class PiGoHostDaemon {
                 const cwd = this.resolveSessionCwd(sessionId);
                 // Capacity, the selected worktree and Pi availability must
                 // be confirmed before consuming the one-use upload IDs.
-                this.pool.ensureWorker(sessionId, cwd);
+                this.pool.ensureWorker(sessionId, cwd, { write: true });
                 // Release the reservation after submission, before Pi replies.
                 return { response: send(cwd, publish()) };
               };
@@ -1698,22 +1701,7 @@ export class PiGoHostDaemon {
         const title = String(req.params.title || '').trim();
         if (!title) throw new Error('Session title cannot be empty');
         const cwd = this.resolveSessionCwd(req.params.sessionId, { requireExistingDir: false });
-        let res: unknown = { ok: true };
-        if (this.pool.hasWorker(req.params.sessionId)) {
-          res = await this.pool
-            .sendRpc(req.params.sessionId, cwd, {
-              type: 'set_session_name',
-              name: title
-            })
-            .catch(err => {
-              if (this.sessionMutations.has(req.params.sessionId) || this.pool.isStoppingForFileChange(req.params.sessionId)) throw err;
-              this.indexer.appendSessionName(req.params.sessionId, title, cwd);
-              return { ok: true };
-            });
-          this.pool.setWorkerTitle(req.params.sessionId, title);
-        } else {
-          this.indexer.appendSessionName(req.params.sessionId, title, cwd);
-        }
+        const res = await this.saveSessionTitle(req.params.sessionId, cwd, title);
         this.broadcastToPeers({
           type: 'session_event',
           sessionId: req.params.sessionId,
@@ -2254,6 +2242,23 @@ export class PiGoHostDaemon {
     };
   }
 
+  private async saveSessionTitle(sessionId: string, cwd: string, title: string): Promise<unknown> {
+    let result: unknown = { ok: true };
+    if (this.pool.hasWorker(sessionId)) {
+      try {
+        result = await this.pool.sendRpc(sessionId, cwd, { type: 'set_session_name', name: title });
+      } catch (err) {
+        if (err instanceof SessionFileChangedError || this.sessionMutations.has(sessionId) ||
+            this.pool.isStoppingForFileChange(sessionId)) throw err;
+        this.indexer.appendSessionName(sessionId, title, cwd);
+      }
+      this.pool.setWorkerTitle(sessionId, title);
+    } else {
+      this.indexer.appendSessionName(sessionId, title, cwd);
+    }
+    return result;
+  }
+
   private async maybeAutoSummarizeTitle(sessionId: string, cwd: string, prompt: string): Promise<void> {
     try {
       const modelKey = this.config.titleSummaryModel?.trim();
@@ -2267,11 +2272,7 @@ export class PiGoHostDaemon {
       const current = this.pool.getActiveWorkerInfo(sessionId);
       if (!title || current?.streamId !== worker.streamId || current.title) return;
       if (this.sessionMutations.has(sessionId)) return;
-      await this.pool.sendRpc(sessionId, cwd, { type: 'set_session_name', name: title }).catch(err => {
-        if (this.sessionMutations.has(sessionId) || this.pool.isStoppingForFileChange(sessionId)) throw err;
-        this.indexer.appendSessionName(sessionId, title, cwd);
-      });
-      this.pool.setWorkerTitle(sessionId, title);
+      await this.saveSessionTitle(sessionId, cwd, title);
       this.broadcastToPeers({
         type: 'session_event',
         sessionId,
