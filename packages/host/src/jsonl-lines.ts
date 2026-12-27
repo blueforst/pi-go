@@ -110,26 +110,34 @@ export function* jsonlLines(
       return { offset, line, projected: undefined };
     }
     let pos = start;
+    let carried = 0;
     while (pos < end) {
-      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, end - pos), pos);
+      const n = fs.readSync(fd, buf, carried, Math.min(buf.length - carried, end - pos), pos);
       if (!n) break;
-      const chunk = buf.subarray(0, n);
+      const base = pos - carried;
+      const chunk = buf.subarray(0, carried + n);
+      carried = 0;
       let i = 0;
       for (let j = chunk.indexOf(0x0a); j !== -1; j = chunk.indexOf(0x0a, i)) {
-        const record = finish(chunk.subarray(i, j), pos + j);
+        const record = finish(chunk.subarray(i, j), base + j);
         if (record.line) yield record;
         i = j + 1;
-        offset = pos + i;
+        offset = base + i;
       }
-      if (i < n) {
+      if (i && i < chunk.length) {
+        // The unfinished line still fits. Reuse this buffer across the
+        // boundary instead of allocating and concatenating two fragments.
+        carried = chunk.length - i;
+        buf.copyWithin(0, i, chunk.length);
+      } else if (!i) {
         const tail = chunk.subarray(i);
         if (skipImages) (images ??= new ImageBlocks()).push(parts, tail);
         else parts.push(Buffer.from(tail));
       }
       pos += n;
     }
-    if (parts.length) {
-      const record = finish(Buffer.alloc(0), pos);
+    if (parts.length || carried) {
+      const record = finish(buf.subarray(0, carried), pos);
       if (record.line) yield record;
     }
   } finally {
