@@ -702,10 +702,16 @@ export class RelayHostHub {
    * idle Hosts that lag behind `policy.piTargetSpec` receive a `pi_update` command.
    */
   evaluatePiAutoSync(hosts: readonly HubHostView[]): HubDispatchIntent[] {
+    // Attempts are inserted in time order, once per cooldown. Expire them
+    // even when the Host disconnects or the policy is subsequently disabled.
+    const now = performance.now();
+    for (const [id, at] of this.piSyncAttemptedAt) {
+      if (now - at < PI_AUTO_SYNC_COOLDOWN_MS) break;
+      this.piSyncAttemptedAt.delete(id);
+    }
     if (!this.policy.piAutoUpdate || !this.policy.piTargetSpec) return [];
     const targetSpec = this.policy.piTargetSpec;
     const pinnedVersion = extractPinnedPiVersion(targetSpec);
-    const now = Date.now();
     const dispatches: HubDispatchIntent[] = [];
 
     for (const host of hosts) {
@@ -714,8 +720,7 @@ export class RelayHostHub {
       if (t.piUpdating || t.activeWorkerCount > 0 || this.rollout?.inFlight.has(host.hostId)) continue;
       if (t.updateState === 'waiting_idle' || t.updateState === 'restarting') continue;
 
-      const lastAttempt = this.piSyncAttemptedAt.get(host.hostId) ?? 0;
-      if (now - lastAttempt < PI_AUTO_SYNC_COOLDOWN_MS) continue;
+      if (this.piSyncAttemptedAt.has(host.hostId)) continue;
 
       let needsUpdate = false;
       if (pinnedVersion) {

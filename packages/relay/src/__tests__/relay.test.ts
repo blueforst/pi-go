@@ -216,6 +216,39 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     expect(guard.lookup('new', 'other')).toMatchObject({ ok: false, code: 'INVALID_OR_EXPIRED' });
   });
 
+  it('reclaims inactive sources without forgetting recent attempts or extending a limit on denial', () => {
+    let now = 1_000;
+    const guard = new ShortCodeGuard({ now: () => now, maxPerMin: 2 });
+    expect(guard.checkRateLimit('returning')).toBe(true);
+    for (let i = 0; i < 10_000; i++) guard.checkRateLimit('old-' + i);
+    now += 40_000;
+    expect(guard.checkRateLimit('returning')).toBe(true);
+    now += 19_999;
+    expect(guard.checkRateLimit('returning')).toBe(false);
+    now += 1;
+    expect(guard.checkRateLimit('new')).toBe(true);
+    expect(guard['ipAttempts'].size).toBe(2);
+    expect(guard.checkRateLimit('returning')).toBe(true);
+    expect(guard.checkRateLimit('returning')).toBe(false);
+    now += 40_000;
+    expect(guard.checkRateLimit('returning')).toBe(true);
+    expect(guard.checkRateLimit('returning')).toBe(false);
+  });
+
+  it('reclaims expired pairing records on an idle Relay poll without another lookup', () => {
+    let now = 1_000;
+    const guard = new ShortCodeGuard({ now: () => now });
+    guard.register('first', 'short', 30, 2);
+    guard.register('second', 'long', 180, 2);
+    guard.checkRateLimit('old');
+    const idle = new PiGoRelayServer({ relaySecret: 'test', shortCodeGuard: guard });
+    now += 60_000;
+    idle.refreshUpdates();
+    expect(guard['ipAttempts'].size).toBe(0);
+    expect([...guard['hostToCode'].keys()]).toEqual(['second']);
+    expect([...guard['codes'].keys()]).toEqual(['long']);
+  });
+
   it('expires short codes after 60s and trips circuit breaker after 3 failed guesses', () => {
     let now = 1_000_000;
     const guard = new ShortCodeGuard({ now: () => now, maxPerMin: 5, maxCodeFails: 3 });

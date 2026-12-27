@@ -27,6 +27,29 @@ it('dispatches each parallel update once and does not retry failed releases on e
   expect(hub.evaluateRollout(hosts, { ...target, buildId: 'fixed' })).toHaveLength(2);
 });
 
+it('forgets completed Pi cooldowns even for disconnected hosts and preserves active ones', () => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  try {
+    const hub = new RelayHostHub();
+    hub.updatePolicy({ piAutoUpdate: true, piTargetSpec: '@earendil-works/pi-coding-agent@1.9.0' });
+    const a = host('a', { piInstalled: true, piVersion: '1.8.0' });
+    const b = host('b', { piInstalled: false });
+    expect(hub.evaluatePiAutoSync([a]).map(i => i.hostId)).toEqual(['a']);
+    vi.advanceTimersByTime(30_000);
+    expect(hub.evaluatePiAutoSync([a, b]).map(i => i.hostId)).toEqual(['b']);
+    vi.advanceTimersByTime(570_000);
+    expect(hub.evaluatePiAutoSync([b])).toEqual([]);
+    expect([...hub['piSyncAttemptedAt'].keys()]).toEqual(['b']);
+    expect(hub.evaluatePiAutoSync([a, b]).map(i => i.hostId)).toEqual(['a']);
+    hub.updatePolicy({ piAutoUpdate: false });
+    vi.advanceTimersByTime(600_000);
+    expect(hub.evaluatePiAutoSync([])).toEqual([]);
+    expect(hub['piSyncAttemptedAt'].size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('skips disabled and standalone hosts so they cannot block the rolling queue', () => {
   const hub = new RelayHostHub();
   const hosts = [host('disabled', { updateState: 'disabled' }), host('single', { managedBySupervisor: false }), host('ready')];

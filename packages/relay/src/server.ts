@@ -382,6 +382,7 @@ export class PiGoRelayServer {
 
   /** Scans updatesDir / webDistDir for newer manifests and pushes WS update_available events */
   refreshUpdates(): UpdateChangeEvent[] {
+    this.shortCodes.pruneExpired();
     const changes = this.updates.scanChanges();
     for (const change of changes) {
       if (change.target === 'host') {
