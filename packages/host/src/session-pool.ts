@@ -59,7 +59,10 @@ export class SessionFileChangedError extends Error {
   }
 }
 
-function hasSessionFile(worker: WorkerEntry, allowNewFork = false): boolean {
+function hasSessionFile(
+  worker: Pick<WorkerEntry, 'sessionId' | 'sessionFile' | 'sessionFileSize' | 'unmaterializedFork'>,
+  allowNewFork = false, expectedParent?: string
+): boolean {
   const mayCreate = allowNewFork && worker.unmaterializedFork === true;
   if (!worker.sessionFile) return mayCreate;
   try {
@@ -70,7 +73,8 @@ function hasSessionFile(worker: WorkerEntry, allowNewFork = false): boolean {
     // replacement. Only inspect this session's header, never the full library.
     const [first] = jsonlLines(worker.sessionFile, 0, 256 * 1024, { blockSize: 8192 });
     const header = first && parseEntry(first.line);
-    return header?.type === 'session' && header.id === worker.sessionId && !header.isSubagent;
+    return header?.type === 'session' && header.id === worker.sessionId && !header.isSubagent &&
+      (!expectedParent || (typeof header.parentSession === 'string' && !path.relative(expectedParent, header.parentSession)));
   } catch {
     return false;
   }
@@ -140,6 +144,7 @@ interface WorkerEntry {
   idleControlProbes: number;
   writing?: Promise<void>;
   compacting?: boolean;
+  forking?: boolean;
   lastProgressAt?: number;
   mockMode: boolean;
   terminated: boolean;
@@ -389,6 +394,54 @@ export class SessionPool {
     return undefined;
   }
 
+  // Pi changes sessions inside the same process. Hold that process across
+  // both replies and the disk lookup, even if a settings refresh intervenes.
+  async forkSession(sessionId: string, cwd: string, entryId: string) {
+    const worker = this.ensureWorker(sessionId, cwd, { write: true });
+    if (!this.isIdle(worker)) throw new Error('SESSION_BUSY: 请等待当前会话完成后再分叉');
+    const current = () => this.workers.get(sessionId) === worker && !!this.getActiveWorkerInfo(sessionId);
+    const invalid = () => new Error('FORK_UNCONFIRMED: 无法确认新分支，已保留原会话，请刷新会话列表');
+    worker.forking = true;
+    try {
+      const reply = await this.sendRpc(sessionId, cwd, { type: 'fork', entryId }) as
+        { text?: string; cancelled?: boolean } | undefined;
+      const text = typeof reply?.text === 'string' ? reply.text : undefined;
+      if (reply?.cancelled === true) return { cancelled: true as const, sessionId, text };
+      // Never let get_state spawn a replacement pointing at the old file.
+      if (!current()) throw invalid();
+      const state = await this.sendRpc(sessionId, cwd, { type: 'get_state' }) as
+        { sessionId?: string; sessionFile?: string } | undefined;
+      const id = state?.sessionId;
+      const file = state?.sessionFile;
+      // The worker was started with an explicit --session-dir. A first-turn
+      // fork has a destination there but Pi may not have flushed its header.
+      if (typeof id !== 'string' || !id.trim() || id !== id.trim() || /[\\/:\0]/.test(id) || id === sessionId ||
+          typeof file !== 'string' || !path.isAbsolute(file) || !file.endsWith('.jsonl') ||
+          path.relative(path.dirname(worker.sessionFile), path.dirname(file)) || !path.relative(worker.sessionFile, file)) {
+        throw invalid();
+      }
+      const title = text?.trim() ? `${attachmentSummary(text.trim()).slice(0, 40)} (分支)` : '分叉对话';
+      return await this.indexer.withSessionLookup(id, () => {
+        const existing = this.indexer.findSessionFile(id);
+        const target = { sessionId: id, sessionFile: file, sessionFileSize: 0, unmaterializedFork: !existing };
+        if (!current() || (existing && path.relative(existing, file)) ||
+            !hasSessionFile(target, true, worker.sessionFile) ||
+            !this.rebindWorkerSession(sessionId, id, file, { title })) throw invalid();
+        return { cancelled: false as const, sessionId: id, sessionFile: file, text };
+      }, this.getShutdownSignal?.());
+    } catch (error) {
+      // A lost reply does not imply the fork failed. Never replay it or let
+      // the next prompt for the original ID reach a possibly switched Pi.
+      if (this.workers.get(sessionId) === worker) {
+        this.failAndRemoveWorker(worker, invalid().message, { emitError: false });
+      }
+      throw error;
+    } finally {
+      worker.forking = false;
+      this.onPendingRpcChange?.();
+    }
+  }
+
   rebindWorkerSession(
     oldSessionId: string,
     newSessionId: string,
@@ -396,11 +449,14 @@ export class SessionPool {
     opts?: { title?: string }
   ): boolean {
     const worker = this.workers.get(oldSessionId);
-    if (!worker || !newSessionId || newSessionId === oldSessionId) return false;
+    if (!worker || !newSessionId || this.workers.has(newSessionId) ||
+        this.exiting.has(newSessionId) || this.isStoppingForFileChange(newSessionId)) return false;
     this.recordSessionSeq(oldSessionId, worker.ring.maxSeq);
     const oldSessionFile = worker.sessionFile;
     this.workers.delete(oldSessionId);
     worker.idleProbeId = undefined;
+    worker.lastCtxStatusNotify = undefined;
+    worker.lastMagicStatusLine = undefined;
     worker.sessionId = newSessionId;
     worker.sessionFileSize = 0;
     worker.parentSessionFile = oldSessionFile;
@@ -495,8 +551,12 @@ export class SessionPool {
     return out;
   }
 
-  private isWorkerBusy(w: WorkerEntry): boolean {
+  private hasPiWork(w: WorkerEntry): boolean {
     return w.running || w.pendingRpc.size > 0 || w.pendingUiRequests.size > 0;
+  }
+
+  private isWorkerBusy(w: WorkerEntry): boolean {
+    return !!w.forking || this.hasPiWork(w);
   }
 
   private idleExceptControls(worker: WorkerEntry): boolean {
@@ -1297,7 +1357,7 @@ export class SessionPool {
   private watchWorker(worker: WorkerEntry): void {
     if (worker.watchdog || !worker.proc || worker.terminated) return;
     const proc = worker.proc;
-    const active = () => worker.proc === proc && !worker.terminated && this.isWorkerBusy(worker);
+    const active = () => worker.proc === proc && !worker.terminated && this.hasPiWork(worker);
     const coldBootBonus = () =>
       !worker.hasResponded && worker.sessionFileSize > 10 * 1024 * 1024
         ? Math.min(90_000, Math.floor(worker.sessionFileSize / (2 * 1024 * 1024)) * 1000)
@@ -1364,7 +1424,7 @@ export class SessionPool {
     const raw = encodePiCommand(payload, id);
     const compact = payload.type === 'compact';
     return new Promise((resolve, reject) => {
-      if (!this.isWorkerBusy(worker)) {
+      if (!this.hasPiWork(worker)) {
         // Don't inherit the previous run's much longer streaming timer.
         clearTimeout(worker.watchdog);
         worker.watchdog = undefined;

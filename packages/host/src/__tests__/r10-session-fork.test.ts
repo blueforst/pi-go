@@ -88,13 +88,83 @@ describe('R10 (Host): sessions.fork resolves entryId via get_fork_messages, hand
     expect(daemon.pool.hasWorker('sess-cancel')).toBe(true);
   });
 
+  it.each(['fork-error', 'lost-state', 'missing', 'old-id', 'old-file', 'outside', 'wrong-parent', 'worker-exit'])(
+    'detaches an uncertain fork without retrying the write or reusing the process (%s)', async problem => {
+      const { daemon, indexer, ws, dispatch } = setupHost();
+      const file = indexer.createSessionFile('original', ws.path);
+      const saved = fs.readFileSync(file);
+      const worker = daemon.pool.ensureWorker('original', ws.path);
+      const target = path.join(path.dirname(file), 'branch.jsonl');
+      if (problem === 'wrong-parent') {
+        fs.writeFileSync(target, JSON.stringify({ type: 'session', id: 'branch', parentSession: 'unrelated' }) + '\n');
+      }
+      const send = vi.spyOn(daemon.pool, 'sendRpc').mockImplementation(async (_id, _cwd, cmd) => {
+        if (cmd.type === 'fork') {
+          if (problem === 'fork-error') throw new Error('lost fork reply');
+          if (problem === 'worker-exit') daemon.pool.stopWorkerGracefully('original');
+          return { text: 'second question', cancelled: false };
+        }
+        if (problem === 'lost-state') throw new Error('lost state');
+        if (problem === 'missing') return {};
+        return {
+          sessionId: problem === 'old-id' ? 'original' : 'branch',
+          sessionFile: problem === 'old-file' ? file : problem === 'outside' ? path.join(ws.path, 'other.jsonl') : target
+        };
+      });
+      await expect(dispatch({
+        id: 'uncertain', method: 'sessions.fork', params: { sessionId: 'original', entryId: 'u2' }
+      })).rejects.toThrow(/lost|FORK_UNCONFIRMED/);
+      const calls = send.mock.calls.map(([, , command]) => command.type);
+      expect(calls).toEqual(['fork-error', 'worker-exit'].includes(problem) ? ['fork'] : ['fork', 'get_state']);
+      send.mockRestore();
+      expect(daemon.pool.hasWorker('original')).toBe(false);
+      expect(daemon.pool.hasWorker('branch')).toBe(false);
+      expect(fs.readFileSync(file)).toEqual(saved);
+      const restored = daemon.pool.ensureWorker('original', ws.path);
+      expect(restored.streamId).not.toBe(worker.streamId);
+      expect(restored.sessionFile).toBe(file);
+      expect(fs.existsSync(target)).toBe(problem === 'wrong-parent');
+    }
+  );
+
+  it('keeps the source reserved until lookup completes and never replaces a live branch worker', async () => {
+    const { daemon, indexer, ws, dispatch } = setupHost();
+    const file = indexer.createSessionFile('original', ws.path);
+    const pool = daemon.pool;
+    const source = pool.ensureWorker('original', ws.path);
+    const branch = pool.ensureWorker('branch', ws.path, { create: true });
+    branch.running = true;
+    fs.writeFileSync(branch.sessionFile, JSON.stringify({ type: 'session', id: 'branch', parentSession: file }) + '\n');
+    const request = { id: 'busy', method: 'sessions.fork', params: { sessionId: 'original', entryId: 'u2' } };
+    const send = vi.spyOn(pool, 'sendRpc').mockImplementation(async (_id, _cwd, cmd) =>
+      cmd.type === 'fork' ? { cancelled: false } : { sessionId: 'branch', sessionFile: branch.sessionFile }
+    );
+    source.running = true;
+    await expect(dispatch(request)).rejects.toThrow('SESSION_BUSY');
+    expect(send).not.toHaveBeenCalled();
+    source.running = false;
+    const find = indexer.findSessionFile.bind(indexer);
+    vi.spyOn(indexer, 'findSessionFile').mockImplementation(id => {
+      if (id === 'branch') {
+        expect(pool.busyWorkerCount).toBe(2);
+        expect(pool.recycleIdleWorkers().recycled).toBe(0);
+      }
+      return find(id);
+    });
+    await expect(dispatch(request)).rejects.toThrow('FORK_UNCONFIRMED');
+    expect(source.reloadPending).toBe(true);
+    expect(pool.hasWorker('original')).toBe(false);
+    expect(pool.getActiveWorkerInfo('branch')).toMatchObject({ streamId: branch.streamId, running: true });
+    expect(pool.busyWorkerCount).toBe(1);
+  });
+
   it('rebinds worker to forked sessionId so future events emit under new sessionId and old session stays intact', async () => {
-    const { daemon, indexer, ws, sessDir, dispatch } = setupHost();
+    const { daemon, indexer, ws, dispatch } = setupHost();
     const oldFile = indexer.createSessionFile('sess-orig', ws.path);
-    const newFile = path.join(sessDir, 'forked_sess-new.jsonl');
+    const newFile = path.join(path.dirname(oldFile), 'forked_sess-new.jsonl');
     fs.writeFileSync(
       newFile,
-      JSON.stringify({ type: 'session', version: 3, id: 'sess-new', cwd: ws.path, timestamp: new Date().toISOString() }) +
+      JSON.stringify({ type: 'session', version: 3, id: 'sess-new', cwd: ws.path, parentSession: oldFile, timestamp: new Date().toISOString() }) +
         '\n'
     );
 
@@ -149,10 +219,10 @@ describe('R10 (Host): sessions.fork resolves entryId via get_fork_messages, hand
   });
 
   it('allows follow-up sessions.prompt and lists forked session even before Pi writes new JSONL to disk, while still rejecting unknown IDs', async () => {
-    const { daemon, indexer, ws, sessDir, dispatch } = setupHost();
+    const { daemon, indexer, ws, dispatch } = setupHost();
     const oldFile = indexer.createSessionFile('sess-1turn', ws.path);
     const oldContentBefore = fs.readFileSync(oldFile, 'utf8');
-    const unmaterializedFile = path.join(sessDir, '2026-12-22_sess-fork-lazy.jsonl');
+    const unmaterializedFile = path.join(path.dirname(oldFile), '2026-12-22_sess-fork-lazy.jsonl');
     expect(fs.existsSync(unmaterializedFile)).toBe(false);
 
     daemon.pool.ensureWorker('sess-1turn', ws.path);

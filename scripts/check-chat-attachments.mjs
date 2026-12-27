@@ -167,6 +167,33 @@ try {
   assert(body.includes(first.prompt) && body.includes(pathMessage), body.slice(0, 500));
   assert(!body.includes(marker) && !body.includes(png) && !body.includes(again.path));
   console.log('PASS', process.platform, 'Pi read_session by plain ID after worker shutdown, no attachment data');
+
+  // Drop the response *after* a real Pi has switched its runtime to a
+  // branch. The next source prompt must see the original second turn.
+  const send = host.pool.sendRpc;
+  let switched;
+  try {
+    host.pool.sendRpc = async function (id, cwd, command, opts) {
+      const result = await send.call(this, id, cwd, command, opts);
+      if (id === sessionId && command.type === 'get_state' && result?.sessionId !== sessionId) {
+        switched = result;
+        throw new Error('test: lost fork state');
+      }
+      return result;
+    };
+    await assert.rejects(request('sessions.fork', { sessionId, entryId: u2.id }), /lost fork state|FORK_UNCONFIRMED/);
+  } finally {
+    host.pool.sendRpc = send;
+  }
+  assert(switched?.sessionId && switched.sessionId !== sessionId);
+  await settled(count + 2);
+  await request('sessions.prompt', { sessionId, text: 'Continue on the original.' }, randomUUID());
+  await settled(count + 3);
+  assert(JSON.stringify(requests.at(-1)).includes(pathMessage), 'Source prompt lost its previous turn');
+  const turns = id => fresh.readSessionEntries(id).filter(entry => entry.message?.role === 'user').length;
+  assert.equal(turns(sessionId), 3);
+  assert.equal(turns(switched.sessionId), 1);
+  console.log('PASS', process.platform, 'Lost fork confirmation preserved source history and isolated subsequent writes');
 } finally {
   fixture.stop();
   if (host) {

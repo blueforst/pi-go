@@ -13,7 +13,6 @@ import { PeerWriter } from './peer-writer.js';
 import {
   acceptClientHello,
   affectsHostUsage,
-  attachmentSummary,
   arePiRuntimeProfilesEqual,
   bytesToBase64Url,
   clonePiRuntimeProfile,
@@ -1843,58 +1842,17 @@ export class PiGoHostDaemon {
           }
         }
 
-        const forkRes = (await this.pool.sendRpc(oldSid, cwd, {
-          type: 'fork',
-          entryId
-        })) as { text?: string; cancelled?: boolean } | undefined;
-
-        if (forkRes?.cancelled) {
-          return {
-            ok: true,
-            cancelled: true,
-            sessionId: oldSid,
-            oldSessionId: oldSid,
-            entryId,
-            text: forkRes.text
-          };
-        }
-
-        let newSessionId = oldSid;
-        let newSessionFile: string | undefined;
-        try {
-          const st = (await this.pool.sendRpc(oldSid, cwd, { type: 'get_state' })) as
-            | { sessionId?: string; sessionFile?: string }
-            | undefined;
-          if (typeof st?.sessionId === 'string' && st.sessionId.trim()) {
-            newSessionId = st.sessionId.trim();
-          }
-          if (typeof st?.sessionFile === 'string' && st.sessionFile.trim()) {
-            newSessionFile = st.sessionFile.trim();
-          }
-        } catch {
-          // keep fallback if get_state unavailable
-        }
-
-        const forkTitle =
-          typeof forkRes?.text === 'string' && forkRes.text.trim()
-            ? `${attachmentSummary(forkRes.text.trim()).slice(0, 40)} (分支)`
-            : '分叉对话';
-        if (newSessionId !== oldSid) {
-          this.pool.rebindWorkerSession(oldSid, newSessionId, newSessionFile, { title: forkTitle });
-        }
-
+        const forkRes = await this.pool.forkSession(oldSid, cwd, entryId);
+        if (forkRes.cancelled) return { ok: true, ...forkRes, oldSessionId: oldSid, entryId };
         const matchedWs = workspaceLookup(this.store.listWorkspaces())(cwd);
 
         return {
           ok: true,
-          cancelled: false,
-          sessionId: newSessionId,
+          ...forkRes,
           oldSessionId: oldSid,
           workspaceId: matchedWs?.id,
-          sessionFile: newSessionFile,
           entryId,
-          text: forkRes?.text,
-          attachments: forkRes?.text ? await this.attachments.retained.restore(device, newSessionId, forkRes.text, false) : undefined
+          attachments: forkRes.text ? await this.attachments.retained.restore(device, forkRes.sessionId, forkRes.text, false) : undefined
         };
       }
 

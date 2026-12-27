@@ -422,7 +422,7 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
 
   it('resolves targeted earlier turn in sessions.fork via userIndexFromEnd and expectedText', async () => {
     const { daemon, indexer, ws, dispatch } = setupHost();
-    indexer.createSessionFile('sess-fork-idx', ws.path);
+    const source = indexer.createSessionFile('sess-fork-idx', ws.path);
 
     let forkedEntryId = '';
     vi.spyOn(daemon.pool, 'sendRpc').mockImplementation(async (_sid, _cwd, cmd) => {
@@ -439,7 +439,7 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
         return { text: 'first question', cancelled: false };
       }
       if (cmd.type === 'get_state') {
-        return { sessionId: 'sess-fork-new', sessionFile: '/tmp/sess-fork-new.jsonl' };
+        return { sessionId: 'sess-fork-new', sessionFile: path.join(path.dirname(source), 'sess-fork-new.jsonl') };
       }
       return {};
     });

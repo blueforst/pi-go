@@ -114,6 +114,14 @@ describe('R10 (Web): /fork switches activeChatId to new forked session, refreshe
     expect(oldChat.turns[0]!.reply).toBe('old reply');
   });
 
+  it.each(['sess-old', '', undefined])('does not claim success for an unconfirmed legacy fork (%s)', async sessionId => {
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValueOnce({ ok: true, sessionId } as never);
+    expect(await useAppStore.getState().forkFromTurn('t1')).toBe(false);
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(useAppStore.getState()).toMatchObject({ activeChatId: 'sess-old', pendingDraftRestore: null });
+    expect(toasts).toEqual([expect.stringContaining('未返回新分支 ID')]);
+  });
+
   it('stays on original session when fork is cancelled', async () => {
     vi.spyOn(liveTransport, 'rpc').mockResolvedValueOnce({
       ok: true,

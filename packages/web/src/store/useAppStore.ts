@@ -398,10 +398,7 @@ async function forkChat(source: ChatItem, locator: ForkLocator, targetText?: str
     }
     if (res?.ok === false) throw new Error('宿主机未确认分叉');
     const id = res?.sessionId;
-    if (!id || id === source.id) {
-      getState().showToast('已分叉当前会话');
-      return true;
-    }
+    if (typeof id !== 'string' || !id.trim() || id === source.id) throw new Error('宿主机未返回新分支 ID，请刷新会话列表');
 
     let listed: { id: string; workspaceId?: string; title?: string; updatedAt?: string;
       pinned?: boolean; archived?: boolean; sizeBytes?: number } | undefined;
