@@ -11,6 +11,7 @@ import {
   CaretRight,
   DownloadSimple,
   Play,
+  SlidersHorizontal,
   Stop,
   TerminalWindow,
   WarningCircle
@@ -129,8 +130,8 @@ export function LocalRuntimePage() {
       <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[13.5px] font-semibold">本机运行环境</div>
-            <div className="text-[11.5px] dsh-text-ter mt-0.5 truncate font-mono">
+            <div className="text-[15px] font-semibold">本机运行环境</div>
+            <div className="text-xs dsh-text-sec mt-1 break-all font-mono select-text">
               托管目录：{desktopEnv?.runtimeDir || '~/.pi-go/runtime'}
             </div>
           </div>
@@ -147,7 +148,7 @@ export function LocalRuntimePage() {
 
         {!isDesktop ? (
           <div className="text-xs dsh-text-ter">
-            当前运行在 {platformBridge.kind} 环境下，本机 Host 与 Pi 一键安装仅在桌面端（Tauri v2）可用；若需更新已连接远程宿主机的 Pi 内核，请前往「关于与更新」。
+            请在桌面端安装本机 Host 与 Pi。更新远程主机的 Pi 内核，请前往「关于与更新」。
           </div>
         ) : (
           <RuntimeDependencies
@@ -162,145 +163,143 @@ export function LocalRuntimePage() {
 
       {/* Local Host Card */}
       {isDesktop && (
-        <div className="space-y-1.5">
-          <div className="px-3 text-[12.5px] font-medium dsh-text-sec">本机 Host（pi-go-host）</div>
-          <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[13.5px] font-semibold flex items-center gap-1.5 flex-wrap">
-                  <span>Pi-Go Host</span>
-                  <span
-                    className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
-                    style={{
-                      background: desktopEnv?.hostRunning
-                        ? 'color-mix(in srgb, var(--dsh-ok) 14%, transparent)'
-                        : desktopEnv?.hostInstalled
-                          ? 'color-mix(in srgb, var(--dsh-accent) 13%, transparent)'
-                          : 'var(--dsh-pill-bg)',
-                      color: desktopEnv?.hostRunning
-                        ? 'var(--dsh-ok)'
-                        : desktopEnv?.hostInstalled
-                          ? 'var(--dsh-accent)'
-                          : 'var(--dsh-text-tertiary)'
-                    }}
-                  >
-                    {desktopEnv?.hostRunning
-                      ? `运行中${desktopEnv.hostPid ? ` · PID ${desktopEnv.hostPid}` : ''}`
+        <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[15px] font-semibold flex items-center gap-1.5 flex-wrap">
+                <span>Pi-Go Host</span>
+                <span
+                  className="text-[11.5px] font-medium px-2 py-0.5 rounded-full"
+                  style={{
+                    background: desktopEnv?.hostRunning
+                      ? 'color-mix(in srgb, var(--dsh-ok) 14%, transparent)'
                       : desktopEnv?.hostInstalled
-                        ? `已安装${desktopEnv.hostVersion ? ` v${desktopEnv.hostVersion}` : ''}`
-                        : missingStatus}
-                  </span>
-                </div>
-                <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
-                  {desktopEnv?.hostPath
-                    ? `${desktopEnv.hostManaged ? '托管安装 · ' : '系统 PATH · '}${desktopEnv.hostPath}`
-                    : '桌面端已内置 Host，安装后可直接连接本机。远程使用时可在高级选项中配置 Relay。'}
-                </div>
-                <HostBuildInfo installed={desktopEnv?.hostBuildId} bundled={desktopEnv?.bundledHostBuildId} />
+                        ? 'color-mix(in srgb, var(--dsh-accent) 13%, transparent)'
+                        : 'var(--dsh-pill-bg)',
+                    color: desktopEnv?.hostRunning
+                      ? 'var(--dsh-ok)'
+                      : desktopEnv?.hostInstalled
+                        ? 'var(--dsh-accent)'
+                        : 'var(--dsh-text-tertiary)'
+                  }}
+                >
+                  {desktopEnv?.hostRunning
+                    ? `运行中${desktopEnv.hostPid ? ` · PID ${desktopEnv.hostPid}` : ''}`
+                    : desktopEnv?.hostInstalled
+                      ? `已安装${desktopEnv.hostVersion ? ` v${desktopEnv.hostVersion}` : ''}`
+                      : missingStatus}
+                </span>
               </div>
+              <div className="text-xs dsh-text-sec mt-1.5 break-all select-text">
+                {desktopEnv?.hostPath
+                  ? `${desktopEnv.hostManaged ? '托管安装 · ' : '系统 PATH · '}${desktopEnv.hostPath}`
+                  : '在高级选项中配置 Relay 后，其他设备也能连接本机。'}
+              </div>
+              <HostBuildInfo installed={desktopEnv?.hostBuildId} bundled={desktopEnv?.bundledHostBuildId} />
             </div>
+          </div>
 
-            {desktopHostStartError && !desktopEnv?.hostRunning && (
-              <p role="alert" className="flex items-start gap-1.5 text-xs leading-relaxed break-all select-text"
-                style={{ color: 'var(--dsh-err)' }}>
-                <WarningCircle size={15} className="shrink-0 mt-0.5" />
-                <span>{desktopHostStartError}</span>
-              </p>
-            )}
+          {desktopHostStartError && !desktopEnv?.hostRunning && (
+            <p role="alert" className="flex items-start gap-1.5 text-xs leading-relaxed break-all select-text"
+              style={{ color: 'var(--dsh-err)' }}>
+              <WarningCircle size={15} className="shrink-0 mt-0.5" />
+              <span>{desktopHostStartError}</span>
+            </p>
+          )}
 
-            <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              disabled={runtimeBusy || desktopEnv?.hostRunning || (!automatic && (!desktopEnv?.nodeInstalled || nodeTooOld))}
+              onClick={() => {
+                const source = hostFromRelay ? (hostDownloadRelay.trim() || relayUrl) : undefined;
+                if (hostFromRelay && !source) {
+                  showToast('请先填写 Relay 地址');
+                  return;
+                }
+                void installDesktopLocalHost({
+                  relayUrl: source,
+                  packageSpec: hostFromRelay ? undefined : desktopHostSpecDraft.trim() || undefined
+                });
+              }}
+              title={desktopEnv?.hostRunning ? '停止 Host 后可重新安装' : undefined}
+              className={`h-9 px-3.5 rounded-[10px] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                desktopEnv?.hostInstalled ? 'dsh-soft-btn mr-auto' : 'dsh-accent-btn'
+              }`}
+            >
+              <DownloadSimple size={14} className={installingHost ? 'animate-pulse' : ''} />
+              <span>
+                {installingHost
+                  ? '正在安装 Host…'
+                  : hostFromRelay ? '从 Relay 安装 Host'
+                    : desktopHostSpecDraft.trim() ? '安装自定义 Host'
+                    : desktopEnv?.hostInstalled ? '重新安装内置 Host' : '安装内置 Host'}
+              </span>
+            </button>
+
+            {desktopEnv?.hostInstalled && (
               <button
                 type="button"
-                disabled={runtimeBusy || desktopEnv?.hostRunning || (!automatic && (!desktopEnv?.nodeInstalled || nodeTooOld))}
+                aria-busy={switchingHost}
+                disabled={runtimeBusy || (!desktopEnv.hostRunning && (nodeTooOld || !desktopEnv.nodeInstalled))}
                 onClick={() => {
-                  const source = hostFromRelay ? (hostDownloadRelay.trim() || relayUrl) : undefined;
-                  if (hostFromRelay && !source) {
-                    showToast('请先填写 Relay 地址');
-                    return;
-                  }
-                  void installDesktopLocalHost({
-                    relayUrl: source,
-                    packageSpec: hostFromRelay ? undefined : desktopHostSpecDraft.trim() || undefined
-                  });
-                }}
-                className="flex-1 min-w-[140px] h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
-                style={{ background: 'var(--dsh-accent)' }}
-              >
-                <DownloadSimple size={14} className={installingHost ? 'animate-pulse' : ''} />
-                <span>
-                  {installingHost
-                    ? '正在安装 Host…'
-                    : hostFromRelay ? '从 Relay 安装 Host'
-                      : desktopHostSpecDraft.trim() ? '安装自定义 Host'
-                      : desktopEnv?.hostInstalled ? '重新安装内置 Host' : '安装内置 Host'}
-                </span>
-              </button>
-
-              {desktopEnv?.hostInstalled && (
-                <button
-                  type="button"
-                  aria-busy={switchingHost}
-                  disabled={runtimeBusy || (!desktopEnv.hostRunning && (nodeTooOld || !desktopEnv.nodeInstalled))}
-                  onClick={() => {
-                    if (desktopEnv.hostRunning) {
-                      void stopDesktopLocalHost();
-                    } else {
-                      const parsedPort = Number(desktopHostPortDraft.trim() || savedLocalPort);
-                      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-                        showToast('监听端口必须是 1 到 65535 的整数');
-                        return;
-                      }
-                      if (Boolean(desktopHostRelayDraft.trim()) !== Boolean(desktopHostSecretDraft.trim())) {
-                        showToast('注册本机 Host 请同时填写 Relay 地址和 RELAY_SECRET。仅沿用已保存的配置时请将两项留空。');
-                        return;
-                      }
-                      void startDesktopLocalHost({
-                        relayUrl: desktopHostRelayDraft.trim() || undefined,
-                        port: parsedPort,
-                        relaySecret: desktopHostSecretDraft.trim() || undefined
-                      });
+                  if (desktopEnv.hostRunning) {
+                    void stopDesktopLocalHost();
+                  } else {
+                    const parsedPort = Number(desktopHostPortDraft.trim() || savedLocalPort);
+                    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+                      showToast('监听端口必须是 1 到 65535 的整数');
+                      return;
                     }
-                  }}
-                  className="dsh-key-btn h-9 px-3.5 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-                  style={{
-                    color: desktopEnv.hostRunning ? 'var(--dsh-err)' : 'var(--dsh-ok)',
-                    background: desktopEnv.hostRunning
-                      ? 'color-mix(in srgb, var(--dsh-err) 11%, transparent)'
-                      : 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
-                  }}
-                >
-                  {switchingHost ? (
-                    <span aria-hidden="true" className="quiet-arc" style={{ width: 13, height: 13 }} />
-                  ) : desktopEnv.hostRunning ? <Stop size={13} weight="fill" /> : <Play size={13} weight="fill" />}
-                  <span>{desktopEnv.hostRunning ? '停止 Host' : '启动本机 Host'}</span>
-                </button>
-              )}
-              {desktopEnv?.hostRunning && platformBridge.pairLocalHost && (
-                <button
-                  type="button"
-                  disabled={runtimeBusy}
-                  onClick={() => void connectLocalHost()}
-                  className="flex-1 min-w-[120px] h-9 rounded-xl text-xs font-semibold pressable dsh-accent-btn disabled:opacity-50"
-                >
-                  {pairingLocal ? '正在连接…' : '直连本机'}
-                </button>
-              )}
-            </div>
+                    if (Boolean(desktopHostRelayDraft.trim()) !== Boolean(desktopHostSecretDraft.trim())) {
+                      showToast('注册本机 Host 请同时填写 Relay 地址和 RELAY_SECRET。仅沿用已保存的配置时请将两项留空。');
+                      return;
+                    }
+                    void startDesktopLocalHost({
+                      relayUrl: desktopHostRelayDraft.trim() || undefined,
+                      port: parsedPort,
+                      relaySecret: desktopHostSecretDraft.trim() || undefined
+                    });
+                  }
+                }}
+                className="dsh-key-btn h-9 px-3.5 text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                style={{
+                  color: desktopEnv.hostRunning ? 'var(--dsh-err)' : 'var(--dsh-ok)',
+                  background: desktopEnv.hostRunning
+                    ? 'color-mix(in srgb, var(--dsh-err) 11%, transparent)'
+                    : 'color-mix(in srgb, var(--dsh-ok) 13%, transparent)'
+                }}
+              >
+                {switchingHost ? (
+                  <span aria-hidden="true" className="quiet-arc" style={{ width: 13, height: 13 }} />
+                ) : desktopEnv.hostRunning ? <Stop size={13} weight="fill" /> : <Play size={13} weight="fill" />}
+                <span>{desktopEnv.hostRunning ? '停止 Host' : '启动本机 Host'}</span>
+              </button>
+            )}
+            {desktopEnv?.hostRunning && platformBridge.pairLocalHost && (
+              <button
+                type="button"
+                disabled={runtimeBusy}
+                onClick={() => void connectLocalHost()}
+                className="h-9 px-4 rounded-[10px] text-[13px] font-medium dsh-accent-btn disabled:opacity-50"
+              >
+                {pairingLocal ? '正在连接…' : '直连本机'}
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {/* Local Pi Kernel Card */}
       {isDesktop && (
-        <div className="space-y-1.5">
-          <div className="px-3 text-[12.5px] font-medium dsh-text-sec">本机 Pi 内核（pi-coding-agent）</div>
+        <>
           <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[13.5px] font-semibold flex items-center gap-1.5 flex-wrap">
+                <div className="text-[15px] font-semibold flex items-center gap-1.5 flex-wrap">
                   <span>Pi 内核</span>
                   <span
-                    className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
+                    className="text-[11.5px] font-medium px-2 py-0.5 rounded-full"
                     style={{
                       background: desktopEnv?.piUpdateAvailable
                         ? 'color-mix(in srgb, var(--dsh-accent) 14%, transparent)'
@@ -323,7 +322,7 @@ export function LocalRuntimePage() {
                       : desktopEnv?.piPath ? '无法启动，请检查 Node.js 或重新安装' : missingStatus}
                   </span>
                 </div>
-                <div className="text-[11.5px] dsh-text-ter mt-1 break-all font-mono">
+                <div className="text-xs dsh-text-sec mt-1.5 break-all select-text">
                   {desktopEnv?.piPath
                     ? `${desktopEnv.piManaged ? '托管目录 · ' : '系统 PATH · '}${desktopEnv.piPath}`
                     : '默认安装在当前用户的桌面托管目录。'}
@@ -347,8 +346,7 @@ export function LocalRuntimePage() {
                   type="button"
                   disabled={runtimeBusy || !pi.valid || (!automatic && !desktopEnv?.npmInstalled)}
                   onClick={preferOffline ? installOffline : installPi}
-                  className="flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
-                  style={{ background: 'var(--dsh-accent)' }}
+                  className="h-9 px-3.5 rounded-[10px] text-[13px] font-medium dsh-accent-btn inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
                   {desktopEnv?.piInstalled ? (
                     <ArrowCircleUp size={15} weight="fill" className={installingPi ? 'animate-pulse' : ''} />
@@ -369,24 +367,25 @@ export function LocalRuntimePage() {
             )}
 
             {offlineVersion && !installingPi && (
-              <p className="text-[11.5px] dsh-text-sec leading-relaxed">
+              <p className="text-xs dsh-text-sec leading-relaxed">
                 {preferOffline ? '已找到本地安装包。可在高级选项中通过 npm 安装指定版本。'
                   : `本地安装包 v${offlineVersion} 可用。点击「检查」可联网查询新版本。`}
               </p>
             )}
+          </div>
 
-            {/* Advanced options toggle */}
-            <button
-              type="button"
-              onClick={() => setDesktopAdvancedOpen((v) => !v)}
-              className="text-[11.5px] dsh-text-ter hover:underline inline-flex items-center gap-1"
-            >
-              <CaretRight size={11} className={`dsh-chevron ${desktopAdvancedOpen ? 'rotate-90' : ''}`} />
-              <span>高级安装与启动选项（内核包源 / 版本 / Relay 绑定）</span>
+          <div className="dsh-glass-card rounded-2xl overflow-hidden">
+            <button type="button" className="settings-disclosure dsh-row"
+              aria-expanded={desktopAdvancedOpen} onClick={() => setDesktopAdvancedOpen(v => !v)}>
+              <SlidersHorizontal size={20} className="dsh-text-sec shrink-0" />
+              <span className="flex-1">
+                <span className="block font-medium">高级安装与启动选项</span>
+                <span className="block text-xs dsh-text-sec mt-1">指定包和版本，设置监听端口与 Relay</span>
+              </span>
+              <CaretRight size={15} className="dsh-chevron dsh-text-ter shrink-0" />
             </button>
-
             {desktopAdvancedOpen && (
-              <div className="space-y-2.5 pt-1 text-xs">
+              <div className="space-y-3 p-4 dsh-hair-t text-[13px]">
                 <div className="space-y-1">
                   <label className="dsh-text-sec font-medium">Pi 内核包与版本</label>
                   <div className="flex items-center gap-2">
@@ -497,7 +496,7 @@ export function LocalRuntimePage() {
               </div>
             )}
           </div>
-        </div>
+        </>
       )}
 
       {/* Installation Log */}

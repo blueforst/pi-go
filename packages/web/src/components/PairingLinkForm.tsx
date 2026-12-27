@@ -102,7 +102,7 @@ export function PairingLinkForm({ initial, onConnected }: Props) {
   return (
     <div className="space-y-2.5">
       <p className="text-xs leading-relaxed dsh-text-sec">
-        在宿主机运行 <code className="dsh-inline-code whitespace-nowrap">pi-go pair</code>，复制完整的一次性链接。
+        在宿主机运行 <code className="dsh-inline-code whitespace-nowrap">pi-go pair</code>，复制一次性链接。
       </p>
       <div className={onConnected ? 'space-y-2.5' : 'flex items-center gap-2'}>
         <div className="min-w-0 flex-1 rounded-xl h-9 flex items-center px-2.5 gap-2 focus-within:ring-1 focus-within:ring-[var(--dsh-accent)]"
@@ -140,11 +140,11 @@ export function PairingLinkForm({ initial, onConnected }: Props) {
           )}
         </div>
         {busy ? (
-          <button type="button" className="h-9 dsh-soft-btn px-3 rounded-full text-xs font-medium"
+          <button type="button" className="h-9 dsh-soft-btn px-3 rounded-[10px] text-xs font-medium"
             onClick={() => { cancel(); setBusy(false); setSas(''); }}>取消连接</button>
         ) : (
           <button type="button" onClick={connect} disabled={!target}
-            className={'h-9 dsh-accent-btn px-4 rounded-full text-xs font-semibold shrink-0 disabled:opacity-50 ' + (onConnected ? 'w-full' : '')}>
+            className={`h-9 dsh-accent-btn px-4 text-[13px] font-medium shrink-0 disabled:opacity-50 ${onConnected ? 'w-full rounded-full' : 'rounded-[10px]'}`}>
             {onConnected ? '连接并绑定宿主机' : '连接'}
           </button>
         )}

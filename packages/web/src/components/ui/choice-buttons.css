@@ -1,0 +1,22 @@
+.choice-buttons {
+  display: inline-flex;
+  flex: none;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--dsh-pill-bg);
+}
+.choice-buttons button {
+  padding: 0 10px;
+  border-radius: 7px;
+  color: var(--dsh-text-secondary);
+  line-height: 26px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.choice-buttons button:hover { color: var(--dsh-text); }
+.choice-buttons button[aria-pressed="true"] {
+  color: var(--dsh-text);
+  font-weight: 600;
+  background: var(--dsh-glass-strong);
+  box-shadow: 0 1px 3px var(--dsh-hairline);
+}

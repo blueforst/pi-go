@@ -1,3 +1,4 @@
+import { createInterfacePreferences } from './interfacePreferences';
 import { referenceIssue } from './sessionReferences';
 import { composerKey } from './composerScope';
 import { recalledInput, restoreAttachmentDraft, type PreparedAttachments } from './attachmentDrafts';
@@ -606,13 +607,7 @@ async function saveSessionEdit(
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
-  themePref: 'light',
-  accentSource: 'preset',
-  preset: 'mist',
-  customHue: 267,
-  motionLevel: 'standard',
-  chatFontSize: 'normal',
-  foldCompletedSteps: true,
+  ...createInterfacePreferences(set),
 
   leftPref: 'auto',
   leftOpenOverlay: false,
@@ -643,7 +638,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarFilter: 'all',
   sidebarSearch: '',
   groupByWorkspace: false,
-  steerMode: 'queue',
   pendingDraftRestore: null,
   clearPendingDraftRestore: () => set({ pendingDraftRestore: null }),
 
@@ -867,21 +861,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     }, 2600);
   },
 
-  setThemePref: (themePref) => set({ themePref }),
-  setPreset: (preset) => set({ accentSource: 'preset', preset }),
-  setCustomHue: (customHue) => set({ accentSource: 'custom', customHue }),
-  cycleFontSize: () => {
-    const order: Array<'compact' | 'normal' | 'large'> = ['compact', 'normal', 'large'];
-    const cur = get().chatFontSize;
-    set({ chatFontSize: order[(order.indexOf(cur) + 1) % order.length]! });
-  },
-  cycleMotion: () => {
-    const order: Array<'standard' | 'lively' | 'reduced'> = ['standard', 'lively', 'reduced'];
-    const cur = get().motionLevel;
-    set({ motionLevel: order[(order.indexOf(cur) + 1) % order.length]! });
-  },
-  toggleFoldSteps: () => set((s) => ({ foldCompletedSteps: !s.foldCompletedSteps })),
-
   setLeftPref: (leftPref) => set({ leftPref }),
   setLeftOpenOverlay: (leftOpenOverlay) => set({ leftOpenOverlay }),
   setRightOpen: (rightOpen) => set({ rightOpen }),
@@ -956,7 +935,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       localStorage.removeItem('pigo_right_w');
     } catch {}
     set({ leftWidth: LAYOUT_LIMITS.leftDefault, rightWidth: 0 });
-    get().showToast('已恢复 DSH 默认侧栏宽度');
+    get().showToast('已恢复默认侧栏宽度');
   },
 
   openSettings: (page = 'hub', providerId, modelId) =>
@@ -1076,7 +1055,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSidebarFilter: (sidebarFilter) => set({ sidebarFilter }),
   setSidebarSearch: (sidebarSearch) => set({ sidebarSearch }),
   toggleGroupByWorkspace: () => set((s) => ({ groupByWorkspace: !s.groupByWorkspace })),
-  toggleSteerMode: () => set((s) => ({ steerMode: s.steerMode === 'steer' ? 'queue' : 'steer' })),
   setActiveSheet: (activeSheet, svg) =>
     set((s) => ({ activeSheet, mermaidModalSvg: svg !== undefined ? svg : s.mermaidModalSvg })),
   setRelayUrl: (relayUrl) => {

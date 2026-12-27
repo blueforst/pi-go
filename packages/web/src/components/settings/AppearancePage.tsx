@@ -1,6 +1,6 @@
 import { useAppFields } from '../../store/useAppFields';
 import { Check } from '@phosphor-icons/react';
-import { DSH_PRESETS, getActiveAccent, resolveThemeMode } from '../../lib/theme';
+import { DSH_PRESETS, getActiveAccent, useThemeMode } from '../../lib/theme';
 
 export function AppearancePage() {
   const {
@@ -9,7 +9,7 @@ export function AppearancePage() {
     'themePref', 'accentSource', 'preset', 'customHue', 'setThemePref', 'setPreset',
     'setCustomHue'
   );
-  const mode = resolveThemeMode(themePref);
+  const mode = useThemeMode(themePref);
   const activeAccent = getActiveAccent(mode, accentSource, preset, customHue);
 
   return (
@@ -24,7 +24,7 @@ export function AppearancePage() {
           ] as const).map((m) => {
             const active = themePref === m.id;
             return (
-              <button key={m.id} type="button" onClick={() => setThemePref(m.id)} className="flex flex-col items-center gap-2 pressable">
+              <button key={m.id} type="button" aria-pressed={active} onClick={() => setThemePref(m.id)} className="flex flex-col items-center gap-2 pressable">
                 <div className="w-full aspect-[4/3] rounded-xl p-2 flex flex-col justify-between overflow-hidden transition-colors" style={{ background: `${m.bg} border-box`, border: `2px solid ${active ? 'var(--dsh-accent)' : 'var(--dsh-hairline)'}` }}>
                   <div className="w-8 h-1.5 rounded-full" style={{ background: m.bar, opacity: 0.75 }} />
                   <div className="space-y-1">
@@ -47,7 +47,7 @@ export function AppearancePage() {
               const active = accentSource === 'preset' && preset === p.id;
               const dot = mode === 'light' ? p.light : p.dark;
               return (
-                <button key={p.id} type="button" onClick={() => setPreset(p.id)} className="flex flex-col items-center gap-2 pressable py-1">
+                <button key={p.id} type="button" aria-pressed={active} onClick={() => setPreset(p.id)} className="flex flex-col items-center gap-2 pressable py-1">
                   <span
                     className="dsh-swatch w-8 h-8 rounded-full flex items-center justify-center"
                     style={{
@@ -64,11 +64,12 @@ export function AppearancePage() {
           </div>
           <div className="pt-4 dsh-hair-t space-y-1.5">
             <div className="flex justify-between text-xs">
-              <span className="font-medium">自定义色相（OKLCH 对比度守卫）</span>
+              <span className="font-medium">自定义色相</span>
               <span className="font-mono dsh-text-sec">{accentSource === 'custom' ? `${customHue}°` : '拖动启用'}</span>
             </div>
             <input
               type="range"
+              aria-label="自定义色相"
               min={0}
               max={360}
               value={customHue}

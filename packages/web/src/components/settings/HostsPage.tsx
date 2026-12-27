@@ -1,6 +1,6 @@
 import { useAppFields, useHostInfo, useSessionListHosts } from '../../store/useAppFields';
 import React from 'react';
-import { CaretRight, Cpu, Desktop } from '@phosphor-icons/react';
+import { CaretRight, Cpu, Desktop, LinkSimple } from '@phosphor-icons/react';
 import { platformBridge } from '../../lib/runtime';
 import { useSettingsColors } from './selectors';
 
@@ -41,6 +41,13 @@ export function HostsPage() {
         </button>
       )}
       <div className="dsh-glass-card rounded-[14px] overflow-hidden">
+        {hosts.length === 0 && (
+          <div className="px-4 py-8 text-center">
+            <Desktop size={32} className="mx-auto dsh-text-ter" />
+            <p className="mt-3 mb-1 text-sm font-semibold">暂无已绑定的主机</p>
+            <p className="text-xs dsh-text-sec">在宿主机运行 <code className="dsh-inline-code">pi-go pair</code> 获取链接。</p>
+          </div>
+        )}
         {hosts.map((h, i) => {
           const isCurrent = h.id === host?.id;
           const statusColor =
@@ -52,7 +59,7 @@ export function HostsPage() {
           return (
             <React.Fragment key={h.id}>
               {i > 0 && <div className="dsh-settings-divider" />}
-              <button type="button" onClick={() => selectHost(h.id)} className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left pressable dsh-row">
+              <button type="button" onClick={() => selectHost(h.id)} className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left pressable dsh-row">
                 <div className="flex items-center gap-2 min-w-0">
                   <Desktop size={20} className="dsh-text-sec shrink-0" />
                   <div className="min-w-0">
@@ -82,8 +89,9 @@ export function HostsPage() {
           );
         })}
       </div>
-      <button type="button" onClick={() => setActiveSheet('pair')} className="w-full h-12 rounded-full dsh-accent-btn text-sm font-semibold">
-        ＋ 通过链接连接新主机
+      <button type="button" onClick={() => setActiveSheet('pair')} aria-label="通过链接连接新主机"
+        className="flex items-center justify-center gap-2 mx-auto px-4 h-10 rounded-xl dsh-accent-btn text-[13px] font-medium">
+        <LinkSimple size={16} />通过链接连接新主机
       </button>
     </>
   );

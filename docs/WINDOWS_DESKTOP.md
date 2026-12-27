@@ -121,6 +121,12 @@ pnpm --filter @pi-go/desktop prepare:offline --target windows-x86_64
 
 单个附件上限 20 MiB，一条消息最多 8 个、总计 40 MiB，其中图片合计最多 12 MiB。支持任意扩展名的普通文件。上传内容存放在 Host 配置目录的 `attachments` 下，默认是 `%USERPROFILE%\.config\pi-go\attachments`。临时上传闲置 30 分钟后过期，已提交文件从首次上传起保留 7 天。Pi 的会话记录可能另存图片和工具输出。重用旧附件前会验证原件是否仍有效。
 
+## 设置和界面偏好
+
+设置首页按「主机与连接」「模型与对话」「界面与交互」「工作区与数据」分组。右上角可搜索「测试连接」「Token」「Git」等关键词。字号、动效和运行中发消息的方式可以直接选择。它们和主题、配色、步骤折叠偏好保存在当前设备，清空应用数据后会恢复默认值。
+
+进入需要保存的页面后，可用右上角按钮或 Ctrl+S 保存。按 Esc 返回，未保存的改动会先提示确认。
+
 ## 在另一个会话中引用对话
 
 1. 左侧会话列表里点「更多操作 → 复制会话 ID」。剪贴板里是纯 ID。新会话要等创建成功才能复制。
@@ -142,6 +148,8 @@ $runtime = "$env:USERPROFILE\.pi-go\runtime"
 $node = if (Test-Path "$runtime\deps\node\node.exe") { "$runtime\deps\node\node.exe" } else { "node.exe" }
 & $node "$runtime\host\packages\host\dist\cli.js" pair --ttl 90
 ```
+
+在「设置 → 自托管 Relay」中修改默认地址后，可以先点「测试连接」。测试会验证指定地址的中继握手，支持反向代理的路径前缀，不会绑定主机或替换当前连接。要更换某台已绑定主机的地址，请展开该主机的连接地址，确认后点「连接并保存」。
 
 链接只提供给要绑定的设备。若使用自定义配置路径或监听端口，PowerShell 会话应与目标 Host 使用相同的 `PIGO_CONFIG_DIR` 和 `PI_GO_LISTEN_PORT`。
 

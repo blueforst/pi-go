@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { resolveThemeMode } from '../../lib/theme';
+import { useThemeMode } from '../../lib/theme';
 import { useAppStore } from '../../store/useAppStore';
 
 export function usePinnedModels() {
@@ -16,7 +16,7 @@ export function usePinnedModels() {
 }
 
 export function useSettingsColors() {
-  const mode = resolveThemeMode(useAppStore(s => s.themePref));
+  const mode = useThemeMode(useAppStore(s => s.themePref));
   const isDark = mode === 'dark';
   return {
     ai: isDark ? { bg: 'rgba(130, 152, 224, 0.18)', fg: '#A3B8F5' } : { bg: 'rgba(75, 103, 180, 0.13)', fg: '#415BA3' },

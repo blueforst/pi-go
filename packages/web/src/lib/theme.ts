@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react';
+
 export interface ThemePreset {
   id: string;
   name: string;
@@ -18,13 +20,22 @@ export const DSH_PRESETS: ThemePreset[] = [
   { id: 'graphite', name: '石墨', light: '#2C2E32', dark: '#E5E8ED', bubbleL: '#E7E9ED', glowL: 'rgba(165,172,184,0.22)', bgTopL: '#F4F5F7', bgBotL: '#EAECEF' }
 ];
 
-export function resolveThemeMode(pref: 'light' | 'dark' | 'system'): 'light' | 'dark' {
-  if (pref === 'system') {
-    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
-      ? 'dark'
-      : 'light';
-  }
-  return pref;
+const darkScheme = '(prefers-color-scheme: dark)';
+
+function subscribeToSystemTheme(update: () => void) {
+  const media = window.matchMedia?.(darkScheme);
+  media?.addEventListener?.('change', update);
+  return () => media?.removeEventListener?.('change', update);
+}
+
+const noopSubscribe = () => () => {};
+
+export function useThemeMode(pref: 'light' | 'dark' | 'system'): 'light' | 'dark' {
+  return useSyncExternalStore(
+    pref === 'system' ? subscribeToSystemTheme : noopSubscribe,
+    () => pref === 'system' ? (window.matchMedia?.(darkScheme).matches ? 'dark' : 'light') : pref,
+    () => pref === 'dark' ? 'dark' : 'light'
+  );
 }
 
 export function getActiveAccent(

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ChatPane } from './components/ChatPane';
 import { RightPanel } from './components/RightPanel';
@@ -6,7 +6,7 @@ import { SettingsView } from './components/SettingsView';
 import { Sheets } from './components/Sheets';
 import { Sidebar } from './components/Sidebar';
 import { clampNum, computeTier, LAYOUT_LIMITS, resolveAdaptiveLayout } from './lib/layout';
-import { applyDshThemeToRoot, resolveThemeMode } from './lib/theme';
+import { applyDshThemeToRoot, useThemeMode } from './lib/theme';
 import { syncMagicContextPlugin } from './plugins/magicContext';
 import { liveTransport } from './lib/runtime';
 import { useAppStore } from './store/useAppStore';
@@ -128,10 +128,10 @@ export function App() {
     syncMagicContextPlugin(Boolean(enabledPlugins.magicContext));
   }, [enabledPlugins.magicContext]);
 
-  useEffect(() => {
-    const mode = resolveThemeMode(themePref);
+  const mode = useThemeMode(themePref);
+  useLayoutEffect(() => {
     applyDshThemeToRoot({ mode, accentSource, preset, customHue, motionLevel });
-  }, [themePref, accentSource, preset, customHue, motionLevel]);
+  }, [mode, accentSource, preset, customHue, motionLevel]);
 
   const [tierSnapping, setTierSnapping] = useState(false);
 
@@ -323,16 +323,16 @@ export function App() {
       <RightPanel plan={plan} />
       <Sheets />
 
-      <Toast />
+      <Toast settingsOpen={settingsOpen} />
     </div>
   );
 }
 
-function Toast() {
+function Toast({ settingsOpen }: { settingsOpen: boolean }) {
   const text = useAppStore(s => s.toastText);
   return (
     <div role="status" aria-live="polite" aria-atomic="true" data-open={Boolean(text)}
-      className="dsh-toast absolute top-16 left-1/2 z-50 dsh-glass-pill rounded-[16px] px-4 py-2 text-xs font-medium shadow-lg">
+      className={`dsh-toast absolute ${settingsOpen ? 'bottom-6' : 'top-16'} left-1/2 z-50 dsh-glass-pill rounded-[16px] px-4 py-2 text-xs font-medium shadow-lg`}>
       {text}
     </div>
   );

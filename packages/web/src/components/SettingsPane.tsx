@@ -1,7 +1,8 @@
+import './settings/settings.css';
 import { deferredView } from './deferredView';
 import { isImeKey } from '../lib/keyboard';
 import { useCallback, useRef, useState, useLayoutEffect } from 'react';
-import { ArrowCounterClockwise, ArrowLeft, Check } from '@phosphor-icons/react';
+import { ArrowCounterClockwise, ArrowLeft, Check, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { useAppStore } from '../store/useAppStore';
 import { UnsavedChangesDialog } from './settings/UnsavedChangesDialog';
 import { SettingsNavigation, shouldConfirmUnsavedBack, type SettingsHeaderSaveState } from './settingsSave';
@@ -48,12 +49,19 @@ export function SettingsPane() {
   const pageKey = `${settingsPage}:${selectedProviderId ?? ''}:${selectedModelId ?? ''}`;
   const catalog = settingsPage === 'models' || settingsPage === 'provider-detail' || settingsPage === 'model-detail';
   const scrollRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
+  const hubScroll = useRef(0);
+  const isHub = settingsPage === 'hub';
+  const updateQuery = (value: string) => {
+    hubScroll.current = 0;
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setHubQuery(value);
+  };
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = isHub ? hubScroll.current : 0;
     setPending(null);
     setConfirmSaving(false);
     if (settingsPage !== 'relay') setRelayAdmin(false);
-  }, [pageKey, settingsPage]);
+  }, [pageKey, settingsPage, isHub]);
 
   const navigate = useCallback((go: () => void, back = false) => {
     if (activeSaveState?.saving || confirmSaving || providerSaving || unsavedConfirmOpen) return;
@@ -130,43 +138,48 @@ export function SettingsPane() {
     navDirRef.current === 'push' ? 'dsh-page-push' : navDirRef.current === 'pop' ? 'dsh-page-pop' : '';
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 relative h-full">
-      <div className="absolute inset-x-0 top-0 h-14 dsh-top-fade z-10" />
-      <header inert={unsavedConfirmOpen} className="absolute inset-x-0 top-0 z-20 px-3 pt-2 flex items-center justify-between gap-2 pointer-events-none">
-        <div className="flex items-center gap-2 pointer-events-auto min-w-0">
-          <button
-            type="button"
-            onClick={handleBack}
-            disabled={activeSaveState?.saving || confirmSaving || providerSaving}
-            title={settingsPage === 'hub' ? '关闭设置 (Esc)' : '返回上一页 (Esc)'}
-            aria-label={settingsPage === 'hub' ? '关闭设置' : '返回上一页'}
-            className="w-8 h-8 rounded-full dsh-glass-pill flex items-center justify-center pressable shrink-0"
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <span className="h-8 px-3 rounded-full dsh-glass-pill flex items-center text-[13.5px] font-semibold overflow-hidden min-w-0 max-w-[260px] sm:max-w-[380px]">
-            <span key={pageKey} className="dsh-title-enter truncate">
-              {pageTitle}
-            </span>
-          </span>
-        </div>
-        {settingsPage === 'hub' ? (
-          <button
-            type="button"
-            onClick={closeSettings}
-            title="关闭设置 (Esc)"
-            className="dsh-glass-pill rounded-full px-2.5 py-1.5 text-xs font-medium pointer-events-auto pressable shrink-0"
-          >
-            完成
-          </button>
+    <div className="settings-shell flex-1 flex flex-col min-w-0 relative h-full" data-wide={isHub || settingsPage === 'usage'}>
+      <header inert={unsavedConfirmOpen} className="settings-boundary settings-header shrink-0 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={handleBack}
+          disabled={activeSaveState?.saving || confirmSaving || providerSaving}
+          title={isHub ? '关闭设置 (Esc)' : '返回上一页 (Esc)'}
+          aria-label={isHub ? '关闭设置' : '返回上一页'}
+          className="w-9 h-9 dsh-key-btn flex items-center justify-center shrink-0"
+        >
+          <ArrowLeft size={20} />
+        </button>
+        <h1 key={pageKey} className="dsh-title-enter truncate font-semibold flex-1" title={pageTitle}>
+          {pageTitle}
+        </h1>
+        {isHub ? (
+          <div className="settings-search flex items-center gap-2 px-3 h-9 rounded-xl">
+            <MagnifyingGlass size={16} className="dsh-text-sec shrink-0" />
+            <input
+              type="text"
+              value={hubQuery}
+              onChange={e => updateQuery(e.target.value)}
+              aria-label="搜索设置"
+              placeholder="搜索设置…"
+              className="w-full min-w-0 bg-transparent text-[13px] focus:outline-none"
+            />
+            {hubQuery && (
+              <button type="button" onClick={() => updateQuery('')} aria-label="清空搜索"
+                className="dsh-key-btn shrink-0 w-7 h-7 flex items-center justify-center -mr-2">
+                <X size={14} />
+              </button>
+            )}
+          </div>
         ) : activeSaveState?.visible ? (
-          <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {activeSaveState.dirty && activeSaveState.onRevert && !activeSaveState.saving && (
               <button
                 type="button"
                 onClick={() => activeSaveState.onRevert?.()}
                 title="撤销未保存的修改"
-                className="h-8 px-2.5 rounded-full dsh-glass-pill text-xs font-medium dsh-text-sec inline-flex items-center gap-1 pressable"
+                aria-label="撤销未保存的修改"
+                className="h-9 px-2.5 dsh-key-btn text-[13px] font-medium inline-flex items-center gap-1 pressable"
               >
                 <ArrowCounterClockwise size={13} />
                 <span className="hidden sm:inline">撤销</span>
@@ -178,10 +191,10 @@ export function SettingsPane() {
               onClick={() => void activeSaveState.onSave()}
               aria-busy={activeSaveState.saving}
               title={activeSaveState.saving ? '保存中…' : activeSaveState.dirty ? '保存更改 (⌘/Ctrl+S)' : '当前无未保存修改'}
-              className={`h-8 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 pressable transition-all ${
+              className={`h-9 px-3.5 rounded-[10px] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 pressable transition-all ${
                 activeSaveState.dirty || activeSaveState.saving
                   ? 'dsh-accent-btn'
-                  : 'dsh-glass-pill dsh-text-ter'
+                  : 'bg-[var(--dsh-pill-bg)] dsh-text-sec'
               } disabled:cursor-default disabled:opacity-55`}
             >
               {activeSaveState.saving ? (
@@ -205,20 +218,22 @@ export function SettingsPane() {
         ) : null}
       </header>
 
-      <div ref={scrollRef} inert={unsavedConfirmOpen} className="flex-1 overflow-y-auto quiet-scroll px-3 pt-14 pb-8 overflow-x-hidden">
+      <div ref={scrollRef} inert={unsavedConfirmOpen}
+        onScroll={isHub ? e => { hubScroll.current = e.currentTarget.scrollTop; } : undefined}
+        className="flex-1 overflow-y-auto quiet-scroll pb-8 overflow-x-hidden">
         <SettingsNavigation.Provider value={navigate}>
           <fieldset
             key={catalog ? 'catalog' : settingsPage}
             disabled={providerSaving}
             aria-busy={providerSaving}
-            className={`min-w-0 w-full ${settingsPage === 'usage' ? 'max-w-[896px]' : 'max-w-[640px]'} mx-auto space-y-3.5 ${pageAnimClass}`}
+            className={`min-w-0 settings-boundary space-y-3.5 ${pageAnimClass}`}
           >
             {activeSaveState?.conflict && (
               <div role="alert" className="dsh-glass-card p-3 text-xs rounded-xl" style={{ color: 'var(--dsh-warn)' }}>
                 宿主机上的配置已更新。已保留当前草稿，保存会覆盖这些更新。点击撤销可载入最新配置。
               </div>
             )}
-            {settingsPage === 'hub' && <SettingsHome hubQuery={hubQuery} setHubQuery={setHubQuery} />}
+            {settingsPage === 'hub' && <SettingsHome hubQuery={hubQuery} clearQuery={() => updateQuery('')} />}
             {catalog && <CatalogPage onSaveState={setSaveState} />}
             {settingsPage === 'workspaces' && <WorkspacesPage />}
             {settingsPage === 'appearance' && <AppearancePage />}

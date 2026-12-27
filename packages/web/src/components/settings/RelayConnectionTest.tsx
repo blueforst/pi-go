@@ -38,12 +38,12 @@ export function RelayConnectionTest({ address, dirty }: { address: string; dirty
             </span>
           )
         ) : (
-          testing ? '正在验证 Relay 连接…' : '仅用于默认中继服务，不影响已绑定的主机'
+          testing ? '正在验证 Relay 连接…' : '不会改变已绑定主机的地址'
         )}
       </div>
       <button type="button" disabled={testing || !address.trim()} aria-busy={testing}
         onClick={() => setResult('testing')}
-        className="dsh-soft-btn inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-semibold disabled:opacity-50">
+        className="dsh-soft-btn inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-[10px] px-3 font-semibold disabled:opacity-50">
         {testing ? <span className="dsh-spinner" aria-hidden /> : <Pulse size={15} aria-hidden />}
         {testing ? '测试中…' : '测试连接'}
       </button>

@@ -41,7 +41,7 @@ async function until(check, name) {
   }
 }
 
-async function checkViewport(browser, relay, host, config, width) {
+async function checkViewport(browser, relay, host, config, width, relaySecret) {
   const mobile = width < 700;
   const context = await browser.newContext({
     viewport: { width, height: mobile ? 844 : 890 }, locale: 'zh-CN', reducedMotion: 'reduce'
@@ -143,15 +143,42 @@ async function checkViewport(browser, relay, host, config, width) {
     await button('重试').click();
     await text('模型与供应商').waitFor();
     assert(failedLoads > 0 && loads > failedLoads);
+    const groups = main.locator('.settings-group');
+    assert.equal(await groups.count(), 4);
+    const columns = await groups.evaluateAll(cards => new Set(cards.map(card => card.offsetLeft)).size);
+    assert.equal(columns, mobile ? 1 : 2);
+    const query = main.getByRole('textbox', { name: '搜索设置' });
+    await query.fill('测试连接');
+    await text('自托管 Relay').waitFor();
+    assert.equal(await groups.count(), 1);
+    await query.fill('没有这个选项');
+    await text('没有匹配的设置').waitFor();
+    await button('显示全部设置').click();
+    assert.equal(await query.inputValue(), '');
+    for (const [label, change, reset] of [
+      ['对话字号', '偏大', '标准'], ['动效', '减弱', '标准'], ['运行中发消息', '插话', '排队']
+    ]) {
+      const option = name => main.getByRole('group', { name: label }).getByRole('button', { name });
+      await option(change).click();
+      assert.equal(await option(change).getAttribute('aria-pressed'), 'true');
+      // Repeating a selection must not silently cycle to another value.
+      await option(change).click();
+      assert.equal(await option(change).getAttribute('aria-pressed'), 'true');
+      await option(reset).click();
+    }
+    await query.fill('token');
     await text('使用统计').click();
     await main.locator('.usage-view').waitFor();
     assert.equal(await main.locator('.usage-view').evaluate(el => getComputedStyle(el).containerType), 'inline-size');
     await page.keyboard.press('Escape');
+    await text('使用统计').waitFor();
+    assert.equal(await query.inputValue(), 'token');
+    await button('清空搜索').click();
     await text('模型与供应商').waitFor();
     assert.equal([...relay.clients][0].ws, firstSocket);
 
     assert.equal(await page.evaluate(() => performance.getEntriesByType('resource')
-      .some(item => /\/(MagicContextPage|PiSettingsPage|CatalogPage)-.*\.js$/.test(item.name))), false,
+      .some(item => /\/(MagicContextPage|PiSettingsPage|CatalogPage|RelayHub)-.*\.js$/.test(item.name))), false,
       'unrelated settings editors were loaded while checking usage');
     const piChunk = '**/assets/PiSettingsPage-*.js';
     await page.route(piChunk, route => route.fulfill({ status: 503, contentType: 'text/plain', body: 'Offline' }));
@@ -168,12 +195,38 @@ async function checkViewport(browser, relay, host, config, width) {
       await button('返回上一页').waitFor();
       await main.locator('fieldset').first().waitFor();
       assert(await main.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Horizontal overflow on ' + name);
+      if (name === '主题') {
+        await button('跟随系统').click();
+        for (const colorScheme of ['dark', 'light']) {
+          await page.emulateMedia({ colorScheme });
+          await page.waitForFunction(mode => document.documentElement.dataset.mode === mode, colorScheme);
+        }
+        await button('浅色').click();
+        await page.emulateMedia({ colorScheme: 'dark' });
+        assert.equal(await page.locator('html').getAttribute('data-mode'), 'light');
+      }
       if (name === '自托管 Relay') {
         const address = main.getByLabel('新设备默认 Relay 地址', { exact: true });
         const test = button('测试连接');
         const original = [...relay.clients][0].ws;
         const saved = () => page.evaluate(() => localStorage.getItem('pigo_relay_url'));
         const before = await saved();
+        const admin = main.getByRole('button', { name: /Relay Host 中枢/ });
+        assert.equal(await admin.getAttribute('aria-expanded'), 'false');
+        await admin.click();
+        const secretField = main.getByLabel('Relay 管理密钥', { exact: true });
+        await secretField.fill(relaySecret);
+        await button('登录管理').click();
+        await text('在线主机 · 1').waitFor();
+        await admin.click();
+        await admin.click();
+        assert.equal(await secretField.inputValue(), '');
+        assert.equal(await text('在线主机 · 1').count(), 0);
+        await admin.click();
+        const hostRoute = main.getByRole('button', { name: /测试 Host 的连接地址/ });
+        await hostRoute.click();
+        assert.equal(await main.getByLabel('测试 Host 的连接地址', { exact: true }).inputValue(), origin);
+        await hostRoute.click();
         await address.fill('');
         assert(await test.isDisabled());
         await address.fill(origin + '/wrong-prefix');
@@ -293,7 +346,7 @@ async function checkViewport(browser, relay, host, config, width) {
         // The previous link and its pin must not leak into a new pairing.
         const previous = [...relay.clients][0].ws;
         const { pairLink } = host.startPairWindow(90);
-        await button('＋ 通过链接连接新主机').click();
+        await button('通过链接连接新主机').click();
         const link = page.getByLabel('配对链接', { exact: true });
         assert.equal(await link.inputValue(), '');
         await link.fill('ABCD-2345');
@@ -500,7 +553,7 @@ try {
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'workspace disconnect');
       }
       if (!onlyUploads) {
-        await checkViewport(browser, relay, host, config, width);
+        await checkViewport(browser, relay, host, config, width, relaySecret);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'viewport disconnect');
       }
       await checkChatUpload(browser, relay, host, root, width, until);

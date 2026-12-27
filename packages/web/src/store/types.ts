@@ -325,8 +325,8 @@ export interface AppState {
   setThemePref: (pref: 'light' | 'dark' | 'system') => void;
   setPreset: (preset: string) => void;
   setCustomHue: (hue: number) => void;
-  cycleFontSize: () => void;
-  cycleMotion: () => void;
+  setChatFontSize: (size: AppState['chatFontSize']) => void;
+  setMotionLevel: (level: AppState['motionLevel']) => void;
   toggleFoldSteps: () => void;
   setLeftPref: (p: LeftPref) => void;
   setLeftOpenOverlay: (open: boolean) => void;
