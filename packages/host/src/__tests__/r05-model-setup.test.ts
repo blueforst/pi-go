@@ -89,7 +89,7 @@ describe('R05 (Host): abort prompt when model or thinkingLevel setup fails, and 
       id: 'start', method: 'sessions.create',
       params: { workspaceId: ws.id, prompt: 'initial', model: 'provider/model' }
     });
-    expect(sid).toBeTruthy();
+    await vi.waitFor(() => expect(sid).toBeTruthy());
     const file = indexer.findSessionFile(sid)!;
     const before = fs.readFileSync(file);
     const second = dispatch({ id: 'racing', method: 'sessions.prompt', params: { sessionId: sid, text: 'other' } });

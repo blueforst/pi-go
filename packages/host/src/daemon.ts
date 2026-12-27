@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { measureStorage } from './disk-usage.js';
 import { createUsageService, type UsageReader } from './usage/service.js';
-import { AttachmentStore, attachmentTargetKey } from './attachments.js';
+import { AttachmentStore, attachmentTargetKey, type AttachmentMessage } from './attachments.js';
 import { GitReads } from './workspace/git-command.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
@@ -157,7 +157,7 @@ export class PiGoHostDaemon {
 
   private readonly operations = new OperationLog();
   private readonly sessionMutations = new Set<string>();
-  private readonly checkingAttachments = new Set<string>();
+  private readonly checkingAttachments = new Map<string, { cancelled: boolean }>();
   private readonly peers = new Map<string, ActivePeer>();
   private readonly writers = new WeakMap<WebSocket, PeerWriter>();
   private readonly pendingPairs = new Map<string, {
@@ -1302,19 +1302,27 @@ export class PiGoHostDaemon {
       const text = req.method === 'sessions.create' ? req.params?.prompt : req.params?.text;
       if (typeof text !== 'string') throw new Error('INVALID_PROMPT: 消息内容必须是文本');
     }
-    const sid = 'params' in req && req.params && 'sessionId' in req.params ? req.params.sessionId : undefined;
+    const sid = req.method === 'attachments.begin' ? req.params?.target?.sessionId :
+      'params' in req && req.params && 'sessionId' in req.params ? req.params.sessionId : undefined;
     // A setup or fork may itself be waiting for an extension dialog.
     const dialog = req.method === 'extensionUi.respond' || req.method === 'extensionUi.list';
     const mutating = req.method === 'sessions.delete' || req.method === 'sessions.rewind' || req.method === 'sessions.fork';
     const writingPrompt = mutating || req.method === 'sessions.prompt';
-    if (sid && ((!dialog && this.sessionMutations.has(sid)) || this.pool.isStoppingForFileChange(sid) ||
-        (writingPrompt && this.checkingAttachments.has(sid)))) {
-      throw new Error('SESSION_BUSY: 会话正在变更，请稍后重试');
-    }
+    const checkAvailable = () => {
+      if (sid && ((!dialog && this.sessionMutations.has(sid)) || this.pool.isStoppingForFileChange(sid) ||
+          (writingPrompt && this.checkingAttachments.has(sid)))) {
+        throw new Error('SESSION_BUSY: 会话正在变更，请稍后重试');
+      }
+    };
+    checkAvailable();
+    const apply = () => this.applyRpc(req, device);
     if (sid && mutating) {
+      // Reserve before the first yield so a new prompt cannot be accepted
+      // into a session that is about to be removed or rewritten.
       this.sessionMutations.add(sid);
       try {
-        return await this.applyRpc(req, device);
+        if (req.method === 'sessions.fork' && this.pool.hasWorker(sid)) return await apply();
+        return await this.indexer.withSessionLookup(sid, apply, this.shutdown.signal);
       } finally {
         this.usageIndex.invalidate();
         // A refresh after a delete/rewind must not join an older measurement.
@@ -1322,7 +1330,83 @@ export class PiGoHostDaemon {
         this.sessionMutations.delete(sid);
       }
     }
-    return this.applyRpc(req, device);
+    if (req.method === 'sessions.prompt' && req.params.attachmentIds !== undefined) return apply();
+    if (sid && req.method === 'sessions.abort') {
+      const check = this.checkingAttachments.get(sid);
+      if (check) {
+        check.cancelled = true;
+        if (!this.pool.hasWorker(sid)) return { ok: true, aborted: true };
+      }
+    }
+    const needsFile = req.method === 'sessions.prompt' || req.method === 'sessions.setModel' ||
+      req.method === 'sessions.compact' || req.method === 'sessions.rename' ||
+      req.method === 'sessions.abort' || req.method === 'attachments.begin';
+    if (!sid || !needsFile || this.pool.hasWorker(sid)) return apply();
+    return this.indexer.withSessionLookup(sid, () => {
+      // Another device may have started an operation while scanning.
+      checkAvailable();
+      return apply();
+    }, this.shutdown.signal);
+  }
+
+  private async createSession(
+    req: Extract<ClientRpcRequest, { method: 'sessions.create' }>, device: string, sessionId: string
+  ) {
+    const cwd = this.resolveWorkspaceDirForCreate(req.params.workspaceId);
+    const rawModel = typeof req.params.model === 'string' ? req.params.model.trim() : '';
+    const rawThinking = typeof req.params.thinkingLevel === 'string' ? req.params.thinkingLevel.trim() : '';
+    if (rawModel && !rawModel.includes('/')) {
+      throw new Error(`MODEL_CONFIG_INVALID: 模型格式无效 (${rawModel})，应为 provider/modelId`);
+    }
+
+    const target = { workspaceId: req.params.workspaceId };
+    const ids = req.params.attachmentIds;
+    if (ids !== undefined) this.attachments.validate(device, target, ids, this.getEffectivePiProfile().blockImages);
+    this.pool.ensureWorker(sessionId, cwd, { create: true });
+
+    // The file is already visible to other clients while settings are
+    // applied. Don't accept a second writer into a session we may roll back.
+    this.sessionMutations.add(sessionId);
+    let stage: 'model' | 'thinking' | 'attachments' = 'model';
+    let prompt;
+    try {
+      if (rawModel) {
+        const [provider, ...rest] = rawModel.split('/');
+        await this.pool.sendRpc(sessionId, cwd, { type: 'set_model', provider, modelId: rest.join('/') });
+      }
+      if (rawThinking) {
+        stage = 'thinking';
+        await this.pool.sendRpc(sessionId, cwd, { type: 'set_thinking_level', level: rawThinking });
+      }
+      stage = 'attachments';
+      prompt = ids === undefined ? { message: req.params.prompt } :
+        await this.attachments.claim(device, target, req.params.prompt, ids, this.getEffectivePiProfile().blockImages);
+    } catch (err) {
+      const reason = stage === 'attachments' ? '无法提交附件' : stage === 'model'
+        ? `MODEL_SET_FAILED: 无法切换到指定模型 ${rawModel}`
+        : `THINKING_LEVEL_SET_FAILED: 无法设置推理等级 ${rawThinking}`;
+      let cleanup = '';
+      try {
+        await this.pool.stopWorkerAndWait(sessionId);
+        const page = this.indexer.readSessionPage(sessionId, { rangesOnly: true, tailTurns: 1 });
+        if (page.totalTurns === 0) {
+          const result = this.indexer.deleteSessionFileDetailed(sessionId);
+          if (result.status === 'io_error') throw new Error(result.error);
+          if (result.status === 'conflict') throw new Error('SESSION_CONFLICT');
+        }
+      } catch (stopError) {
+        cleanup = `，会话保留待检查 (${stopError instanceof Error ? stopError.message : String(stopError)})`;
+      }
+      throw new Error(`${reason} (${err instanceof Error ? err.message : String(err)})${cleanup}`);
+    } finally {
+      this.sessionMutations.delete(sessionId);
+    }
+
+    const res = await this.pool.sendRpc(sessionId, cwd, {
+      type: 'prompt', ...prompt
+    });
+    void this.maybeAutoSummarizeTitle(sessionId, cwd, req.params.prompt);
+    return { sessionId, result: res };
   }
 
   private async applyRpc(req: ClientRpcRequest, device: string): Promise<unknown> {
@@ -1542,90 +1626,53 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.create': {
-        const cwd = this.resolveWorkspaceDirForCreate(req.params.workspaceId);
-        const rawModel = typeof req.params.model === 'string' ? req.params.model.trim() : '';
-        const rawThinking = typeof req.params.thinkingLevel === 'string' ? req.params.thinkingLevel.trim() : '';
-        if (rawModel && !rawModel.includes('/')) {
-          throw new Error(`MODEL_CONFIG_INVALID: 模型格式无效 (${rawModel})，应为 provider/modelId`);
-        }
-
-        const target = { workspaceId: req.params.workspaceId };
-        const ids = req.params.attachmentIds;
-        if (ids !== undefined) this.attachments.validate(device, target, ids, this.getEffectivePiProfile().blockImages);
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
-        this.pool.ensureWorker(sessionId, cwd, { create: true });
-
-        // The file is already visible to other clients while settings are
-        // applied. Don't accept a second writer into a session we may roll back.
-        this.sessionMutations.add(sessionId);
-        let stage: 'model' | 'thinking' | 'attachments' = 'model';
-        let prompt;
-        try {
-          if (rawModel) {
-            const [provider, ...rest] = rawModel.split('/');
-            await this.pool.sendRpc(sessionId, cwd, { type: 'set_model', provider, modelId: rest.join('/') });
-          }
-          if (rawThinking) {
-            stage = 'thinking';
-            await this.pool.sendRpc(sessionId, cwd, { type: 'set_thinking_level', level: rawThinking });
-          }
-          stage = 'attachments';
-          prompt = ids === undefined ? { message: req.params.prompt } :
-            await this.attachments.claim(device, target, req.params.prompt, ids, this.getEffectivePiProfile().blockImages);
-        } catch (err) {
-          const reason = stage === 'attachments' ? '无法提交附件' : stage === 'model'
-            ? `MODEL_SET_FAILED: 无法切换到指定模型 ${rawModel}`
-            : `THINKING_LEVEL_SET_FAILED: 无法设置推理等级 ${rawThinking}`;
-          let cleanup = '';
-          try {
-            await this.pool.stopWorkerAndWait(sessionId);
-            const page = this.indexer.readSessionPage(sessionId, { rangesOnly: true, tailTurns: 1 });
-            if (page.totalTurns === 0) {
-              const result = this.indexer.deleteSessionFileDetailed(sessionId);
-              if (result.status === 'io_error') throw new Error(result.error);
-              if (result.status === 'conflict') throw new Error('SESSION_CONFLICT');
-            }
-          } catch (stopError) {
-            cleanup = `，会话保留待检查 (${stopError instanceof Error ? stopError.message : String(stopError)})`;
-          }
-          throw new Error(`${reason} (${err instanceof Error ? err.message : String(err)})${cleanup}`);
-        } finally {
-          this.sessionMutations.delete(sessionId);
-        }
-
-        const res = await this.pool.sendRpc(sessionId, cwd, {
-          type: 'prompt', ...prompt
-        });
-        void this.maybeAutoSummarizeTitle(sessionId, cwd, req.params.prompt);
-        return { sessionId, result: res };
+        return this.indexer.withSessionLookup(
+          sessionId, () => this.createSession(req, device, sessionId), this.shutdown.signal
+        );
       }
 
       case 'sessions.prompt': {
-        const { sessionId, text, attachmentIds } = req.params;
-        const cwd = this.resolveSessionCwd(sessionId);
-        let prompt;
-        if (attachmentIds === undefined) {
-          prompt = { message: text };
-        } else {
-          // Serialize only conflicting writes. Readers and aborts remain
-          // available while a large attachment is being checked on disk.
-          this.checkingAttachments.add(sessionId);
-          try {
-            prompt = await this.attachments.claim(device, { sessionId }, text, attachmentIds, this.getEffectivePiProfile().blockImages);
-          } finally {
-            this.checkingAttachments.delete(sessionId);
-          }
-        }
-        return this.pool.sendRpc(sessionId, cwd, {
-          type: 'prompt', ...prompt,
-          ...(req.params.streamingBehavior ? { streamingBehavior: req.params.streamingBehavior } : {})
+        const { sessionId, text, attachmentIds, streamingBehavior } = req.params;
+        const send = (cwd: string, prompt: AttachmentMessage) => this.pool.sendRpc(sessionId, cwd, {
+          type: 'prompt', ...prompt, ...(streamingBehavior ? { streamingBehavior } : {})
         });
+        if (attachmentIds === undefined) return send(this.resolveSessionCwd(sessionId), { message: text });
+
+        // Reserve before either the first file read or the directory walk.
+        // Readers and aborts stay available while the uploads are checked.
+        const check = { cancelled: false };
+        const { signal } = this.shutdown;
+        this.checkingAttachments.set(sessionId, check);
+        try {
+          const submitted = await this.attachments.withVerified(
+            device, { sessionId }, text, attachmentIds, this.getEffectivePiProfile().blockImages, publish => {
+              const submit = () => {
+                signal.throwIfAborted();
+                if (check.cancelled) throw new Error('ATTACHMENTS_ABORTED: 已中止发送附件');
+                const cwd = this.resolveSessionCwd(sessionId);
+                // Release the reservation after submission, before Pi replies.
+                return { response: send(cwd, publish()) };
+              };
+              return this.pool.hasWorker(sessionId) ? submit() :
+                this.indexer.withSessionLookup(sessionId, submit, signal);
+            }
+          );
+          return submitted.response;
+        } finally {
+          this.checkingAttachments.delete(sessionId);
+        }
       }
 
       case 'sessions.abort': {
         const cwd = this.resolveSessionCwd(req.params.sessionId, {
           requireExistingDir: !this.pool.hasWorker(req.params.sessionId)
         });
+        // A second device may already have stopped this turn. Starting a
+        // process just to abort it can evict an unrelated session.
+        if (!this.pool.hasWorker(req.params.sessionId)) {
+          return { ok: true, alreadyStopped: true };
+        }
         return this.pool.sendRpc(req.params.sessionId, cwd, { type: 'abort' });
       }
 
@@ -1698,7 +1745,9 @@ export class PiGoHostDaemon {
         const hadMeta = Boolean(this.store.getSessionMetaMap()[sid]);
         const hadLiveWorker = Boolean(this.pool.getActiveWorkerInfo(sid));
         await this.pool.stopWorkerAndWait(sid, 2000, { discardUnmaterialized: true });
-        const delResult = this.indexer.deleteSessionFileDetailed(sid);
+        const delResult = await this.indexer.withSessionLookup(
+          sid, () => this.indexer.deleteSessionFileDetailed(sid), this.shutdown.signal
+        );
         if (delResult.status === 'conflict') {
           throw new SessionConflictError(sid, delResult.paths);
         }

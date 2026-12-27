@@ -321,12 +321,22 @@ export class AttachmentStore {
     this.select(owner, target, ids, blockImages);
   }
 
-  async claim(
+  claim(
     owner: string, target: AttachmentTarget, text: string, ids: string[], blockImages: boolean
   ): Promise<AttachmentMessage> {
+    return this.withVerified(owner, target, text, ids, blockImages, publish => publish());
+  }
+
+  /** The caller can resolve the destination after the slow file reads.
+   * Publication stays synchronous and is valid only inside this callback. */
+  async withVerified<T>(
+    owner: string, target: AttachmentTarget, text: string, ids: string[], blockImages: boolean,
+    use: (publish: () => AttachmentMessage) => T | Promise<T>
+  ): Promise<T> {
     const { uploads, files } = this.select(owner, target, ids, blockImages);
     if (ids.some(id => this.claiming.has(id))) throw new Error('附件正在发送，请稍后重试');
     for (const id of ids) this.claiming.add(id);
+    let available = true;
     try {
       const images: PiImage[] = [];
       const checks: (() => void)[] = [];
@@ -346,22 +356,27 @@ export class AttachmentStore {
           images.push({ type: 'image', data: verified.image.toString('base64'), mimeType: file.imageType });
         }
       }
-      // An upload may have been cancelled or expired during the async reads.
-      // From here to publication there must be no more async gaps.
-      this.select(owner, target, ids, blockImages);
-      for (const check of checks) check();
-      for (const upload of uploads) {
-        const finalDir = path.dirname(upload.file.path);
-        // If a previous attempt failed midway, already moved files still
-        // belong to this pending batch and can be retried or cancelled.
-        if (upload.dir !== finalDir) {
-          fs.renameSync(upload.dir, finalDir);
-          upload.dir = finalDir;
+      return await use(() => {
+        if (!available) throw new Error('附件校验已过期，请重新发送');
+        available = false;
+        // A cancellation, expiry or file replacement may have occurred
+        // during verification or session lookup.
+        this.select(owner, target, ids, blockImages);
+        for (const check of checks) check();
+        for (const upload of uploads) {
+          const finalDir = path.dirname(upload.file.path);
+          // If a previous attempt failed midway, already moved files still
+          // belong to this pending batch and can be retried or cancelled.
+          if (upload.dir !== finalDir) {
+            fs.renameSync(upload.dir, finalDir);
+            upload.dir = finalDir;
+          }
         }
-      }
-      for (const id of ids) this.pending.delete(id);
-      return { message: attachmentPrompt(text, files), ...(images.length ? { images } : {}) };
+        for (const id of ids) this.pending.delete(id);
+        return { message: attachmentPrompt(text, files), ...(images.length ? { images } : {}) };
+      });
     } finally {
+      available = false;
       for (const id of ids) this.claiming.delete(id);
     }
   }

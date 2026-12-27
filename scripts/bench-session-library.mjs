@@ -125,8 +125,20 @@ try {
   const updated = await measureAsync('appendUsage', () => usage.report('all'));
   assert.equal(updated.turns, count + 1);
   assert.equal(updated.totals.totalTokens, count * 38);
+  const reopen = n => background.withSessionLookup(id(n), () => {
+    assert.equal(background.resolveSessionFile(id(n)).match.cwd, path.dirname(file(n)));
+    assert.equal(background.findSessionFile(id(n)), file(n));
+  });
+  await measureAsync('concurrentOpen', () => Promise.all([0, target, count - 1].map(reopen)));
+  const extra = Array.from({ length: 8 }, (_, i) => 'new-session-' + i);
+  await measureAsync('concurrentCreate', () => Promise.all(extra.map(sid =>
+    background.withSessionLookup(sid, () => background.createSessionFile(sid, root)))));
+  await measureAsync('concurrentDelete', () => Promise.all(extra.map(sid =>
+    background.withSessionLookup(sid, () => assert.equal(background.deleteSessionFile(sid), true)))));
   fs.copyFileSync(file(target), path.join(root, 'duplicate.jsonl'));
   assert.equal(indexer.resolveSessionFile(id(target)).status, 'conflict');
+  assert.equal(await background.withSessionLookup(id(target),
+    () => background.resolveSessionFile(id(target)).status), 'conflict');
   console.log(JSON.stringify({ count, workspaceCount, stats, peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024) }));
 } finally {
   fs.rmSync(root, { force: true, recursive: true });

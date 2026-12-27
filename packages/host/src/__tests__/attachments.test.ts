@@ -202,6 +202,19 @@ describe('verified chat attachments', () => {
     expect(fs.readFileSync(upload.path, 'utf8')).toBe('modified');
   });
 
+  it('expires publication callbacks after return and rechecks cancellation while resolving the target', async () => {
+    const uploaded = await prepare(Buffer.from('defer publication'), 'wait.txt');
+    const ids = [uploaded.uploadId];
+    const publish = await store.withVerified(device, target, 'read', ids, false, submit => submit);
+    expect(publish).toThrow(/过期/);
+    await expect(store.withVerified(device, target, 'read', ids, false, async submit => {
+      await Promise.resolve();
+      store.cancel(device, uploaded.uploadId);
+      return submit();
+    })).rejects.toThrow(/失效/);
+    expect(fs.existsSync(uploaded.path)).toBe(false);
+  });
+
   it('rejects overlapping claims and aborts the entire batch if cancelled while checking', async () => {
     const first = await prepare(randomBytes(256 * 1024), 'first');
     const second = await prepare(Buffer.from('second'), 'second');

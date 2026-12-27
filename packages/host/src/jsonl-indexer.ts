@@ -590,9 +590,9 @@ export class ReadOnlySessionIndexer {
     this.lookup = new SessionLookup(path.resolve(this.sessionsRoot), (file, stat) => this.readHeader(file, stat));
   }
 
-  private invalidateFileCache(absPath: string): void {
+  private invalidateFileCache(absPath: string, sessionId: string): void {
     const resolved = path.resolve(absPath);
-    this.lookup.invalidate();
+    this.lookup.invalidate(sessionId);
     this.noteSessionWrite(resolved);
     this.headerCache.delete(resolved);
     this.dropSummary(resolved);
@@ -600,8 +600,8 @@ export class ReadOnlySessionIndexer {
   }
 
   private *sessionFiles(seen: Set<string>) {
-    for (const file of this.lookup.files()) {
-      seen.add(file);
+    for (const file of this.lookup.walk()) {
+      if (file !== undefined) seen.add(file);
       yield file;
     }
   }
@@ -947,6 +947,10 @@ export class ReadOnlySessionIndexer {
     return this.lookup.resolve(sessionId);
   }
 
+  withSessionLookup<T>(sessionId: string, run: () => T | Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.lookup.withSelection(sessionId, run, signal);
+  }
+
   findSessionFile(sessionId: string): string | null {
     return this.checkedFile(sessionId, this.resolveSessionFile(sessionId));
   }
@@ -995,12 +999,12 @@ export class ReadOnlySessionIndexer {
     }
     try {
       fs.unlinkSync(targetResolved);
-      this.invalidateFileCache(targetResolved);
+      this.invalidateFileCache(targetResolved, sessionId);
       return { status: 'deleted', filePath: targetResolved };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
-        this.invalidateFileCache(targetResolved);
+        this.invalidateFileCache(targetResolved, sessionId);
         return { status: 'not_found' };
       }
       return {
@@ -1189,7 +1193,7 @@ export class ReadOnlySessionIndexer {
         }
         check(fs.statSync(filePath));
         fs.renameSync(tmp, filePath);
-        this.invalidateFileCache(filePath);
+        this.invalidateFileCache(filePath, sessionId);
       } catch (err) {
         try { fs.unlinkSync(tmp); } catch { /* best effort */ }
         throw err;
@@ -1690,7 +1694,7 @@ export class ReadOnlySessionIndexer {
       throw error;
     }
     this.scanningList?.seen.add(filePath);
-    this.invalidateFileCache(filePath);
+    this.invalidateFileCache(filePath, sessionId);
     return filePath;
   }
 

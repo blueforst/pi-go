@@ -7,15 +7,24 @@ interface WalkOptions {
   maxDepth: number;
   suffix?: string;
   exclude?: ReadonlySet<string>;
+  onDirectory?: (directory: string) => void;
   onError?: FileError;
 }
 
 /** Do not follow symlinks. Preserve the same depth-first order in both
  * synchronous lookups and background scans. */
-export function* regularFiles(dir: string, options: WalkOptions, depth = 0): Generator<string> {
+export function* regularFiles(dir: string, options: WalkOptions) {
+  for (const file of walkFiles(dir, options)) if (file !== undefined) yield file;
+}
+
+/** Directory boundaries give a cooperative scan a chance to pause even
+ * when hundreds of project directories contain no matching files. */
+export function* walkFiles(dir: string, options: WalkOptions, depth = 0): Generator<string | undefined> {
   if (depth > options.maxDepth) return;
+  if (depth > 0) yield undefined;
   let entries: fs.Dirent[];
   try {
+    options.onDirectory?.(dir);
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch (error) {
     options.onError?.(dir, error);
@@ -25,7 +34,7 @@ export function* regularFiles(dir: string, options: WalkOptions, depth = 0): Gen
     const file = path.join(dir, entry.name);
     if (options.exclude?.has(file)) continue;
     if (entry.isDirectory()) {
-      yield* regularFiles(file, options, depth + 1);
+      yield* walkFiles(file, options, depth + 1);
     } else if (entry.isFile() && (!options.suffix || entry.name.endsWith(options.suffix))) {
       yield file;
     }
@@ -74,14 +83,17 @@ async function scanInSlices<T>(open: OpenScan<T>, signal?: AbortSignal): Promise
   return result;
 }
 
-export function* fileBatches(files: Iterable<string>) {
+export function* fileBatches(files: Iterable<string | undefined>, pause?: () => boolean) {
   let batch: string[] = [];
   for (const file of files) {
-    batch.push(file);
-    if (batch.length === BATCH_SIZE) {
-      yield batch;
-      batch = [];
+    if (file === undefined) {
+      if (!pause?.()) continue;
+    } else {
+      batch.push(file);
+      if (batch.length < BATCH_SIZE) continue;
     }
+    yield batch;
+    batch = [];
   }
   if (batch.length) yield batch;
 }
@@ -94,7 +106,7 @@ export function statBatch(files: string[]) {
  * in bounded batches. For fast local filesystems avoid a promise per file.
  * Visitors parsing a large file can yield without losing their read cursor. */
 export async function scanFiles(
-  files: Iterable<string>,
+  files: Iterable<string | undefined>,
   visit: (file: string, stat: fs.Stats, pause: () => boolean) => void | Generator<void>,
   signal?: AbortSignal,
   onError?: FileError
@@ -102,7 +114,13 @@ export async function scanFiles(
   if (signal?.aborted) return;
   let until = performance.now() + SLICE_MS;
   const pause = () => performance.now() >= until;
-  for (const batch of fileBatches(files)) {
+  for (const batch of fileBatches(files, pause)) {
+    if (!batch.length) {
+      await yieldToHost();
+      if (signal?.aborted) return;
+      until = performance.now() + SLICE_MS;
+      continue;
+    }
     const results = process.platform === 'win32' && batch.length > 8
       ? await statBatch(batch)
       : undefined;

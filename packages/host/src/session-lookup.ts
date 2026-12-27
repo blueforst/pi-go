@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { setImmediate as yieldToHost } from 'node:timers/promises';
-import { regularFiles, scanFiles } from './file-scan.js';
+import { fileBatches, regularFiles, scanFiles, walkFiles } from './file-scan.js';
 
 export interface ResolvedSessionFile {
   filePath: string;
@@ -59,13 +59,34 @@ interface Batch {
   matches: Matches;
   ready: Promise<void>;
   signal?: AbortSignal;
-  revision: number;
+  users: number;
+  preparing?: boolean;
+}
+
+// A different Pi process can add a duplicate ID to an already visited
+// directory while a large library is being scanned. Only opening or editing
+// sessions needs this extra check. Never keep the stamps across operations.
+async function directoriesChanged(stamps: Map<string, fs.Stats>, signal?: AbortSignal) {
+  for (const dirs of fileBatches(stamps.keys())) {
+    signal?.throwIfAborted();
+    const after = await Promise.allSettled(dirs.map(dir => fs.promises.stat(dir)));
+    if (after.some((item, i) => {
+      if (item.status === 'rejected') return true;
+      const prev = stamps.get(dirs[i]!)!;
+      const now = item.value;
+      return prev.dev !== now.dev || prev.ino !== now.ino || prev.mtimeMs !== now.mtimeMs ||
+        prev.ctimeMs !== now.ctimeMs;
+    })) return true;
+  }
+  return false;
 }
 
 export class SessionLookup {
+  private readonly filesOptions = { maxDepth: 3, suffix: '.jsonl' };
   private waiting?: Batch;
   private tail = Promise.resolve();
-  private revision = 0;
+  private readonly active = new Set<Batch>();
+  private selection?: { id: string; result: SessionFileLookupResult };
 
   constructor(
     private readonly root: string,
@@ -73,15 +94,24 @@ export class SessionLookup {
   ) {}
 
   files(onError?: (file: string, error: unknown) => void) {
-    return regularFiles(this.root, { maxDepth: 3, suffix: '.jsonl', onError });
+    return regularFiles(this.root, { ...this.filesOptions, onError });
   }
 
-  invalidate() {
-    this.revision++;
+  walk(onError?: (file: string, error: unknown) => void, onDirectory?: (dir: string) => void) {
+    return walkFiles(this.root, { ...this.filesOptions, onError, onDirectory });
   }
 
-  /** Mutations always resolve from scratch without yielding to other RPCs. */
+  invalidate(id: string) {
+    // A write by one of the callers in a completed batch need not restart
+    // the other callers' lookups for unrelated IDs.
+    if (this.selection?.id === id) this.selection = undefined;
+    for (const batch of this.active) batch.matches.byId.delete(id);
+  }
+
+  /** Outside the synchronous part of a prepared operation, always start fresh. */
   resolve(id: string): SessionFileLookupResult {
+    const selected = this.selection;
+    if (selected?.id === id) return selected.result;
     const matches = new Matches();
     matches.byId.set(id, []);
     for (const file of this.files(matches.failed)) {
@@ -95,44 +125,79 @@ export class SessionLookup {
     return matches.result(id);
   }
 
-  /** Batch reads arriving in the same turn. Once a scan begins, subsequent
+  /** Share the directory scan between cwd checks and opening Pi. A returned
+   * Promise MUST NOT extend the scope past the operation's first await. */
+  withSelection<T>(id: string, run: () => T | Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.select(id, signal, result => {
+      const previous = this.selection;
+      this.selection = { id, result };
+      try {
+        return run();
+      } finally {
+        this.selection = previous;
+      }
+    }, true);
+  }
+
+  forRead(id: string, signal?: AbortSignal): Promise<SessionFileLookupResult> {
+    return this.select(id, signal, result => result);
+  }
+
+  /** Batch lookups arriving in the same turn. Once a scan begins, subsequent
    * calls queue a fresh scan, so they cannot reuse an older directory view. */
-  async forRead(id: string, signal?: AbortSignal): Promise<SessionFileLookupResult> {
+  private async select<T>(
+    id: string, signal: AbortSignal | undefined, apply: (result: SessionFileLookupResult) => T | Promise<T>,
+    preparing = false, retry = true
+  ): Promise<T> {
     signal?.throwIfAborted();
     if (!this.waiting || this.waiting.signal !== signal) {
       const matches = new Matches();
       const ready = this.tail.then(async () => {
         await yieldToHost();
         if (this.waiting === batch) this.waiting = undefined;
-        batch.revision = this.revision;
-        await scanFiles(this.files(matches.failed),
+        this.active.add(batch);
+        const directories = new Map<string, fs.Stats>();
+        const record = batch.preparing ? (dir: string) => directories.set(dir, fs.statSync(dir)) : undefined;
+        await scanFiles(this.walk(matches.failed, record),
           (file, stat) => matches.add(file, this.header(file, stat)), signal, matches.failed);
+        if (await directoriesChanged(directories, signal)) matches.byId.clear();
       });
-      const batch: Batch = { matches, ready, signal, revision: this.revision };
+      const batch: Batch = { matches, ready, signal, users: 0 };
       this.waiting = batch;
       this.tail = ready.catch(() => {});
     }
     const batch = this.waiting;
+    if (preparing) batch.preparing = true;
     batch.matches.byId.set(id, []);
-    await batch.ready;
-    signal?.throwIfAborted();
-    if (batch.revision !== this.revision) return this.resolve(id);
-    const result = batch.matches.result(id);
-    if (result.status === 'found') {
-      // A replacement or rename may have happened while scanning other
-      // directories. Never open a file that now belongs to a different ID.
-      const file = result.match.filePath;
-      try {
-        const stat = fs.lstatSync(file);
-        if (stat.isFile()) {
-          const header = this.header(file, stat);
-          if (!header.isSubagent && (header.headerId || path.basename(file, '.jsonl')) === id) return result;
-        }
-      } catch {
-        // Resolve afresh to distinguish a move, deletion or read failure.
-      }
-      return this.resolve(id);
+    batch.users++;
+    try {
+      await batch.ready;
+    } finally {
+      if (--batch.users === 0) this.active.delete(batch);
     }
-    return result;
+    signal?.throwIfAborted();
+    if (!batch.matches.byId.has(id)) {
+      if (retry) return this.select(id, signal, apply, preparing, false);
+      return apply(this.resolve(id));
+    }
+    const result = batch.matches.result(id);
+    return apply(result.status === 'found' ? this.recheck(result.match) : result);
+  }
+
+  // A replacement or rename may have happened while scanning other
+  // directories. Re-read the cwd even when the ID is unchanged.
+  private recheck({ filePath, id }: ResolvedSessionFile): SessionFileLookupResult {
+    try {
+      const stat = fs.lstatSync(filePath);
+      if (stat.isFile()) {
+        const header = this.header(filePath, stat);
+        if (!header.isSubagent && (header.headerId || path.basename(filePath, '.jsonl')) === id) {
+          return { status: 'found', match: { id, filePath, cwd: header.headerCwd, hasHeaderId: !!header.headerId } };
+        }
+      }
+    } catch {
+      // Resolve afresh to distinguish a move, deletion or read failure.
+    }
+    return this.resolve(id);
   }
 }

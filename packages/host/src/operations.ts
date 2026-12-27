@@ -48,8 +48,10 @@ export class OperationLog {
     }
     const receipt: Receipt = { fingerprint, status: { state: 'pending' }, expires: Infinity };
     this.entries.set(key, receipt);
-    receipt.pending = Promise.resolve().then(run);
     try {
+      // Reserve the session before a stop or rewind arriving in the same
+      // socket read can overtake this prompt. Keep the receipt on failure.
+      receipt.pending = run();
       const result = await receipt.pending;
       const sessionId = req.method === 'sessions.create'
         ? (result as { sessionId: string }).sessionId

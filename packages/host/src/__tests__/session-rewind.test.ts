@@ -113,6 +113,46 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
     await expect(prompt([uploadId])).rejects.toThrow(/失效/);
   });
 
+  it('honors stop immediately after an attachment prompt and keeps the verified upload retryable', async () => {
+    const { daemon, sessionId, dispatch, file, before } = seed();
+    const params = { target: { sessionId }, name: 'data', size: 0, sha256: sha256Hex(new Uint8Array()) };
+    const { uploadId } = await dispatch({ id: 'b', method: 'attachments.begin', params }) as AttachmentReceipt;
+    const receipt = await dispatch({ id: 'f', method: 'attachments.finish', params: { uploadId } }) as AttachmentReceipt;
+    const prompt = (operationId: string) => dispatch({
+      id: operationId, operationId, method: 'sessions.prompt', params: { sessionId, text: 'read', attachmentIds: [uploadId] }
+    });
+    const [sent, stop] = await Promise.allSettled([
+      prompt('first'), dispatch({ id: 'stop', method: 'sessions.abort', params: { sessionId } })
+    ]);
+    expect(stop).toMatchObject({ status: 'fulfilled', value: { aborted: true } });
+    expect(sent).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('ATTACHMENTS_ABORTED') } });
+    expect(daemon.pool.activeWorkerCount).toBe(0);
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(fs.existsSync(receipt.path)).toBe(false);
+    await expect(prompt('first')).rejects.toThrow('ATTACHMENTS_ABORTED');
+    await expect(prompt('retry')).resolves.toMatchObject({ disposition: 'started' });
+    expect(fs.existsSync(receipt.path)).toBe(true);
+  });
+
+  it('does not consume an upload if its session becomes ambiguous during verification', async () => {
+    const { sessionId, dispatch, file, before } = seed();
+    const params = { target: { sessionId }, name: 'data', size: 0, sha256: sha256Hex(new Uint8Array()) };
+    const { uploadId } = await dispatch({ id: 'b', method: 'attachments.begin', params }) as AttachmentReceipt;
+    const receipt = await dispatch({ id: 'f', method: 'attachments.finish', params: { uploadId } }) as AttachmentReceipt;
+    const prompt = () => dispatch({
+      id: 'send', method: 'sessions.prompt', params: { sessionId, text: 'read', attachmentIds: [uploadId] }
+    });
+    const pending = prompt();
+    const duplicate = file + '.backup.jsonl';
+    fs.copyFileSync(file, duplicate);
+    await expect(pending).rejects.toThrow('SESSION_ID_CONFLICT');
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(fs.readFileSync(duplicate)).toEqual(before);
+    expect(fs.existsSync(receipt.path)).toBe(false);
+    fs.unlinkSync(duplicate);
+    await expect(prompt()).resolves.toMatchObject({ disposition: 'started' });
+  });
+
   it('rejects stale ids, positions and ambiguous matches before touching a running worker', async () => {
     const { daemon, sessionId, ws, before, file, row, rewind } = seed();
     daemon.pool.ensureWorker(sessionId, ws.path);
