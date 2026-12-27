@@ -59,6 +59,22 @@ export function generateIdentityKeyPair(): IdentityKeyPair {
   };
 }
 
+/** Check that a persisted identity still describes one complete device. */
+export function isIdentityKeyPair(value: unknown): value is IdentityKeyPair {
+  if (!value || typeof value !== 'object') return false;
+  const { id, publicKey, privateKey } = value as Partial<IdentityKeyPair>;
+  if (typeof id !== 'string' || typeof publicKey !== 'string' || typeof privateKey !== 'string' ||
+      id.length !== 22 || publicKey.length !== 43 || privateKey.length !== 43) return false;
+  try {
+    const bytes = base64UrlToBytes(privateKey);
+    if (bytes.length !== 32 || bytesToBase64Url(bytes) !== privateKey) return false;
+    const pub = ed25519.getPublicKey(bytes);
+    return publicKey === bytesToBase64Url(pub) && id === deriveKeyId(pub);
+  } catch {
+    return false;
+  }
+}
+
 export function signBytes(message: Uint8Array, privateKeyB64: string): Uint8Array {
   return ed25519.sign(message, base64UrlToBytes(privateKeyB64));
 }

@@ -1,4 +1,5 @@
 import type { TransportCallbacks } from '../lib/transport';
+import { generateIdentityKeyPair } from '@pi-go/protocol';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
 
@@ -23,6 +24,7 @@ beforeAll(async () => {
 describe('R08: multi-host Relay URL isolation and stale hydration guard', () => {
   beforeEach(() => {
     storageBag.clear();
+    storageBag.set('pigo_device_identity_v1', JSON.stringify(generateIdentityKeyPair()));
     storageBag.set(
       'pigo_paired_hosts_v1',
       JSON.stringify([
@@ -283,6 +285,34 @@ describe('R08: multi-host Relay URL isolation and stale hydration guard', () => 
     expect(onError).toHaveBeenCalledTimes(outcome === 'failure' ? 1 : 0);
     expect(onPaired).not.toHaveBeenCalled();
     expect(storageBag.get('pigo_paired_hosts_v1')).not.toContain('host-c');
+  });
+
+  it('does not enroll a fresh identity while reconnecting to a saved host', async () => {
+    storageBag.delete('pigo_device_identity_v1');
+    const toast = vi.fn();
+    useAppStore.setState({ showToast: toast });
+    const connect = vi.spyOn(liveTransport, 'connectTrustedViaRelay').mockResolvedValue(undefined);
+    await useAppStore.getState().connectSavedHost('host-a');
+    expect(storageBag.has('pigo_device_identity_v1')).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('本机缺少'));
+    expect(useAppStore.getState().hosts[0]!.status).toBe('offline');
+  });
+
+  it('keeps a working connection and the one-time link if the device record becomes unreadable', async () => {
+    storageBag.set('pigo_device_identity_v1', '{broken');
+    const prior = storageBag.get('pigo_paired_hosts_v1');
+    useAppStore.setState({ connectedHostId: 'host-a' });
+    const pair = vi.spyOn(liveTransport, 'pair').mockResolvedValue(undefined);
+    const disconnect = vi.spyOn(liveTransport, 'disconnect').mockImplementation(() => {});
+    await expect(useAppStore.getState().pairHost({
+      relayUrl: 'https://relay-c.test', expectedHostSignPub: 'test-pin', credentialHash: 'a'.repeat(64)
+    })).rejects.toThrow('设备身份数据异常');
+    expect(pair).not.toHaveBeenCalled();
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(useAppStore.getState().connectedHostId).toBe('host-a');
+    expect(storageBag.get('pigo_paired_hosts_v1')).toBe(prior);
+    expect(storageBag.get('pigo_device_identity_v1')).toBe('{broken');
   });
 
   it('leaves the working connection intact when cancelled before identity lookup completes', async () => {

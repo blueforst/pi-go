@@ -127,7 +127,7 @@ export function createConnections(transport: ConnectionTransport, bridge: Bridge
             : host)
         }));
         try {
-          const identity = await bridge.getOrCreateIdentity();
+          const identity = await bridge.getOrCreateIdentity({ existingOnly: true });
           if (id !== attemptId) return;
           await transport.connectTrustedViaRelay({
             relayUrl: relay, hostId, expectedHostSignPub: target.hostSignPub, identity,

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateIdentityKeyPair } from '@pi-go/protocol';
 import type { DiscoveredRelayHost, HostRpcMessage } from '@pi-go/protocol';
 import type { liveTransport as LiveTransportType, useAppStore as UseAppStoreType } from '../store/useAppStore';
 
@@ -25,6 +26,7 @@ describe('Web Relay auto-discovery & fleet trusted-device sync controls', () => 
 
   beforeEach(() => {
     storageBag.clear();
+    storageBag.set('pigo_device_identity_v1', JSON.stringify(generateIdentityKeyPair()));
     toasts.length = 0;
     storageBag.set(
       'pigo_paired_hosts_v1',

@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   bytesToBase64Url,
   generateIdentityKeyPair,
+  isIdentityKeyPair,
   normalizePiProfileEnvelope,
   normalizePiRuntimeProfile,
   normalizeRelayHttpBase,
@@ -108,10 +109,7 @@ export class HostStore {
     }
     try {
       const existing = JSON.parse(raw.replace(/^\uFEFF/, '')) as HostConfig;
-      const identity = existing?.identity;
-      if (![identity?.id, identity?.publicKey, identity?.privateKey].every(nonEmpty)) {
-        throw new Error('Missing Host identity');
-      }
+      if (!isIdentityKeyPair(existing?.identity)) throw new Error('Invalid Host identity');
       return existing;
     } catch {
       throw new Error(`HOST_CONFIG_INVALID: 配置或宿主机身份损坏，请检查或从备份恢复 ${this.configPath}`);

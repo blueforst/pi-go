@@ -11,6 +11,7 @@ import {
   generateIdentityKeyPair,
   generateShortCode,
   hashShortCode,
+  isIdentityKeyPair,
   isNewerVersion,
   MAX_WIRE_FRAME_BYTES,
   normalizeRelayHttpBase,
@@ -25,6 +26,17 @@ import {
 } from '../index.js';
 
 describe('@pi-go/protocol E2EE & framing', () => {
+  it('recognizes persisted identities and rejects incomplete or mixed device records', () => {
+    const first = generateIdentityKeyPair();
+    const second = generateIdentityKeyPair();
+    expect(isIdentityKeyPair(JSON.parse(JSON.stringify({ ...first, version: 1 })))).toBe(true);
+    for (const field of ['id', 'publicKey', 'privateKey'] as const) {
+      expect(isIdentityKeyPair({ ...first, [field]: undefined })).toBe(false);
+      expect(isIdentityKeyPair({ ...first, [field]: second[field] })).toBe(false);
+    }
+    expect(isIdentityKeyPair({ ...first, privateKey: '!'.repeat(43) })).toBe(false);
+  });
+
   it('performs authenticated X25519+Ed25519 handshake with matching 4-digit SAS', () => {
     const client = generateIdentityKeyPair();
     const host = generateIdentityKeyPair();

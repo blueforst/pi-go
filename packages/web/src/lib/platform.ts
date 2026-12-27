@@ -1,7 +1,7 @@
 import { relayAddress } from './connectionAddress';
+import { deviceIdentity } from './deviceIdentity';
 import { createMobileRelayUpdater, type CapacitorUpdaterPluginLike } from './mobileUpdate';
 import {
-  generateIdentityKeyPair,
   type DesktopEnvProbe,
   type DesktopEnvStatus,
   type DesktopInstallResult,
@@ -41,7 +41,7 @@ export interface PlatformBridge {
   readonly kind: PlatformKind;
   readonly deviceName: string;
   readonly appVersion?: string;
-  getOrCreateIdentity(): Promise<IdentityKeyPair>;
+  getOrCreateIdentity(options?: { existingOnly?: boolean }): Promise<IdentityKeyPair>;
   pickLocalDirectory?: () => Promise<string | null>;
   scanQrCode?: () => Promise<string | null>;
   hapticTap?: () => void;
@@ -64,8 +64,6 @@ export interface PlatformBridge {
   notifyAppReady?: () => Promise<void>;
   defaultRelayUrl(): string;
 }
-
-const IDENTITY_STORAGE_KEY = 'pigo_device_identity_v1';
 
 interface TauriInternalsLike {
   transformCallback?: unknown;
@@ -220,25 +218,10 @@ export function detectPlatformBridge(): PlatformBridge {
       return resolveNative()?.appVersion || getCompiledAppVersion();
     },
 
-    async getOrCreateIdentity(): Promise<IdentityKeyPair> {
+    async getOrCreateIdentity(options): Promise<IdentityKeyPair> {
       const native = resolveNative();
-      if (native?.getOrCreateIdentity) return native.getOrCreateIdentity();
-      try {
-        const raw = localStorage.getItem(IDENTITY_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as IdentityKeyPair;
-          if (parsed.publicKey && parsed.privateKey && parsed.id) return parsed;
-        }
-      } catch {
-        // ignore storage error
-      }
-      const created = generateIdentityKeyPair();
-      try {
-        localStorage.setItem(IDENTITY_STORAGE_KEY, JSON.stringify(created));
-      } catch {
-        // ignore quota error
-      }
-      return created;
+      if (native?.getOrCreateIdentity) return native.getOrCreateIdentity(options);
+      return deviceIdentity(options?.existingOnly);
     },
 
     get pickLocalDirectory(): (() => Promise<string | null>) | undefined {

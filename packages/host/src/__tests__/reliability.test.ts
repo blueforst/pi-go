@@ -29,7 +29,9 @@ describe('Host recovery', () => {
     expect(() => store.loadOrCreateConfig()).toThrow('HOST_CONFIG_UNREADABLE');
     read.mockRestore();
     expect(store.loadOrCreateConfig().identity).toEqual(old.identity);
-    for (const raw of ['{"identity":', 'null', '{"identity":{}}']) {
+    const other = new HostStore(path.join(root, 'other')).loadOrCreateConfig().identity;
+    const mixed = JSON.stringify({ ...old, identity: { ...old.identity, privateKey: other.privateKey } });
+    for (const raw of ['{"identity":', 'null', '{"identity":{}}', mixed]) {
       fs.writeFileSync(store.configPath, raw);
       expect(() => store.loadOrCreateConfig({ hostName: 'new' })).toThrow('HOST_CONFIG_INVALID');
       expect(fs.readFileSync(store.configPath, 'utf8')).toBe(raw);
