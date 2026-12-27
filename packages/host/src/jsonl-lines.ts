@@ -10,6 +10,12 @@ interface LinePreview<T> {
 const PIPE_BLOCK_BYTES = 16 * 1024;
 const MIB = 1024 * 1024;
 
+function skipJsonSpace(part: Buffer): number {
+  let i = 0;
+  while (part[i] === 0x20 || part[i] === 0x09 || part[i] === 0x0d) i++;
+  return i;
+}
+
 export class PiEventTooLargeError extends Error {
   constructor(max: number) {
     super(`PI_EVENT_TOO_LARGE: Pi 单条输出超过 ${max / MIB} MiB，已停止该会话进程。请核对会话历史并减少输出后重试`);
@@ -36,8 +42,7 @@ export class LineSplitter0x0A<T = never> {
   private piece(part: Buffer): Buffer | undefined {
     if (!this.objectLimit || this.rawBytes || this.used) return part;
     if (this.skipping) return;
-    let i = 0;
-    while (part[i] === 0x20 || part[i] === 0x09 || part[i] === 0x0d) i++;
+    const i = skipJsonSpace(part);
     if (i === part.length) return;
     if (part[i] !== 0x7b) {
       this.skipping = true;
@@ -161,10 +166,40 @@ function decodeLine(bytes: Buffer): string {
   return bytes.toString('utf8', 0, n && bytes[n - 1] === 0x0d ? n - 1 : n);
 }
 
+interface ReadOptions {
+  blockSize?: number;
+  skipImages?: boolean;
+  objectsOnly?: boolean;
+}
+
+function objectClosed(part: Buffer, previous: boolean) {
+  for (let i = part.length - 1; i >= 0; i--) {
+    const byte = part[i];
+    if (byte !== 0x20 && byte !== 0x09 && byte !== 0x0d) return byte === 0x7d;
+  }
+  return previous;
+}
+
+function readRange(fd: number, start: number, end: number) {
+  const raw = Buffer.allocUnsafe(end - start);
+  for (let pos = 0; pos < raw.length;) {
+    const n = fs.readSync(fd, raw, pos, raw.length - pos, start + pos);
+    if (!n) throw new Error('Session changed during read');
+    pos += n;
+  }
+  return raw;
+}
+
+export function* jsonlLines(file: string, start = 0, end = Infinity, options?: ReadOptions) {
+  for (const record of scanJsonl(file, start, end, options)) if (record) yield record;
+}
+
 // Byte offsets refer to the original file, even for CRLF, multibyte UTF-8 and
 // non-JSON lines. Decode only after assembling the complete 0x0A-delimited line.
-export function* jsonlLines(
-  file: string, start = 0, end = Infinity, { blockSize = 128 * 1024, skipImages = false } = {}
+// A pause during an unfinished record yields no value and consumes no cursor.
+export function* scanJsonl(
+  file: string, start: number, end: number,
+  { blockSize = 128 * 1024, skipImages = false, objectsOnly = false }: ReadOptions = {}, pause?: () => boolean
 ) {
   if (end <= start) return;
   const fd = fs.openSync(file, 'r');
@@ -173,23 +208,72 @@ export function* jsonlLines(
     let offset = start;
     let parts: Buffer[] = [];
     let images: ImageBlocks | undefined;
+    let invalid = false;
+    let firstByte: number | undefined;
+    let closed = false;
+    let prefixStart = 0;
+    let deferred = 0;
+    let previousBlock: Buffer | undefined;
+    function append(chunk: Buffer, base: number) {
+      if (invalid) return;
+      if (objectsOnly) {
+        // A torn file can contain a very long zero-filled range. Neither
+        // literal NUL nor a non-object prefix can occur in a session entry.
+        // Do not allocate or parse the rest, even if a valid object follows
+        // later on this same physical line.
+        if (!parts.length) {
+          closed = false;
+          prefixStart = base;
+          const first = skipJsonSpace(chunk);
+          if (first === chunk.length) return;
+          if (chunk[first] !== 0x7b) invalid = true;
+        }
+        if (invalid || chunk.includes(0)) {
+          invalid = true;
+          parts = [];
+          images = undefined;
+          return;
+        }
+        closed = objectClosed(chunk, closed);
+      }
+      // Don't hold an arbitrarily long unfinished text record in memory.
+      // Keep the last block for split image keys. Once projection starts,
+      // preserve its markers and only defer the original unmodified prefix.
+      const defer = objectsOnly && !images?.changed && base - prefixStart >= 4 * MIB;
+      if (skipImages) (images ??= new ImageBlocks()).push(parts, chunk, !defer);
+      else if (!defer) parts.push(Buffer.from(chunk));
+      if (defer && !images?.changed) {
+        deferred = base - prefixStart;
+        previousBlock ??= Buffer.allocUnsafe(buf.length);
+        chunk.copy(previousBlock);
+        parts = [previousBlock.subarray(0, chunk.length)];
+      }
+    }
     function finish(part: Buffer, stop: number) {
-      let line = decodeLine(parts.length ? Buffer.concat([...parts, part]) : part);
+      const prefix = deferred;
+      deferred = 0;
+      if (invalid || (objectsOnly && parts.length && (part.includes(0) || !objectClosed(part, closed)))) {
+        invalid = false;
+        parts = [];
+        images = undefined;
+        return { offset, line: '', projected: undefined };
+      }
+      if (prefix && images?.changed) parts.unshift(readRange(fd, prefixStart, prefixStart + prefix));
+      let line = decodeLine(prefix && !images?.changed
+        ? readRange(fd, prefixStart, stop)
+        : parts.length ? Buffer.concat([...parts, part]) : part);
       if (parts.length) parts = [];
       const blocks = images;
       images = undefined;
+      // Discarded content and whitespace-only lines still occupy a cursor
+      // and prevent rewind. Only LF and CRLF alone are empty.
+      if (!line && (stop === offset || (stop === offset + 1 && (part[0] ?? firstByte) === 0x0d))) return;
       if (blocks?.changed) {
         const projected = parseEntry(line);
         if (blocks.restoreLengths(projected)) return { offset, line, projected };
         // An unfamiliar shape, duplicate key or split escape. Re-read only
         // this record using its original byte offsets in the same open file.
-        const raw = Buffer.allocUnsafe(stop - offset);
-        for (let pos = 0; pos < raw.length;) {
-          const n = fs.readSync(fd, raw, pos, raw.length - pos, offset + pos);
-          if (!n) throw new Error('Session changed during read');
-          pos += n;
-        }
-        line = decodeLine(raw);
+        line = decodeLine(readRange(fd, offset, stop));
       }
       return { offset, line, projected: undefined };
     }
@@ -204,7 +288,7 @@ export function* jsonlLines(
       let i = 0;
       for (let j = chunk.indexOf(0x0a); j !== -1; j = chunk.indexOf(0x0a, i)) {
         const record = finish(chunk.subarray(i, j), base + j);
-        if (record.line) yield record;
+        if (record) yield record;
         i = j + 1;
         offset = base + i;
       }
@@ -214,15 +298,15 @@ export function* jsonlLines(
         carried = chunk.length - i;
         buf.copyWithin(0, i, chunk.length);
       } else if (!i) {
-        const tail = chunk.subarray(i);
-        if (skipImages) (images ??= new ImageBlocks()).push(parts, tail);
-        else parts.push(Buffer.from(tail));
+        if (base === offset) firstByte = chunk[0];
+        append(chunk, base);
+        if (pause?.()) yield;
       }
       pos += n;
     }
-    if (parts.length || carried) {
+    if (pos > offset) {
       const record = finish(buf.subarray(0, carried), pos);
-      if (record.line) yield record;
+      if (record) yield record;
     }
   } finally {
     fs.closeSync(fd);
@@ -259,6 +343,7 @@ export interface ParsedSessionEntry {
 // A malformed line still occupies a physical cursor position. Skip its
 // contents in previews and pages, but keep the invalid count for safe edits.
 export function parseEntry(line: string): ParsedSessionEntry | undefined {
+  if (!line) return;
   try {
     const value = JSON.parse(line);
     return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;

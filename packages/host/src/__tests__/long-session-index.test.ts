@@ -96,6 +96,28 @@ describe('Long session resource bounds', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
   });
 
+  it('skips zero-filled spans without joining them or losing valid turns on either side', async () => {
+    const broken = '{"type":"message","text":"' + '\0'.repeat(2 ** 21) + '"}';
+    const diagnostics = 'extension: ' + 'x'.repeat(2 ** 20) + user('embedded');
+    const original = [header, user('first'), broken, diagnostics, user('last'), ''].join('\r\n');
+    fs.writeFileSync(file, original);
+    const concat = vi.spyOn(Buffer, 'concat');
+    const tail = await indexer.readSessionPageAsync('s', { tailTurns: 1, compactToolResults: true });
+    const older = await indexer.readSessionPageAsync('s', { beforeEntryIndex: 4, tailTurns: 1 });
+    const entries = indexer.readSessionEntries('s');
+    const tree = await indexer.buildSessionTreeAsync('s');
+    const maxJoined = Math.max(0, ...concat.mock.calls.map(([parts]) => parts.reduce((n, p) => n + p.length, 0)));
+    concat.mockRestore();
+    expect(maxJoined).toBeLessThan(128 * 1024);
+    expect(tail).toMatchObject({ totalEntries: 5, totalTurns: 2, startEntryIndex: 4 });
+    expect(older.entries.map(e => e.id)).toEqual(['s', 'first']);
+    expect(tail.entries.map(e => e.id)).toEqual(['last']);
+    expect(entries.map(e => e.id)).toEqual(['s', 'first', 'last']);
+    expect(tree.nodes.map(e => e.id)).toEqual(['first', 'last']);
+    expect(() => indexer.prepareRewind('s', { entryId: 'last' })).toThrow('REWIND_INVALID_JSONL');
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+
   it('bounds nested tool previews without dropping the event, the whole page or original details', () => {
     const depth = 500;
     const nested = '['.repeat(depth) + '"payload"' + ']'.repeat(depth);

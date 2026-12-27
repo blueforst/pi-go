@@ -2,7 +2,7 @@ import { originalPrompt } from './session-references.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { ImageLength } from './jsonl-images.js';
-import { jsonlLines, parseEntry, type ParsedSessionEntry } from './jsonl-lines.js';
+import { jsonlLines, parseEntry, scanJsonl, type ParsedSessionEntry } from './jsonl-lines.js';
 import { piSessionStorage } from './pi-directories.js';
 import { workspaceLookup } from './workspace/paths.js';
 import { ForegroundFileScans, scanFiles } from './file-scan.js';
@@ -725,12 +725,15 @@ export class ReadOnlySessionIndexer {
     // reads must never expose a partly updated index to subsequent requests.
     this.dropSummary(file);
     let beforePause: Buffer | undefined;
-    for (const { offset, line, projected } of jsonlLines(file, prev?.sizeBytes ?? 0, stat.size, { skipImages: true })) {
-      const entryIndex = result.totalEntries++;
-      if (pause && (entryIndex % 64 === 0 || line.length > 128 * 1024) && pause()) {
+    const records = scanJsonl(file, prev?.sizeBytes ?? 0, stat.size, { skipImages: true, objectsOnly: true }, pause);
+    for (const record of records) {
+      if (!record || ((result.totalEntries % 64 === 0 || record.line.length > 128 * 1024) && pause?.())) {
         beforePause ??= readBoundary(file, stat.size);
         yield;
+        if (!record) continue;
       }
+      const { offset, line, projected } = record;
+      const entryIndex = result.totalEntries++;
       const entry = projected ?? parseEntry(line);
       if (!entry) continue;
       result.validEntries++;
@@ -1137,7 +1140,7 @@ export class ReadOnlySessionIndexer {
     let match: MatchedUserEntry | null = null;
     const target = turns[index];
     if (target) {
-      const lines = jsonlLines(filePath, target.offset, info.sizeBytes, { blockSize: 8192 });
+      const lines = jsonlLines(filePath, target.offset, info.sizeBytes, { blockSize: 8192, objectsOnly: true });
       for (const { line, offset } of lines) {
         const entry = parseEntry(line);
         if (!entry) throw new Error('SESSION_CHANGED: 消息已变化，请刷新后重试');
@@ -1238,7 +1241,7 @@ export class ReadOnlySessionIndexer {
     const match = this.findSessionFile(sessionId);
     if (!match) return [];
     const entries: ParsedSessionEntry[] = [];
-    for (const { line } of jsonlLines(match)) {
+    for (const { line } of jsonlLines(match, 0, Infinity, { objectsOnly: true })) {
       const parsed = parseEntry(line);
       if (parsed) entries.push(parsed);
     }
@@ -1289,12 +1292,13 @@ export class ReadOnlySessionIndexer {
         offset = previous.info.sizeBytes;
       }
     }
-    for (const { line, projected } of jsonlLines(file, offset, endOffset, { skipImages: compact })) {
-      if (pause?.()) yield;
+    for (const record of scanJsonl(file, offset, endOffset, { skipImages: compact, objectsOnly: true }, pause)) {
+      if (!record || pause?.()) yield;
+      if (!record) continue;
       const cursor = index++;
       if (cursor < start) continue;
       if (cursor >= end) break;
-      const parsed = projected ?? parseEntry(line);
+      const parsed = record.projected ?? parseEntry(record.line);
       if (parsed) entries.push(compact ? compactSessionEntry(parsed) : parsed);
     }
     return entries;
@@ -1595,12 +1599,13 @@ export class ReadOnlySessionIndexer {
     const readStart = prev?.sizeBytes ?? 0;
     const readEnd = stat ? stat.size : Infinity;
     let beforePause: Buffer | undefined;
-    for (const { line, projected } of jsonlLines(absPath, readStart, readEnd, { skipImages: true })) {
-      if (pause?.()) {
+    for (const record of scanJsonl(absPath, readStart, readEnd, { skipImages: true, objectsOnly: true }, pause)) {
+      if (!record || pause?.()) {
         if (stat) beforePause ??= readBoundary(absPath, stat.size);
         yield;
+        if (!record) continue;
       }
-      const e = projected ?? parseEntry(line);
+      const e = record.projected ?? parseEntry(record.line);
       if (!e) continue;
       const entryIdx = validEntries++;
       if (e.type === 'session' || e.type === 'session_info') continue;
