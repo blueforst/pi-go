@@ -39,6 +39,42 @@ describe('R01: session file resolution, resume vs create, and duplicate ID confl
     await cleanups.run();
   });
 
+  it('does not overwrite a filename owned by a different session or subagent', () => {
+    const root = makeTempDir('pigo-r01-occupied-');
+    cleanups.removeDirectories(root);
+    const indexer = new ReadOnlySessionIndexer(root);
+    const file = indexer.createSessionFile('busy', root);
+    for (const header of [{ id: 'another' }, { id: 'busy', isSubagent: true }]) {
+      const text = JSON.stringify({ type: 'session', ...header, cwd: root }) + '\n';
+      fs.writeFileSync(file, text);
+      expect(indexer.resolveSessionFile('busy').status).toBe('not_found');
+      expect(() => indexer.createSessionFile('busy', root)).toThrow('SESSION_FILE_EXISTS');
+      expect(fs.readFileSync(file, 'utf8')).toBe(text);
+    }
+  });
+
+  it('only creates a file inside the session directory, including on Windows', () => {
+    const root = makeTempDir('pigo-r01-folder-');
+    cleanups.removeDirectories(root);
+    const indexer = new ReadOnlySessionIndexer(path.join(root, 'library'));
+    for (const id of ['../other', '..\\other', 'C:other', '', 'bad\0id']) {
+      expect(() => indexer.createSessionFile(id, root)).toThrow('INVALID_SESSION_ID');
+    }
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it('does not follow a replaced workspace session directory', () => {
+    const root = makeTempDir('pigo-r01-link-');
+    cleanups.removeDirectories(root);
+    const indexer = new ReadOnlySessionIndexer(path.join(root, 'library'));
+    const folder = path.dirname(indexer.createSessionFile('original', root));
+    const moved = path.join(root, 'moved');
+    fs.renameSync(folder, moved);
+    fs.symlinkSync(moved, folder, 'junction');
+    expect(() => indexer.createSessionFile('next', root)).toThrow('INVALID_SESSION_DIRECTORY');
+    expect(fs.readdirSync(moved)).toEqual(['original.jsonl']);
+  });
+
   it('resumes an existing timestamped Pi JSONL file without creating a duplicate', () => {
     const root = makeTempDir('pigo-r01-ts-');
     const wsDir = makeTempDir('pigo-r01-ws-');

@@ -1647,6 +1647,9 @@ export class ReadOnlySessionIndexer {
   }
 
   createSessionFile(sessionId: string, cwd: string): string {
+    if (!sessionId?.trim() || /[\\/:\0]/.test(sessionId)) {
+      throw new Error('INVALID_SESSION_ID: 会话 ID 不能为空或包含路径');
+    }
     const lookup = this.resolveSessionFile(sessionId);
     if (lookup.status === 'conflict') {
       throw new SessionConflictError(
@@ -1665,6 +1668,9 @@ export class ReadOnlySessionIndexer {
       ? this.sessionsRoot
       : path.join(this.sessionsRoot, resolvedCwd.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(-48) || 'default');
     fs.mkdirSync(safeDir, { recursive: true });
+    if (!this.flatStorage && !fs.lstatSync(safeDir).isDirectory()) {
+      throw new Error('INVALID_SESSION_DIRECTORY: 工作区的会话目录不能是符号链接');
+    }
     const filePath = path.resolve(safeDir, `${sessionId}.jsonl`);
     const header = JSON.stringify({
       type: 'session',
@@ -1673,7 +1679,16 @@ export class ReadOnlySessionIndexer {
       timestamp: new Date().toISOString(),
       cwd: resolvedCwd
     });
-    fs.writeFileSync(filePath, header + '\n', 'utf8');
+    // Header IDs can differ from filenames. An unindexed subagent, an
+    // unrelated session or a concurrent writer may already own this name.
+    try {
+      fs.writeFileSync(filePath, header + '\n', { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new Error(`SESSION_FILE_EXISTS: 已有同名会话文件，原文件已保留 (${filePath})`, { cause: error });
+      }
+      throw error;
+    }
     this.scanningList?.seen.add(filePath);
     this.invalidateFileCache(filePath);
     return filePath;
