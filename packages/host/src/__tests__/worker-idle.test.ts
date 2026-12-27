@@ -24,9 +24,9 @@ describe('Idle Pi process reclamation', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  function start(workerIdleMs?: number) {
+  function start(workerIdleMs?: number, maxWorkers = 10) {
     pool = new SessionPool({
-      indexer: new ReadOnlySessionIndexer(root), maxWorkers: 10, workerIdleMs, forceMock: true, onEvent() {}
+      indexer: new ReadOnlySessionIndexer(root), maxWorkers, workerIdleMs, forceMock: true, onEvent() {}
     });
   }
 
@@ -45,6 +45,53 @@ describe('Idle Pi process reclamation', () => {
     }
     return { worker, proc, report, feed };
   }
+
+  it('bounds processes still exiting across replacements, before evicting or creating a file', () => {
+    start(0, 1);
+    const first = attach('first');
+    first.proc.kill.mockImplementation(() => {});
+    try {
+      const second = attach('second');
+      expect(first.proc.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(pool.ensureWorker('second', root)).toBe(second.worker);
+      const before = fs.readdirSync(root, { recursive: true });
+      expect(() => attach('third')).toThrow('WORKER_POOL_BUSY');
+      expect(fs.readdirSync(root, { recursive: true })).toEqual(before);
+      expect(second.proc.kill).not.toHaveBeenCalled();
+      first.proc.emit('exit');
+      first.proc.emit('close');
+      expect(attach('third').worker.terminated).toBe(false);
+    } finally {
+      first.proc.emit('close');
+    }
+  });
+
+  it('counts delayed exits per process when the same ID restarts and frees old replay data', () => {
+    start(0, 1);
+    const a = attach('again');
+    a.proc.kill.mockImplementation(() => {});
+    a.feed({ type: 'agent_start' });
+    a.feed({ type: 'agent_end' });
+    a.worker.splitter.push(Buffer.from('{"partial":"'));
+    pool.stopWorkerGracefully('again');
+    const b = attach('again', false);
+    b.proc.kill.mockImplementation(() => {});
+    try {
+      expect(b.worker.ring.maxSeq).toBe(a.worker.ring.maxSeq);
+      expect(a.worker.ring.replaySince(0).mode).toBe('snapshot');
+      expect(a.worker.splitter.flush()).toEqual([]);
+      expect(pool.recycleIdleWorkers()).toEqual({ recycled: 1, activeRunning: 0 });
+      expect(() => attach('again', false)).toThrow('WORKER_POOL_BUSY');
+      b.proc.emit('close');
+      const resumed = attach('again', false);
+      a.proc.emit('exit');
+      expect(pool.ensureWorker('again', root)).toBe(resumed.worker);
+    } finally {
+      pool.stopWorkerGracefully('again');
+      a.proc.emit('close');
+      b.proc.emit('close');
+    }
+  });
 
   it('waits for positive confirmation, stops only the idle process and restarts checking on reuse', () => {
     start(1000);

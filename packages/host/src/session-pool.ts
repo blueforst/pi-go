@@ -470,6 +470,14 @@ export class SessionPool {
   }
 
   private ensureCapacityOrThrow(): void {
+    // Allow a replacement to start during graceful shutdown. Bound the
+    // overlap to one extra generation, including multiple stops for one ID.
+    // Check before evicting another worker or touching the new session file.
+    let processes = this.workers.size;
+    for (const group of this.exiting.values()) processes += group.size;
+    if (processes >= 2 * this.maxWorkers) {
+      throw new Error('WORKER_POOL_BUSY: 正在等待之前的 Pi 进程退出，请稍后重试');
+    }
     while (this.workers.size >= this.maxWorkers) {
       let oldestIdle: WorkerEntry | null = null;
       for (const w of this.workers.values()) {
@@ -552,6 +560,10 @@ export class SessionPool {
     const wasRunning = worker.running;
     worker.running = false;
     this.recordSessionSeq(worker.sessionId, worker.ring.maxSeq);
+    // Pipe listeners can outlive this worker if an extension delays exit.
+    // Only the sequence floor is needed when a replacement starts.
+    worker.ring.clear();
+    worker.splitter = liveEventSplitter();
     if (this.workers.get(worker.sessionId) === worker) {
       this.workers.delete(worker.sessionId);
       if (!this.workers.size) {

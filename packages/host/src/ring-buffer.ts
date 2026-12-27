@@ -39,6 +39,14 @@ export class EventRingBuffer {
     return this.size > 0 ? this.ring[this.head]!.seq : this.seq + 1;
   }
 
+  /** Release replay payloads while keeping the sequence monotonic. */
+  clear(): void {
+    this.ring.fill(undefined);
+    this.head = 0;
+    this.size = 0;
+    this.bytes = 0;
+  }
+
   push(event: Record<string, unknown>, bytes = Buffer.byteLength(JSON.stringify(event))): BufferedSessionEvent {
     this.seq += 1;
     const entry: BufferedSessionEvent = {
