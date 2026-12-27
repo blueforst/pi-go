@@ -10,6 +10,7 @@ import {
 import { isLocalHostRoute, relayAddress } from '../../lib/connectionAddress';
 import { platformBridge } from '../../lib/runtime';
 import { useSettingsSave, type SettingsSaveListener } from '../settingsSave';
+import { RelayConnectionTest } from './RelayConnectionTest';
 
 export function RelayPage({ onSaveState, openAdmin }: { onSaveState: SettingsSaveListener; openAdmin: boolean }) {
   const {
@@ -114,12 +115,13 @@ export function RelayPage({ onSaveState, openAdmin }: { onSaveState: SettingsSav
   return (
     <div className="space-y-3">
       <div className="dsh-glass-card rounded-[14px] p-3 space-y-2">
-        <div className="text-xs font-semibold">新设备默认 Relay 地址</div>
-        <input aria-label="新设备默认 Relay 地址" placeholder="https://pi.example.com" value={relayDraft} onChange={(e) => setRelayDraft(e.target.value)} className="w-full rounded-xl px-2.5 py-1.5 text-sm font-mono focus:outline-none" style={{ background: 'var(--dsh-pill-bg)' }} />
-        <div className="flex items-center justify-between gap-2 text-xs dsh-text-ter">
-          <span>只用于新配对，已绑定主机保留各自的地址</span>
-          <span className="text-[11px] shrink-0 opacity-80">右上角保存</span>
-        </div>
+        <label htmlFor="default-relay" className="block text-xs font-semibold">新设备默认 Relay 地址</label>
+        <input id="default-relay" type="url" placeholder="https://pi.example.com" value={relayDraft}
+          autoCapitalize="none" spellCheck={false} onChange={e => setRelayDraft(e.target.value)}
+          className="w-full rounded-xl px-2.5 py-1.5 text-sm font-mono focus-visible:outline-[var(--dsh-accent)]"
+          style={{ background: 'var(--dsh-pill-bg)' }} />
+        {/* Changing the draft cancels the old socket and clears its result, including on undo. */}
+        <RelayConnectionTest key={relayDraft} address={relayDraft} dirty={relayDirty} />
         {host && (
           <div className="space-y-2 pt-3">
             <label htmlFor="host-relay" className="text-xs font-semibold">{host.name} 的连接地址</label>

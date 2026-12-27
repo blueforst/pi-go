@@ -23,9 +23,12 @@ export function relayAddress(value: string): string {
   }
 }
 
-export function clientSocketAddress(value: string): string {
-  if (isLocalHostRoute(value)) return value;
+export function relaySocketAddress(value: string): string {
   const base = relayAddress(value);
   if (!base) throw new Error('请输入有效的 Relay 地址，例如 https://pi.example.com');
   return base.replace(/^http/, 'ws') + '/ws/client';
+}
+
+export function clientSocketAddress(value: string): string {
+  return isLocalHostRoute(value) ? value : relaySocketAddress(value);
 }

@@ -159,6 +159,29 @@ async function checkViewport(browser, relay, host, config, width) {
       await button('返回上一页').waitFor();
       await main.locator('fieldset').first().waitFor();
       assert(await main.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Horizontal overflow on ' + name);
+      if (name === '自托管 Relay') {
+        const address = main.getByLabel('新设备默认 Relay 地址', { exact: true });
+        const test = button('测试连接');
+        const original = [...relay.clients][0].ws;
+        const saved = () => page.evaluate(() => localStorage.getItem('pigo_relay_url'));
+        const before = await saved();
+        await address.fill('');
+        assert(await test.isDisabled());
+        await address.fill(origin + '/wrong-prefix');
+        await test.click();
+        await main.getByText(/无法连接 Relay/).waitFor();
+        await address.fill(origin.replace('http:', 'ws:') + '/ws/client');
+        assert.equal(await main.getByText(/无法连接 Relay/).count(), 0);
+        await test.click();
+        await main.getByText(/连接成功 · \d+ ms/).waitFor();
+        await until(() => relay.clients.size === 1, 'test socket cleanup');
+        assert.equal([...relay.clients][0].ws, original, 'testing must not replace the paired connection');
+        assert.equal(await saved(), before, 'testing must not save the draft');
+        await page.getByTitle('撤销未保存的修改').click();
+        assert.equal(await main.getByText(/连接成功 ·/).count(), 0);
+        assert(await button('保存').isDisabled());
+        console.log('PASS Relay test, failed prefix, unsaved draft, connection isolation and undo');
+      }
       if (name === 'Pi 配置') {
         await checkDraft(/启用 Pi 工具/, '重新读取宿主机 Pi 配置');
         // A different client's edit updates the baseline. Revert must use that

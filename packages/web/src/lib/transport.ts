@@ -1,4 +1,5 @@
 import { clientSocketAddress, isLocalHostRoute } from './connectionAddress';
+import { answerPresenceChallenge, startPresence } from './relayPresence';
 import { DeliveryUnknownError, SessionDelivery } from './delivery';
 import {
   bytesToBase64Url,
@@ -8,9 +9,7 @@ import {
   hashShortCode,
   PAIR_APPROVAL_TIMEOUT_MS,
   randomBytes,
-  signB64,
   unwrapRelayBinary,
-  utf8ToBytes,
   wrapRelayBinary,
   type AttachmentProgress,
   type AttachmentTarget,
@@ -436,14 +435,7 @@ export class PiGoTransport {
         presenceAuthStarted = true;
         const watchSet = new Set([...(params.watchedHostIds ?? []), hid]);
         try {
-          ws.send(
-            JSON.stringify({
-              type: 'client_presence_init',
-              clientPubKey: params.identity.publicKey,
-              hostIds: [...watchSet],
-              discover: true
-            })
-          );
+          startPresence(ws, params.identity, [...watchSet], true);
         } catch {
           // ignore if socket closed immediately
         }
@@ -482,11 +474,7 @@ export class PiGoTransport {
       }
 
       if (msg.type === 'presence_challenge') {
-        const sig = signB64(
-          utf8ToBytes(`pigo-presence-v1|${msg.nonce}|${params.identity.publicKey}`),
-          params.identity.privateKey
-        );
-        ws.send(JSON.stringify({ type: 'client_presence_auth', signature: sig }));
+        answerPresenceChallenge(ws, params.identity, msg.nonce);
         return;
       }
 
@@ -709,14 +697,7 @@ export class PiGoTransport {
         startHostHandshake();
         return;
       }
-      ws.send(
-        JSON.stringify({
-          type: 'client_presence_init',
-          clientPubKey: params.identity.publicKey,
-          hostIds: params.watchedHostIds,
-          discover: true
-        })
-      );
+      startPresence(ws, params.identity, params.watchedHostIds, true);
     };
 
     ws.onmessage = (ev) => {
@@ -735,11 +716,7 @@ export class PiGoTransport {
         return;
       }
       if (msg.type === 'presence_challenge') {
-        const sig = signB64(
-          utf8ToBytes(`pigo-presence-v1|${msg.nonce}|${params.identity.publicKey}`),
-          params.identity.privateKey
-        );
-        ws.send(JSON.stringify({ type: 'client_presence_auth', signature: sig }));
+        answerPresenceChallenge(ws, params.identity, msg.nonce);
       } else if (msg.type === 'presence_snapshot') {
         if (!this.handshakeInFlight) this.clearHandshakeTimer();
         if (!this.channel) this.watchConnection();
