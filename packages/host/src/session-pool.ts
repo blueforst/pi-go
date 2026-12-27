@@ -36,6 +36,7 @@ export interface ExtensionUiDialogRequest {
 }
 
 const DIALOG_UI_METHODS = new Set<string>(['select', 'confirm', 'input', 'editor']);
+const DISPLAY_UI_METHODS = new Set<string>(['setStatus', 'setWidget', 'setTitle']);
 const PIPE_DRAIN_MS = 500;
 const DEFAULT_WORKER_IDLE_MS = 30 * 60_000;
 // Only these calls should finish while Pi is idle. A prompt can still be
@@ -450,6 +451,12 @@ export class SessionPool {
     return w.running || w.pendingRpc.size > 0 || w.pendingUiRequests.size > 0;
   }
 
+  private idleExceptControls(worker: WorkerEntry): boolean {
+    if (worker.running || worker.compacting || worker.writing || worker.pendingUiRequests.size) return false;
+    for (const rpc of worker.pendingRpc.values()) if (!rpc.control) return false;
+    return true;
+  }
+
   private canRetireIdle(worker: WorkerEntry): boolean {
     return !worker.terminated && !this.isWorkerBusy(worker) && !worker.compacting && !worker.writing &&
       !worker.unmaterializedFork && Date.now() - Math.max(worker.lastActiveAt, worker.lastProgressAt ?? 0) >= this.workerIdleMs;
@@ -790,15 +797,15 @@ export class SessionPool {
   private emitEvent(
     worker: WorkerEntry,
     event: Record<string, unknown>,
-    opts?: { allowTerminated?: boolean; bytes?: number }
+    opts?: { allowTerminated?: boolean; bytes?: number; background?: boolean }
   ): void {
     if (!opts?.allowTerminated && (worker.terminated || this.workers.get(worker.sessionId) !== worker)) {
       return;
     }
-    if (event.type !== 'message_update') this.indexer.noteSessionWrite(worker.sessionFile);
+    if (!opts?.background && event.type !== 'message_update') this.indexer.noteSessionWrite(worker.sessionFile);
     const buffered = worker.ring.push(event, opts?.bytes);
     this.recordSessionSeq(worker.sessionId, buffered.seq);
-    worker.lastActiveAt = Date.now();
+    if (!opts?.background) worker.lastActiveAt = Date.now();
     this.onEvent(worker.sessionId, buffered);
   }
 
@@ -928,6 +935,18 @@ export class SessionPool {
     // not indicate a Pi event or progress on an outstanding request.
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
         typeof parsed.type !== 'string' || !parsed.type.trim()) return;
+    if (parsed.type === 'extension_ui_request' && typeof parsed.method === 'string' && DISPLAY_UI_METHODS.has(parsed.method)) {
+      if (parsed.method === 'setStatus' && parsed.statusKey === 'magic-context' &&
+          typeof parsed.statusText === 'string' && parsed.statusText.trim()) {
+        worker.lastMagicStatusLine = parsed.statusText.trim();
+      }
+      // A clock or status widget can redraw forever. Keep delivering it,
+      // but only treat it as progress during actual extension or agent work.
+      if (this.idleExceptControls(worker)) {
+        this.emitEvent(worker, parsed, { background: true, bytes: typeof line === 'string' ? Buffer.byteLength(line) : undefined });
+        return;
+      }
+    }
     worker.hasResponded = true;
     const idleId = worker.idleProbeId;
     worker.idleProbeId = undefined;
@@ -1016,11 +1035,7 @@ export class SessionPool {
         return;
       }
 
-      if (method === 'setStatus' && String(parsed.statusKey || '') === 'magic-context') {
-        if (typeof parsed.statusText === 'string' && parsed.statusText.trim()) {
-          worker.lastMagicStatusLine = parsed.statusText.trim();
-        }
-      } else if (method === 'notify' && typeof parsed.message === 'string') {
+      if (method === 'notify' && typeof parsed.message === 'string') {
         const msgText = parsed.message;
         const notifyType =
           parsed.notifyType === 'warning' || parsed.notifyType === 'error' ? parsed.notifyType : 'info';
@@ -1258,9 +1273,7 @@ export class SessionPool {
           if (!active()) return;
           // A responsive event loop can keep answering probes forever after
           // dropping a control reply. Do not replay a possibly applied write.
-          const stalled = idle && !worker.running && !worker.compacting && !worker.writing &&
-            !worker.pendingUiRequests.size && worker.pendingRpc.size > 0 &&
-            [...worker.pendingRpc.values()].every(rpc => rpc.control);
+          const stalled = idle && worker.pendingRpc.size > 0 && this.idleExceptControls(worker);
           worker.idleControlProbes = stalled ? worker.idleControlProbes + 1 : 0;
           if (worker.idleControlProbes >= IDLE_CONTROL_PROBES) {
             this.failAndRemoveWorker(worker, 'PI_WORKER_TIMEOUT: Pi 多次报告空闲但未返回操作结果，已释放会话名额', { emitError: true });

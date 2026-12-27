@@ -317,6 +317,40 @@ process.stdin.once('data', () => {
       }
     });
 
+    it('still checks stalled control commands while an extension redraws its status bar', async () => {
+      const { worker, health, send, receive, close } = setup();
+      try {
+        const result = send('set_model');
+        for (let i = 0; i < 9; i++) {
+          await vi.advanceTimersByTimeAsync(24);
+          receive({ type: 'extension_ui_request', id: 's' + i, method: 'setStatus', statusText: 'tick' });
+        }
+        await vi.advanceTimersByTimeAsync(9);
+        expect(health).toHaveBeenCalledTimes(3);
+        expect(worker.terminated).toBe(true);
+        expect(await result).toContain('PI_WORKER_TIMEOUT');
+      } finally {
+        await close();
+      }
+    });
+
+    it('treats widget output as progress during a long extension command', async () => {
+      const { worker, health, send, receive, close } = setup();
+      try {
+        const result = send('prompt');
+        for (let i = 0; i < 12; i++) {
+          await vi.advanceTimersByTimeAsync(40);
+          receive({ type: 'extension_ui_request', id: 's' + i, method: 'setWidget', content: ['busy'] });
+        }
+        expect(health).not.toHaveBeenCalled();
+        expect(worker.terminated).toBe(false);
+        receive({ type: 'response', id: 'rpc-1', command: 'prompt', success: true, data: 'ok' });
+        expect(await result).toBe('ok');
+      } finally {
+        await close();
+      }
+    });
+
     it('requires consecutive, complete idle states and accepts a result in the final probe window', async () => {
       const { worker, health, send, receive, close } = setup();
       try {

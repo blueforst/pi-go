@@ -160,6 +160,24 @@ describe('Idle Pi process reclamation', () => {
     expect(proc.kill).toHaveBeenCalledOnce();
   });
 
+  it('keeps extension display updates visible without postponing idle checks or losing a probe', () => {
+    start(1000);
+    const { worker, proc, report, feed } = attach('clock');
+    const active = worker.lastActiveAt;
+    for (const method of ['setTitle', 'setWidget', 'setStatus']) {
+      vi.advanceTimersByTime(310);
+      feed({ type: 'extension_ui_request', method, statusKey: 'magic-context', statusText: 'ready' });
+    }
+    expect(worker.lastMagicStatusLine).toBe('ready');
+    expect(worker.ring.maxSeq).toBe(3);
+    expect(worker.lastActiveAt).toBe(active);
+    vi.advanceTimersByTime(70);
+    expect(proc.stdin.write).toHaveBeenCalledOnce();
+    feed({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'clock', statusText: 'tick' });
+    report();
+    expect(pool.activeWorkerCount).toBe(0);
+  });
+
   it('keeps the live context if the session file disappears or is truncated', () => {
     start(1000);
     const { worker, proc, report, feed } = attach('first');
