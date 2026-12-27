@@ -325,6 +325,24 @@ function statSignature(stat: fs.Stats): string {
   return `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.mode}`;
 }
 
+interface PendingScan<T> {
+  sig: string;
+  signal?: AbortSignal;
+  scan: Promise<T | undefined>;
+}
+
+interface PreviousPage {
+  file: string;
+  info: CachedSummaryInfo;
+  page: SessionEntriesPage;
+}
+
+function readSynchronously<T>(scan: Generator<void, T>): T {
+  let step = scan.next();
+  while (!step.done) step = scan.next();
+  return step.value;
+}
+
 // Pi appends to JSONL. Only resume on the same file, after a complete
 // newline, with unchanged bytes at both ends of the previously indexed range.
 function readBoundary(file: string, size: number): Buffer {
@@ -337,6 +355,15 @@ function readBoundary(file: string, size: number): Buffer {
     return bytes;
   } finally {
     fs.closeSync(fd);
+  }
+}
+
+function canExtend(file: string, prev: CachedSummaryInfo | CachedTreeState, inode: string, size: number) {
+  if (prev.inode !== inode || prev.sizeBytes >= size || prev.boundary?.at(-1) !== 0x0a) return false;
+  try {
+    return prev.boundary.equals(readBoundary(file, prev.sizeBytes));
+  } catch {
+    return false;
   }
 }
 
@@ -575,9 +602,9 @@ export class ReadOnlySessionIndexer {
   private readonly headerCache = new Map<string, CachedHeaderInfo>();
   private readonly summaryCache = new Map<string, CachedSummaryInfo>();
   private readonly indexScans = new ForegroundFileScans();
-  private readonly pendingIndexes = new Map<string, {
-    sig: string; signal?: AbortSignal; scan: Promise<CachedSummaryInfo | undefined>
-  }>();
+  private readonly pendingIndexes = new Map<string, PendingScan<CachedSummaryInfo>>();
+  private readonly pendingPages = new Map<string, PendingScan<SessionEntriesPage>>();
+  private readonly pendingTrees = new Map<string, PendingScan<SessionTreeResult>>();
   private indexedTurns = 0;
   private preparingList?: Promise<SessionListing[]>;
   private scanningList?: { seen: Set<string>; changed: Set<string> };
@@ -620,8 +647,37 @@ export class ReadOnlySessionIndexer {
     }
   }
 
-  /** Share one cold scan across a page, its inspector and context polling.
-   * Consume offsets in the same tick as the final signature check. */
+  /** Only share reads until completion. A queue wait or a yield can span
+   * a file replacement. The caller must resolve the session again on a miss. */
+  private async sharedScan<T>(
+    pending: Map<string, PendingScan<T>>, key: string, file: string, sig: string, signal: AbortSignal | undefined,
+    open: (stat: fs.Stats, pause: () => boolean) => Generator<void, T>, changed?: (previous: T) => void
+  ): Promise<T | undefined> {
+    const current = () => {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      return stat?.isFile() && statSignature(stat) === sig ? stat : undefined;
+    };
+    let entry = pending.get(key);
+    if (!entry || entry.sig !== sig || entry.signal !== signal) {
+      const scan = this.indexScans.run(pause => {
+        const stat = current();
+        return stat && open(stat, pause);
+      }, signal);
+      entry = { sig, signal, scan };
+      pending.set(key, entry);
+    }
+    try {
+      const result = await entry.scan;
+      signal?.throwIfAborted();
+      if (result === undefined || current()) return result;
+      changed?.(result);
+      return undefined;
+    } finally {
+      if (pending.get(key) === entry) pending.delete(key);
+    }
+  }
+
+  /** Share one cold scan across a page, its inspector and context polling. */
   private async withIndexedSession<T>(
     sessionId: string, signal: AbortSignal | undefined, needOffsets: boolean,
     read: (file: string | null, info?: CachedSummaryInfo) => T
@@ -637,39 +693,16 @@ export class ReadOnlySessionIndexer {
       // Bound retries when another process continuously rewrites the file.
       if (attempt >= 2) return read(file, this.metadata(file, stat, needOffsets));
 
-      let pending = this.pendingIndexes.get(file);
-      if (!pending || pending.sig !== sig || pending.signal !== signal) {
-        const scan = this.indexScans.run(pause => {
-          // An earlier reader may have kept this path queued during a rename.
-          const current = fs.lstatSync(file, { throwIfNoEntry: false });
-          if (current?.isFile() && statSignature(current) === sig) return this.scanMetadata(file, current, true, pause);
-        }, signal);
-        pending = { sig, signal, scan };
-        this.pendingIndexes.set(file, pending);
-      }
-      try {
-        const info = await pending.scan;
-        signal?.throwIfAborted();
-        if (!info) continue;
-        const current = fs.lstatSync(file, { throwIfNoEntry: false });
-        if (current?.isFile() && statSignature(current) === sig && (!needOffsets || info.turnStarts)) {
-          return read(file, info);
-        }
-        // A move, replacement, rewind or append requires resolving the ID
-        // again before using offsets, including another conflict check.
-      } finally {
-        if (this.pendingIndexes.get(file) === pending) this.pendingIndexes.delete(file);
-      }
+      const info = await this.sharedScan(this.pendingIndexes, file, file, sig, signal,
+        (current, pause) => this.scanMetadata(file, current, true, pause));
+      if (info && (!needOffsets || info.turnStarts)) return read(file, info);
     }
   }
 
   // One pass shared by the sidebar, pagination and Magic Context polling.
   // Keep only offsets and summaries, never parsed histories or tool results.
   private metadata(file: string, stat: fs.Stats, needOffsets = false): CachedSummaryInfo {
-    const scan = this.scanMetadata(file, stat, needOffsets);
-    let step = scan.next();
-    while (!step.done) step = scan.next();
-    return step.value;
+    return readSynchronously(this.scanMetadata(file, stat, needOffsets));
   }
 
   private *scanMetadata(
@@ -679,9 +712,7 @@ export class ReadOnlySessionIndexer {
     const inode = `${stat.dev}:${stat.ino}`;
     const cached = this.summaryCache.get(file);
     if (cached?.sig === sig && (!needOffsets || cached.turnStarts)) return cached;
-    const prev = cached?.turnStarts && cached.inode === inode && cached.sizeBytes < stat.size &&
-      cached.boundary?.at(-1) === 0x0a && cached.boundary.equals(readBoundary(file, cached.sizeBytes))
-      ? cached : undefined;
+    const prev = cached?.turnStarts && canExtend(file, cached, inode, stat.size) ? cached : undefined;
     const turnStarts = prev?.turnStarts ?? [];
     const result: CachedSummaryInfo = {
       id: path.basename(file, '.jsonl'), cwd: '', title: '', preview: '',
@@ -1215,14 +1246,63 @@ export class ReadOnlySessionIndexer {
   }
 
   readSessionPage(sessionId: string, opts?: PageOptions): SessionEntriesPage {
-    return this.pageFromFile(this.findSessionFile(sessionId), opts);
+    return readSynchronously(this.pageFromFile(this.findSessionFile(sessionId), opts));
   }
 
-  readSessionPageAsync(sessionId: string, opts?: PageOptions, signal?: AbortSignal) {
-    return this.withIndexedSession(sessionId, signal, true, (file, info) => this.pageFromFile(file, opts, info));
+  async readSessionPageAsync(sessionId: string, opts?: PageOptions, signal?: AbortSignal): Promise<SessionEntriesPage> {
+    let previous: PreviousPage | undefined;
+    for (let attempt = 0; ; attempt++) {
+      const page = await this.withIndexedSession(sessionId, signal, true, (file, info) => {
+        if (previous && (!info || file !== previous.file || !canExtend(file, previous.info, info.inode, info.sizeBytes))) {
+          previous = undefined;
+        }
+        if (!file || !info || opts?.rangesOnly || attempt >= 2) {
+          return readSynchronously(this.pageFromFile(file, opts, info, undefined, previous));
+        }
+        const key = JSON.stringify([file, opts?.firstTurn, opts?.beforeEntryIndex, opts?.afterEntryIndex,
+          opts?.tailTurns, opts?.maxEntries, !!opts?.compactToolResults]);
+        // A different session can trim the cached offsets while this page
+        // waits for a reader. Retain the array reference only for this read.
+        const snapshot = { ...info };
+        return this.sharedScan(this.pendingPages, key, file, info.sig, signal,
+          (_, pause) => this.pageFromFile(file, opts, snapshot, pause, previous),
+          stale => { previous = { file, info, page: stale }; });
+      });
+      if (page) return page;
+    }
   }
 
-  private pageFromFile(match: string | null, opts?: PageOptions, indexed?: CachedSummaryInfo): SessionEntriesPage {
+  private *pageEntries(
+    file: string, seek: TurnOffset | undefined, start: number, end: number, endOffset: number,
+    compact: boolean, pause?: () => boolean, previous?: PreviousPage
+  ): Generator<void, ParsedSessionEntry[]> {
+    let entries: ParsedSessionEntry[] = [];
+    let index = seek?.entry ?? 0;
+    let offset = seek?.offset ?? 0;
+    // Only a verified append to the same file can reach here with a
+    // previous page. Keep its records local to this request's retries.
+    if (previous && previous.page.startEntryIndex === start) {
+      if (previous.page.endEntryIndex === end) return previous.page.entries;
+      if (previous.page.endEntryIndex === previous.info.totalEntries && end > previous.info.totalEntries) {
+        entries = previous.page.entries.slice();
+        index = previous.info.totalEntries;
+        offset = previous.info.sizeBytes;
+      }
+    }
+    for (const { line, projected } of jsonlLines(file, offset, endOffset, { skipImages: compact })) {
+      if (pause?.()) yield;
+      const cursor = index++;
+      if (cursor < start) continue;
+      if (cursor >= end) break;
+      const parsed = projected ?? parseEntry(line);
+      if (parsed) entries.push(compact ? compactSessionEntry(parsed) : parsed);
+    }
+    return entries;
+  }
+
+  private *pageFromFile(
+    match: string | null, opts?: PageOptions, indexed?: CachedSummaryInfo, pause?: () => boolean, previous?: PreviousPage
+  ): Generator<void, SessionEntriesPage> {
     if (!match) {
       return {
         entries: [],
@@ -1322,16 +1402,8 @@ export class ReadOnlySessionIndexer {
           : lo > 0
             ? turnStarts[lo - 1]
             : undefined;
-      const entries: ParsedSessionEntry[] = [];
-      let index = seekTurn?.entry ?? 0;
-      const lines = opts?.rangesOnly ? [] : jsonlLines(match, seekTurn?.offset ?? 0, endOffset, { skipImages: compact });
-      for (const { line, projected } of lines) {
-        const curIdx = index++;
-        if (curIdx < rawStart) continue;
-        if (curIdx >= rawEnd) break;
-        const parsed = projected ?? parseEntry(line);
-        if (parsed) entries.push(compact ? compactSessionEntry(parsed) : parsed);
-      }
+      const entries = opts?.rangesOnly ? [] :
+        yield* this.pageEntries(match, seekTurn, rawStart, rawEnd, endOffset, compact, pause, previous);
 
       const turnRanges: Array<{ start: number; end: number; userEntryId?: string }> = [];
       for (let t = lo; t < endTurnIdx; t++) {
@@ -1393,14 +1465,8 @@ export class ReadOnlySessionIndexer {
 
     const start = chosenTurnIdx > 0 ? turnStarts[chosenTurnIdx] : undefined;
     const startEntryIndex = start?.entry ?? 0;
-    const entries: ParsedSessionEntry[] = [];
-    let index = startEntryIndex;
-    const lines = opts?.rangesOnly ? [] : jsonlLines(match, start?.offset ?? 0, endOffset, { skipImages: compact });
-    for (const { line, projected } of lines) {
-      if (index++ >= rawEnd) break;
-      const parsed = projected ?? parseEntry(line);
-      if (parsed) entries.push(compact ? compactSessionEntry(parsed) : parsed);
-    }
+    const entries = opts?.rangesOnly ? [] :
+      yield* this.pageEntries(match, start, startEntryIndex, rawEnd, endOffset, compact, pause, previous);
 
     const turnRanges: Array<{ start: number; end: number; userEntryId?: string }> = [];
     for (let t = chosenTurnIdx; t < lo; t++) {
@@ -1427,7 +1493,7 @@ export class ReadOnlySessionIndexer {
   }
 
   buildSessionTree(sessionId: string): SessionTreeResult {
-    return this.treeFromFile(sessionId, this.findSessionFile(sessionId));
+    return readSynchronously(this.treeFromFile(sessionId, this.findSessionFile(sessionId)));
   }
 
   async buildSessionTreeAsync(sessionId: string, signal?: AbortSignal, summaryOnly = false): Promise<SessionTreeResult> {
@@ -1438,11 +1504,18 @@ export class ReadOnlySessionIndexer {
         totalCompactions: info?.totalCompactions ?? 0
       }));
     }
-    const lookup = await this.lookup.forRead(sessionId, signal);
-    return this.treeFromFile(sessionId, this.checkedFile(sessionId, lookup));
+    for (let attempt = 0; ; attempt++) {
+      const lookup = await this.lookup.forRead(sessionId, signal);
+      const file = this.checkedFile(sessionId, lookup);
+      if (!file || attempt >= 2) return readSynchronously(this.treeFromFile(sessionId, file));
+      const sig = statSignature(fs.lstatSync(file));
+      const tree = await this.sharedScan(this.pendingTrees, file, file, sig, signal,
+        (_, pause) => this.treeFromFile(sessionId, file, pause));
+      if (tree) return tree;
+    }
   }
 
-  private treeFromFile(sessionId: string, match: string | null): SessionTreeResult {
+  private *treeFromFile(sessionId: string, match: string | null, pause?: () => boolean): Generator<void, SessionTreeResult> {
     if (!match) {
       return {
         sessionId,
@@ -1472,23 +1545,8 @@ export class ReadOnlySessionIndexer {
       // proceed to full read
     }
 
-    let prev: CachedTreeState | undefined;
-    if (
-      stat &&
-      cached &&
-      cached.sessionId === sessionId &&
-      cached.inode === inode &&
-      cached.sizeBytes < stat.size &&
-      cached.boundary?.at(-1) === 0x0a
-    ) {
-      try {
-        if (cached.boundary.equals(readBoundary(absPath, cached.sizeBytes))) {
-          prev = cached;
-        }
-      } catch {
-        prev = undefined;
-      }
-    }
+    const prev = stat && cached?.sessionId === sessionId && canExtend(absPath, cached, inode, stat.size)
+      ? cached : undefined;
 
     // Remove stale cache before mutating in place so partial reads never leak.
     this.treeCache.delete(absPath);
@@ -1536,7 +1594,12 @@ export class ReadOnlySessionIndexer {
 
     const readStart = prev?.sizeBytes ?? 0;
     const readEnd = stat ? stat.size : Infinity;
+    let beforePause: Buffer | undefined;
     for (const { line, projected } of jsonlLines(absPath, readStart, readEnd, { skipImages: true })) {
+      if (pause?.()) {
+        if (stat) beforePause ??= readBoundary(absPath, stat.size);
+        yield;
+      }
       const e = projected ?? parseEntry(line);
       if (!e) continue;
       const entryIdx = validEntries++;
@@ -1605,9 +1668,17 @@ export class ReadOnlySessionIndexer {
       truncated
     };
     if (sig && stat) {
+      // An append can extend this prefix after checking its original
+      // boundaries. Never overwrite a more recent tree or cache a rewrite.
+      if (beforePause) {
+        const current = fs.lstatSync(absPath, { throwIfNoEntry: false });
+        if (this.treeCache.has(absPath) || !current?.isFile() ||
+            (statSignature(current) !== sig && (current.size <= stat.size ||
+              current.ino !== stat.ino || current.dev !== stat.dev))) return result;
+      }
       let boundary: Buffer | undefined;
       try {
-        boundary = readBoundary(absPath, stat.size);
+        boundary = beforePause ?? readBoundary(absPath, stat.size);
       } catch {
         boundary = undefined;
       }

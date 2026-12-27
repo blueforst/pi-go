@@ -169,9 +169,10 @@ describe('Long session resource bounds', () => {
 
   // Advance the slice clock deterministically. Queue work after the file is
   // opened, not during the earlier (also asynchronous) directory lookup.
-  function duringFirstIndex(action: () => void) {
+  function duringFirstIndex(action: () => void, warm = false) {
     fs.writeFileSync(file, [header, ...Array.from({ length: 512 }, (_, i) => user('u' + i)), ''].join('\n'));
     expect(indexer.findSessionFile('s')).toBe(file);
+    if (warm) indexer.readSessionPage('s', { rangesOnly: true });
     let tick = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => (tick += 3));
     const open = fs.openSync;
@@ -192,6 +193,84 @@ describe('Long session resource bounds', () => {
       largeReads: () => reads.mock.calls.filter(args => Number(args.at(3)) > 8192).length
     };
   }
+
+  it.each(['forward', 'backward', 'tree'] as const)('can cancel an in-progress %s read with a warm index', async type => {
+    const controller = new AbortController();
+    const probe = duringFirstIndex(() => controller.abort(), true);
+    const read = (signal?: AbortSignal) => type === 'tree' ? indexer.buildSessionTreeAsync('s', signal)
+      : indexer.readSessionPageAsync('s', type === 'forward' ? { firstTurn: 1 } : {}, signal);
+    await expect(read(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    await probe.ran;
+    expect(probe.closed()).toBe(true);
+    expect(indexer['treeCache'].size).toBe(0);
+    const complete = await read();
+    expect('totalTurns' in complete ? complete.totalTurns : complete.usage.turnCount).toBe(512);
+  });
+
+  it.each(['forward', 'backward', 'tree'] as const)('discards stale %s data if a replacement changes the ID', async type => {
+    const probe = duringFirstIndex(() => {
+      fs.writeFileSync(file, [header.replace('"s"', '"other"'), user('unrelated'), ''].join('\n'));
+    }, true);
+    const result = await (type === 'tree' ? indexer.buildSessionTreeAsync('s')
+      : indexer.readSessionPageAsync('s', type === 'forward' ? { firstTurn: 1 } : {}));
+    await probe.ran;
+    expect('totalTurns' in result ? result.totalTurns : result.usage.turnCount).toBe(0);
+    expect(indexer.readSessionPage('other').entries.at(-1)?.id).toBe('unrelated');
+  });
+
+  it('shares only matching pages in flight and never retains response bodies between requests', async () => {
+    const probe = duringFirstIndex(() => {}, true);
+    const page = () => indexer.readSessionPageAsync('s', { tailTurns: 512, compactToolResults: true });
+    const [one, two, latest] = await Promise.all([page(), page(), indexer.readSessionPageAsync('s', { tailTurns: 1 })]);
+    await probe.ran;
+    expect(one.entries.at(-1)?.id).toBe('u511');
+    expect(two.entries).toEqual(one.entries);
+    expect(latest.entries).toHaveLength(1);
+    expect(probe.largeReads()).toBe(1);
+    await page();
+    expect(probe.largeReads()).toBe(2);
+  });
+
+  it.each(['latest', 'earlier', 'tree'] as const)('extends %s reads when more records arrive during a slice', async type => {
+    const probe = duringFirstIndex(() => fs.appendFileSync(file, user('new') + '\n'), true);
+    if (type === 'tree') {
+      const result = await indexer.buildSessionTreeAsync('s');
+      expect(result.usage.turnCount).toBe(513);
+      expect(result.nodes.at(-1)?.id).toBe('new');
+    } else {
+      const opts = type === 'earlier' ? { beforeEntryIndex: 420 } : {};
+      const result = await indexer.readSessionPageAsync('s', opts);
+      expect(result.totalTurns).toBe(513);
+      expect(result.entries.at(-1)?.id).toBe(type === 'earlier' ? 'u418' : 'new');
+      expect(result.hasNewer).toBe(type === 'earlier');
+    }
+    await probe.ran;
+    expect(probe.largeReads()).toBe(1);
+    expect(probe.closed()).toBe(true);
+  });
+
+  it('discards a completed prefix if the old tail was rewritten before an append', async () => {
+    const probe = duringFirstIndex(() => {
+      const text = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, text.replaceAll('u511', 'edit') + user('more') + '\n');
+    }, true);
+    const result = await indexer.readSessionPageAsync('s');
+    await probe.ran;
+    expect(result.entries.slice(-2).map(entry => entry.id)).toEqual(['edit', 'more']);
+  });
+
+  it('can finish queued page reads after the offset cache has been trimmed', async () => {
+    fs.writeFileSync(file, [header, user('one'), ''].join('\n'));
+    indexer.readSessionPage('s', { rangesOnly: true });
+    const scan = indexer['indexScans'];
+    const run = scan.run.bind(scan);
+    vi.spyOn(scan, 'run').mockImplementationOnce((open, signal) => {
+      indexer['summaryCache'].get(file)!.turnStarts = undefined;
+      return run(open, signal);
+    });
+    const result = await indexer.readSessionPageAsync('s', { tailTurns: 1 });
+    expect(result.entries.at(-1)?.id).toBe('one');
+  });
 
   it('shares a cold foreground index and includes an append made between slices in every result', async () => {
     const probe = duringFirstIndex(() => fs.appendFileSync(file, user('new') + '\n'));
