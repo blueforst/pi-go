@@ -11,6 +11,7 @@ import {
   unwrapRelayBinary,
   utf8ToBytes,
   wrapRelayBinary,
+  type IdentityKeyPair,
   type RelayServerToClientMessage,
   type RelayServerToHostMessage
 } from '@pi-go/protocol';
@@ -35,6 +36,17 @@ function nextJson<T>(ws: WebSocket): Promise<T> {
     ws.on('message', onMsg);
     ws.on('error', onErr);
   });
+}
+
+async function watchPresence(ws: WebSocket, device: IdentityKeyPair, hostIds: string[], discover = false) {
+  const challenge = nextJson<RelayServerToClientMessage>(ws);
+  ws.send(JSON.stringify({ type: 'client_presence_init', clientPubKey: device.publicKey, hostIds, discover }));
+  const reply = await challenge;
+  if (reply.type !== 'presence_challenge') throw new Error(`Expected presence challenge, got ${reply.type}`);
+  const signature = signB64(utf8ToBytes(`pigo-presence-v1|${reply.nonce}|${device.publicKey}`), device.privateKey);
+  const snapshot = nextJson<RelayServerToClientMessage>(ws);
+  ws.send(JSON.stringify({ type: 'client_presence_auth', signature }));
+  return snapshot;
 }
 
 function nextBinary(ws: WebSocket): Promise<Uint8Array> {
@@ -148,6 +160,45 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
       ws.once('error', reject);
     });
     expect(ping).toBe(true);
+  });
+
+  it('retires incomplete clients even with automatic pongs, keeping watchers and pending approvals', async () => {
+    relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret: 'test', heartbeatMs: 120 });
+    const { port } = await relay.start();
+    const base = `ws://127.0.0.1:${port}/ws/`;
+    const host = generateIdentityKeyPair();
+    const device = generateIdentityKeyPair();
+    const server = await openWs(base + 'host');
+    openSockets.push(server);
+    const registered = nextJson(server);
+    server.send(JSON.stringify({
+      type: 'host_register', hostId: host.id, hostName: 'fixture', hostSignPub: host.publicKey,
+      relaySecret: 'test', allowedClientPubKeys: []
+    }));
+    await registered;
+    const pending = await openWs(base + 'client');
+    openSockets.push(pending);
+    const connId = 'awaiting-user';
+    relay.shortCodes.register(host.id, 'link', 60, 2);
+    const { hello } = createClientHello({ connId, hostId: host.id, identity: device });
+    const incoming = nextJson(server);
+    pending.send(JSON.stringify({ type: 'client_pair_lookup', connId, codeHash: 'link', hello }));
+    expect(await incoming).toMatchObject({ type: 'client_connected', connId });
+
+    const watcher = await openWs(base + 'client');
+    const abandoned = await openWs(base + 'client');
+    openSockets.push(watcher, abandoned);
+    abandoned.send(JSON.stringify({ type: 'client_presence_init', clientPubKey: device.publicKey, hostIds: [host.id] }));
+    expect(await watchPresence(watcher, device, [host.id])).toEqual({ type: 'presence_snapshot', onlineHostIds: [] });
+    await vi.waitFor(() => expect(abandoned.readyState).toBe(WebSocket.CLOSED));
+    expect(pending.readyState).toBe(WebSocket.OPEN);
+    expect(watcher.readyState).toBe(WebSocket.OPEN);
+    expect(relay['clients'].size).toBe(2);
+
+    server.send(JSON.stringify({ type: 'relay_signal', connId, payload: { type: 'pair_rejected', reason: 'cancelled' } }));
+    await vi.waitFor(() => expect(pending.readyState).toBe(WebSocket.CLOSED));
+    expect(watcher.readyState).toBe(WebSocket.OPEN);
+    expect(relay['clients'].size).toBe(1);
   });
 
   it('drops only a backed-up receiver and continues relaying to the other client', async () => {
@@ -305,29 +356,14 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     // 2. Stranger probes same hostId -> sees empty onlineHostIds (zero info leak)
     const strangerWs = await openWs(`ws://127.0.0.1:${port}/ws/client`);
     openSockets.push(strangerWs);
-    const sChalP = nextJson<RelayServerToClientMessage>(strangerWs);
-    strangerWs.send(JSON.stringify({ type: 'client_presence_init', clientPubKey: strangerClient.publicKey, hostIds: [hostId.id] }));
-    const sChal = await sChalP;
-    expect(sChal.type).toBe('presence_challenge');
-    const sSnapP = nextJson<RelayServerToClientMessage>(strangerWs);
-    if (sChal.type === 'presence_challenge') {
-      const sig = signB64(utf8ToBytes(`pigo-presence-v1|${sChal.nonce}|${strangerClient.publicKey}`), strangerClient.privateKey);
-      strangerWs.send(JSON.stringify({ type: 'client_presence_auth', signature: sig }));
-    }
-    expect(await sSnapP).toEqual({ type: 'presence_snapshot', onlineHostIds: [] });
+    expect(await watchPresence(strangerWs, strangerClient, [hostId.id]))
+      .toEqual({ type: 'presence_snapshot', onlineHostIds: [] });
 
     // 3. Trusted returning device authenticates -> sees host online immediately
     const clientWs = await openWs(`ws://127.0.0.1:${port}/ws/client`);
     openSockets.push(clientWs);
-    const cChalP = nextJson<RelayServerToClientMessage>(clientWs);
-    clientWs.send(JSON.stringify({ type: 'client_presence_init', clientPubKey: trustedClient.publicKey, hostIds: [hostId.id] }));
-    const cChal = await cChalP;
-    const cSnapP = nextJson<RelayServerToClientMessage>(clientWs);
-    if (cChal.type === 'presence_challenge') {
-      const sig = signB64(utf8ToBytes(`pigo-presence-v1|${cChal.nonce}|${trustedClient.publicKey}`), trustedClient.privateKey);
-      clientWs.send(JSON.stringify({ type: 'client_presence_auth', signature: sig }));
-    }
-    expect(await cSnapP).toEqual({ type: 'presence_snapshot', onlineHostIds: [hostId.id] });
+    expect(await watchPresence(clientWs, trustedClient, [hostId.id]))
+      .toEqual({ type: 'presence_snapshot', onlineHostIds: [hostId.id] });
 
     // 4. End-to-end encrypted handshake + blind binary message roundtrip
     const connId = 'c-100';
@@ -385,13 +421,8 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     const watch = async () => {
       const ws = await openWs(base + 'client');
       openSockets.push(ws);
-      const challenge = nextJson<{ nonce: string }>(ws);
-      ws.send(JSON.stringify({ type: 'client_presence_init', clientPubKey: device.publicKey, hostIds: [], discover: true }));
-      const { nonce } = await challenge;
-      const signature = signB64(utf8ToBytes(`pigo-presence-v1|${nonce}|${device.publicKey}`), device.privateKey);
-      const snapshot = nextJson(ws);
-      ws.send(JSON.stringify({ type: 'client_presence_auth', signature }));
-      expect(await snapshot).toMatchObject({ type: 'presence_snapshot', onlineHostIds: [host.id] });
+      expect(await watchPresence(ws, device, [], true))
+        .toMatchObject({ type: 'presence_snapshot', onlineHostIds: [host.id] });
       const events: RelayServerToClientMessage[] = [];
       ws.on('message', data => events.push(JSON.parse(data.toString())));
       return { ws, events };

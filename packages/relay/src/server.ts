@@ -871,7 +871,6 @@ export class PiGoRelayServer {
   }
 
   private onClientSocket(ws: WebSocket, req: IncomingMessage): void {
-    monitorSocket(ws, this.opts.heartbeatMs);
     const ip =
       (req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim()) ||
       req.socket.remoteAddress ||
@@ -886,6 +885,14 @@ export class PiGoRelayServer {
       conns: new Map()
     };
     this.clients.add(client);
+    // Browsers answer pings even when the tab stalled before the handshake.
+    // Allow one heartbeat for setup. A pending pairing has a live route,
+    // and an authenticated watcher can wait for an offline Host indefinitely.
+    let incompleteChecks = 0;
+    monitorSocket(ws, this.opts.heartbeatMs, () => {
+      incompleteChecks = client.authenticated || client.conns.size ? 0 : incompleteChecks + 1;
+      return incompleteChecks < 2;
+    });
 
     ws.on('message', (raw, isBinary) => {
       if (ws.readyState !== WebSocket.OPEN) return;
