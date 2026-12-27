@@ -105,7 +105,7 @@ interface PendingAssembly {
   total: number;
   received: number;
   parts: Array<Uint8Array | undefined>;
-  createdAt: number;
+  lastProgressAt: number;
 }
 
 export class ChunkReassembler {
@@ -117,17 +117,18 @@ export class ChunkReassembler {
   }
 
   push(msgId: number, chunkIndex: number, chunkTotal: number, plaintext: Uint8Array): Uint8Array | null {
-    if (chunkTotal === 1) {
-      return plaintext;
-    }
-    this.pruneExpired();
+    if (chunkTotal === 1 && !this.pending.size) return plaintext;
+    const now = Date.now();
+    // Even a one-frame heartbeat should release an abandoned transfer.
+    this.pruneExpired(now);
+    if (chunkTotal === 1) return plaintext;
     let entry = this.pending.get(msgId);
     if (!entry) {
       entry = {
         total: chunkTotal,
         received: 0,
         parts: new Array<Uint8Array | undefined>(chunkTotal),
-        createdAt: Date.now()
+        lastProgressAt: now
       };
       this.pending.set(msgId, entry);
     }
@@ -138,6 +139,9 @@ export class ChunkReassembler {
     if (!entry.parts[chunkIndex]) {
       entry.parts[chunkIndex] = plaintext;
       entry.received += 1;
+      // A slow link can take longer than one timeout to deliver a page.
+      // Only a new part extends the idle window.
+      entry.lastProgressAt = now;
     }
     if (entry.received === entry.total) {
       this.pending.delete(msgId);
@@ -146,10 +150,9 @@ export class ChunkReassembler {
     return null;
   }
 
-  private pruneExpired(): void {
-    const now = Date.now();
+  private pruneExpired(now: number): void {
     for (const [id, item] of this.pending) {
-      if (now - item.createdAt > this.ttlMs) {
+      if (now - item.lastProgressAt > this.ttlMs) {
         this.pending.delete(id);
       }
     }

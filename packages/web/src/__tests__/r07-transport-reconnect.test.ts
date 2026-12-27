@@ -708,6 +708,91 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     }
   });
 
+  describe('slow, multi-frame history', () => {
+    let transport: PiGoTransport;
+    let socket: FakeRelaySocket;
+    let channel: E2EEChannel;
+    const requests: ClientRpcRequest[] = [];
+    const read = { method: 'sessions.get', params: { sessionId: 'slow' } } as const;
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+      transport = new PiGoTransport();
+      const host = generateIdentityKeyPair();
+      const channels = new Map<string, E2EEChannel>();
+      requests.length = 0;
+      FakeRelaySocket.hosts.set(host.id, {
+        identity: host, online: true, channels,
+        rpcHandler: req => { requests.push(req); return 'hang'; }
+      });
+      await transport.connectTrustedViaRelay({
+        relayUrl: 'ws://relay.test', hostId: host.id, expectedHostSignPub: host.publicKey,
+        identity: generateIdentityKeyPair(), watchedHostIds: [host.id], callbacks: {}
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      socket = FakeRelaySocket.instances[0]!;
+      channel = [...channels.values()][0]!;
+    });
+
+    afterEach(() => {
+      transport.disconnect();
+      vi.useRealTimers();
+    });
+
+    function reply(req: ClientRpcRequest, data: string) {
+      return channel.encryptJson({ type: 'rpc_response', id: req.id, ok: true, data })
+        .map(frame => wrapRelayBinary(channel.connId, frame));
+    }
+
+    it('allows the page and queued probe to finish, keeping write and explicit deadlines', async () => {
+      const page = transport.rpc(read);
+      const write = transport.rpc({ method: 'sessions.rename', params: { sessionId: 'slow', title: 'new' } }).catch(e => e);
+      const strict = transport.rpc(read, { timeoutMs: 10_000 }).catch(e => e);
+      const content = 'x'.repeat(1_600_000);
+      for (const frame of reply(requests[0]!, content)) {
+        await vi.advanceTimersByTimeAsync(5600);
+        socket.emitBinary(frame);
+      }
+      expect(await strict).toMatchObject({ message: expect.stringContaining('10000ms') });
+      expect(await write).toMatchObject({ message: expect.stringContaining('30000ms') });
+      expect(await page).toBe(content);
+      const probes = requests.filter(r => r.method === 'host.info');
+      expect(probes).toHaveLength(1);
+      socket.emitBinary(reply(probes[0]!, 'ok')[0]!);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(transport.pendingCount).toBe(0);
+      expect(transport.isConnected).toBe(true);
+      expect(FakeRelaySocket.instances).toHaveLength(1);
+    });
+
+    it('reconnects after fragments stop, without replaying the stalled request', async () => {
+      const page = transport.rpc(read).catch(e => e);
+      transport.checkConnection();
+      await vi.advanceTimersByTimeAsync(6000);
+      socket.emitBinary(reply(requests[0]!, 'x'.repeat(300_000))[0]!);
+      await vi.advanceTimersByTimeAsync(7999);
+      expect(transport.isConnected).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await page).toMatchObject({ message: expect.stringContaining('无响应') });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(FakeRelaySocket.instances).toHaveLength(2);
+      expect(requests.filter(r => r.method === 'sessions.get')).toHaveLength(1);
+      expect(transport.pendingCount).toBe(0);
+    });
+
+    it('bounds the wait even with continuous progress on an unrelated response', async () => {
+      const page = transport.rpc(read).catch(e => e);
+      void transport.rpc({ method: 'sessions.list' }).catch(() => {});
+      const frames = reply(requests[1]!, 'x'.repeat(6_000_000));
+      for (let i = 0; i < 23; i++) {
+        await vi.advanceTimersByTimeAsync(5000);
+        socket.emitBinary(frames[i]!);
+      }
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await page).toMatchObject({ message: expect.stringContaining('120000ms') });
+    });
+  });
+
   it('probes a silent link once on resume and reconnects as a trusted client after pairing', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const host = generateIdentityKeyPair();

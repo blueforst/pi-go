@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   acceptClientHello,
+  ChunkReassembler,
   compareSemver,
   completeClientHandshake,
   createClientHello,
@@ -104,6 +105,27 @@ describe('@pi-go/protocol E2EE & framing', () => {
       assembled = hostCh.decryptJson<{ diff: string }>(f);
     }
     expect(assembled?.diff.length).toBe(600_000);
+  });
+
+  it('keeps progressing transfers across the idle limit and reclaims abandoned parts on small messages', () => {
+    let now = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const reader = new ChunkReassembler(30_000);
+    const data = Uint8Array.of(1);
+    try {
+      expect(reader.push(1, 0, 3, data)).toBeNull();
+      expect(reader.push(2, 0, 3, data)).toBeNull();
+      now += 20_000;
+      expect(reader.push(1, 1, 3, Uint8Array.of(2))).toBeNull();
+      expect(reader.push(2, 0, 3, data)).toBeNull(); // duplicate
+      now += 20_000;
+      expect(reader.push(3, 0, 1, data)).toBe(data);
+      expect(reader['pending'].has(2)).toBe(false);
+      expect(reader.push(1, 2, 3, Uint8Array.of(3))).toEqual(Uint8Array.of(1, 2, 3));
+      expect(reader['pending'].size).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('generates and hashes Crockford Base32 8-char short codes consistently', () => {

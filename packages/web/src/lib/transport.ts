@@ -53,6 +53,8 @@ interface TrustedRelayParams {
 
 type RpcRequest = ClientRpcRequest extends infer U ? (U extends ClientRpcRequest ? Omit<U, 'id'> : never) : never;
 
+const MAX_TRANSFER_WAIT_MS = 120_000;
+
 interface PendingRpcEntry {
   resolve: (data: unknown) => void;
   reject: (err: Error) => void;
@@ -100,6 +102,7 @@ export class PiGoTransport {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private healthTimer: ReturnType<typeof setTimeout> | null = null;
   private probing: E2EEChannel | null = null;
+  private lastFragmentAt = 0;
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly defaultRpcTimeoutMs: number;
   private readonly handshakeTimeoutMs: number;
@@ -223,7 +226,7 @@ export class PiGoTransport {
     const channel = this.channel;
     if (this.probing === channel) return;
     this.probing = channel;
-    void this.rpc({ method: 'host.info' }, { timeoutMs: 8_000 })
+    void this.request({ method: 'host.info' }, { timeoutMs: 8_000, waitForFragments: true })
       .then(() => {
         if (this.channel === channel) this.watchConnection();
       })
@@ -271,6 +274,7 @@ export class PiGoTransport {
 
   private ready(hostId: string, pub: string, callbacks: TransportCallbacks): void {
     this.clearHandshakeTimer();
+    this.lastFragmentAt = 0;
     this.handshakeInFlight = false;
     this.retryCount = 0;
     this.setState('ready', callbacks);
@@ -846,24 +850,40 @@ export class PiGoTransport {
     return this.request<T>(req, opts);
   }
 
-  private async request<T>(req: RpcRequest, opts?: { timeoutMs?: number }): Promise<T> {
+  private async request<T>(req: RpcRequest, opts?: { timeoutMs?: number; waitForFragments?: boolean }): Promise<T> {
     if (!this.ws || !this.channel) throw new Error('Not connected to a host');
     const id = `r-${this.rpcSeq++}`;
     const full = { ...req, id } as ClientRpcRequest;
     const frames = this.channel.encryptJson(full);
     const timeoutMs = opts?.timeoutMs ?? this.defaultRpcTimeoutMs;
+    const method = req.method;
+    const history = method === 'sessions.get' || method === 'sessions.list' || method === 'sessions.tree';
+    const waitForFragments = opts?.waitForFragments || (history && opts?.timeoutMs === undefined);
     const ws = this.ws;
 
     return new Promise<T>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       if (timeoutMs > 0) {
-        timer = setTimeout(() => {
+        const started = performance.now();
+        const expire = () => {
           const entry = this.pending.get(id);
-          if (entry) {
-            this.pending.delete(id);
-            entry.reject(new DeliveryUnknownError(`RPC 请求超时 (${req.method}, ${timeoutMs}ms)`));
+          if (!entry) return;
+          // A large reply can keep the probe queued behind it. The RPC id
+          // isn't visible until assembly, so only extend probes and history
+          // reads, never writes. Even unrelated transfers cannot wait forever.
+          const now = performance.now();
+          if (waitForFragments && this.lastFragmentAt > started) {
+            const remaining = Math.min(this.lastFragmentAt + timeoutMs, started + MAX_TRANSFER_WAIT_MS) - now;
+            if (remaining > 0) {
+              entry.timer = setTimeout(expire, Math.ceil(remaining));
+              return;
+            }
           }
-        }, timeoutMs);
+          this.pending.delete(id);
+          const elapsed = Math.max(timeoutMs, Math.round(now - started));
+          entry.reject(new DeliveryUnknownError(`RPC 请求超时 (${method}, ${elapsed}ms)`));
+        };
+        timer = setTimeout(expire, timeoutMs);
       }
 
       this.pending.set(id, { resolve: resolve as (d: unknown) => void, reject, timer });
@@ -889,7 +909,11 @@ export class PiGoTransport {
     try {
       const e2eeFrame = this.viaRelay ? unwrapRelayBinary(raw).e2eeFrame : raw;
       const msg = this.channel.decryptJson<HostRpcMessage>(e2eeFrame);
-      if (!msg) return;
+      if (!msg) {
+        // Only successfully decrypted partial frames count as progress.
+        this.lastFragmentAt = performance.now();
+        return;
+      }
       if (msg.type === 'rpc_response') {
         const p = this.pending.get(msg.id);
         if (p) {
