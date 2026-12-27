@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TestCleanup } from './helpers/cleanup.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { SessionPool } from '../session-pool.js';
@@ -94,6 +94,42 @@ describe('R06: never fall back to mock responses after Pi exit, missing binary, 
     await new Promise((r) => setTimeout(r, 50));
     expect(pool.hasWorker(id)).toBe(false);
     expect(fs.readFileSync(file, 'utf8')).toBe(beforeContent);
+  });
+
+  it('retires only the worker with oversized output and keeps the file and other RPCs usable', async () => {
+    const root = makeTempDir('pigo-oversize-');
+    cleanups.removeDirectories(root);
+    const piCommand = path.join(root, 'oversize.mjs');
+    fs.writeFileSync(piCommand, `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, type } = JSON.parse(line);
+  if (type === 'prompt') process.stdout.write('{"type":"custom","text":"' + 'x'.repeat(2 ** 21));
+  else console.log(JSON.stringify({ type: 'response', id, success: true, data: { pid: process.pid } }));
+});
+`, { mode: 0o755 });
+    const indexer = new ReadOnlySessionIndexer(path.join(root, 'sessions'));
+    const errors: string[] = [];
+    const pool = new SessionPool({
+      indexer, piCommand, forceMock: false, maxWorkers: 2,
+      onEvent: (id, { event }) => { if (event.type === 'agent_error') errors.push(id); }
+    });
+    cleanups.push(() => pool.stopAll());
+    vi.stubEnv('PI_GO_MAX_EVENT_MB', '1');
+    try {
+      const ok = pool.ensureWorker('other', root, { create: true });
+      const noisy = pool.ensureWorker('noisy', root, { create: true });
+      const before = fs.readFileSync(noisy.sessionFile);
+      const closed = once(noisy.proc!, 'close');
+      await expect(pool.sendRpc('noisy', root, { type: 'prompt', message: 'test' })).rejects.toThrow('PI_EVENT_TOO_LARGE');
+      await closed;
+      expect(errors).toEqual(['noisy']);
+      expect(fs.readFileSync(noisy.sessionFile)).toEqual(before);
+      await expect(pool.sendRpc('other', root, { type: 'get_state' })).resolves.toEqual({ pid: ok.proc!.pid });
+      await expect(pool.sendRpc('noisy', root, { type: 'get_state' })).resolves.toMatchObject({ pid: expect.any(Number) });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([false, true])('drains a final Pi response without a newline before removing the worker (truncated=%s)', async truncated => {

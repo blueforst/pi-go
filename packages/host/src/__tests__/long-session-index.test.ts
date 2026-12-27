@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { COMPACT_PAGE_INPUT_BYTES, LineSplitter0x0A, ReadOnlySessionIndexer } from '../jsonl-indexer.js';
+import { liveEventSplitter } from '../jsonl-lines.js';
 import { EventRingBuffer } from '../ring-buffer.js';
 import { SessionPool } from '../session-pool.js';
 
@@ -21,6 +22,7 @@ describe('Long session resource bounds', () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -682,6 +684,47 @@ describe('Long session resource bounds', () => {
     expect(JSON.stringify(page.entries)).toContain('image/png');
     expect(JSON.stringify(indexer.readSessionEntries('s-img'))).toContain('small-image-1');
     expect(Buffer.byteLength(JSON.stringify(page.entries))).toBeLessThan(2048);
+  });
+
+  it('drops unframed extension logs across chunks without treating embedded objects as events', () => {
+    const pipe = liveEventSplitter();
+    const line = JSON.stringify({ type: 'message_delta', delta: '🐈\u2028你好\u2029' });
+    const bytes = Buffer.from(' \t诊断输出 ' + line + '\r\n[{}]\n \t' + line + '\r\n' + line);
+    const output = [...bytes].flatMap(b => pipe.push(Buffer.of(b)));
+    expect([...output, ...pipe.flush()]).toEqual([line, line]);
+    vi.stubEnv('PI_GO_MAX_EVENT_MB', '1');
+    const diagnostics = liveEventSplitter();
+    diagnostics.push(Buffer.from('progress: '));
+    for (let i = 0; i < 64; i++) diagnostics.push(Buffer.alloc(32768, 65));
+    expect(diagnostics.push(Buffer.from(line + '\n' + line + '\n'))).toEqual([line]);
+    expect(diagnostics.flush()).toEqual([]);
+  });
+
+  it('bounds incomplete live objects while accepting exact limits and large verified images', () => {
+    vi.stubEnv('PI_GO_MAX_EVENT_MB', '1');
+    const limit = 1024 * 1024;
+    const text = '{"type":"event","value":"';
+    const exact = text + 'a'.repeat(limit - text.length - 2) + '"}';
+    const stream = liveEventSplitter();
+    stream.push(Buffer.from(exact));
+    expect(stream.flush()).toEqual([exact]);
+    stream.push(Buffer.from(exact + '\r'));
+    expect(stream.push(Buffer.from('\n'))).toEqual([exact]);
+    const partial = liveEventSplitter();
+    expect(() => partial.push(Buffer.from(text + 'x'.repeat(limit + 65536)))).toThrow('PI_EVENT_TOO_LARGE');
+    expect(() => liveEventSplitter().push(Buffer.from(exact + ' \n'))).toThrow('PI_EVENT_TOO_LARGE');
+    const data = 'a'.repeat(limit * 2);
+    const image = JSON.stringify({ type: 'message_end', message: { role: 'user', content: [{ type: 'image', data }] } });
+    const next = '{"type":"agent_settled"}';
+    const frames = stream.push(Buffer.from(image + '\n' + next + '\n'));
+    expect(frames[0]).toMatchObject({ type: 'message_end', message: { content: [{ data: { length: data.length } }] } });
+    expect(JSON.stringify(frames).length).toBeLessThan(500);
+    expect(frames[1]).toBe(next);
+    // Never replace arbitrary tool metadata or RPC data with an image placeholder.
+    const response = Buffer.from(JSON.stringify({ type: 'response', data }));
+    const rpc = liveEventSplitter();
+    rpc.push(response);
+    expect(() => rpc.flush()).toThrow('PI_EVENT_TOO_LARGE');
   });
 
   it('projects images in live Pi events while preserving raw RPC responses and other events on the same pipe', () => {

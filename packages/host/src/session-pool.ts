@@ -17,7 +17,7 @@ import {
   SessionNotFoundError,
   SessionReadError
 } from './jsonl-indexer.js';
-import { jsonlLines, liveEventSplitter, parseEntry } from './jsonl-lines.js';
+import { jsonlLines, liveEventSplitter, parseEntry, PiEventTooLargeError } from './jsonl-lines.js';
 import {
   buildCtxStatusResult,
   isMagicContextInstalled,
@@ -857,19 +857,24 @@ export class SessionPool {
       proc.stdin.on('error', (err) => {
         this.failAndRemoveWorker(worker, `PI_PIPE_ERROR: Pi 标准输入管道断开 (${err.message})`, { emitError: true });
       });
-      proc.stdout.on('data', (chunk: Buffer) => {
+      const consume = (chunk?: Buffer) => {
         if (worker.terminated) return;
-        for (const line of worker.splitter.push(chunk)) {
-          this.handleWorkerLine(worker, line);
+        try {
+          const frames = chunk ? worker.splitter.push(chunk) : worker.splitter.flush();
+          for (const line of frames) this.handleWorkerLine(worker, line);
+        } catch (error) {
+          const detail = error instanceof PiEventTooLargeError ? error.message : 'PI_PIPE_ERROR: 无法处理 Pi 输出，已停止该会话进程';
+          this.failAndRemoveWorker(worker, detail, { emitError: true });
         }
-      });
+      };
+      proc.stdout.on('data', consume);
       // Either the process or its output pipe can close first. Give the
       // other side a chance to finish, including any final stderr message.
       let drain: NodeJS.Timeout | undefined;
       const outputEnded = () => {
         if (worker.terminated) return;
-        for (const line of worker.splitter.flush()) this.handleWorkerLine(worker, line);
-        if (drain || !canSend(proc)) return;
+        consume();
+        if (worker.terminated || drain || !canSend(proc)) return;
         // A pending extension dialog suppresses normal health checks, but
         // even a running process cannot answer after stdout reaches EOF.
         drain = setTimeout(() => {

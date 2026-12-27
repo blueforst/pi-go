@@ -4,6 +4,16 @@ import { ImageBlocks } from './jsonl-images.js';
 interface LinePreview<T> {
   push(chunk: Buffer): void;
   finish(part?: Buffer): T | undefined;
+  readonly projectedBytes?: number;
+}
+
+const PIPE_BLOCK_BYTES = 16 * 1024;
+const MIB = 1024 * 1024;
+
+export class PiEventTooLargeError extends Error {
+  constructor(max: number) {
+    super(`PI_EVENT_TOO_LARGE: Pi 单条输出超过 ${max / MIB} MiB，已停止该会话进程。请核对会话历史并减少输出后重试`);
+  }
 }
 
 /**
@@ -13,34 +23,99 @@ interface LinePreview<T> {
 export class LineSplitter0x0A<T = never> {
   private fragments: Buffer[] = [];
   private preview?: LinePreview<T>;
+  private skipping = false;
+  private rawBytes = 0;
+  private carry?: Buffer;
+  private used = 0;
 
-  constructor(private readonly createPreview?: () => LinePreview<T>) {}
+  constructor(private readonly createPreview?: () => LinePreview<T>, private readonly objectLimit?: number) {}
+
+  // Extensions sometimes print progress without a newline. Live Pi frames
+  // are JSON objects. Never resync in the middle of a diagnostic, even when
+  // a log contains a JSON-looking suffix. Raw JSONL readers keep all lines.
+  private piece(part: Buffer): Buffer | undefined {
+    if (!this.objectLimit || this.rawBytes || this.used) return part;
+    if (this.skipping) return;
+    let i = 0;
+    while (part[i] === 0x20 || part[i] === 0x09 || part[i] === 0x0d) i++;
+    if (i === part.length) return;
+    if (part[i] !== 0x7b) {
+      this.skipping = true;
+      return;
+    }
+    return i ? part.subarray(i) : part;
+  }
 
   push(chunk: Buffer): (T | string)[] {
     const lines: (T | string)[] = [];
     let start = 0;
     for (let end = chunk.indexOf(0x0a); end !== -1; end = chunk.indexOf(0x0a, start)) {
-      const part = chunk.subarray(start, end);
-      const line = this.fragments.length ? this.finish(part) : decodeLine(part);
-      if (line) lines.push(line);
+      const part = this.piece(chunk.subarray(start, end));
+      if (part) {
+        const split = this.rawBytes || this.used || (this.objectLimit && part.length > this.objectLimit);
+        const line = split ? this.finish(part) : decodeLine(part);
+        if (line) lines.push(line);
+      }
+      this.skipping = false;
       start = end + 1;
     }
-    // Never repeatedly concatenate an unfinished multi-MB line with every pipe chunk.
     if (start < chunk.length) {
-      const fragment = Buffer.from(chunk.subarray(start));
-      this.fragments.push(fragment);
-      if (this.createPreview) (this.preview ??= this.createPreview()).push(fragment);
+      const tail = this.piece(chunk.subarray(start));
+      if (tail) this.append(tail);
     }
     return lines;
   }
 
+  private addBlock(block: Buffer): void {
+    this.rawBytes += block.length;
+    if (this.createPreview) (this.preview ??= this.createPreview()).push(block);
+    if (!this.objectLimit || this.rawBytes <= this.objectLimit) this.fragments.push(block);
+    else {
+      // Only the compact image projection can still fit. Do not retain
+      // the original base64 or ever return a partial fallback string.
+      this.fragments.length = 0;
+      if ((this.preview?.projectedBytes ?? this.rawBytes) > this.objectLimit) throw new PiEventTooLargeError(this.objectLimit);
+    }
+  }
+
+  private append(chunk: Buffer): void {
+    if (!this.objectLimit) return this.addBlock(Buffer.from(chunk));
+    // Bound allocation overhead even for a pipe delivering one byte at a time.
+    let offset = 0;
+    while (offset < chunk.length) {
+      const block = this.carry ??= Buffer.allocUnsafe(PIPE_BLOCK_BYTES);
+      const n = chunk.copy(block, this.used, offset, offset + block.length - this.used);
+      offset += n;
+      this.used += n;
+      if (this.used === block.length) {
+        this.carry = undefined;
+        this.used = 0;
+        this.addBlock(block);
+      }
+    }
+  }
+
   private finish(part?: Buffer): string | T {
+    if (this.objectLimit) {
+      if (part) this.append(part);
+      part = this.carry?.subarray(0, this.used);
+      this.used = 0;
+      // A trailing CR can arrive separately from LF on Windows. It is
+      // part of the delimiter, including for an object exactly at the cap.
+      if (part?.at(-1) === 0x0d) part = part.subarray(0, -1);
+      if ((this.preview?.projectedBytes ?? this.rawBytes) + (part?.length ?? 0) > this.objectLimit) {
+        throw new PiEventTooLargeError(this.objectLimit);
+      }
+    }
     const preview = this.preview?.finish(part);
     this.preview = undefined;
+    const bytes = this.rawBytes + (part?.length ?? 0);
+    this.rawBytes = 0;
     if (preview !== undefined) {
       this.fragments = [];
       return preview;
     }
+    if (this.objectLimit && bytes > this.objectLimit) throw new PiEventTooLargeError(this.objectLimit);
     if (part) this.fragments.push(part);
     const line = decodeLine(this.fragments.length === 1 ? this.fragments[0]! : Buffer.concat(this.fragments));
     this.fragments = [];
@@ -48,20 +123,29 @@ export class LineSplitter0x0A<T = never> {
   }
 
   flush(): (string | T)[] {
-    if (!this.fragments.length) return [];
+    this.skipping = false;
+    if (!this.rawBytes && !this.used) return [];
     const line = this.finish();
     return line ? [line] : [];
   }
 }
 
 // A pipe cannot be re-read. Share its original buffers with the preview
-// until the event is verified, then release them before dispatching it.
+// until the event is verified or only the image projection can still fit.
 export function liveEventSplitter() {
+  const configured = Number(process.env.PI_GO_MAX_EVENT_MB);
+  const limit = Number.isInteger(configured) && configured >= 1 && configured <= 256 ? configured : 64;
   return new LineSplitter0x0A<Record<string, unknown>>(() => {
     const blocks = new ImageBlocks();
     const parts: Buffer[] = [];
+    let projectedBytes = 0;
     return {
-      push(chunk) { blocks.push(parts, chunk, false); },
+      get projectedBytes() { return projectedBytes; },
+      push(chunk) {
+        const before = parts.length;
+        blocks.push(parts, chunk, false);
+        if (parts.length !== before) projectedBytes += parts.at(-1)!.length;
+      },
       finish(part) {
         if (!blocks.changed) return;
         if (part) parts.push(part);
@@ -69,7 +153,7 @@ export function liveEventSplitter() {
         return event && blocks.restoreEvent(event) ? event : undefined;
       }
     };
-  });
+  }, limit * MIB);
 }
 
 function decodeLine(bytes: Buffer): string {
