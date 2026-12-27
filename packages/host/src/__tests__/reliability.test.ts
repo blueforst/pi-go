@@ -247,4 +247,114 @@ process.stdin.once('data', () => {
       pool.stopAll();
     }
   });
+
+  describe('when Pi answers health checks but loses the original reply', () => {
+    const idle = { isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
+    const interval = 50 + 25;
+
+    function setup() {
+      vi.useFakeTimers();
+      const pool = new SessionPool({
+        indexer: new ReadOnlySessionIndexer(path.join(root, 'sessions')),
+        forceMock: true, rpcIdleMs: 50, probeMs: 25, maxWorkers: 1, onEvent() {}
+      });
+      const worker = pool.ensureWorker('test', root, { create: true });
+      const receive = (event: Record<string, unknown>) => pool['handleWorkerLine'](worker, event);
+      const health = vi.fn((): unknown => idle);
+      const commands: string[] = [];
+      const write = (line: string) => {
+        const { type, id } = JSON.parse(line);
+        commands.push(type);
+        if (id.startsWith('health-')) {
+          receive({ type: 'response', command: type, id, success: true, data: health() });
+        }
+      };
+      const proc = Object.assign(new EventEmitter(), {
+        exitCode: null, signalCode: null, stdin: { write, end: vi.fn() }, kill: vi.fn()
+      });
+      worker.proc = proc as unknown as NonNullable<typeof worker.proc>;
+      worker.mockMode = false;
+      const send = (type: string) => pool.sendRpc('test', root, { type }).catch((err: Error) => err.message);
+      const close = async () => {
+        const done = pool.stopAll();
+        proc.emit('exit');
+        await done;
+        vi.useRealTimers();
+      };
+      return { pool, worker, health, commands, send, receive, close };
+    }
+
+    it('reclaims a stalled model change without replaying it, keeping the old file locked until exit', async () => {
+      const { pool, worker, send, commands, close } = setup();
+      try {
+        const result = send('set_model');
+        await vi.advanceTimersByTimeAsync(interval * 3 - 1);
+        expect(worker.terminated).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(commands).toEqual(['set_model', 'get_state', 'get_state', 'get_state']);
+        expect(worker.terminated).toBe(true);
+        expect(await result).toContain('PI_WORKER_TIMEOUT');
+        expect(worker.pendingRpc.size).toBe(0);
+        expect(pool.isStoppingForFileChange('test')).toBe(true);
+        expect(pool.ensureWorker('other', root, { create: true }).sessionId).toBe('other');
+      } finally {
+        await close();
+      }
+    });
+
+    it('does not reuse the long streaming grace period after the agent settles', async () => {
+      const { health, receive, send, close } = setup();
+      try {
+        receive({ type: 'agent_start' });
+        await vi.advanceTimersByTimeAsync(interval);
+        expect(health).not.toHaveBeenCalled();
+        receive({ type: 'agent_settled' });
+        void send('get_state');
+        await vi.advanceTimersByTimeAsync(interval);
+        expect(health).toHaveBeenCalledOnce();
+      } finally {
+        await close();
+      }
+    });
+
+    it('requires consecutive, complete idle states and accepts a result in the final probe window', async () => {
+      const { worker, health, send, receive, close } = setup();
+      try {
+        const result = send('set_session_name');
+        for (const state of [{}, { ...idle, isStreaming: true }, { ...idle, isCompacting: true },
+          { ...idle, pendingMessageCount: 1 }]) {
+          await vi.advanceTimersByTimeAsync(interval * 2);
+          health.mockReturnValueOnce(state);
+          await vi.advanceTimersByTimeAsync(interval);
+        }
+        await vi.advanceTimersByTimeAsync(interval * 3 - 1);
+        expect(health).toHaveBeenCalledTimes(15);
+        receive({ type: 'response', command: 'set_session_name', id: 'rpc-1', success: true, data: 'done' });
+        await vi.advanceTimersByTimeAsync(interval * 4);
+        expect(await result).toBe('done');
+        expect(worker.terminated).toBe(false);
+      } finally {
+        await close();
+      }
+    });
+
+    it.each(['prompt', 'compact', 'agent_start', 'extension_ui_request'])(
+      'protects a concurrent %s even when Pi reports an empty queue', async type => {
+        const { worker, health, send, receive, close } = setup();
+        try {
+          void send('get_state');
+          await vi.advanceTimersByTimeAsync(interval * 3 - 1);
+          if (type === 'prompt' || type === 'compact') void send(type);
+          else receive({ type, id: 'dialog', method: 'confirm' });
+          await vi.advanceTimersByTimeAsync(type === 'agent_start' || type === 'compact' ? 500_000 : interval * 6);
+          expect(worker.terminated).toBe(false);
+          expect(worker.pendingRpc.has('rpc-1')).toBe(true);
+          if (type === 'extension_ui_request') expect(health).toHaveBeenCalledTimes(3);
+          else expect(health.mock.calls.length).toBeGreaterThan(5);
+        } finally {
+          await close();
+        }
+      }
+    );
+  });
 });

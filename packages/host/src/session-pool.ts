@@ -37,12 +37,24 @@ export interface ExtensionUiDialogRequest {
 
 const DIALOG_UI_METHODS = new Set<string>(['select', 'confirm', 'input', 'editor']);
 const PIPE_DRAIN_MS = 500;
+// Only these calls should finish while Pi is idle. A prompt can still be
+// inside an extension, even if get_state reports no active model or queue.
+const CONTROL_RPCS = new Set([
+  'get_state', 'get_fork_messages', 'set_model', 'set_thinking_level', 'set_session_name'
+]);
+const IDLE_CONTROL_PROBES = 3;
 
 interface PendingUiEntry {
   kind: ExtensionUiDialogKind;
   payload: Record<string, unknown>;
   createdAt: number;
   timeoutTimer?: ReturnType<typeof setTimeout>;
+}
+
+interface PendingRpc {
+  control?: boolean;
+  resolve: (data: unknown) => void;
+  reject: (err: Error) => void;
 }
 
 function canSend(proc: ChildProcessWithoutNullStreams | null): proc is ChildProcessWithoutNullStreams {
@@ -64,6 +76,8 @@ interface WorkerEntry {
   createdAt: string;
   proc: ChildProcessWithoutNullStreams | null;
   watchdog?: ReturnType<typeof setTimeout>;
+  healthProbe?: { id: string; idle: boolean };
+  idleControlProbes: number;
   writing?: Promise<void>;
   compacting?: boolean;
   lastProgressAt?: number;
@@ -75,7 +89,7 @@ interface WorkerEntry {
   lastActiveAt: number;
   lastMagicStatusLine?: string;
   lastCtxStatusNotify?: { text: string; level?: 'info' | 'warning' | 'error'; receivedAt: number };
-  pendingRpc: Map<string, { resolve: (data: unknown) => void; reject: (err: Error) => void }>;
+  pendingRpc: Map<string, PendingRpc>;
   pendingUiRequests: Map<string, PendingUiEntry>;
   rpcSeq: number;
 }
@@ -592,6 +606,7 @@ export class SessionPool {
       sessionFile,
       sessionFileSize,
       hasResponded: false,
+      idleControlProbes: 0,
       expectsSettlement: command ? supportsAgentSettled(command) : false,
       createdAt: new Date().toISOString(),
       proc: null,
@@ -846,6 +861,16 @@ export class SessionPool {
         typeof parsed.type !== 'string' || !parsed.type.trim()) return;
     worker.hasResponded = true;
     worker.lastProgressAt = Date.now();
+    const probe = worker.healthProbe;
+    if (probe && parsed.type === 'response' && parsed.id === probe.id) {
+      const state = parsed.data as Record<string, unknown> | undefined;
+      probe.idle = parsed.success === true && parsed.command === 'get_state' &&
+        state?.isStreaming === false && state.isCompacting === false && state.pendingMessageCount === 0;
+      return;
+    }
+    // Any real progress invalidates the probe, even during its grace period.
+    worker.healthProbe = undefined;
+    worker.idleControlProbes = 0;
     if (parsed.type === 'response' && typeof parsed.id === 'string') {
       const pending = worker.pendingRpc.get(parsed.id);
       if (pending) {
@@ -1138,11 +1163,24 @@ export class SessionPool {
         worker.watchdog = setTimeout(check, worker.pendingUiRequests.size ? this.rpcIdleMs : grace - quiet);
       } else {
         const since = worker.lastProgressAt;
-        const probe = JSON.stringify({ type: 'get_state', id: `health-${worker.rpcSeq++}` });
-        if (!this.writeToWorker(worker, proc, probe)) return;
+        const probe = { id: `health-${worker.rpcSeq++}`, idle: false };
+        worker.healthProbe = probe;
+        if (!this.writeToWorker(worker, proc, JSON.stringify({ type: 'get_state', id: probe.id }))) return;
         worker.watchdog = setTimeout(() => {
           worker.watchdog = undefined;
+          const idle = worker.healthProbe === probe && probe.idle;
+          worker.healthProbe = undefined;
           if (!active()) return;
+          // A responsive event loop can keep answering probes forever after
+          // dropping a control reply. Do not replay a possibly applied write.
+          const stalled = idle && !worker.running && !worker.compacting && !worker.writing &&
+            !worker.pendingUiRequests.size && worker.pendingRpc.size > 0 &&
+            [...worker.pendingRpc.values()].every(rpc => rpc.control);
+          worker.idleControlProbes = stalled ? worker.idleControlProbes + 1 : 0;
+          if (worker.idleControlProbes >= IDLE_CONTROL_PROBES) {
+            this.failAndRemoveWorker(worker, 'PI_WORKER_TIMEOUT: Pi 多次报告空闲但未返回操作结果，已释放会话名额', { emitError: true });
+            return;
+          }
           if (worker.lastProgressAt !== since || worker.pendingUiRequests.size) {
             this.watchWorker(worker);
             return;
@@ -1177,9 +1215,17 @@ export class SessionPool {
     const raw = encodePiCommand(payload, id);
     const compact = payload.type === 'compact';
     return new Promise((resolve, reject) => {
-      if (!this.isWorkerBusy(worker)) worker.lastProgressAt = Date.now();
+      if (!this.isWorkerBusy(worker)) {
+        // Don't inherit the previous run's much longer streaming timer.
+        clearTimeout(worker.watchdog);
+        worker.watchdog = undefined;
+        worker.lastProgressAt = Date.now();
+      }
+      worker.healthProbe = undefined;
+      worker.idleControlProbes = 0;
       if (compact) worker.compacting = true;
       worker.pendingRpc.set(id, {
+        control: CONTROL_RPCS.has(String(payload.type)),
         resolve: data => {
           if (compact) worker.compacting = false;
           resolve(data);
