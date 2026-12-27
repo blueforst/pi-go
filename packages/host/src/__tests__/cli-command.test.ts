@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cliCommand, supportsAgentSettled } from '../cli-command.js';
+import { cliCommand, piCommandCapabilities } from '../cli-command.js';
 
 describe('Windows npm launchers', () => {
   const roots: string[] = [];
@@ -39,16 +39,20 @@ describe('Windows npm launchers', () => {
     expect(JSON.parse(output)).toEqual(args);
   });
 
-  it.each([['0.75.4', false], ['0.80.3', false], ['0.80.4', true], ['1.12.0', true]] as const)(
-    'detects the settlement capability of Pi %s from the installed command',
-    (version, expected) => {
+  it.each([
+    ['0.75.4', false, false], ['0.80.3', false, false], ['0.80.4', true, false],
+    ['1.2.9', true, false], ['1.3.0', true, true], ['1.12.0', true, true]
+  ] as const)(
+    'detects the session capabilities of Pi %s from the installed command',
+    (version, agentSettled, restoresTools) => {
       const name = '@earendil-works/pi-coding-agent';
       const entry = 'dist/bundle/cli.js';
       const { shim, script } = install(name, 'pi', entry, true);
       const file = path.resolve(path.dirname(script), '../../package.json');
       fs.writeFileSync(file, JSON.stringify({ name, version, bin: { pi: entry } }));
-      expect(supportsAgentSettled(cliCommand(shim, [], 'win32'))).toBe(expected);
-      expect(supportsAgentSettled(cliCommand(script, [], 'linux'))).toBe(expected);
+      const expected = { agentSettled, restoresTools };
+      expect(piCommandCapabilities(cliCommand(shim, [], 'win32'))).toEqual(expected);
+      expect(piCommandCapabilities(cliCommand(script, [], 'linux'))).toEqual(expected);
     }
   );
 

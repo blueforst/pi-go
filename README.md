@@ -169,7 +169,7 @@ Run `pnpm check:web` after a build for desktop and mobile browser smoke tests. I
 | `pnpm check:pi-install` | Pi upgrade and rollback using a temporary local npm registry and test packages |
 | `node scripts/check-web.mjs --desktop` | Desktop settings with simulated Tauri commands, local dependency setup, Pi package selection and direct pairing over loopback |
 | `pnpm check:attachments` | File reads and images through an installed Pi CLI |
-| `pnpm check:live-chat` | Browser, Relay and installed Pi CLI with a midstream disconnect, usage checks and session lookup by ID |
+| `pnpm check:live-chat` | Browser, Relay and installed Pi CLI with a midstream disconnect, usage checks, live tool settings and session lookup by ID |
 
 The last two checks use a local model fixture. Set `PI_BIN` to select a Pi executable. No provider credentials are needed.
 

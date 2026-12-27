@@ -13,6 +13,7 @@ import { PiGoRelayServer } from '@pi-go/relay';
 import { PiGoHostDaemon } from '../daemon.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { PiConfigManager } from '../pi-config.js';
+import { workerSpawnArgs } from '../pi-worker-args.js';
 import { HostStore } from '../store.js';
 
 function makeTempDir(prefix: string): string {
@@ -244,6 +245,84 @@ describe('Pi runtime settings: global fleet defaults via Relay + per-host overri
     const hostC = await makeHost('Host-C');
     await waitFor(() => (hostC.store.getPiProfileRecord().globalDefaults?.revision ?? 0) >= 2);
     expect(hostC.piConfig.readRuntimeProfile().enabledTools).toEqual(['read', 'bash', 'edit', 'write', 'grep']);
+  });
+
+  it('applies built-in choices over restored tools while preserving project restrictions and other extensions', () => {
+    const root = makeTempDir('pigo-tool-profile-');
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const profile = normalizePiRuntimeProfile({ enabledTools: ['read', 'grep'], excludeTools: ['mcp__private*'] });
+    const argv = () => workerSpawnArgs(profile, root, true);
+    const modifiers = () => {
+      const args = argv();
+      expect(args).toContain('--tools');
+      return args[args.indexOf('--tools') + 1]!.split(',');
+    };
+    expect(modifiers()).toEqual(expect.arrayContaining(['+read', '+grep', '+read_session', '-bash', '-write', '-edit']));
+    expect(modifiers().every(t => /^[+-]/.test(t))).toBe(true);
+    expect(argv()).toContain('mcp__private*');
+    expect(argv()).toContain('--extension');
+    expect(workerSpawnArgs(profile, root, false)).not.toContain('--tools');
+    expect(workerSpawnArgs({ ...profile, toolsEnabled: false }, root, true)).toEqual(['--no-tools']);
+    for (const exclude of ['read', 'read_session']) {
+      const args = workerSpawnArgs({ ...profile, excludeTools: [exclude] }, root, true);
+      expect(args).not.toContain('--extension');
+      expect(args.join(' ')).not.toContain('+read_session');
+    }
+
+    fs.mkdirSync(path.join(root, '.pi'));
+    const settings = path.join(root, '.pi', 'settings.json');
+    const setProject = (...defaultTools: string[]) => fs.writeFileSync(settings, JSON.stringify({ defaultTools }));
+    setProject('-read', '+bash', '+other');
+    expect(modifiers().filter(t => t.startsWith('+'))).toEqual(['+grep']);
+    expect(argv()).not.toContain('--extension');
+    setProject('read', 'edit');
+    expect(modifiers().filter(t => t.startsWith('+'))).toEqual(['+read', '+read_session']);
+    setProject('-read_session');
+    expect(argv()).not.toContain('--extension');
+    setProject();
+    expect(modifiers().filter(t => t.startsWith('+'))).toEqual([]);
+    fs.writeFileSync(settings, '{');
+    expect(modifiers().filter(t => t.startsWith('+'))).toEqual([]);
+  });
+
+  it('applies the latest settings at the next idle turn, without dropping a queued message or a damaged file', async () => {
+    const root = makeTempDir('pigo-reload-');
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const store = new HostStore(path.join(root, 'host'));
+    store.addWorkspace(root, 'ws');
+    const daemon = new PiGoHostDaemon({
+      store, piConfig: new PiConfigManager(path.join(root, 'agent')),
+      indexer: new ReadOnlySessionIndexer(path.join(root, 'sessions')), forceMockPi: true
+    });
+    cleanups.push(() => daemon.stop());
+    const sessionId = 'active';
+    const original = daemon.pool.ensureWorker(sessionId, root, { create: true });
+    original.running = true;
+    const save = (toolsEnabled: boolean) => daemon['dispatchRpc']({
+      id: 'save', method: 'piSettings.updateHostOverride', params: {
+        overrideEnabled: true, profile: { ...DEFAULT_PI_RUNTIME_PROFILE, toolsEnabled }
+      }
+    });
+    await expect(save(false)).resolves.toMatchObject({ activeRunningWorkers: 1, recycledIdleWorkers: 0 });
+    await expect(save(true)).resolves.toMatchObject({ activeRunningWorkers: 1, recycledIdleWorkers: 0 });
+    const prompt = (id: string) => daemon['dispatchRpc']({
+      id, method: 'sessions.prompt', params: { sessionId, text: id, streamingBehavior: 'followUp' }
+    });
+    await expect(prompt('queued')).resolves.toMatchObject({ disposition: 'queued' });
+    expect(original.terminated).toBe(false);
+    original.running = false;
+    const saved = fs.readFileSync(original.sessionFile);
+    fs.writeFileSync(original.sessionFile, '');
+    await expect(prompt('damaged')).rejects.toThrow('SESSION_FILE_CHANGED');
+    expect(original.terminated).toBe(false);
+    fs.writeFileSync(original.sessionFile, saved);
+    await expect(prompt('next')).resolves.toMatchObject({ disposition: 'started' });
+    expect(original.terminated).toBe(true);
+    const replacement = daemon.pool.getActiveWorkerInfo(sessionId)!;
+    expect(replacement.streamId).not.toBe(original.streamId);
+    expect(replacement.sessionFile).toBe(original.sessionFile);
+    await prompt('again');
+    expect(daemon.pool.getActiveWorkerInfo(sessionId)?.streamId).toBe(replacement.streamId);
   });
 
   it('passes derived CLI flags (--no-tools, --no-context-files, --offline) when spawning Pi RPC worker', async () => {

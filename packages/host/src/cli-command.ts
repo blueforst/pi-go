@@ -86,10 +86,14 @@ export function piCommandPackage(command: ReturnType<typeof cliCommand>): { name
   }
 }
 
-// Pi added agent_settled in 0.80.4, after the willRetry field already existed.
-export function supportsAgentSettled(command: ReturnType<typeof cliCommand>): boolean {
+export function piCommandCapabilities(command: ReturnType<typeof cliCommand>) {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(piCommandPackage(command)?.version ?? '');
-  if (!match) return false;
-  const minor = Number(match[2]);
-  return Number(match[1]) > 0 || minor > 80 || (minor === 80 && Number(match[3]) >= 4);
+  const major = Number(match?.[1]);
+  const minor = Number(match?.[2]);
+  return {
+    // Unknown wrappers can still advertise agent_settled at runtime.
+    agentSettled: major > 0 || minor > 80 || (minor === 80 && Number(match?.[3]) >= 4),
+    // Pi 1.3+ restores tools from the transcript, ahead of defaultTools.
+    restoresTools: major > 1 || (major === 1 && minor >= 3)
+  };
 }

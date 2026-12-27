@@ -16,6 +16,7 @@ function firstFile(messages) {
 
 export function createAttachmentModel({ pauseThirdRequest = false } = {}) {
   const requests = [];
+  const toolNames = [];
   let release;
   const wait = new Promise(resolve => { release = resolve; });
   const server = createServer((req, res) => {
@@ -31,6 +32,8 @@ export function createAttachmentModel({ pauseThirdRequest = false } = {}) {
     for await (const chunk of req) chunks.push(chunk);
     const { messages, tools = [] } = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(messages);
+    const names = tools.map(t => t.function.name);
+    toolNames.push(names);
     const read = requests.length === 1;
     const path = read ? firstFile(messages) : undefined;
     if (read && !path) throw new Error('Missing local test attachment');
@@ -38,7 +41,6 @@ export function createAttachmentModel({ pauseThirdRequest = false } = {}) {
     const last = messages.at(-1);
     const sessionId = last?.role === 'user' && JSON.stringify(last.content).match(/sess-[\w-]+/)?.[0];
     if (sessionId) {
-      const names = tools.map(t => t.function.name);
       if (!names.includes('read_session')) throw new Error('Missing read_session in ' + names.join(', '));
       action = { name: 'read_session', arguments: JSON.stringify({ sessionId }) };
     }
@@ -79,7 +81,7 @@ export function createAttachmentModel({ pauseThirdRequest = false } = {}) {
   }
 
   return {
-    requests, release, start,
+    requests, toolNames, release, start,
     stop() {
       release();
       server.close();

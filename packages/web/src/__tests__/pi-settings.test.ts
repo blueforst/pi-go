@@ -217,7 +217,7 @@ describe('Web Store: Pi runtime settings fetch, global sync, per-host override, 
     await useAppStore.getState().updateHostPiOverride(true, hostOverrideProfile);
     expect(useAppStore.getState().piSettings?.overrideEnabled).toBe(true);
     expect(useAppStore.getState().piSettings?.effective.toolsEnabled).toBe(false);
-    expect(toasts.at(-1)).toContain('运行中会话');
+    expect(toasts.at(-1)).toContain('下次使用时加载新配置');
 
     // Live push from Host updates state directly
     const pushed = makeState({

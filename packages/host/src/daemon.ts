@@ -1,4 +1,4 @@
-import { fileURLToPath } from 'node:url';
+import { workerSpawnArgs } from './pi-worker-args.js';
 import { measureStorage } from './disk-usage.js';
 import { createUsageService, type UsageReader } from './usage/service.js';
 import { AttachmentStore, attachmentTargetKey, type AttachmentMessage } from './attachments.js';
@@ -15,7 +15,6 @@ import {
   affectsHostUsage,
   attachmentSummary,
   arePiRuntimeProfilesEqual,
-  buildPiSpawnArgs,
   bytesToBase64Url,
   clonePiRuntimeProfile,
   createPairingLink,
@@ -196,15 +195,11 @@ export class PiGoHostDaemon {
       resolvePiCommand: () => this.piRuntime.resolveExecutable(this.config.piCommand)?.path ?? null,
       getShutdownSignal: () => this.shutdown.signal,
       agentDir: this.piConfig.agentDir,
-      getPiSpawnArgs: () => {
-        const profile = this.getEffectivePiProfile();
-        const args = buildPiSpawnArgs(profile);
-        if (profile.extensionsEnabled && profile.toolsEnabled && profile.enabledTools.includes('read') &&
-          !profile.excludeTools.includes('read')) {
-          const file = import.meta.url.endsWith('.ts') ? './read-session-extension.ts' : './read-session-extension.js';
-          args.push('--extension', fileURLToPath(new URL(file, import.meta.url)));
-        }
-        return args;
+      getPiSpawnArgs: (cwd, restoresTools) => {
+        const rec = this.store.getPiProfileRecord();
+        const profile = this.getEffectivePiProfile(rec);
+        const managed = Boolean(rec.globalDefaults || (rec.overrideEnabled && rec.hostOverride));
+        return workerSpawnArgs(profile, cwd, restoresTools && managed);
       },
       indexer: this.indexer,
       forceMock: opts.forceMockPi,
@@ -1315,6 +1310,12 @@ export class PiGoHostDaemon {
       }
     };
     checkAvailable();
+    // Retire a previous profile before deciding whether this request needs
+    // a disk lookup. Upload verification checks again at submission time.
+    if (sid && (req.method === 'sessions.prompt' || req.method === 'sessions.fork' ||
+        req.method === 'sessions.compact' || req.method === 'sessions.setModel')) {
+      this.pool.releaseForPendingReload(sid);
+    }
     const apply = () => this.applyRpc(req, device);
     if (sid && mutating) {
       // Reserve before the first yield so a new prompt cannot be accepted
@@ -1670,6 +1671,7 @@ export class PiGoHostDaemon {
                 // Release the reservation after submission, before Pi replies.
                 return { response: send(cwd, publish()) };
               };
+              this.pool.releaseForPendingReload(sessionId);
               return this.pool.hasWorker(sessionId) ? submit() :
                 this.indexer.withSessionLookup(sessionId, submit, signal);
             }
@@ -2091,8 +2093,7 @@ export class PiGoHostDaemon {
     }
   }
 
-  private getEffectivePiProfile(): PiRuntimeProfile {
-    const rec = this.store.getPiProfileRecord();
+  private getEffectivePiProfile(rec = this.store.getPiProfileRecord()): PiRuntimeProfile {
     if (rec.overrideEnabled && rec.hostOverride) {
       return normalizePiRuntimeProfile(rec.hostOverride);
     }

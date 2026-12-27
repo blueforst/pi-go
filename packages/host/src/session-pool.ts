@@ -1,6 +1,6 @@
 import { originalPrompt } from './session-references.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { cliCommand, findExecutable, supportsAgentSettled } from './cli-command.js';
+import { cliCommand, findExecutable, piCommandCapabilities } from './cli-command.js';
 import { containsPath, workerPath, workspaceLookup } from './workspace/paths.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -126,6 +126,7 @@ interface WorkerEntry {
   sessionFile: string;
   sessionFileSize: number;
   hasResponded: boolean;
+  reloadPending?: boolean;
   expectsSettlement: boolean;
   parentSessionFile?: string;
   unmaterializedFork?: boolean;
@@ -189,7 +190,7 @@ export class SessionPool {
   private readonly onUiRequestResolved?: (info: { sessionId: string; requestId: string }) => void;
   private readonly forceMock: boolean;
   private readonly agentDir: string;
-  private readonly getPiSpawnArgs?: () => string[];
+  private readonly getPiSpawnArgs?: (cwd: string, restoresTools: boolean) => string[];
   private readonly getShutdownSignal?: () => AbortSignal;
 
   constructor(opts: {
@@ -200,7 +201,7 @@ export class SessionPool {
     piCommand?: string;
     resolvePiCommand?: () => string | null;
     agentDir?: string;
-    getPiSpawnArgs?: () => string[];
+    getPiSpawnArgs?: (cwd: string, restoresTools: boolean) => string[];
     getShutdownSignal?: () => AbortSignal;
     indexer: ReadOnlySessionIndexer;
     onEvent: SessionEventListener;
@@ -718,6 +719,7 @@ export class SessionPool {
     }
 
     const streamId = this.nextStreamId();
+    const capabilities = command && piCommandCapabilities(command);
     const worker: WorkerEntry = {
       sessionId,
       streamId,
@@ -726,7 +728,7 @@ export class SessionPool {
       sessionFileSize,
       hasResponded: false,
       idleControlProbes: 0,
-      expectsSettlement: command ? supportsAgentSettled(command) : false,
+      expectsSettlement: capabilities?.agentSettled ?? false,
       createdAt: new Date().toISOString(),
       proc: null,
       mockMode: this.forceMock,
@@ -745,7 +747,7 @@ export class SessionPool {
       let proc: ChildProcessWithoutNullStreams;
       try {
         // Magic Context guardrail §4.4: inherit MAGIC_CONTEXT_STORAGE_DIR and do NOT force auto_compaction
-        const extraArgs = this.getPiSpawnArgs?.() ?? [];
+        const extraArgs = this.getPiSpawnArgs?.(effectiveCwd, capabilities?.restoresTools ?? false) ?? [];
         // --session opens this file but Pi resolves the destination of /fork
         // independently. Keep branches beside their parent in the same index.
         const args = [
@@ -1558,10 +1560,16 @@ export class SessionPool {
     }
   }
 
-  /**
-   * Gracefully stop all idle Pi workers so the next message respawns Pi with updated
-   * settings.json / CLI flags, without interrupting currently running turns.
-   */
+  // Only check at the start of a client operation. Internal RPCs (for
+  // example fork + get_state) must finish on the same process.
+  releaseForPendingReload(sessionId: string): void {
+    const worker = this.workers.get(sessionId);
+    if (!worker?.reloadPending || !this.isIdle(worker)) return;
+    if (!this.prepareForRelease(worker)) throw new SessionFileChangedError();
+    this.stopWorkerGracefully(sessionId);
+  }
+
+  /** Finish active turns on the old profile. Load the latest profile on next use. */
   recycleIdleWorkers(): { recycled: number; activeRunning: number } {
     this.commandCache.clear();
     let recycled = 0;
@@ -1569,6 +1577,7 @@ export class SessionPool {
     for (const worker of [...this.workers.values()]) {
       if (worker.terminated) continue;
       if (!this.isIdle(worker) || !this.prepareForRelease(worker)) {
+        worker.reloadPending = true;
         activeRunning += 1;
         continue;
       }

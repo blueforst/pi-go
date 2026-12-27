@@ -16,7 +16,7 @@ function savedMessage(req: PiWrite, result: PiSettingsApplyResult): string {
     ? '已保存全局默认 Pi 配置' + (result.syncedToRelay ? '并同步至所有宿主机' : '（当前直连模式，仅保存在本机）')
     : req.params.overrideEnabled ? '已应用当前宿主机独立 Pi 配置' : '已恢复跟随所有宿主机默认 Pi 配置';
   const note = result.activeRunningWorkers > 0
-    ? `${result.activeRunningWorkers} 个运行中会话将于本轮结束后生效`
+    ? `${result.activeRunningWorkers} 个会话将在空闲后下次使用时加载新配置`
     : result.recycledIdleWorkers > 0 ? `已刷新 ${result.recycledIdleWorkers} 个空闲会话` : '';
   return note ? `${scope}（${note}）` : scope;
 }

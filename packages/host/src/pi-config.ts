@@ -4,6 +4,7 @@ import {
 } from './provider-routing.js';
 import { PiConfigEdits, readPiObject } from './config-files.js';
 import { findExecutable } from './cli-command.js';
+import { selectBuiltinTools } from './pi-worker-args.js';
 import fs from 'node:fs';
 import { piAgentDir } from './pi-directories.js';
 import path from 'node:path';
@@ -15,7 +16,6 @@ import {
   normalizePiRuntimeProfile,
   normalizeThinkingLevels,
   PI_BUILTIN_EXTENSION_NAMES,
-  PI_BUILTIN_TOOL_NAMES,
   PI_DEFAULT_ENABLED_TOOLS,
   type PiBuiltinToolName,
   type PiModelEntry,
@@ -934,18 +934,7 @@ export class PiConfigManager {
     const draft = normalizePiRuntimeProfile(fallback);
 
     if (Array.isArray(settings.defaultTools)) {
-      const entries = settings.defaultTools.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
-      if (entries.length === 0) {
-        draft.enabledTools = [];
-      } else {
-        const plainNames = entries.filter((e) => !e.startsWith('+') && !e.startsWith('-'));
-        const active = new Set<string>(plainNames.length > 0 ? plainNames : PI_DEFAULT_ENABLED_TOOLS);
-        for (const e of entries) {
-          if (e.startsWith('+')) active.add(e.slice(1));
-          else if (e.startsWith('-')) active.delete(e.slice(1));
-        }
-        draft.enabledTools = PI_BUILTIN_TOOL_NAMES.filter((t) => active.has(t));
-      }
+      draft.enabledTools = selectBuiltinTools(settings.defaultTools, PI_DEFAULT_ENABLED_TOOLS);
     }
 
     if (Array.isArray(settings.extensions)) {

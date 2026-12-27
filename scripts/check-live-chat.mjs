@@ -68,7 +68,12 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
   const connected = () => page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
   const editor = page.locator('textarea.dsh-composer-input');
   const marker = '附件内容 ' + randomUUID();
-  const { requests } = fixture;
+  const { requests, toolNames } = fixture;
+  const setTools = toolsEnabled => host.dispatchRpc({
+    id: randomUUID(), method: 'piSettings.updateHostOverride', params: {
+      overrideEnabled: true, profile: { toolsEnabled, enabledTools: ['read'], offline: true }
+    }
+  });
   try {
     const { pairLink } = host.startPairWindow(90);
     const origin = new URL(pairLink).origin;
@@ -97,6 +102,9 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
     await editor.fill('中断后继续');
     await editor.press('Enter');
     await page.getByText('before-break', { exact: true }).first().waitFor();
+    assert(toolNames[2].includes('write'));
+    const changed = await setTools(false);
+    assert.equal(changed.activeRunningWorkers, 1);
     await editor.fill('尚未发送的下一条草稿');
     const previous = [...relay.clients][0].ws;
     previous.terminate();
@@ -124,9 +132,27 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
     await summary.getByText('$0.00072', { exact: true }).waitFor();
     console.log('PASS', width + 'px real Pi: text + image, tool read, midstream reconnect, draft, 3 calls, 360 tokens, $0.00072');
 
-    // A copied ID stays plain text. The model must request history through Pi.
     await page.keyboard.press('Escape');
     await button('关闭设置').click();
+    // Verify the actual tool list on the same chat, including after the
+    // transcript has recorded a turn with no tools.
+    const nextTurn = async text => {
+      const index = requests.length;
+      await editor.fill(text);
+      await editor.press('Enter');
+      await until(() => requests.length > index && !host.pool.busyWorkerCount, 'updated Pi tools');
+      assert.equal(requests.length, index + 1);
+      assert(JSON.stringify(requests[index]).includes('before-break-after-reconnect'));
+      return toolNames[index];
+    };
+    assert.deepEqual(await nextTurn('纯对话'), []);
+    await setTools(true);
+    const enabled = await nextTurn('只读模式');
+    assert(enabled.includes('read') && enabled.includes('read_session'));
+    assert(!enabled.some(tool => ['write', 'edit', 'bash'].includes(tool)));
+    console.log('PASS', width + 'px in-flight profile change, no tools, then read-only on the same session');
+
+    // A copied ID stays plain text. The model must request history through Pi.
     if (!await button('新对话').isVisible()) await page.getByTitle('展开侧边栏').first().click();
     await page.locator('.dsh-session-tile[data-active="true"]').filter({ has: page.getByTitle('更多操作') }).first().hover();
     await page.getByRole('button', { name: /^更多操作「/ }).first().click();
@@ -137,7 +163,8 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
     assert(host.indexer.findSessionFile(id));
     await button('新对话').click();
     const paste = () => editor.press(process.platform === 'darwin' ? 'Meta+v' : 'Control+v');
-    const read = async (prefix, index) => {
+    const read = async prefix => {
+      const index = requests.length;
       await editor.fill(prefix);
       await paste();
       assert.equal(await editor.inputValue(), prefix + id);
@@ -145,21 +172,21 @@ export async function checkLiveChat({ browser, host, relay, width, until, fixtur
       await until(() => requests.length >= index + 1 && !host.pool.busyWorkerCount, 'session tool response');
       const user = requests[index].filter(m => m.role === 'user').at(-1).content;
       assert.equal(typeof user === 'string' ? user : user.map(p => p.text).join(''), prefix + id);
-      if (index === 3) assert(!JSON.stringify(requests[index]).includes('中断后继续'));
+      if (!prefix) assert(!JSON.stringify(requests[index]).includes('中断后继续'));
       const result = JSON.stringify(requests[index + 1]?.at(-1)?.content ?? 'missing tool result');
       assert.equal(requests[index + 1]?.at(-1)?.role, 'tool', result);
       assert(result.includes('读取附件') && result.includes('中断后继续') && result.includes('before-break-after-reconnect'), result);
       assert(!result.includes(marker) && !result.includes(png) && !result.includes('读一下 & 100%'));
       assert.equal(requests.length, index + 2);
     };
-    await read('', 3);
+    await read('');
     await page.reload();
     await connected();
     if (!await button('新对话').isVisible()) await page.getByTitle('展开侧边栏').first().click();
     await page.locator('.dsh-session-tile').getByText(id, { exact: true }).first().click();
     await page.locator('main .dsh-user-bubble').filter({ hasText: id }).first().waitFor();
     assert.equal(await page.locator('main .dsh-user-bubble').count(), 1);
-    await read('请接着这个会话做 ', 5);
+    await read('请接着这个会话做 ');
     console.log('PASS', width + 'px plain session IDs, read_session in new and existing chats, reload and privacy');
     assert.deepEqual(errors, []);
     assert.deepEqual(readdirSync(workspace.path), [], 'upload wrote into workspace');
