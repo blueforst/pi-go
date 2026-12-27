@@ -342,11 +342,12 @@ export class RelayUpdateStore {
     return `${proto}://${hostHeader}${cleanPrefix}`;
   }
 
-  private writeCorsHeaders(res: ServerResponse, extra: Record<string, string | number>): void {
-    res.writeHead(200, {
+  private writeCorsHeaders(res: ServerResponse, extra: Record<string, string | number>, status = 200): void {
+    res.writeHead(status, {
       'access-control-allow-origin': '*',
       'access-control-allow-methods': 'GET, HEAD, OPTIONS',
-      'access-control-allow-headers': 'content-type, if-none-match',
+      'access-control-allow-headers': 'content-type, if-none-match, range',
+      'access-control-expose-headers': 'content-range, accept-ranges, content-encoding',
       ...extra
     });
   }
@@ -374,7 +375,7 @@ export class RelayUpdateStore {
       res.writeHead(204, {
         'access-control-allow-origin': '*',
         'access-control-allow-methods': 'GET, HEAD, OPTIONS',
-        'access-control-allow-headers': 'content-type, if-none-match',
+        'access-control-allow-headers': 'content-type, if-none-match, range',
         'access-control-max-age': '86400'
       });
       res.end();
@@ -459,12 +460,14 @@ export class RelayUpdateStore {
 
     const ext = path.extname(resolvedFile);
     const isManifest = filename === 'manifest.json' || filename === 'latest.json' || filename === 'version.json';
-    void sendFile(req, res, resolvedFile, size => {
+    void sendFile(req, res, resolvedFile, ({ status, length, contentRange }) => {
       this.writeCorsHeaders(res, {
         'content-type': UPDATE_MIME_TYPES[ext] ?? 'application/octet-stream',
-        'cache-control': isManifest ? 'no-store' : 'public, max-age=31536000, immutable',
-        'content-length': size
-      });
+        'cache-control': isManifest || status === 416 ? 'no-store' : 'public, max-age=31536000, immutable',
+        'content-length': length,
+        ...(!isManifest && { 'accept-ranges': 'bytes' }),
+        ...(contentRange && { 'content-range': contentRange })
+      }, status);
     }, status => {
       // Fall back to the desktop manifest only when latest.json is absent.
       if (status === 404 && rawTarget === 'desktop' && filename === 'latest.json') {
@@ -472,7 +475,7 @@ export class RelayUpdateStore {
         return;
       }
       this.writeJsonError(res, status, status === 404 ? 'Update artifact not found' : 'Update artifact temporarily unavailable');
-    });
+    }, !isManifest);
     return true;
   }
 

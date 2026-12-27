@@ -63,6 +63,48 @@ describe('Relay web and update transfers', () => {
     expect(await (await fetch(base + endpoint)).text()).toBe('replacement build');
   });
 
+  it.each([
+    ['bytes=4-', 'ion 1', 'bytes 4-8/9'],
+    ['bytes=1-3', 'ers', 'bytes 1-3/9'],
+    ['bytes=7-14', ' 1', 'bytes 7-8/9'],
+    ['bytes=-2', ' 1', 'bytes 7-8/9'],
+    ['bytes=-99', 'version 1', 'bytes 0-8/9'],
+    ['bytes=9-', '', 'bytes */9'],
+    ['bytes=8-3', '', 'bytes */9'],
+    ['bytes=-0', '', 'bytes */9']
+  ])('returns a matching byte range for update requests with %s', async (range, body, expected) => {
+    const reply = await fetch(base + endpoint, { headers: { range } });
+    expect(reply.status).toBe(body ? 206 : 416);
+    expect(reply.headers.get('content-length')).toBe(String(body.length));
+    expect(reply.headers.get('content-range')).toBe(expected);
+    expect(reply.headers.get('accept-ranges')).toBe('bytes');
+    expect(reply.headers.get('access-control-expose-headers')).toContain('content-range');
+    expect(await reply.text()).toBe(body);
+  });
+
+  it('never sends partial manifests, web assets, HEAD or unvalidated If-Range responses', async () => {
+    const manifest = '/updates/host/manifest.json';
+    fs.writeFileSync(path.join(root, manifest), '{}');
+    const headers = { range: 'bytes=1-' };
+    const cors = await fetch(base + endpoint, { method: 'OPTIONS' });
+    expect(cors.headers.get('access-control-allow-headers')).toContain('range');
+    const head = await fetch(base + endpoint, { method: 'HEAD', headers });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-length')).toBe('9');
+    expect(head.headers.get('accept-ranges')).toBe('bytes');
+    expect(await (await fetch(base + manifest, { headers })).text()).toBe('{}');
+    expect(await (await fetch(base + '/assets/build.js', { headers })).text()).toBe('script');
+    for (const request of [{ ...headers, 'if-range': '"old"' }, { range: 'bytes=0-2,4-6' }, { range: 'items=0-' }]) {
+      const reply = await fetch(base + endpoint, { headers: request });
+      expect(reply.status).toBe(200);
+      expect(await reply.text()).toBe('version 1');
+    }
+    fs.truncateSync(path.join(root, endpoint), 0);
+    const empty = await fetch(base + endpoint, { headers });
+    expect(empty.status).toBe(416);
+    expect(empty.headers.get('content-range')).toBe('bytes */0');
+  });
+
   it.each(['/assets/build.js', endpoint, '/updates/desktop/latest.json'])('isolates a disk failure for %s', async url => {
     vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(Object.assign(new Error('disk failure'), { code: 'EIO' }));
     const res = await fetch(base + url);

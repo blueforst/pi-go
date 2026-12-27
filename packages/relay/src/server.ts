@@ -629,10 +629,10 @@ export class PiGoRelayServer {
     const index = path.resolve(distDir, 'index.html');
     const serve = (filename: string): void => {
       const ext = path.extname(filename);
-      void sendFile(req, res, filename, size => {
+      void sendFile(req, res, filename, ({ length }) => {
         res.writeHead(200, {
           'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
-          'content-length': size,
+          'content-length': length,
           'cache-control': reqPath.startsWith('/assets/') && ext !== '.html'
             ? 'public, max-age=31536000, immutable' : 'no-cache'
         });
