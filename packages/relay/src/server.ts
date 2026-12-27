@@ -145,6 +145,8 @@ function isValidHubCommand(raw: unknown): raw is RelayHubCommand {
   }
   switch (cmd.action) {
     case 'host_check_update':
+      // Rollout metadata belongs to evaluateRollout, never to a direct command.
+      return cmd.rollout === undefined;
     case 'host_apply_update':
     case 'pi_inspect':
       return true;
@@ -760,6 +762,14 @@ export class PiGoRelayServer {
       if (msg.type === 'host_telemetry') {
         session.telemetry = msg.telemetry;
         this.scheduleHubActions();
+        return;
+      }
+
+      if (msg.type === 'host_confirm_restart') {
+        if (typeof msg.id !== 'string' || !msg.id || msg.id.length > 100) return;
+        const allowed = this.hosts.get(session.hostId) === session &&
+          this.hub.confirmAutomaticRestart(session.hostId, this.updates.getTargetSummary('host'), msg);
+        sendHostJson(ws, { type: 'hub_restart_confirmation', id: msg.id, allowed });
         return;
       }
 

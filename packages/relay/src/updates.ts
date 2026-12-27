@@ -159,6 +159,7 @@ export class RelayUpdateStore {
       return {
         version: entry.manifest.payload.version,
         buildId: entry.manifest.payload.buildId,
+        ...(target === 'host' && entry.manifest.payload.artifact ? { sha256: entry.manifest.payload.artifact.sha256 } : {}),
         publishedAt: entry.manifest.payload.publishedAt,
         signed: entry.signed,
         ...(entry.manifest.payload.notes ? { notes: entry.manifest.payload.notes } : {})

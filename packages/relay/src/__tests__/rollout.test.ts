@@ -50,6 +50,28 @@ it('forgets completed Pi cooldowns even for disconnected hosts and preserves act
   }
 });
 
+it('binds the exact release to each dispatch and releases only a cancelled automatic slot on manual policy', () => {
+  const hub = new RelayHostHub();
+  const release = { ...target, sha256: 'a'.repeat(64) };
+  const first = hub.evaluateRollout([host('a')], release);
+  const expected = { version: target.version, buildId: target.buildId, sha256: release.sha256 };
+  expect(first[0]?.command).toMatchObject({ rollout: { ...expected, automatic: true } });
+  expect(hub.confirmAutomaticRestart('a', release, expected)).toBe(true);
+  expect(hub.confirmAutomaticRestart('b', release, expected)).toBe(false);
+  expect(hub.confirmAutomaticRestart('a', null, expected)).toBe(false);
+  expect(hub.confirmAutomaticRestart('a', { ...release, sha256: 'b'.repeat(64) }, expected)).toBe(false);
+  expect(hub.confirmAutomaticRestart('a', release, { ...expected, buildId: 'old' })).toBe(false);
+  hub.updatePolicy({ hostUpdateMode: 'manual' });
+  expect(hub.confirmAutomaticRestart('a', release, expected)).toBe(false);
+  const staged = [host('a', { updateState: 'staged' })];
+  expect(hub.evaluateRollout(staged, release)).toEqual([]);
+  expect(hub.getActiveRollout()?.inFlightHostId).toBeUndefined();
+  const manual = hub.evaluateRollout(staged, release, { manualTrigger: true });
+  expect(manual[0]?.command).toMatchObject({ rollout: { ...expected, automatic: false } });
+  expect(hub.evaluateRollout(staged, release, { manualTrigger: true })).toEqual([]);
+  expect(hub.getActiveRollout()?.inFlightHostId).toBe('a');
+});
+
 it('skips disabled and standalone hosts so they cannot block the rolling queue', () => {
   const hub = new RelayHostHub();
   const hosts = [host('disabled', { updateState: 'disabled' }), host('single', { managedBySupervisor: false }), host('ready')];
@@ -61,8 +83,10 @@ it('keeps the rolling slot while a long job is running but releases a lost host'
   try {
     const hub = new RelayHostHub();
     expect(hub.evaluateRollout([host('a'), host('b')], target)[0]?.hostId).toBe('a');
+    const started = hub.getActiveRollout()?.inFlightStartedAt;
     vi.advanceTimersByTime(310_000);
     expect(hub.evaluateRollout([host('a', { updateState: 'waiting_idle', activeWorkerCount: 1 }), host('b')], target)).toHaveLength(0);
+    expect(hub.getActiveRollout()?.inFlightStartedAt).toBe(started);
     vi.advanceTimersByTime(310_000);
     expect(hub.evaluateRollout([host('b')], target)[0]?.hostId).toBe('b');
     expect(hub.getActiveRollout()?.failedHostIds).toEqual(['a']);
@@ -102,6 +126,7 @@ it('rejects invalid selections and flags before dispatching any fleet commands',
     }
     expect((await post('rollout', { force: 'false' })).status).toBe(400);
     expect((await post('hosts/command', { command: { action: 'host_apply_update', force: 'false' } })).status).toBe(400);
+    expect((await post('hosts/command', { command: { action: 'host_check_update', rollout: {} } })).status).toBe(400);
     expect(send).not.toHaveBeenCalled();
     expect((await post('hosts/command', { command: { action: 'pi_inspect' } })).status).toBe(200);
     expect(send).toHaveBeenCalledTimes(1);

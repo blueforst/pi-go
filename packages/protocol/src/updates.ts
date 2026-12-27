@@ -140,8 +140,16 @@ export interface HostHubTelemetry {
   startedAt?: string;
 }
 
+/** Captured by the scheduler, before a Host fetches its manifest. */
+export interface RelayHostRolloutRequest {
+  version: string;
+  buildId: string;
+  sha256?: string;
+  automatic: boolean;
+}
+
 export type RelayHubCommand =
-  | { action: 'host_check_update'; applyIfAvailable?: boolean; force?: boolean }
+  | { action: 'host_check_update'; applyIfAvailable?: boolean; force?: boolean; rollout?: RelayHostRolloutRequest }
   | { action: 'host_apply_update'; force?: boolean }
   | { action: 'pi_inspect'; checkLatest?: boolean; packageName?: string }
   | { action: 'pi_update'; packageSpec?: string };
@@ -183,6 +191,7 @@ export interface RelayHubRolloutStatus {
 export interface RelayHubTargetSummary {
   version: string;
   buildId: string;
+  sha256?: string;
   publishedAt?: string;
   notes?: string;
   signed: boolean;

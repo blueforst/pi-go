@@ -71,7 +71,8 @@ import {
 import {
   HOST_UPDATE_EXIT_CODE,
   HostUpdater,
-  type HostReleaseIdentity
+  type HostReleaseIdentity,
+  type HostReleaseSlot
 } from './updater.js';
 import { PiRuntimeManager, type ExecRunner } from './pi-runtime.js';
 
@@ -148,6 +149,7 @@ export class PiGoHostDaemon {
   private readonly heartbeatMs: number;
   private relayWs: WebSocket | null = null;
   private relayRegistered = false;
+  private restartCheck?: { id: string; finish: (allowed?: boolean) => void };
   private relayFleetSyncEnabled = true;
   private readonly sentRevocations = new Map<string, string>();
   private relayFailures = 0;
@@ -264,6 +266,7 @@ export class PiGoHostDaemon {
         this.broadcastToPeers({ type: 'host_update_status', status });
         this.sendRelayTelemetry();
       },
+      confirmRelayRestart: (slot, signal) => this.confirmRelayRestart(slot, signal),
       onRequestRestart: async () => {
         await this.stop();
         if (this.onUpdateExit) {
@@ -641,6 +644,34 @@ export class PiGoHostDaemon {
     };
   }
 
+  private confirmRelayRestart(slot: HostReleaseSlot, signal: AbortSignal): Promise<boolean | undefined> {
+    const ws = this.relayWs;
+    if (!this.relayRegistered || ws?.readyState !== WebSocket.OPEN || signal.aborted) return Promise.resolve(undefined);
+    this.restartCheck?.finish();
+    const id = bytesToBase64Url(randomBytes(16));
+    return new Promise(resolve => {
+      const abort = () => finish();
+      const timeout = setTimeout(abort, 10_000).unref();
+      const finish = (allowed?: boolean) => {
+        if (this.restartCheck?.id !== id) return;
+        this.restartCheck = undefined;
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', abort);
+        resolve(allowed);
+      };
+      this.restartCheck = { id, finish };
+      signal.addEventListener('abort', abort, { once: true });
+      const { version, buildId, sha256 } = slot;
+      try {
+        ws.send(JSON.stringify({ type: 'host_confirm_restart', id, version, buildId, sha256 }), err => {
+          if (err) abort();
+        });
+      } catch {
+        abort();
+      }
+    });
+  }
+
   private sendRelayTelemetry(): void {
     if (!this.relayRegistered || !this.relayWs || this.relayWs.readyState !== WebSocket.OPEN) return;
     this.relayWs.send(
@@ -708,6 +739,7 @@ export class PiGoHostDaemon {
         case 'host_check_update': {
           const st = await this.updater.checkForUpdate({
             applyIfAvailable: Boolean(command.applyIfAvailable),
+            rollout: command.rollout,
             force: Boolean(command.force)
           });
           if (st.state === 'error' || st.state === 'disabled' || st.lastError) {
@@ -862,6 +894,8 @@ export class PiGoHostDaemon {
         void this.refreshPiInfoForTelemetry({ checkLatest: false }).catch(() => {
           // ignore local pi probe error
         });
+      } else if (msg.type === 'hub_restart_confirmation') {
+        if (this.restartCheck && this.restartCheck.id === msg.id) this.restartCheck.finish(msg.allowed === true);
       } else if (msg.type === 'hub_policy') {
         this.updater.setRelayPolicy(msg.policy);
         const nextRelayFleetSync = msg.policy.fleetDeviceSync !== false;
@@ -906,6 +940,7 @@ export class PiGoHostDaemon {
       if (this.relayWs !== ws) return;
       this.relayWs = null;
       this.relayRegistered = false;
+      this.restartCheck?.finish();
       // Relay routes are scoped to this socket. Direct clients survive its loss.
       for (const [id, peer] of this.peers) if (peer.via === 'relay') this.peers.delete(id);
       for (const [id, { request }] of this.pendingPairs) if (request.via === 'relay') this.forgetPendingPair(id);

@@ -2,14 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createRelayManifest, sha256Hex, utf8ToBytes } from '@pi-go/protocol';
+import { createRelayManifest, sha256Hex, utf8ToBytes, type RelayHubPolicy } from '@pi-go/protocol';
 import { PiGoHostDaemon } from '../daemon.js';
 import { ReadOnlySessionIndexer } from '../jsonl-indexer.js';
 import { PiConfigManager } from '../pi-config.js';
 import { HostStore } from '../store.js';
 import { runHostSupervisor, type SupervisorEvent } from '../supervisor.js';
 import { packTarGz } from '../tarball.js';
-import { HostUpdater, ReleaseStateManager } from '../updater.js';
+import { HostUpdater, ReleaseStateManager, type HostUpdaterOptions } from '../updater.js';
 
 let root: string;
 beforeEach(() => {
@@ -61,12 +61,14 @@ function releaseFixture() {
 function setup(managedBySupervisor = true, intercept?: (url: string, options?: RequestInit) => Promise<Response> | undefined) {
   const { bytes, manifest } = releaseFixture();
   const restart = vi.fn();
+  const confirm = vi.fn<NonNullable<HostUpdaterOptions['confirmRelayRestart']>>(async () => true);
   const state = { active: 0, published: true, piUpdating: false, buildId: manifest.payload.buildId, blocker: '', auto: true };
   const updater = new HostUpdater({
     configDir: root, getRelayUrl: () => 'https://relay.test', getTrustedPublicKeys: () => [],
     getAutoUpdate: () => state.auto, isRelayTrusted: () => true, managedBySupervisor,
     getActiveWorkerCount: () => state.active, isPiUpdating: () => state.piUpdating,
     getRestartBlocker: () => state.blocker,
+    confirmRelayRestart: confirm,
     currentIdentity: { version: '1.0.0', buildId: 'old' },
     pollIntervalMs: 0, idleWaitPollMs: 100, restartDelayMs: 50, onRequestRestart: restart,
     fetchImpl: async (url, options) => intercept?.(String(url), options) ?? (String(url).endsWith('.json')
@@ -75,7 +77,7 @@ function setup(managedBySupervisor = true, intercept?: (url: string, options?: R
         : new Response(null, { status: 404 })
       : new Response(Buffer.from(bytes)))
   });
-  return { updater, state, restart };
+  return { updater, state, restart, confirm };
 }
 
 it('protects a prompt during cold lookup, a pending upload and a damaged session across the restart deadline', async () => {
@@ -215,15 +217,16 @@ it('keeps an explicit install request across a settings change and a manual refr
   updater.stop();
 });
 
+function policy(hostUpdateMode: RelayHubPolicy['hostUpdateMode']): RelayHubPolicy {
+  return { hostUpdateMode, rolloutStrategy: 'rolling', pauseOnRollback: true, piAutoUpdate: false, updatedAt: new Date().toISOString() };
+}
+
 it('lets Relay take over a local automatic wait and requires explicit dispatch even in auto mode', async () => {
   const { updater, state, restart } = setup();
   state.active = 1;
   await updater.checkForUpdate();
   expect(updater.getStatus().state).toBe('waiting_idle');
-  updater.setRelayPolicy({
-    hostUpdateMode: 'auto', rolloutStrategy: 'rolling', pauseOnRollback: true,
-    piAutoUpdate: false, updatedAt: new Date().toISOString()
-  });
+  updater.setRelayPolicy(policy('auto'));
   state.active = 0;
   expect((await updater.checkForUpdate()).state).toBe('staged');
   await vi.advanceTimersByTimeAsync(500);
@@ -231,6 +234,85 @@ it('lets Relay take over a local automatic wait and requires explicit dispatch e
   await updater.checkForUpdate({ applyIfAvailable: true });
   await vi.advanceTimersByTimeAsync(200);
   expect(restart).toHaveBeenCalledOnce();
+  updater.stop();
+});
+
+it.each(['version', 'buildId', 'sha256'])('requires the exact release scheduled by Relay even under force (%s)', async key => {
+  const { updater, restart } = setup();
+  updater.setRelayPolicy(policy('auto'));
+  const rollout = { automatic: false, version: '2.0.0', buildId: 'next', [key]: 'changed' };
+  const status = await updater.checkForUpdate({ rollout, applyIfAvailable: true, force: true });
+  expect(status).toMatchObject({ state: 'staged', lastError: expect.stringContaining('清单已变更') });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(restart).not.toHaveBeenCalled();
+  expect(updater.releases.load().pending).toBeUndefined();
+  updater.stop();
+});
+
+it.each([0, 1])('cancels an automatic rollout on manual policy, but permits a fresh manual one (busy=%i)', async active => {
+  const { updater, state, restart } = setup();
+  const rollout = { version: '2.0.0', buildId: 'next', automatic: true };
+  updater.setRelayPolicy(policy('auto'));
+  state.active = active;
+  const before = await updater.checkForUpdate({ applyIfAvailable: true, rollout });
+  expect(before.state).toBe(active ? 'waiting_idle' : 'restarting');
+  updater.setRelayPolicy(policy('manual'));
+  state.active = 0;
+  await vi.advanceTimersByTimeAsync(500);
+  expect(updater.getStatus().state).toBe('staged');
+  expect(restart).not.toHaveBeenCalled();
+  await updater.checkForUpdate({ applyIfAvailable: true, rollout: { ...rollout, automatic: false } });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(restart).toHaveBeenCalledOnce();
+  updater.stop();
+});
+
+it.each([false, undefined])('keeps the running version if the final Relay check is not affirmative (%s)', async allowed => {
+  const { updater, confirm, restart } = setup();
+  updater.setRelayPolicy(policy('auto'));
+  confirm.mockResolvedValueOnce(allowed);
+  const rollout = { version: '2.0.0', buildId: 'next', automatic: true };
+  await updater.checkForUpdate({ applyIfAvailable: true, rollout });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(restart).not.toHaveBeenCalled();
+  expect(updater.releases.load().pending).toBeUndefined();
+  expect(updater.getStatus().lastError).toContain('Relay');
+  updater.stop();
+});
+
+it('rechecks activity after Relay answers and asks again after the task finishes', async () => {
+  const { updater, state, confirm, restart } = setup();
+  updater.setRelayPolicy(policy('auto'));
+  confirm.mockImplementationOnce(async () => { state.active = 1; return true; });
+  const rollout = { version: '2.0.0', buildId: 'next', automatic: true };
+  await updater.checkForUpdate({ applyIfAvailable: true, rollout });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(updater.getStatus().state).toBe('waiting_idle');
+  expect(restart).not.toHaveBeenCalled();
+  state.active = 0;
+  await vi.advanceTimersByTimeAsync(300);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(restart).toHaveBeenCalledOnce();
+  updater.stop();
+});
+
+it.each([0, 55])('accepts a newer dispatch while an earlier automatic restart is pending (%i ms)', async elapsed => {
+  const { updater, state, confirm, restart } = setup();
+  updater.setRelayPolicy(policy('auto'));
+  let respond: ((result: boolean) => void) | undefined;
+  if (elapsed) confirm.mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
+  const rollout = { version: '2.0.0', buildId: 'next', automatic: true };
+  await updater.checkForUpdate({ applyIfAvailable: true, rollout });
+  await vi.advanceTimersByTimeAsync(elapsed);
+  state.buildId = 'newer';
+  const newer = { ...rollout, buildId: state.buildId };
+  await updater.checkForUpdate({ applyIfAvailable: true, rollout: newer });
+  if (elapsed) expect(confirm.mock.calls[0]?.[1].aborted).toBe(true);
+  respond?.(true);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(restart).toHaveBeenCalledOnce();
+  expect(updater.releases.load().pending?.buildId).toBe('newer');
   updater.stop();
 });
 

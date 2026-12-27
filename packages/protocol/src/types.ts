@@ -68,6 +68,7 @@ export type RelayHostToServerMessage =
       type: 'host_telemetry';
       telemetry: HostHubTelemetry;
     }
+  | { type: 'host_confirm_restart'; id: string; version: string; buildId: string; sha256: string }
   | {
       type: 'host_pi_defaults_update';
       profile: PiRuntimeProfile;
@@ -150,6 +151,7 @@ export type RelayServerToHostMessage =
   | { type: 'client_disconnected'; connId: string }
   | { type: 'update_available'; target: 'host'; version: string; buildId: string }
   | { type: 'hub_policy'; policy: RelayHubPolicy }
+  | { type: 'hub_restart_confirmation'; id: string; allowed: boolean }
   | { type: 'hub_pi_defaults'; defaults: PiProfileEnvelope }
   | { type: 'hub_trusted_devices'; fleet: RelayFleetTrustedDevicesEnvelope }
   | { type: 'hub_command'; commandId: string; command: RelayHubCommand };

@@ -13,6 +13,7 @@ import {
   type HostUpdateState,
   type HostUpdateStatus,
   type HostUpdateTrustMode,
+  type RelayHostRolloutRequest,
   type RelayHubPolicy,
   type UpdateManifestPayload
 } from '@pi-go/protocol';
@@ -27,6 +28,13 @@ const IDLE_WAIT_POLL_MS = 3_000;
 export interface HostReleaseIdentity {
   version: string;
   buildId: string;
+}
+
+type ExpectedRelease = HostReleaseIdentity & { sha256?: string };
+
+function matchesRelease(slot: HostReleaseSlot, expected: ExpectedRelease): boolean {
+  return expected.version === slot.version && expected.buildId === slot.buildId &&
+    (expected.sha256 === undefined || expected.sha256 === slot.sha256);
 }
 
 export function readHostReleaseIdentity(): HostReleaseIdentity {
@@ -81,11 +89,12 @@ export interface HostUpdaterOptions {
   idleWaitPollMs?: number;
   restartDelayMs?: number;
   onStatusChange?: (status: HostUpdateStatus) => void;
+  confirmRelayRestart?: (slot: HostReleaseSlot, signal: AbortSignal) => Promise<boolean | undefined>;
   onRequestRestart?: () => Promise<void> | void;
   fetchImpl?: typeof fetch;
 }
 
-type RestartIntent = 'local-auto' | 'explicit' | 'forced';
+type RestartIntent = 'local-auto' | 'relay-auto' | 'explicit' | 'forced';
 
 export class HostUpdater {
   readonly releases: ReleaseStateManager;
@@ -103,6 +112,7 @@ export class HostUpdater {
   private lastError?: string;
   private waitingReason?: string;
   private pendingRestart?: RestartIntent;
+  private restartCheck?: AbortController;
   private relayPolicy: RelayHubPolicy | null = null;
 
   private inFlightCheck: Promise<HostUpdateStatus> | null = null;
@@ -271,16 +281,32 @@ export class HostUpdater {
     void this.checkForUpdate();
   }
 
-  checkForUpdate(options: { applyIfAvailable?: boolean; force?: boolean } = {}): Promise<HostUpdateStatus> {
+  async checkForUpdate(options: {
+    applyIfAvailable?: boolean; force?: boolean; rollout?: RelayHostRolloutRequest
+  } = {}): Promise<HostUpdateStatus> {
+    if (options.rollout && options.applyIfAvailable) {
+      // Relay may have seen our "staged" telemetry just before a different
+      // rollout entered its restart delay. Give the new dispatch a fresh
+      // manifest check instead of acknowledging the old one as its result.
+      const { signal } = this.lifetime;
+      if (this.inFlightCheck) await this.inFlightCheck;
+      if (signal.aborted || this.stopped) return this.getStatus();
+      if (this.pendingRestart === 'relay-auto' && (this.restartTimer || this.restartCheck) &&
+          this.stagedSlot && !matchesRelease(this.stagedSlot, options.rollout)) {
+        this.clearRestart();
+        this.state = 'staged';
+      }
+    }
     // Keep outstanding waits tied to their original build and authority.
     // Relay-managed Hosts may check locally but only install on request.
     const waiting = this.state === 'waiting_idle' ? this.stagedSlot : null;
     let intent = waiting ? this.pendingRestart : undefined;
-    if (options.applyIfAvailable) intent = options.force ? 'forced' : 'explicit';
-    else if (!waiting && options.applyIfAvailable === undefined && !this.relayPolicy && this.opts.getAutoUpdate()) {
+    if (options.applyIfAvailable) {
+      intent = options.force ? 'forced' : options.rollout?.automatic ? 'relay-auto' : 'explicit';
+    } else if (!waiting && options.applyIfAvailable === undefined && !this.relayPolicy && this.opts.getAutoUpdate()) {
       intent = 'local-auto';
     }
-    return this.checkRelease(intent, waiting, options.force);
+    return this.checkRelease(intent, options.rollout ?? waiting, options.force);
   }
 
   applyStagedUpdate(options: { force?: boolean } = {}): Promise<HostUpdateStatus> {
@@ -290,7 +316,7 @@ export class HostUpdater {
   }
 
   private async checkRelease(
-    intent: RestartIntent | undefined, expected: HostReleaseSlot | null, forceCheck = false
+    intent: RestartIntent | undefined, expected: ExpectedRelease | null, forceCheck = false
   ): Promise<HostUpdateStatus> {
     if (this.stopped || this.state === 'restarting' || this.releases.load().readError) return this.getStatus();
     const { signal } = this.lifetime;
@@ -303,7 +329,7 @@ export class HostUpdater {
     if (signal.aborted) return this.getStatus();
     const slot = this.stagedSlot;
     if (!intent || !slot || this.state !== 'staged') return this.getStatus();
-    if (expected && (expected.version !== slot.version || expected.buildId !== slot.buildId || expected.sha256 !== slot.sha256)) {
+    if (expected && !matchesRelease(slot, expected)) {
       this.clearRestart();
       this.lastError = '更新清单已变更，已取消原切换请求，请确认新版本';
       this.emitStatus();
@@ -535,17 +561,20 @@ export class HostUpdater {
   private restartAllowed(slot: HostReleaseSlot, intent: RestartIntent): boolean {
     if (intent === 'forced') return true;
     if (intent === 'local-auto' && (this.relayPolicy || !this.opts.getAutoUpdate())) return false;
+    if (intent === 'relay-auto' && this.relayPolicy?.hostUpdateMode !== 'auto') return false;
     return this.relayPolicy?.pausedReleaseId !== slot.releaseId && this.relayPolicy?.hostUpdateMode !== 'paused';
   }
 
   private cancelDisallowedRestart(): void {
     if (!this.stagedSlot || !this.pendingRestart || this.restartAllowed(this.stagedSlot, this.pendingRestart)) return;
-    if (this.state !== 'waiting_idle' && !this.restartTimer) return;
+    if (this.state !== 'waiting_idle' && !this.restartTimer && !this.restartCheck) return;
     this.clearRestart();
     this.state = 'staged';
   }
 
   private clearRestart(): void {
+    this.restartCheck?.abort();
+    this.restartCheck = undefined;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     if (this.idleTimer) clearInterval(this.idleTimer);
     this.restartTimer = null;
@@ -559,7 +588,7 @@ export class HostUpdater {
     if (!this.managedBySupervisor) {
       this.lastError = '单进程模式无法自动重启，请先以 supervisor 模式启动宿主机';
     } else if (!this.restartAllowed(slot, intent)) {
-      this.lastError = intent === 'local-auto' ? undefined : 'Relay 已暂停此版本的更新';
+      this.lastError = intent === 'local-auto' ? undefined : 'Relay 当前策略已停止本次更新';
     } else {
       this.pendingRestart = intent;
       this.waitingReason = intent === 'forced' ? undefined : this.restartBlocker();
@@ -582,8 +611,27 @@ export class HostUpdater {
     this.lastError = undefined;
     this.emitStatus();
 
-    this.restartTimer = setTimeout(() => {
+    this.restartTimer = setTimeout(async () => {
       this.restartTimer = null;
+      if (intent === 'relay-auto') {
+        if (!this.canRestart(slot, intent)) return;
+        // Do not infer permission from the absence of a policy broadcast.
+        // A pause or rollback may still be in transit on a slow connection.
+        const check = this.restartCheck = new AbortController();
+        let allowed: boolean | undefined;
+        try {
+          allowed = await this.opts.confirmRelayRestart?.(slot, check.signal);
+        } catch { /* Missing confirmation keeps the current version running. */ }
+        if (check.signal.aborted) return;
+        this.restartCheck = undefined;
+        if (!allowed) {
+          this.clearRestart();
+          this.state = allowed === false ? 'staged' : 'error';
+          this.lastError = allowed === false ? 'Relay 已取消本次自动切换' : '未收到 Relay 确认，已保留当前版本';
+          this.emitStatus();
+          return;
+        }
+      }
       // A new prompt may have arrived while the RPC acknowledgement was in flight.
       // Persist pending only at the last idle check, immediately before stopping.
       if (!this.canRestart(slot, intent)) return;

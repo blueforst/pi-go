@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   generateIdentityKeyPair,
   sha256Hex,
@@ -339,6 +339,7 @@ process.exit(1);
     const { port } = await relay.start();
     const base = `http://127.0.0.1:${port}`;
     const authHeaders = { authorization: `Bearer ${secret}` };
+    const confirmation = vi.spyOn(relay.hub, 'confirmAutomaticRestart');
 
     const store = new HostStore(hostCfgDir);
     store.loadOrCreateConfig({
@@ -455,9 +456,15 @@ process.exit(1);
       });
 
       const relState = new ReleaseStateManager(hostCfgDir).load();
+      const expected = { version: '0.2.0', buildId: 'hub2', sha256: sha256Hex(bundle) };
+      expect(confirmation).toHaveBeenCalledOnce();
+      expect(confirmation).toHaveBeenCalledWith(
+        snap.hosts[0]!.hostId, expect.objectContaining(expected), expect.objectContaining(expected)
+      );
       expect(relState.pending?.version).toBe('0.2.0');
       expect(relState.pending?.buildId).toBe('hub2');
     } finally {
+      confirmation.mockRestore();
       await daemon.stop();
     }
   });

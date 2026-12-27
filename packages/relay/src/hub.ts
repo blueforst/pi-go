@@ -66,8 +66,9 @@ interface InternalRollout {
   targetReleaseId: string;
   targetVersion: string;
   targetBuildId: string;
+  targetSha256?: string;
   strategy: RelayRolloutStrategy;
-  inFlight: Map<string, number>;
+  inFlight: Map<string, { startedAt: number; lastProgress: number; automatic: boolean }>;
   reportedRollbacks: Set<string>;
   completedHostIds: Set<string>;
   failedHostIds: Set<string>;
@@ -549,7 +550,7 @@ export class RelayHostHub {
       targetVersion: this.rollout.targetVersion,
       targetBuildId: this.rollout.targetBuildId,
       strategy: this.policy.rolloutStrategy,
-      ...(current ? { inFlightHostId: current[0], inFlightStartedAt: new Date(current[1]).toISOString() } : {}),
+      ...(current ? { inFlightHostId: current[0], inFlightStartedAt: new Date(current[1].startedAt).toISOString() } : {}),
       completedHostIds: [...this.rollout.completedHostIds],
       failedHostIds: [...this.rollout.failedHostIds],
       paused,
@@ -559,11 +560,13 @@ export class RelayHostHub {
 
   private ensureRollout(target: UpdateSummaryEntry): InternalRollout {
     const releaseId = sanitizeUpdateReleaseId(target.version, target.buildId);
-    if (!this.rollout || this.rollout.targetReleaseId !== releaseId) {
+    if (!this.rollout || this.rollout.targetVersion !== target.version || this.rollout.targetBuildId !== target.buildId ||
+        this.rollout.targetSha256 !== target.sha256) {
       this.rollout = {
         targetReleaseId: releaseId,
         targetVersion: target.version,
         targetBuildId: target.buildId,
+        targetSha256: target.sha256,
         strategy: this.policy.rolloutStrategy,
         inFlight: new Map(),
         reportedRollbacks: new Set(),
@@ -578,6 +581,18 @@ export class RelayHostHub {
       this.rollout.strategy = this.policy.rolloutStrategy;
     }
     return this.rollout;
+  }
+
+  /** A queued automatic switch can outlive the release or the policy that allowed it. */
+  confirmAutomaticRestart(
+    hostId: string, current: UpdateSummaryEntry | null, requested: { version: string; buildId: string; sha256: string }
+  ): boolean {
+    const rollout = this.rollout;
+    return !!current && !!rollout && this.policy.hostUpdateMode === 'auto' &&
+      this.policy.pausedReleaseId !== rollout.targetReleaseId && rollout.inFlight.get(hostId)?.automatic === true &&
+      current.version === rollout.targetVersion && current.buildId === rollout.targetBuildId &&
+      !!current.sha256 && current.sha256 === rollout.targetSha256 &&
+      current.version === requested.version && current.buildId === requested.buildId && current.sha256 === requested.sha256;
   }
 
   /**
@@ -632,22 +647,24 @@ export class RelayHostHub {
         continue;
       }
       rollout.completedHostIds.delete(host.hostId);
-      if (!rollout.inFlight.has(host.hostId)) continue;
+      const scheduled = rollout.inFlight.get(host.hostId);
+      if (!scheduled) continue;
       if (t.updateState === 'error' || t.updateState === 'disabled' || !t.managedBySupervisor) {
         rollout.failedHostIds.add(host.hostId);
         rollout.inFlight.delete(host.hostId);
       } else if (t.updateState === 'waiting_idle') {
         // Long user jobs can legitimately take hours. Keep their slot while
         // the Host is connected, and time out only once it disappears.
-        rollout.inFlight.set(host.hostId, now);
+        scheduled.lastProgress = now;
       } else if (t.updateState === 'staged' && (this.policy.hostUpdateMode === 'paused' ||
+                 (scheduled.automatic && this.policy.hostUpdateMode === 'manual') ||
                  this.policy.pausedReleaseId === targetReleaseId)) {
         rollout.inFlight.delete(host.hostId);
       }
     }
 
-    for (const [hostId, started] of rollout.inFlight) {
-      if (now - started <= IN_FLIGHT_TIMEOUT_MS) continue;
+    for (const [hostId, pending] of rollout.inFlight) {
+      if (now - pending.lastProgress <= IN_FLIGHT_TIMEOUT_MS) continue;
       rollout.failedHostIds.add(hostId);
       rollout.inFlight.delete(hostId);
     }
@@ -688,12 +705,16 @@ export class RelayHostHub {
     const rolling = rollout.strategy === 'rolling' && !options.force;
     if (rolling && rollout.inFlight.size > 0) return [];
     const selected = rolling ? eligible.slice(0, 1) : eligible;
+    const automatic = !options.manualTrigger;
     for (const host of selected) {
-      rollout.inFlight.set(host.hostId, now);
+      rollout.inFlight.set(host.hostId, { startedAt: now, lastProgress: now, automatic });
     }
     return selected.map((h) => ({
       hostId: h.hostId,
-      command: { action: 'host_check_update', applyIfAvailable: true, force: Boolean(options.force) }
+      command: {
+        action: 'host_check_update', applyIfAvailable: true, force: Boolean(options.force),
+        rollout: { version: hostTarget.version, buildId: hostTarget.buildId, sha256: hostTarget.sha256, automatic }
+      }
     }));
   }
 
