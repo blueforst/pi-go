@@ -106,6 +106,8 @@ pnpm hub hub-rollback --ssh ubuntu@your-relay-server --target host
 
 ## 发布桌面安装包
 
+桌面端把新下载的安装包放在当前用户的应用缓存目录下。应用启动和新下载开始时会回收超过 24 小时、带有 Pi-Go 标记且未被其他窗口占用的更新文件。点击安装会重新校验文件并重置保留期，以便外部安装程序读取。应用缓存不可用时仍可通过系统临时目录更新。回收程序不会扫描系统临时目录或清理旧版遗留的无标记文件。
+
 使用 `pnpm --filter @pi-go/desktop tauri:build` 或 `tauri:build:windows-gnu` 后，安装包旁会生成同名的 `.pigo.json`，记录当前构建号和文件哈希。把两个文件保存在一起。Windows 请发布 NSIS 的 `*-setup.exe` 或 MSI。不同平台可以使用各自的构建号。
 
 下面的命令把清单和安装包写入本地目录。执行前确认没有设置 `PI_GO_RELAY_SSH` 或 `PI_GO_RELAY_URL`，这两个变量会启用远程上传。

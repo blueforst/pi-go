@@ -1,4 +1,4 @@
-use super::{compute_file_sha256, download::Download, CancelToken};
+use super::{compute_file_sha256, download::Download, update_cache, CancelToken};
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::Write;
@@ -63,7 +63,7 @@ impl Artifact {
             })
             .collect();
         let filename = format!("pi-go-{version}-{name}");
-        if filename.len() > 240 {
+        if filename.len() > update_cache::MAX_NAME {
             return Err("更新包文件名过长".into());
         }
         Ok(Self {
@@ -86,17 +86,21 @@ impl Artifact {
 }
 
 struct Package {
+    // Close the lease before TempDir deletes the directory on Windows.
+    lease: Option<File>,
     dir: tempfile::TempDir,
     artifact: Artifact,
 }
 
 impl Package {
-    fn new(artifact: Artifact) -> Result<Self, String> {
-        let dir = tempfile::Builder::new()
-            .prefix("pi-go-update-")
-            .tempdir()
+    fn new(cache: Option<&Path>, artifact: Artifact) -> Result<Self, String> {
+        let (dir, lease) = update_cache::stage(cache, &artifact.filename)
             .map_err(|e| format!("无法创建更新目录 ({e})"))?;
-        Ok(Self { dir, artifact })
+        Ok(Self {
+            lease,
+            dir,
+            artifact,
+        })
     }
 
     fn part(&self) -> PathBuf {
@@ -110,6 +114,18 @@ impl Package {
         self.artifact.verify(&self.part())?;
         fs::rename(self.part(), self.installer()).map_err(|e| format!("无法保存更新包 ({e})"))?;
         Ok(self)
+    }
+
+    fn prepare_install(&self) -> Result<PathBuf, String> {
+        let path = self.installer();
+        self.artifact.verify(&path)?;
+        // An update can wait for days before the user clicks Install.
+        if let Some(lease) = &self.lease {
+            lease
+                .set_modified(std::time::SystemTime::now())
+                .map_err(|e| format!("无法保留安装文件，请重试 ({e})"))?;
+        }
+        Ok(path)
     }
 }
 
@@ -130,15 +146,27 @@ pub(super) struct Transfer {
 
 #[derive(Default)]
 struct Updates {
+    cache: Option<PathBuf>,
     id: u32,
     partial: Option<PartialDownload>,
     staged: Option<Package>,
 }
 
-#[derive(Default)]
 pub(super) struct DesktopUpdateState {
     updates: Mutex<Updates>,
     pub(super) cancel: CancelToken,
+}
+
+impl DesktopUpdateState {
+    pub(super) fn new(cache: Option<PathBuf>) -> Self {
+        Self {
+            updates: Mutex::new(Updates {
+                cache,
+                ..Default::default()
+            }),
+            cancel: CancelToken::default(),
+        }
+    }
 }
 
 impl Updates {
@@ -176,7 +204,7 @@ impl Updates {
             }
         }
         self.partial = None;
-        let package = Package::new(artifact)?;
+        let package = Package::new(self.cache.as_deref(), artifact)?;
         let file =
             File::create_new(package.part()).map_err(|e| format!("无法创建更新文件 ({e})"))?;
         self.partial = Some(PartialDownload {
@@ -292,11 +320,12 @@ pub(super) fn download_app_update(
     expected_sha256: String,
     expected_size: u64,
 ) -> Result<(), String> {
-    let package = Package::new(Artifact::new(version, url, expected_sha256, expected_size)?)?;
-    let id = {
+    let artifact = Artifact::new(version, url, expected_sha256, expected_size)?;
+    let (package, id) = {
         let mut updates = state.updates.lock().unwrap();
+        let package = Package::new(updates.cache.as_deref(), artifact)?;
         updates.partial = None;
-        updates.next()
+        (package, updates.next())
     };
     let out = Download::AppUpdate.fetch(
         &package.artifact.url,
@@ -323,8 +352,7 @@ pub(super) fn install_app_update_and_restart(
 ) -> Result<(), String> {
     let mut updates = state.updates.lock().unwrap();
     let staged = updates.staged.as_ref().ok_or("请先下载更新包")?;
-    let file_path = &staged.installer();
-    staged.artifact.verify(file_path)?;
+    let file_path = &staged.prepare_install()?;
 
     #[cfg(target_os = "macos")]
     {
@@ -397,6 +425,33 @@ mod tests {
 
     fn artifact() -> Artifact {
         Artifact::new("0.1.0".into(), URL.into(), SHA.to_uppercase(), 3).unwrap()
+    }
+
+    #[test]
+    fn rechecks_and_renews_old_packages_before_installer_handoff() {
+        use std::time::{Duration, SystemTime};
+        let root = tempfile::tempdir().unwrap();
+        let mut updates = Updates {
+            cache: Some(root.path().to_owned()),
+            ..Default::default()
+        };
+        let transfer = updates.begin(artifact(), false).unwrap();
+        updates.append(transfer.id, 0, b"abc").unwrap();
+        updates.finish(transfer.id).unwrap();
+        let staged = updates.staged.take().unwrap();
+        let lease = staged.lease.as_ref().unwrap();
+        lease
+            .set_modified(SystemTime::now() - Duration::from_secs(3 * 86400))
+            .unwrap();
+        update_cache::sweep(root.path());
+        fs::write(staged.installer(), b"def").unwrap();
+        assert!(staged.prepare_install().is_err());
+        fs::write(staged.installer(), b"abc").unwrap();
+        let installer = staged.prepare_install().unwrap();
+        let _ = staged.dir.keep();
+        drop(staged.lease);
+        update_cache::sweep(root.path());
+        assert_eq!(fs::read(installer).unwrap(), b"abc");
     }
 
     #[test]

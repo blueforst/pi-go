@@ -11,6 +11,7 @@ mod local_host;
 mod runtime_install;
 mod runtime_setup;
 mod startup_diagnostics;
+mod update_cache;
 mod versions;
 
 use app_update::DesktopUpdateState;
@@ -498,7 +499,14 @@ fn pick_local_directory() -> Option<String> {
 fn main() {
     tauri::Builder::default()
         .manage(LocalHostState::default())
-        .manage(DesktopUpdateState::default())
+        .setup(|app| {
+            let cache = app.path().app_cache_dir().ok().map(|p| p.join("updates"));
+            if let Some(root) = cache.clone() {
+                tauri::async_runtime::spawn_blocking(move || update_cache::sweep(&root));
+            }
+            app.manage(DesktopUpdateState::new(cache));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             local_host_status,
             pair_local_host,
