@@ -1,4 +1,5 @@
 import {
+  fetchUpdateManifest,
   isNewerVersion,
   resolveRelayUpdateUrl,
   type WebVersionInfo
@@ -121,18 +122,9 @@ export async function runClientUpdateCheck(params: {
     // 1. Web / PWA: compare `/version.json` on Relay origin
     if (platform === 'web' || !params.bridge.checkAppUpdate) {
       const url = resolveRelayUpdateUrl(relayBase, '/version.json');
-      const res = await fetchImpl(url, { cache: 'no-store' });
+      const remote = await fetchUpdateManifest(url, { fetchImpl }) as Partial<WebVersionInfo> | undefined;
       const checkedAt = new Date().toISOString();
-      if (res.status === 404) {
-        const out: ClientUpdateStatus = { ...base, phase: 'idle', lastCheckedAt: checkedAt };
-        params.onStatus(out);
-        return out;
-      }
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const remote = (await res.json()) as Partial<WebVersionInfo>;
-      if (!remote.version || !remote.buildId) {
+      if (!remote?.version || !remote.buildId) {
         const out: ClientUpdateStatus = { ...base, phase: 'idle', lastCheckedAt: checkedAt };
         params.onStatus(out);
         return out;
@@ -251,17 +243,9 @@ export async function applyReadyClientUpdate(params: {
 }): Promise<void> {
   if (params.status.platform === 'web' || !params.bridge.installAppUpdateAndRestart) {
     params.onStatus({ phase: 'installing' });
-    if (typeof window !== 'undefined') {
-      try {
-        if ('caches' in window) {
-          const keys = await window.caches.keys();
-          await Promise.all(keys.map((k) => window.caches.delete(k)));
-        }
-      } catch {
-        // ignore cache API errors
-      }
-      window.location.reload();
-    }
+    // The Relay revalidates index.html and serves hashed assets. CacheStorage
+    // belongs to the entire origin, including apps hosted at other paths.
+    if (typeof window !== 'undefined') window.location.reload();
     return;
   }
 

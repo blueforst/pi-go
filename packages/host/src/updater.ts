@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  fetchHostBundle,
+  fetchUpdateManifest,
   isNewerVersion,
+  MAX_HOST_BUNDLE_BYTES,
   resolveRelayUpdateUrl,
   sha256Hex,
   validateRelayTrustedManifest,
@@ -18,7 +21,6 @@ import { ReleaseStateManager, sanitizeReleaseId, type HostReleaseSlot } from './
 export { ReleaseStateManager, sanitizeReleaseId, type HostReleaseSlot, type HostReleaseState } from './release-state.js';
 
 export const HOST_UPDATE_EXIT_CODE = 42;
-const MAX_HOST_BUNDLE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_UPDATE_POLL_MS = 15 * 60 * 1000;
 const IDLE_WAIT_POLL_MS = 3_000;
 
@@ -103,6 +105,7 @@ export class HostUpdater {
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+  private lifetime = new AbortController();
 
   constructor(opts: HostUpdaterOptions) {
     this.opts = opts;
@@ -180,6 +183,8 @@ export class HostUpdater {
   }
 
   start(): void {
+    if (this.pollTimer) return;
+    if (this.lifetime.signal.aborted) this.lifetime = new AbortController();
     this.stopped = false;
     const pollMs =
       this.opts.pollIntervalMs ??
@@ -206,6 +211,9 @@ export class HostUpdater {
 
   stop(): void {
     this.stopped = true;
+    this.lifetime.abort();
+    this.inFlightCheck = null;
+    this.resetAvailable();
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -278,12 +286,14 @@ export class HostUpdater {
 
   private async checkRelease(apply: boolean, force: boolean, expected: HostReleaseSlot | null): Promise<HostUpdateStatus> {
     if (this.stopped || this.state === 'restarting' || this.releases.load().readError) return this.getStatus();
+    const { signal } = this.lifetime;
     if (!this.inFlightCheck) {
-      this.inFlightCheck = this.runCheckForUpdate(force).finally(() => {
-        this.inFlightCheck = null;
+      this.inFlightCheck = this.runCheckForUpdate(force, signal).finally(() => {
+        if (!signal.aborted) this.inFlightCheck = null;
       });
     }
     await this.inFlightCheck;
+    if (signal.aborted) return this.getStatus();
     const slot = this.stagedSlot;
     if (!apply || !slot || this.state !== 'staged') return this.getStatus();
     if (expected && (expected.version !== slot.version || expected.buildId !== slot.buildId || expected.sha256 !== slot.sha256)) {
@@ -294,18 +304,22 @@ export class HostUpdater {
     return this.scheduleRestart(force);
   }
 
-  private clearAvailable(): HostUpdateStatus {
+  private resetAvailable(): void {
     this.stagedSlot = null;
     this.availableVersion = undefined;
     this.availableBuildId = undefined;
     this.availableNotes = undefined;
     this.state = 'idle';
     this.lastError = undefined;
+  }
+
+  private clearAvailable(): HostUpdateStatus {
+    this.resetAvailable();
     this.emitStatus();
     return this.getStatus();
   }
 
-  private async runCheckForUpdate(force: boolean): Promise<HostUpdateStatus> {
+  private async runCheckForUpdate(force: boolean, signal: AbortSignal): Promise<HostUpdateStatus> {
     const relayUrl = this.opts.getRelayUrl()?.trim();
     const trustedKeys = this.opts.getTrustedPublicKeys();
     const canTrust = this.canTrustUpdates();
@@ -330,23 +344,12 @@ export class HostUpdater {
     const manifestUrl = resolveRelayUpdateUrl(relayUrl, '/updates/host/manifest.json');
     let manifestJson: unknown;
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15_000);
-      try {
-        const res = await this.fetchImpl(manifestUrl, {
-          headers: { 'cache-control': 'no-cache' },
-          signal: controller.signal
-        });
-        this.lastCheckedAt = new Date().toISOString();
-        if (res.status === 404) return this.clearAvailable();
-        if (!res.ok) {
-          throw new Error(`Relay 返回 HTTP ${res.status}`);
-        }
-        manifestJson = await res.json();
-      } finally {
-        clearTimeout(timeout);
-      }
+      manifestJson = await fetchUpdateManifest(manifestUrl, { fetchImpl: this.fetchImpl, signal });
+      if (signal.aborted) return this.getStatus();
+      this.lastCheckedAt = new Date().toISOString();
+      if (manifestJson === undefined) return this.clearAvailable();
     } catch (err) {
+      if (signal.aborted) return this.getStatus();
       this.lastCheckedAt = new Date().toISOString();
       this.state = 'error';
       this.lastError = `检查更新失败: ${err instanceof Error ? err.message : String(err)}`;
@@ -423,34 +426,9 @@ export class HostUpdater {
     this.emitStatus();
 
     const artifactUrl = resolveRelayUpdateUrl(relayUrl, artifact.url);
-    let bytes: Uint8Array;
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 120_000);
-      try {
-        const res = await this.fetchImpl(artifactUrl, {
-          headers: { 'cache-control': 'no-cache' },
-          signal: controller.signal
-        });
-        if (!res.ok) {
-          throw new Error(`下载更新包失败: HTTP ${res.status}`);
-        }
-        const contentLen = Number(res.headers.get('content-length') || 0);
-        if (contentLen > MAX_HOST_BUNDLE_BYTES) {
-          throw new Error(`更新包体积超出限制 (${contentLen} bytes)`);
-        }
-        const buf = new Uint8Array(await res.arrayBuffer());
-        if (buf.byteLength > MAX_HOST_BUNDLE_BYTES) {
-          throw new Error(`更新包体积超出限制 (${buf.byteLength} bytes)`);
-        }
-        bytes = buf;
-      } finally {
-        clearTimeout(timeout);
-      }
-
-      if (bytes.byteLength !== artifact.size) {
-        throw new Error(`更新包大小不匹配: 预期 ${artifact.size} bytes，实际 ${bytes.byteLength} bytes`);
-      }
+      const bytes = await fetchHostBundle(artifactUrl, artifact.size, { fetchImpl: this.fetchImpl, signal });
+      if (signal.aborted) return this.getStatus();
       const actualHash = sha256Hex(bytes);
       if (actualHash !== artifact.sha256.toLowerCase()) {
         throw new Error(`更新包 SHA-256 校验失败: 预期 ${artifact.sha256}，实际 ${actualHash}`);
@@ -463,6 +441,7 @@ export class HostUpdater {
       this.lastError = undefined;
       this.emitStatus();
     } catch (err) {
+      if (signal.aborted) return this.getStatus();
       this.state = 'error';
       this.lastError = err instanceof Error ? err.message : String(err);
       this.emitStatus();

@@ -1,5 +1,5 @@
 import {
-  compareSemver, isNewerVersion, resolveRelayUpdateUrl, validateRelayTrustedManifest, verifyUpdateManifest
+  compareSemver, fetchUpdateManifest, isNewerVersion, resolveRelayUpdateUrl, validateRelayTrustedManifest, verifyUpdateManifest
 } from '@pi-go/protocol';
 
 export interface DesktopUpdateInfo {
@@ -25,15 +25,10 @@ export async function checkDesktopUpdate(
   { fetchImpl = fetch, trustedPublicKeys }: { fetchImpl?: typeof fetch; trustedPublicKeys?: string[] } = {}
 ): Promise<DesktopUpdateInfo | null> {
   const target = await invoke<string>('desktop_update_target');
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15_000);
   try {
-    const res = await fetchImpl(resolveRelayUpdateUrl(relay, '/updates/desktop/manifest.json'), {
-      cache: 'no-store', credentials: 'omit', signal: controller.signal
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error('获取更新清单失败 (HTTP ' + res.status + ')');
-    const raw = await res.json();
+    const url = resolveRelayUpdateUrl(relay, '/updates/desktop/manifest.json');
+    const raw = await fetchUpdateManifest(url, { fetchImpl, credentials: 'omit' });
+    if (raw === undefined) return null;
     const keys = trustedPublicKeys?.map(key => key.trim()).filter(Boolean);
     const checked = keys?.length
       ? verifyUpdateManifest(raw, keys, 'desktop')
@@ -52,12 +47,9 @@ export async function checkDesktopUpdate(
       sha256: entry.sha256, size: entry.size
     };
   } catch (err) {
-    if (controller.signal.aborted) throw new Error('获取更新清单超时，请检查 Relay 连接');
     if (err instanceof TypeError) throw new Error('无法获取更新清单，请检查 Relay 地址、网络和证书');
     if (err instanceof SyntaxError) throw new Error('更新清单格式错误，请检查 Relay 和反向代理配置');
     throw err;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

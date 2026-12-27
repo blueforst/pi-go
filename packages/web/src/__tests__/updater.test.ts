@@ -21,6 +21,45 @@ function makeBridge(overrides: Partial<PlatformBridge> = {}): PlatformBridge {
 }
 
 describe('@pi-go/web client self-updater', () => {
+  it('leaves a stalled Web check and allows the next check to succeed', async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const params = {
+        relayUrl: 'https://relay.test/pi-go',
+        bridge: makeBridge(),
+        onStatus: vi.fn(),
+        fetchImpl: vi.fn<typeof fetch>()
+          .mockResolvedValueOnce(new Response(new ReadableStream({ cancel })))
+          .mockResolvedValueOnce(Response.json({ version: '2.0.0', buildId: 'new' }))
+      };
+      const check = runClientUpdateCheck(params);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(check).resolves.toMatchObject({ phase: 'error', failureStage: 'check' });
+      expect(cancel).toHaveBeenCalledOnce();
+      await expect(runClientUpdateCheck(params)).resolves.toMatchObject({ phase: 'ready', availableBuildId: 'new' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reloads a Web build without removing other apps’ offline storage on the same origin', async () => {
+    const reload = vi.fn();
+    const caches = { keys: vi.fn().mockResolvedValue(['other-app']), delete: vi.fn() };
+    vi.stubGlobal('window', { location: { reload }, caches });
+    try {
+      await applyReadyClientUpdate({
+        status: { ...createInitialClientUpdateStatus('web'), phase: 'ready' },
+        bridge: makeBridge(), onStatus: vi.fn()
+      });
+      expect(reload).toHaveBeenCalledOnce();
+      expect(caches.delete).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('detects newer Web /version.json across subpath Relay URLs and marks ready for reload', async () => {
     const seenUrls: string[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {

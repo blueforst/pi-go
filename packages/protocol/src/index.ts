@@ -6,6 +6,7 @@ export * from './channel.js';
 export * from './types.js';
 export * from './operations.js';
 export * from './updates.js';
+export * from './update-download.js';
 export * from './thinking.js';
 export * from './pi-settings.js';
 export * from './magic-context.js';

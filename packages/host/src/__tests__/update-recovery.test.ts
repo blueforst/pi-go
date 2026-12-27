@@ -43,7 +43,7 @@ it.each([
   expect(releases.load().rollbackFrom).toBe(pending.releaseId);
 });
 
-function setup(managedBySupervisor = true) {
+function setup(managedBySupervisor = true, intercept?: (url: string, options?: RequestInit) => Promise<Response> | undefined) {
   vi.useFakeTimers();
   vi.stubEnv('PI_GO_UPDATE_REQUIRE_SIGNED', '');
   const bytes = packTarGz([{ path: 'entry.mjs', content: utf8ToBytes('process.exit(0)') }]);
@@ -59,14 +59,55 @@ function setup(managedBySupervisor = true) {
     getActiveWorkerCount: () => state.active, isPiUpdating: () => state.piUpdating,
     currentIdentity: { version: '1.0.0', buildId: 'old' },
     pollIntervalMs: 0, idleWaitPollMs: 100, restartDelayMs: 50, onRequestRestart: restart,
-    fetchImpl: async url => String(url).endsWith('.json')
+    fetchImpl: async (url, options) => intercept?.(String(url), options) ?? (String(url).endsWith('.json')
       ? state.published
         ? Response.json({ ...manifest, payload: { ...manifest.payload, buildId: state.buildId } })
         : new Response(null, { status: 404 })
-      : new Response(Buffer.from(bytes))
+      : new Response(Buffer.from(bytes)))
   });
   return { updater, state, restart };
 }
+
+it('cancels a partial package on stop without writing it or scheduling a restart', async () => {
+  const cancel = vi.fn();
+  let reached!: () => void;
+  const reading = new Promise<void>(resolve => { reached = resolve; });
+  const { updater, restart } = setup(true, url => url.endsWith('.json') ? undefined :
+    Promise.resolve(new Response(new ReadableStream({
+      pull() { reached(); },
+      cancel
+    }))));
+  const applying = updater.applyStagedUpdate();
+  await reading;
+  updater.stop();
+  await applying;
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(fs.existsSync(updater.releases.releasesDir)).toBe(false);
+  expect(restart).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('rejects late responses from a previous Host lifetime after restarting', async () => {
+  let respond!: (res: Response) => void;
+  let first = true;
+  const late = new Promise<Response>(resolve => { respond = resolve; });
+  const { updater, restart } = setup(true, () => {
+    if (!first) return;
+    first = false;
+    return late;
+  });
+  const old = updater.applyStagedUpdate();
+  updater.stop();
+  updater.start();
+  const current = await updater.checkForUpdate({ applyIfAvailable: false });
+  expect(current.stagedBuildId).toBe('next');
+  respond(new Response(null, { status: 404 }));
+  await old;
+  await vi.advanceTimersByTimeAsync(100);
+  expect(updater.getStatus()).toMatchObject({ state: 'staged', stagedBuildId: 'next' });
+  expect(restart).not.toHaveBeenCalled();
+  updater.stop();
+});
 
 it('rechecks idle status at the actual restart and switches once after the new job completes', async () => {
   const { updater, state, restart } = setup();

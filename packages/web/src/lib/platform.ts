@@ -1,5 +1,6 @@
 import { relayAddress } from './connectionAddress';
 import {
+  fetchUpdateManifest,
   generateIdentityKeyPair,
   isNewerVersion,
   resolveRelayUpdateUrl,
@@ -191,12 +192,8 @@ export function initNativeBridge(): void {
       deviceName: `Pi-Go ${plat}`,
       appVersion,
       checkAppUpdate: async (relayUrl: string): Promise<NativeAppUpdateInfo | null> => {
-        const res = await fetch(resolveRelayUpdateUrl(relayUrl, '/updates/mobile/manifest.json'), {
-          cache: 'no-store'
-        });
-        if (res.status === 404) return null;
-        if (!res.ok) throw new Error(`移动端检查更新失败 (HTTP ${res.status})`);
-        const raw = (await res.json()) as SignedUpdateManifest;
+        const url = resolveRelayUpdateUrl(relayUrl, '/updates/mobile/manifest.json');
+        const raw = await fetchUpdateManifest(url) as SignedUpdateManifest | undefined;
         const payload = raw?.payload;
         if (!payload || payload.target !== 'mobile' || !payload.version) return null;
         if (!isNewerVersion(payload.version, appVersion, payload.buildId, appBuildId)) {
