@@ -2,6 +2,30 @@
 import type { Server } from 'node:http';
 import type { WebSocket } from 'ws';
 
+const CLIENT_QUEUE_BYTES = 32 * 1024 * 1024;
+const SHARED_QUEUE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Check every frame. A single history response can span many frames, and a
+ * live WebSocket may stop draining long before its next heartbeat. Dropping
+ * one frame would leave the receiver with an incomplete message. Reset only
+ * the congested connection so peers can reconnect and resume from history.
+ */
+export function sendSocketFrame(ws: WebSocket, frame: string | Uint8Array, link: 'client' | 'shared' = 'client'): boolean {
+  if (ws.readyState !== ws.OPEN) return false;
+  const limit = link === 'shared' ? SHARED_QUEUE_BYTES : CLIENT_QUEUE_BYTES;
+  const size = typeof frame === 'string' ? Buffer.byteLength(frame) : frame.byteLength;
+  const queued = ws.bufferedAmount;
+  if (queued + size > limit) {
+    // close() queues the close handshake behind the stalled writes.
+    console.warn(`[pi-go] Resetting congested ${link} WebSocket (queued=${queued}, next=${size}, limit=${limit})`);
+    ws.terminate();
+    return false;
+  }
+  ws.send(frame, { binary: typeof frame !== 'string' });
+  return true;
+}
+
 /** An OPEN TCP socket can outlive the desktop process, a NAT mapping or a sleeping laptop. */
 export function monitorSocket(ws: WebSocket, intervalMs = 15_000, registered?: () => boolean): void {
   ws.on('error', () => ws.terminate());

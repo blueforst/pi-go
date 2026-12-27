@@ -112,6 +112,24 @@ describe('Host connection lifecycle', () => {
     expect(host['peers'].size).toBe(1);
   });
 
+  it('stops queuing a multi-frame response when a direct client falls behind mid-message', async () => {
+    const { host, open } = await start();
+    const identity = generateIdentityKeyPair();
+    const connId = 'large-reply';
+    const { hello } = createClientHello({ connId, hostId: host.config.identity.id, identity });
+    host.store.addOrUpdateDevice({ id: identity.id, publicKey: identity.publicKey, name: 'desktop', platform: 'web' });
+    const client = await open();
+    client.send(JSON.stringify(hello));
+    await once(client, 'message');
+    const peer = host['peers'].get(connId)!;
+    const socket = peer.directWs!;
+    const send = vi.spyOn(socket, 'send');
+    vi.spyOn(socket, 'bufferedAmount', 'get').mockImplementation(() => send.mock.calls.length ? 32 * 1024 * 1024 : 0);
+    host['sendToPeer'](peer, { type: 'rpc_response', id: 'large', ok: true, data: 'x'.repeat(540_000) });
+    expect(send).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(host['peers'].has(connId)).toBe(false));
+  });
+
   it.each(['timer', 'wake'] as const)('expires a pending approval even if the client remains online (%s)', async mode => {
     const { host, open } = await start({ requireSasConfirm: true });
     const pending = await open();

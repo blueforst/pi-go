@@ -2,7 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import { closeSocketServer, monitorSocket } from '@pi-go/protocol/node';
+import { closeSocketServer, monitorSocket, sendSocketFrame } from '@pi-go/protocol/node';
 import {
   bytesToBase64Url,
   constantTimeEqual,
@@ -16,7 +16,6 @@ import {
   unwrapRelayBinary,
   utf8ToBytes,
   verifyB64,
-  wrapRelayBinary,
   type DiscoveredRelayHost,
   type HostHubTelemetry,
   type RelayClientToServerMessage,
@@ -86,10 +85,12 @@ const MIME_TYPES: Record<string, string> = {
 const MAX_HUB_JSON_BYTES = 1024 * 1024;
 const MAX_HUB_UPLOAD_BYTES = 256 * 1024 * 1024;
 
-function sendJson(ws: WebSocket, msg: RelayServerToHostMessage | RelayServerToClientMessage): void {
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(msg));
-  }
+function sendHostJson(ws: WebSocket, msg: RelayServerToHostMessage): void {
+  if (ws.readyState === WebSocket.OPEN) sendSocketFrame(ws, JSON.stringify(msg), 'shared');
+}
+
+function sendJson(ws: WebSocket, msg: RelayServerToClientMessage): void {
+  if (ws.readyState === WebSocket.OPEN) sendSocketFrame(ws, JSON.stringify(msg));
 }
 
 function rawDataToUint8Array(data: RawData): Uint8Array {
@@ -270,7 +271,7 @@ export class PiGoRelayServer {
   private broadcastHubPolicy(): void {
     const policy = this.hub.getPolicy();
     for (const host of this.hosts.values()) {
-      sendJson(host.ws, { type: 'hub_policy', policy });
+      sendHostJson(host.ws, { type: 'hub_policy', policy });
     }
   }
 
@@ -278,7 +279,7 @@ export class PiGoRelayServer {
     const defaults = this.hub.getPiDefaults();
     if (!defaults) return;
     for (const host of this.hosts.values()) {
-      sendJson(host.ws, { type: 'hub_pi_defaults', defaults });
+      sendHostJson(host.ws, { type: 'hub_pi_defaults', defaults });
     }
   }
 
@@ -289,12 +290,12 @@ export class PiGoRelayServer {
         devices, hostId: session.hostId, hostName: session.hostName
       }).changed;
       if (this.hub.hasFleetTrustedData()) {
-        sendJson(session.ws, { type: 'hub_trusted_devices', fleet: this.hub.getFleetTrustedDevices() });
+        sendHostJson(session.ws, { type: 'hub_trusted_devices', fleet: this.hub.getFleetTrustedDevices() });
         if (changed) this.broadcastFleetTrustedDevices(session.hostId);
       }
     } catch (err) {
       console.error('[pi-go-relay] Failed to sync fleet trusted devices', err);
-      sendJson(session.ws, { type: 'host_error', error: 'Failed to sync fleet trusted devices' });
+      sendHostJson(session.ws, { type: 'host_error', error: 'Failed to sync fleet trusted devices' });
     }
   }
 
@@ -305,7 +306,7 @@ export class PiGoRelayServer {
     for (const host of this.hosts.values()) {
       if (excludeHostId && host.hostId === excludeHostId) continue;
       if (!host.fleetDeviceSync) continue;
-      sendJson(host.ws, { type: 'hub_trusted_devices', fleet });
+      sendHostJson(host.ws, { type: 'hub_trusted_devices', fleet });
     }
   }
 
@@ -315,7 +316,7 @@ export class PiGoRelayServer {
       const host = this.hosts.get(intent.hostId);
       if (!host || host.ws.readyState !== WebSocket.OPEN) continue;
       const commandId = this.hub.createCommandId();
-      sendJson(host.ws, {
+      sendHostJson(host.ws, {
         type: 'hub_command',
         commandId,
         command: intent.command
@@ -357,7 +358,7 @@ export class PiGoRelayServer {
     for (const host of targets) {
       const commandId = this.hub.createCommandId();
       const promise = this.hub.registerPendingCommand(commandId, host.hostId, host.hostName, timeoutMs);
-      sendJson(host.ws, { type: 'hub_command', commandId, command });
+      sendHostJson(host.ws, { type: 'hub_command', commandId, command });
       promises.push(promise);
     }
 
@@ -385,7 +386,7 @@ export class PiGoRelayServer {
     for (const change of changes) {
       if (change.target === 'host') {
         for (const host of this.hosts.values()) {
-          sendJson(host.ws, {
+          sendHostJson(host.ws, {
             type: 'update_available',
             target: 'host',
             version: change.version,
@@ -672,7 +673,7 @@ export class PiGoRelayServer {
         const expected = utf8ToBytes(this.opts.relaySecret);
         const provided = utf8ToBytes(msg.relaySecret ?? '');
         if (!constantTimeEqual(expected, provided)) {
-          sendJson(ws, { type: 'host_error', error: 'Invalid RELAY_SECRET' });
+          sendHostJson(ws, { type: 'host_error', error: 'Invalid RELAY_SECRET' });
           ws.close(4001, 'Unauthorized');
           return;
         }
@@ -701,17 +702,17 @@ export class PiGoRelayServer {
           ...(msg.telemetry ? { telemetry: msg.telemetry } : {})
         };
         this.hosts.set(msg.hostId, session);
-        sendJson(ws, { type: 'host_registered', hostId: msg.hostId });
+        sendHostJson(ws, { type: 'host_registered', hostId: msg.hostId });
         const hubPolicy = this.hub.getPolicy();
-        sendJson(ws, { type: 'hub_policy', policy: hubPolicy });
+        sendHostJson(ws, { type: 'hub_policy', policy: hubPolicy });
         const piDefaults = this.hub.getPiDefaults();
         if (piDefaults) {
-          sendJson(ws, { type: 'hub_pi_defaults', defaults: piDefaults });
+          sendHostJson(ws, { type: 'hub_pi_defaults', defaults: piDefaults });
         }
         this.syncHostDevices(session, msg.trustedDevices);
         const hostUpdate = this.updates.getTargetSummary('host');
         if (hostUpdate) {
-          sendJson(ws, {
+          sendHostJson(ws, {
             type: 'update_available',
             target: 'host',
             version: hostUpdate.version,
@@ -726,7 +727,7 @@ export class PiGoRelayServer {
       }
 
       if (!session) {
-        sendJson(ws, { type: 'host_error', error: 'Host not registered' });
+        sendHostJson(ws, { type: 'host_error', error: 'Host not registered' });
         return;
       }
 
@@ -747,7 +748,7 @@ export class PiGoRelayServer {
           });
           this.broadcastPiDefaults();
         } catch (err) {
-          sendJson(ws, {
+          sendHostJson(ws, {
             type: 'host_error',
             error: err instanceof Error ? err.message : 'Failed to update global Pi defaults'
           });
@@ -778,7 +779,7 @@ export class PiGoRelayServer {
             this.broadcastFleetTrustedDevices();
           }
         } catch (err) {
-          sendJson(ws, {
+          sendHostJson(ws, {
             type: 'host_error',
             error: err instanceof Error ? err.message : 'Failed to sync fleet trusted devices'
           });
@@ -970,7 +971,7 @@ export class PiGoRelayServer {
           clientPubKey: client.clientPubKey,
           viaPairCode: false
         });
-        sendJson(host.ws, {
+        sendHostJson(host.ws, {
           type: 'client_connected',
           connId: msg.connId,
           clientIp: client.ip,
@@ -1008,7 +1009,7 @@ export class PiGoRelayServer {
           clientPubKey: msg.hello.clientSignPub,
           viaPairCode: true
         });
-        sendJson(host.ws, {
+        sendHostJson(host.ws, {
           type: 'client_connected',
           connId: msg.connId,
           clientIp: client.ip,
@@ -1024,7 +1025,7 @@ export class PiGoRelayServer {
         this.routes.delete(connId);
         const host = this.hosts.get(hostId);
         if (host) {
-          sendJson(host.ws, { type: 'client_disconnected', connId });
+          sendHostJson(host.ws, { type: 'client_disconnected', connId });
         }
       }
       client.conns.clear();
@@ -1033,31 +1034,28 @@ export class PiGoRelayServer {
 
   private forwardClientBinaryToHost(client: ClientSession, raw: Uint8Array): void {
     let connId: string;
-    let e2eeFrame: Uint8Array;
     try {
-      ({ connId, e2eeFrame } = unwrapRelayBinary(raw));
+      connId = unwrapRelayBinary(raw).connId;
     } catch {
       return;
     }
     const route = this.routes.get(connId);
     if (!route || route.client !== client) return;
     const host = this.hosts.get(route.hostId);
-    if (!host || host.ws.readyState !== WebSocket.OPEN) return;
-    host.ws.send(wrapRelayBinary(connId, e2eeFrame), { binary: true });
+    // The validated envelope already carries the destination connection ID.
+    if (host) sendSocketFrame(host.ws, raw, 'shared');
   }
 
   private forwardHostBinaryToClient(hostId: string, raw: Uint8Array): void {
     let connId: string;
-    let e2eeFrame: Uint8Array;
     try {
-      ({ connId, e2eeFrame } = unwrapRelayBinary(raw));
+      connId = unwrapRelayBinary(raw).connId;
     } catch {
       return;
     }
     const route = this.routes.get(connId);
     if (!route || route.hostId !== hostId) return;
-    if (route.client.ws.readyState !== WebSocket.OPEN) return;
-    route.client.ws.send(wrapRelayBinary(connId, e2eeFrame), { binary: true });
+    sendSocketFrame(route.client.ws, raw);
   }
 
   private toDiscoveredHost(host: HostSession): DiscoveredRelayHost {

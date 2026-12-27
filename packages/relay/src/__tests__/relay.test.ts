@@ -150,6 +150,58 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     expect(ping).toBe(true);
   });
 
+  it('drops only a backed-up receiver and continues relaying to the other client', async () => {
+    relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret: 'test' });
+    const { port } = await relay.start();
+    const base = 'ws://127.0.0.1:' + port + '/ws/';
+    const hostId = generateIdentityKeyPair();
+    const host = await openWs(base + 'host');
+    openSockets.push(host);
+    const registered = nextJson(host);
+    host.send(JSON.stringify({
+      type: 'host_register', hostId: hostId.id, hostName: 'fixture',
+      hostSignPub: hostId.publicKey, relaySecret: 'test', allowedClientPubKeys: []
+    }));
+    await registered;
+    const connect = async (connId: string) => {
+      const ws = await openWs(base + 'client');
+      openSockets.push(ws);
+      const { hello } = createClientHello({ connId, hostId: hostId.id, identity: generateIdentityKeyPair() });
+      relay!.shortCodes.register(hostId.id, connId, 60, 2);
+      const incoming = nextJson(host);
+      ws.send(JSON.stringify({ type: 'client_pair_lookup', connId, codeHash: connId, hello }));
+      expect(await incoming).toMatchObject({ type: 'client_connected', connId });
+      return ws;
+    };
+    const slow = await connect('slow');
+    const healthy = await connect('healthy');
+    const slowReceiver = relay['routes'].get('slow')!.client.ws;
+    const hostReceiver = relay['hosts'].get(hostId.id)!.ws;
+    const payload = Buffer.from([1, 3, 4, 7]);
+    const backlog = vi.spyOn(slowReceiver, 'bufferedAmount', 'get').mockReturnValue(32 * 1024 * 1024 - 1);
+    const shared = vi.spyOn(hostReceiver, 'bufferedAmount', 'get').mockReturnValue(40 * 1024 * 1024);
+    try {
+      const notification = nextJson(host);
+      const goodFrame = nextBinary(healthy);
+      host.send(wrapRelayBinary('slow', payload));
+      host.send(wrapRelayBinary('healthy', payload));
+      expect(unwrapRelayBinary(await goodFrame)).toEqual({ connId: 'healthy', e2eeFrame: payload });
+      expect(await notification).toEqual({ type: 'client_disconnected', connId: 'slow' });
+      await vi.waitFor(() => expect(slow.readyState).toBe(WebSocket.CLOSED));
+      expect([...relay['routes'].keys()]).toEqual(['healthy']);
+      expect(host.readyState).toBe(WebSocket.OPEN);
+      shared.mockReturnValue(64 * 1024 * 1024 - 1);
+      const disconnect = nextJson(healthy);
+      healthy.send(wrapRelayBinary('healthy', payload));
+      await vi.waitFor(() => expect(host.readyState).toBe(WebSocket.CLOSED));
+      expect(await disconnect).toEqual({ type: 'peer_disconnected', reason: 'host_offline', connId: 'healthy' });
+      expect(relay['routes'].size).toBe(0);
+    } finally {
+      backlog.mockRestore();
+      shared.mockRestore();
+    }
+  });
+
   it('keeps opaque Host links independent of failed lookups but enforces TTL and IP limits', () => {
     let now = 1000;
     const guard = new ShortCodeGuard({ now: () => now });
