@@ -55,6 +55,7 @@ export class AttachmentStore {
   readonly root: string;
   readonly retained: RetainedAttachments;
   private readonly pending = new Map<string, Upload>();
+  private readonly waitingForSpace = new Set<{ target: string; removed: boolean }>();
   private readonly claiming = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private reserved = 0;
@@ -204,8 +205,15 @@ export class AttachmentStore {
     if (!this.ready) this.sweep();
     if (this.cleanup && this.full(size)) {
       const generation = this.generation;
-      await this.cleanup;
+      const waiting = { target, removed: false };
+      this.waitingForSpace.add(waiting);
+      try {
+        await this.cleanup;
+      } finally {
+        this.waitingForSpace.delete(waiting);
+      }
       if (generation !== this.generation) throw new Error('宿主机已停止，请重新上传');
+      if (waiting.removed) throw new Error('附件所属的会话或工作区已移除');
     }
     if (!this.ready || this.full(size)) {
       throw new Error('宿主机附件存储已满或不可用，请检查附件目录');
@@ -291,6 +299,15 @@ export class AttachmentStore {
     const upload = this.pending.get(id);
     if (upload?.owner === owner) this.drop(upload);
     return { ok: true };
+  }
+
+  /** Deletion affects every device. Retire only unpublished uploads and
+   * handles for this destination. Published files can be shared by forks. */
+  discardTarget(target: AttachmentTarget) {
+    const key = attachmentTargetKey(target);
+    for (const waiter of this.waitingForSpace) if (waiter.target === key) waiter.removed = true;
+    for (const upload of this.pending.values()) if (upload.target === key) this.drop(upload);
+    this.retained.discardTarget(key);
   }
 
   private select(owner: string, target: AttachmentTarget, ids: string[], blockImages: boolean) {

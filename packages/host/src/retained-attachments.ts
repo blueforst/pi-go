@@ -42,6 +42,9 @@ export class RetainedAttachments {
   constructor(private readonly root: string) {}
 
   clear() { this.references.clear(); }
+  discardTarget(key: string) {
+    for (const [id, item] of this.references) if (item.target === key) this.references.delete(id);
+  }
   sweep(now: number) {
     for (const [key, item] of this.references) if (item.expires <= now) this.references.delete(key);
   }

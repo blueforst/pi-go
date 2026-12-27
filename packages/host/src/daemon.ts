@@ -1507,9 +1507,12 @@ export class PiGoHostDaemon {
       case 'workspaces.rename':
         return { workspace: this.store.renameWorkspace(req.params.id, req.params.name) };
 
-      case 'workspaces.remove':
+      case 'workspaces.remove': {
         this.clearWorkspaceListings();
-        return { removed: this.store.removeWorkspace(req.params.id) };
+        const removed = this.store.removeWorkspace(req.params.id);
+        if (removed) this.attachments.discardTarget({ workspaceId: req.params.id });
+        return { removed };
+      }
 
       case 'workspaces.files': {
         const ws = this.store.listWorkspaces().find((w) => w.id === req.params.workspaceId);
@@ -1767,36 +1770,19 @@ export class PiGoHostDaemon {
           }
           throw new Error(`SESSION_DELETE_FAILED: 无法删除会话文件 (${delResult.error})`);
         }
-        if (delResult.status === 'not_found') {
-          if (hadLiveWorker) {
-            this.store.deleteSessionMeta(sid);
-            this.broadcastToPeers({
-              type: 'session_event',
-              sessionId: sid,
-              seq: 0,
-              event: { type: 'session_deleted' }
-            });
-            return { ok: true, deleted: true, status: 'deleted' };
-          }
-          if (hadMeta) {
-            this.store.deleteSessionMeta(sid);
-            this.broadcastToPeers({
-              type: 'session_event',
-              sessionId: sid,
-              seq: 0,
-              event: { type: 'session_deleted' }
-            });
-          }
-          return { ok: true, deleted: false, status: 'not_found', alreadyGone: true };
+        this.attachments.discardTarget({ sessionId: sid });
+        const deleted = delResult.status === 'deleted' || hadLiveWorker;
+        if (deleted || hadMeta) {
+          this.store.deleteSessionMeta(sid);
+          this.broadcastToPeers({
+            type: 'session_event',
+            sessionId: sid,
+            seq: 0,
+            event: { type: 'session_deleted' }
+          });
         }
-        this.store.deleteSessionMeta(sid);
-        this.broadcastToPeers({
-          type: 'session_event',
-          sessionId: sid,
-          seq: 0,
-          event: { type: 'session_deleted' }
-        });
-        return { ok: true, deleted: true, status: 'deleted' };
+        return deleted ? { ok: true, deleted: true, status: 'deleted' } :
+          { ok: true, deleted: false, status: 'not_found', alreadyGone: true };
       }
 
       case 'host.usage':

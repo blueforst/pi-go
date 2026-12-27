@@ -131,6 +131,31 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
     expect(daemon.pool.activeWorkerCount).toBe(0);
   });
 
+  it('cleans abandoned uploads from all devices only after successful removal of the target', async () => {
+    const { daemon, sessionId, ws, dispatch, file } = seed();
+    const start = async (target: { sessionId: string } | { workspaceId: string }) =>
+      await daemon['dispatchRpc']({
+        id: 'b', method: 'attachments.begin',
+        params: { target, name: 'draft', size: 0, sha256: sha256Hex(new Uint8Array()) }
+      }, 'other') as { uploadId: string };
+    const upload = await start({ sessionId });
+    const draft = await start({ workspaceId: ws.id });
+    const finish = (params: { uploadId: string }) =>
+      daemon['dispatchRpc']({ id: 'f', method: 'attachments.finish', params }, 'other');
+    const remove = () => dispatch({ id: 'd', method: 'sessions.delete', params: { sessionId } });
+    const duplicate = file + '.copy.jsonl';
+    fs.copyFileSync(file, duplicate);
+    await expect(remove()).rejects.toThrow(/CONFLICT/);
+    await expect(finish(upload)).resolves.toMatchObject({ uploadId: upload.uploadId });
+    fs.unlinkSync(duplicate);
+    await expect(remove()).resolves.toMatchObject({ deleted: true });
+    await expect(finish(upload)).rejects.toThrow(/失效/);
+    await expect(finish(draft)).resolves.toMatchObject({ uploadId: draft.uploadId });
+    await dispatch({ id: 'w', method: 'workspaces.remove', params: { id: ws.id } });
+    await expect(finish(draft)).rejects.toThrow(/失效/);
+    expect(fs.readdirSync(daemon['attachments'].root)).toEqual([]);
+  });
+
   it('allows reads but prevents a conflicting write during attachment verification', async () => {
     const { sessionId, dispatch, rewind } = seed();
     const params = { target: { sessionId }, name: 'data', size: 0, sha256: sha256Hex(new Uint8Array()) };

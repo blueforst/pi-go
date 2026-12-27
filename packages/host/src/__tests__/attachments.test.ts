@@ -283,6 +283,31 @@ describe('verified chat attachments', () => {
     return dir;
   }
 
+  it('discards only the removed target, including drafts waiting for cleanup', async () => {
+    reserve(600_000_000, true);
+    reserve(600_000_000, true);
+    const cleanup = store.sweep();
+    const waiting = start(Buffer.from('a'));
+    const other = start(Buffer.from('b'), { target: { sessionId: target.workspaceId } });
+    store.discardTarget(target);
+    await expect(waiting).rejects.toThrow(/已移除/);
+    await expect(other).resolves.toMatchObject({ offset: 0 });
+    await cleanup;
+    expect(fs.readdirSync(store.root)).toHaveLength(1);
+    await expect(start(Buffer.from('new'))).resolves.toMatchObject({ offset: 0 });
+  });
+
+  it('retires only matching session handles and leaves published files available to forks', async () => {
+    const upload = await prepare(Buffer.from('source'), 'source.txt');
+    const first = await store.claim(device, target, 'read', [upload.uploadId], false);
+    const [original] = (await store.retained.restore(device, 'old', first.message, true))!;
+    const [fork] = (await store.retained.restore(device, 'copy', first.message, true))!;
+    store.discardTarget({ sessionId: 'old' });
+    expect(store.retained.get(original!.uploadId)).toBeUndefined();
+    expect(store.retained.get(fork!.uploadId)?.file.path).toBe(upload.path);
+    expect(fs.readFileSync(upload.path, 'utf8')).toBe('source');
+  });
+
   it('shares one sweep and preserves quota for uploads that arrive between batches', async () => {
     const quota = 1024 ** 3;
     reserve(900_000_000);
