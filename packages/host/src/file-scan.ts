@@ -35,6 +35,45 @@ export function* regularFiles(dir: string, options: WalkOptions, depth = 0): Gen
 const BATCH_SIZE = 64;
 const SLICE_MS = 6;
 
+type OpenScan<T> = (pause: () => boolean) => Generator<void, T> | undefined;
+
+/** Independent sessions share a bounded number of open files and CPU slices.
+ * One large history should leave room for a second reader. */
+export class ForegroundFileScans {
+  private active = 0;
+  private readonly waiting: Array<() => void> = [];
+
+  async run<T>(open: OpenScan<T>, signal?: AbortSignal): Promise<T | undefined> {
+    signal?.throwIfAborted();
+    if (this.active < 2) this.active++;
+    else await new Promise<void>(resolve => this.waiting.push(resolve));
+    try {
+      return await scanInSlices(open, signal);
+    } finally {
+      const next = this.waiting.shift();
+      if (next) setImmediate(next);
+      else this.active--;
+    }
+  }
+}
+
+/** Leaving the loop on cancellation closes the nested file iterator too. */
+async function scanInSlices<T>(open: OpenScan<T>, signal?: AbortSignal): Promise<T | undefined> {
+  signal?.throwIfAborted();
+  let until = performance.now() + SLICE_MS;
+  let result: T | undefined;
+  function* read() {
+    const scan = open(() => performance.now() >= until);
+    if (scan) result = yield* scan;
+  }
+  for (const _ of read()) {
+    await yieldToHost();
+    signal?.throwIfAborted();
+    until = performance.now() + SLICE_MS;
+  }
+  return result;
+}
+
 export function* fileBatches(files: Iterable<string>) {
   let batch: string[] = [];
   for (const file of files) {

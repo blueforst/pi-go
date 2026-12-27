@@ -5,7 +5,7 @@ import { ImageLength } from './jsonl-images.js';
 import { jsonlLines, parseEntry, type ParsedSessionEntry } from './jsonl-lines.js';
 import { piSessionStorage } from './pi-directories.js';
 import { workspaceLookup } from './workspace/paths.js';
-import { scanFiles } from './file-scan.js';
+import { ForegroundFileScans, scanFiles } from './file-scan.js';
 import { SessionLookup, type SessionFileLookupResult } from './session-lookup.js';
 import { extractLatestCtxStatusEntry } from './magic-context.js';
 import path from 'node:path';
@@ -574,6 +574,10 @@ export class ReadOnlySessionIndexer {
   private readonly lookup: SessionLookup;
   private readonly headerCache = new Map<string, CachedHeaderInfo>();
   private readonly summaryCache = new Map<string, CachedSummaryInfo>();
+  private readonly indexScans = new ForegroundFileScans();
+  private readonly pendingIndexes = new Map<string, {
+    sig: string; signal?: AbortSignal; scan: Promise<CachedSummaryInfo | undefined>
+  }>();
   private indexedTurns = 0;
   private preparingList?: Promise<SessionListing[]>;
   private scanningList?: { seen: Set<string>; changed: Set<string> };
@@ -616,6 +620,49 @@ export class ReadOnlySessionIndexer {
     }
   }
 
+  /** Share one cold scan across a page, its inspector and context polling.
+   * Consume offsets in the same tick as the final signature check. */
+  private async withIndexedSession<T>(
+    sessionId: string, signal: AbortSignal | undefined, needOffsets: boolean,
+    read: (file: string | null, info?: CachedSummaryInfo) => T
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      const lookup = await this.lookup.forRead(sessionId, signal);
+      const file = this.checkedFile(sessionId, lookup);
+      if (!file) return read(null);
+      const stat = fs.lstatSync(file);
+      const sig = statSignature(stat);
+      const cached = this.summaryCache.get(file);
+      if (cached?.sig === sig && (!needOffsets || cached.turnStarts)) return read(file, cached);
+      // Bound retries when another process continuously rewrites the file.
+      if (attempt >= 2) return read(file, this.metadata(file, stat, needOffsets));
+
+      let pending = this.pendingIndexes.get(file);
+      if (!pending || pending.sig !== sig || pending.signal !== signal) {
+        const scan = this.indexScans.run(pause => {
+          // An earlier reader may have kept this path queued during a rename.
+          const current = fs.lstatSync(file, { throwIfNoEntry: false });
+          if (current?.isFile() && statSignature(current) === sig) return this.scanMetadata(file, current, true, pause);
+        }, signal);
+        pending = { sig, signal, scan };
+        this.pendingIndexes.set(file, pending);
+      }
+      try {
+        const info = await pending.scan;
+        signal?.throwIfAborted();
+        if (!info) continue;
+        const current = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (current?.isFile() && statSignature(current) === sig && (!needOffsets || info.turnStarts)) {
+          return read(file, info);
+        }
+        // A move, replacement, rewind or append requires resolving the ID
+        // again before using offsets, including another conflict check.
+      } finally {
+        if (this.pendingIndexes.get(file) === pending) this.pendingIndexes.delete(file);
+      }
+    }
+  }
+
   // One pass shared by the sidebar, pagination and Magic Context polling.
   // Keep only offsets and summaries, never parsed histories or tool results.
   private metadata(file: string, stat: fs.Stats, needOffsets = false): CachedSummaryInfo {
@@ -646,11 +693,11 @@ export class ReadOnlySessionIndexer {
     // Drop the old cache entry before extending its offsets in place. Failed
     // reads must never expose a partly updated index to subsequent requests.
     this.dropSummary(file);
-    let paused = false;
+    let beforePause: Buffer | undefined;
     for (const { offset, line, projected } of jsonlLines(file, prev?.sizeBytes ?? 0, stat.size, { skipImages: true })) {
       const entryIndex = result.totalEntries++;
       if (pause && (entryIndex % 64 === 0 || line.length > 128 * 1024) && pause()) {
-        paused = true;
+        beforePause ??= readBoundary(file, stat.size);
         yield;
       }
       const entry = projected ?? parseEntry(line);
@@ -701,13 +748,17 @@ export class ReadOnlySessionIndexer {
         }
       }
     }
-    // Only the background list preparation yields. A foreground page read,
-    // append or rewind may have obtained newer metadata in the meantime.
-    if (paused && (this.summaryCache.has(file) || statSignature(fs.lstatSync(file)) !== sig)) {
-      this.noteSessionWrite(file);
-      return result;
+    if (beforePause) {
+      const current = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (this.summaryCache.has(file) || !current?.isFile() || statSignature(current) !== sig) {
+        this.noteSessionWrite(file);
+        // Keep a completed prefix only for a possible append. The next
+        // scan verifies the original boundaries and never trusts a new inode.
+        if (this.summaryCache.has(file) || !current?.isFile() || current.size <= stat.size ||
+            current.ino !== stat.ino || current.dev !== stat.dev) return result;
+      }
     }
-    result.boundary = readBoundary(file, stat.size);
+    result.boundary = beforePause ?? readBoundary(file, stat.size);
     if (this.summaryCache.size >= MAX_SUMMARY_CACHE) {
       this.dropSummary(this.summaryCache.keys().next().value!);
     }
@@ -735,18 +786,16 @@ export class ReadOnlySessionIndexer {
     return this.observeStatusFile(this.findSessionFile(sessionId)).status;
   }
 
-  async observeCtxStatus(sessionId: string, signal?: AbortSignal) {
-    const lookup = await this.lookup.forRead(sessionId, signal);
-    return this.observeStatusFile(this.checkedFile(sessionId, lookup));
+  observeCtxStatus(sessionId: string, signal?: AbortSignal) {
+    return this.withIndexedSession(sessionId, signal, false, (file, info) => this.observeStatusFile(file, info));
   }
 
   /** Only poll the known file while Pi responds. A change is a hint to
    * resolve the ID again, never permission to bypass conflict checks. */
-  private observeStatusFile(file: string | null) {
+  private observeStatusFile(file: string | null, indexed?: CachedSummaryInfo) {
     if (!file) return { present: false, status: { count: 0, entry: null }, changed: () => false };
-    const stat = fs.lstatSync(file);
-    const signature = statSignature(stat);
-    const info = this.metadata(file, stat);
+    const info = indexed ?? this.metadata(file, fs.lstatSync(file));
+    const signature = info.sig;
     return {
       present: true,
       status: { count: info.validEntries, entry: info.latestStatus },
@@ -1165,12 +1214,11 @@ export class ReadOnlySessionIndexer {
     return this.pageFromFile(this.findSessionFile(sessionId), opts);
   }
 
-  async readSessionPageAsync(sessionId: string, opts?: PageOptions, signal?: AbortSignal) {
-    const lookup = await this.lookup.forRead(sessionId, signal);
-    return this.pageFromFile(this.checkedFile(sessionId, lookup), opts);
+  readSessionPageAsync(sessionId: string, opts?: PageOptions, signal?: AbortSignal) {
+    return this.withIndexedSession(sessionId, signal, true, (file, info) => this.pageFromFile(file, opts, info));
   }
 
-  private pageFromFile(match: string | null, opts?: PageOptions): SessionEntriesPage {
+  private pageFromFile(match: string | null, opts?: PageOptions, indexed?: CachedSummaryInfo): SessionEntriesPage {
     if (!match) {
       return {
         entries: [],
@@ -1184,7 +1232,7 @@ export class ReadOnlySessionIndexer {
         totalCompactions: 0
       };
     }
-    const info = this.metadata(match, fs.statSync(match), true);
+    const info = indexed ?? this.metadata(match, fs.statSync(match), true);
     const { totalEntries, totalCompactions } = info;
     const turnStarts = info.turnStarts!;
     const tailTurns =
@@ -1379,17 +1427,15 @@ export class ReadOnlySessionIndexer {
   }
 
   async buildSessionTreeAsync(sessionId: string, signal?: AbortSignal, summaryOnly = false): Promise<SessionTreeResult> {
+    if (summaryOnly) {
+      return this.withIndexedSession(sessionId, signal, false, (_, info) => ({
+        sessionId, nodes: [],
+        usage: info ? { ...info.usage } : emptyUsage(),
+        totalCompactions: info?.totalCompactions ?? 0
+      }));
+    }
     const lookup = await this.lookup.forRead(sessionId, signal);
-    const file = this.checkedFile(sessionId, lookup);
-    if (!summaryOnly) return this.treeFromFile(sessionId, file);
-    // The sidebar and history already index the entire file. A usage
-    // inspector needs neither a second pass nor a cache of branch links.
-    const info = file ? this.metadata(file, fs.statSync(file)) : null;
-    return {
-      sessionId, nodes: [],
-      usage: info ? { ...info.usage } : emptyUsage(),
-      totalCompactions: info?.totalCompactions ?? 0
-    };
+    return this.treeFromFile(sessionId, this.checkedFile(sessionId, lookup));
   }
 
   private treeFromFile(sessionId: string, match: string | null): SessionTreeResult {

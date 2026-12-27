@@ -167,6 +167,96 @@ describe('Long session resource bounds', () => {
     expect(indexer.readSessionPage('s', { ...opts, compactToolResults: false }).entries).toHaveLength(7);
   });
 
+  // Advance the slice clock deterministically. Queue work after the file is
+  // opened, not during the earlier (also asynchronous) directory lookup.
+  function duringFirstIndex(action: () => void) {
+    fs.writeFileSync(file, [header, ...Array.from({ length: 512 }, (_, i) => user('u' + i)), ''].join('\n'));
+    expect(indexer.findSessionFile('s')).toBe(file);
+    let tick = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (tick += 3));
+    const open = fs.openSync;
+    let handle = -1;
+    const ran = new Promise<void>((resolve, reject) => {
+      vi.spyOn(fs, 'openSync').mockImplementationOnce((...args) => {
+        handle = open(...args);
+        setImmediate(() => {
+          try { action(); resolve(); } catch (e) { reject(e); }
+        });
+        return handle;
+      });
+    });
+    const reads = vi.spyOn(fs, 'readSync');
+    const closed = vi.spyOn(fs, 'closeSync');
+    return {
+      ran, closed: () => closed.mock.calls.some(([fd]) => fd === handle),
+      largeReads: () => reads.mock.calls.filter(args => Number(args.at(3)) > 8192).length
+    };
+  }
+
+  it('shares a cold foreground index and includes an append made between slices in every result', async () => {
+    const probe = duringFirstIndex(() => fs.appendFileSync(file, user('new') + '\n'));
+    const [page, summary, ctx] = await Promise.all([
+      indexer.readSessionPageAsync('s', { tailTurns: 1 }),
+      indexer.buildSessionTreeAsync('s', undefined, true),
+      indexer.observeCtxStatus('s')
+    ]);
+    await probe.ran;
+    expect(page.totalTurns).toBe(513);
+    expect(page.entries.at(-1)?.id).toBe('new');
+    expect(summary.usage.turnCount).toBe(513);
+    expect(ctx.status.count).toBe(514);
+    expect(ctx.changed()).toBe(false);
+    expect(probe.largeReads()).toBe(1);
+    expect(probe.closed()).toBe(true);
+  });
+
+  it.each(['delete', 'replace'] as const)('does not expose a stale history after %s between slices', async change => {
+    const probe = duringFirstIndex(() => {
+      fs.unlinkSync(file);
+      if (change === 'replace') fs.writeFileSync(file, [header.replace('"s"', '"other"'), user('private'), ''].join('\n'));
+    });
+    const page = await indexer.readSessionPageAsync('s', { tailTurns: 1 });
+    await probe.ran;
+    expect(page.entries).toEqual([]);
+    expect(page.totalTurns).toBe(0);
+    expect(probe.closed()).toBe(true);
+    if (change === 'replace') expect(indexer.readSessionPage('other').entries.at(-1)?.id).toBe('private');
+  });
+
+  it('closes a foreground scan on abort without publishing a partial index or poisoning retries', async () => {
+    const controller = new AbortController();
+    const probe = duringFirstIndex(() => controller.abort());
+    await expect(indexer.readSessionPageAsync('s', { tailTurns: 1 }, controller.signal))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(probe.closed()).toBe(true);
+    expect(indexer['summaryCache'].size).toBe(0);
+    expect((await indexer.readSessionPageAsync('s', { rangesOnly: true })).totalTurns).toBe(512);
+  });
+
+  it('bounds concurrent open histories when many different cold sessions are selected together', async () => {
+    const ids = Array.from({ length: 16 }, (_, i) => 'history-' + i);
+    const body = Array.from({ length: 512 }, (_, i) => user('u' + i)).join('\n') + '\n';
+    for (const id of ids) fs.writeFileSync(path.join(dir, id + '.jsonl'), body);
+    const open = fs.openSync;
+    const close = fs.closeSync;
+    const files = new Set<number>();
+    let peak = 0;
+    let tick = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (tick += 3));
+    vi.spyOn(fs, 'openSync').mockImplementation((...args) => {
+      const fd = open(...args);
+      files.add(fd);
+      peak = Math.max(peak, files.size);
+      return fd;
+    });
+    vi.spyOn(fs, 'closeSync').mockImplementation(fd => { files.delete(fd); close(fd); });
+    const results = await Promise.all(ids.map(id => indexer.readSessionPageAsync(id, { tailTurns: 1 })));
+    expect(results.every(page => page.totalTurns === 512 && page.entries.at(-1)?.id === 'u511')).toBe(true);
+    expect(peak).toBeLessThanOrEqual(3); // Two histories plus a brief boundary or page read.
+    expect(files.size).toBe(0);
+    expect(indexer['pendingIndexes'].size).toBe(0);
+  });
+
   function pauseDuringListScan(signal?: AbortSignal) {
     fs.writeFileSync(file, [header, ...Array.from({ length: 256 }, (_, i) => user('u' + i)), ''].join('\n'));
     let tick = 0;

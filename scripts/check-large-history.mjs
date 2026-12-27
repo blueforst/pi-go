@@ -62,6 +62,22 @@ try {
   assert(Math.abs(report.totals.totalCost - files * turns * 0.000125) < 1e-8);
   assert.deepEqual(report.totals, monthly.totals);
   assert(!JSON.stringify(report).includes('private-'));
+  // A second cold reader models many histories opening without a warm sidebar.
+  const fresh = new ReadOnlySessionIndexer(indexer.sessionsRoot);
+  const readsAt = performance.now();
+  await Promise.all(Array.from({ length: 16 }, async (_, i) => {
+    const id = 'test-' + i;
+    const [page, summary] = await Promise.all([
+      fresh.readSessionPageAsync(id, { tailTurns: 2, compactToolResults: true, maxEntries: 250 }),
+      fresh.buildSessionTreeAsync(id, undefined, true)
+    ]);
+    assert.equal(page.entries.at(-1).id, 'a' + ((i + 1) * turns - 1));
+    assert.equal(summary.nodes.length, 0);
+    assert.equal(summary.usage.turnCount, turns);
+    assert.equal(summary.usage.totalTokens, turns * 80);
+    assert(!JSON.stringify(summary).includes('private-'));
+  }));
+  const readsMs = Math.round(performance.now() - readsAt);
   const tail = indexer.readSessionPage('test-0', { tailTurns: 2 });
   assert.equal(tail.totalTurns, turns);
   assert.equal(tail.entries.at(-1).id, 'a' + (turns - 1));
@@ -72,6 +88,9 @@ try {
   const [list, updated] = await Promise.all([rpc('sessions.list'), rpc('host.usage', { range: 'all' })]);
   const refresh = performance.now() - t2;
   assert.equal(updated.totals.totalTokens, report.totals.totalTokens + 80);
+  const summary = await rpc('sessions.tree', { sessionId: 'test-0', summaryOnly: true });
+  assert.equal(summary.usage.totalTokens, (turns + 1) * 80);
+  assert.deepEqual(summary.nodes, []);
   assert.equal(list.sessions.find(s => s.id === 'test-0').messageCount, turns * 2 + 1);
   const verified = await rpc('host.usage', { range: 'all', refresh: true });
   assert.deepEqual(verified.totals, updated.totals);
@@ -79,7 +98,7 @@ try {
   assert.deepEqual(verified.diagnostics, updated.diagnostics);
   await tick();
   console.log('PASS', process.platform, files * turns, 'turns, two clients, usage, pagination and append', {
-    coldMs: Math.round(cold), refreshMs: Math.round(refresh), maxLoopDelayMs: Math.round(probe.max / 1e6)
+    coldMs: Math.round(cold), readsMs, refreshMs: Math.round(refresh), maxLoopDelayMs: Math.round(probe.max / 1e6)
   });
 } finally {
   probe.disable();
