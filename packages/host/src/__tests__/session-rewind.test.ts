@@ -96,6 +96,41 @@ describe('Host: sessions.rewind and turn-targeted sessions.fork', () => {
     return { ...ctx, file, sessionId, before, row, rewind };
   }
 
+  it('keeps the completed upload retryable when all Pi slots are busy', async () => {
+    const { daemon, sessionId, ws, dispatch, before, file } = seed();
+    const slots = Array.from({ length: daemon.config.maxConcurrentWorkers }, (_, i) =>
+      daemon.pool.ensureWorker('other-' + i, ws.path, { create: true }));
+    for (const worker of slots) worker.running = true;
+    const params = { target: { sessionId }, name: 'log', size: 0, sha256: sha256Hex(new Uint8Array()) };
+    const { uploadId } = await dispatch({ id: 'b', method: 'attachments.begin', params }) as AttachmentReceipt;
+    const receipt = await dispatch({ id: 'f', method: 'attachments.finish', params: { uploadId } }) as AttachmentReceipt;
+    const prompt = (operationId: string) => dispatch({
+      id: operationId, operationId, method: 'sessions.prompt', params: { sessionId, text: 'read', attachmentIds: [uploadId] }
+    });
+    await expect(prompt('busy')).rejects.toThrow('WORKER_POOL_BUSY');
+    expect(fs.existsSync(receipt.path)).toBe(false);
+    expect(fs.readFileSync(file)).toEqual(before);
+    slots[0]!.running = false;
+    await expect(prompt('retry')).resolves.toMatchObject({ disposition: 'started' });
+    expect(fs.existsSync(receipt.path)).toBe(true);
+    await expect(prompt('again')).rejects.toThrow(/失效/);
+  });
+
+  it('checks a new chat attachment before allocating a Pi slot or writing the session', async () => {
+    const { daemon, ws, dispatch, indexer } = setupHost();
+    const params = { target: { workspaceId: ws.id }, name: 'check', size: 0, sha256: sha256Hex(new Uint8Array()) };
+    const { uploadId } = await dispatch({ id: 'b', method: 'attachments.begin', params }) as AttachmentReceipt;
+    await dispatch({ id: 'f', method: 'attachments.finish', params: { uploadId } });
+    const open = vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(new Error('File unavailable'));
+    const create = vi.spyOn(indexer, 'createSessionFile');
+    await expect(dispatch({
+      id: 'c', method: 'sessions.create', params: { workspaceId: ws.id, prompt: 'read', attachmentIds: [uploadId] }
+    })).rejects.toThrow(/附件/);
+    expect(open).toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(daemon.pool.activeWorkerCount).toBe(0);
+  });
+
   it('allows reads but prevents a conflicting write during attachment verification', async () => {
     const { sessionId, dispatch, rewind } = seed();
     const params = { target: { sessionId }, name: 'data', size: 0, sha256: sha256Hex(new Uint8Array()) };

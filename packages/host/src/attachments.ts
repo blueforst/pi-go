@@ -315,8 +315,7 @@ export class AttachmentStore {
     return { uploads, files };
   }
 
-  /** Validate before spawning Pi, but keep the upload resumable while model
-   * and thinking settings are being applied. Claim rechecks ownership. */
+  /** Check rewind inputs without consuming the handles for the next prompt. */
   validate(owner: string, target: AttachmentTarget, ids: string[], blockImages: boolean) {
     this.select(owner, target, ids, blockImages);
   }
@@ -330,10 +329,11 @@ export class AttachmentStore {
   /** The caller can resolve the destination after the slow file reads.
    * Publication stays synchronous and is valid only inside this callback. */
   async withVerified<T>(
-    owner: string, target: AttachmentTarget, text: string, ids: string[], blockImages: boolean,
+    owner: string, target: AttachmentTarget, text: string, ids: string[], blockImages: boolean | (() => boolean),
     use: (publish: () => AttachmentMessage) => T | Promise<T>
   ): Promise<T> {
-    const { uploads, files } = this.select(owner, target, ids, blockImages);
+    const select = () => this.select(owner, target, ids, typeof blockImages === 'function' ? blockImages() : blockImages);
+    const { uploads, files } = select();
     if (ids.some(id => this.claiming.has(id))) throw new Error('附件正在发送，请稍后重试');
     for (const id of ids) this.claiming.add(id);
     let available = true;
@@ -361,7 +361,7 @@ export class AttachmentStore {
         available = false;
         // A cancellation, expiry or file replacement may have occurred
         // during verification or session lookup.
-        this.select(owner, target, ids, blockImages);
+        select();
         for (const check of checks) check();
         for (const upload of uploads) {
           const finalDir = path.dirname(upload.file.path);

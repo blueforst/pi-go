@@ -131,6 +131,21 @@ describe('verified chat attachments', () => {
     expect(splitAttachmentPrompt(result.message).files.map(f => f.name)).toEqual(['截图.bin', 'other.png']);
   });
 
+  it('honors a change in image policy during setup and allows retry after re-enabling images', async () => {
+    const image = await prepare(Buffer.from('89504e470d0a1a0a', 'hex'), 'screen.png');
+    const ids = [image.uploadId];
+    let blocked = false;
+    await expect(store.withVerified(device, target, 'read', ids, () => blocked, publish => {
+      blocked = true;
+      return publish();
+    })).rejects.toThrow(/已禁用/);
+    expect(fs.existsSync(image.path)).toBe(false);
+    blocked = false;
+    const sent = await store.withVerified(device, target, 'read', ids, () => blocked, publish => publish());
+    expect(sent.images).toHaveLength(1);
+    expect(fs.existsSync(image.path)).toBe(true);
+  });
+
   it('detects an image even when the header is split across chunks', async () => {
     const content = Buffer.from('89504e470d0a1a0a', 'hex');
     const { uploadId } = await start(content);

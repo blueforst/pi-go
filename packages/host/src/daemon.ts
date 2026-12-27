@@ -1349,8 +1349,8 @@ export class PiGoHostDaemon {
     }, this.shutdown.signal);
   }
 
-  private async createSession(
-    req: Extract<ClientRpcRequest, { method: 'sessions.create' }>, device: string, sessionId: string
+  private async startSession(
+    req: Extract<ClientRpcRequest, { method: 'sessions.create' }>, sessionId: string, publish?: () => AttachmentMessage
   ) {
     const cwd = this.resolveWorkspaceDirForCreate(req.params.workspaceId);
     const rawModel = typeof req.params.model === 'string' ? req.params.model.trim() : '';
@@ -1359,10 +1359,7 @@ export class PiGoHostDaemon {
       throw new Error(`MODEL_CONFIG_INVALID: 模型格式无效 (${rawModel})，应为 provider/modelId`);
     }
 
-    const target = { workspaceId: req.params.workspaceId };
-    const ids = req.params.attachmentIds;
-    if (ids !== undefined) this.attachments.validate(device, target, ids, this.getEffectivePiProfile().blockImages);
-    this.pool.ensureWorker(sessionId, cwd, { create: true });
+    const worker = this.pool.ensureWorker(sessionId, cwd, { create: true });
 
     // The file is already visible to other clients while settings are
     // applied. Don't accept a second writer into a session we may roll back.
@@ -1379,8 +1376,9 @@ export class PiGoHostDaemon {
         await this.pool.sendRpc(sessionId, cwd, { type: 'set_thinking_level', level: rawThinking });
       }
       stage = 'attachments';
-      prompt = ids === undefined ? { message: req.params.prompt } :
-        await this.attachments.claim(device, target, req.params.prompt, ids, this.getEffectivePiProfile().blockImages);
+      this.shutdown.signal.throwIfAborted();
+      if (worker.terminated) throw new Error('PI_WORKER_STOPPED: 启动会话时 Pi 已退出');
+      prompt = publish ? publish() : { message: req.params.prompt };
     } catch (err) {
       const reason = stage === 'attachments' ? '无法提交附件' : stage === 'model'
         ? `MODEL_SET_FAILED: 无法切换到指定模型 ${rawModel}`
@@ -1402,11 +1400,13 @@ export class PiGoHostDaemon {
       this.sessionMutations.delete(sessionId);
     }
 
-    const res = await this.pool.sendRpc(sessionId, cwd, {
-      type: 'prompt', ...prompt
+    // Submit in the same turn as publication, then release the upload
+    // reservation while Pi is processing the message.
+    const response = this.pool.sendRpc(sessionId, cwd, { type: 'prompt', ...prompt }).then(result => {
+      void this.maybeAutoSummarizeTitle(sessionId, cwd, req.params.prompt);
+      return { sessionId, result };
     });
-    void this.maybeAutoSummarizeTitle(sessionId, cwd, req.params.prompt);
-    return { sessionId, result: res };
+    return { response };
   }
 
   private async applyRpc(req: ClientRpcRequest, device: string): Promise<unknown> {
@@ -1627,9 +1627,16 @@ export class PiGoHostDaemon {
 
       case 'sessions.create': {
         const sessionId = `sess-${bytesToBase64Url(randomBytes(8))}`;
-        return this.indexer.withSessionLookup(
-          sessionId, () => this.createSession(req, device, sessionId), this.shutdown.signal
+        const { workspaceId, prompt, attachmentIds } = req.params;
+        const start = (publish?: () => AttachmentMessage) => this.indexer.withSessionLookup(
+          sessionId, () => this.startSession(req, sessionId, publish), this.shutdown.signal
         );
+        // A slow or invalid upload must not occupy a Pi slot, evict an idle
+        // conversation or leave a provisional session in another client.
+        const submitted = attachmentIds === undefined ? await start() : await this.attachments.withVerified(
+          device, { workspaceId }, prompt, attachmentIds, () => this.getEffectivePiProfile().blockImages, start
+        );
+        return submitted.response;
       }
 
       case 'sessions.prompt': {
@@ -1646,11 +1653,14 @@ export class PiGoHostDaemon {
         this.checkingAttachments.set(sessionId, check);
         try {
           const submitted = await this.attachments.withVerified(
-            device, { sessionId }, text, attachmentIds, this.getEffectivePiProfile().blockImages, publish => {
+            device, { sessionId }, text, attachmentIds, () => this.getEffectivePiProfile().blockImages, publish => {
               const submit = () => {
                 signal.throwIfAborted();
                 if (check.cancelled) throw new Error('ATTACHMENTS_ABORTED: 已中止发送附件');
                 const cwd = this.resolveSessionCwd(sessionId);
+                // Capacity, the selected worktree and Pi availability must
+                // be confirmed before consuming the one-use upload IDs.
+                this.pool.ensureWorker(sessionId, cwd);
                 // Release the reservation after submission, before Pi replies.
                 return { response: send(cwd, publish()) };
               };
