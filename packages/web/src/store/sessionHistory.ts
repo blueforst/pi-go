@@ -69,6 +69,7 @@ export function trimInactiveHistories(
     loadingOlderTurns: false,
     hasNewerTurns: undefined,
     newestEntryIndex: undefined,
+    nextHistoryTurn: undefined,
     loadingNewerTurns: false
   });
 }
@@ -136,7 +137,7 @@ export function mergeHistoryPage(
       turns,
       hasOlderTurns: Boolean(res.hasMore && start > 0),
       oldestEntryIndex: start,
-      ...(cursor !== undefined ? { hasNewerTurns: true, newestEntryIndex: cursor } : {})
+      ...(cursor !== undefined ? { hasNewerTurns: true, newestEntryIndex: cursor, nextHistoryTurn: undefined } : {})
     };
   }
   const hasNewerTurns = Boolean(res.hasNewer && end > (chat.newestEntryIndex ?? -1));
@@ -144,6 +145,7 @@ export function mergeHistoryPage(
     turns,
     hasNewerTurns,
     newestEntryIndex: hasNewerTurns ? end : undefined,
+    nextHistoryTurn: undefined,
     ...(cursor !== undefined ? { hasOlderTurns: true, oldestEntryIndex: cursor } : {})
   };
 }

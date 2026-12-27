@@ -148,6 +148,7 @@ export function ChatPane({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const observe = useMemo(createTurnObserver, []);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
   const readingAnchorRef = useRef<VisibleTurnAnchor | null>(null);
@@ -334,22 +335,26 @@ export function ChatPane({
     el.style.overflowY = el.scrollHeight > 160 ? 'auto' : 'hidden';
   }, [inputText]);
 
-  // Keep the latest reply above the floating composer as attachments or
-  // multiline text change its height, without moving a reader up the history.
+  // Rows can change height after the stream has ended, for example when
+  // re-mounting virtualized turns, loading an image or resizing the window.
   useLayoutEffect(() => {
     const bar = composerRef.current;
     const scroller = scrollRef.current;
     if (!bar || !scroller || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      scroller.style.paddingBottom = `${Math.max(112, bar.offsetHeight + 36)}px`;
+    const observer = new ResizeObserver(entries => {
+      if (entries.some(entry => entry.target === bar)) {
+        scroller.style.paddingBottom = `${Math.max(112, bar.offsetHeight + 36)}px`;
+      }
       if (pinnedToBottomRef.current && !chat?.hasNewerTurns && chat) {
         scroller.scrollTop = scroller.scrollHeight;
         lastScrollTopRef.current = scroller.scrollTop;
       }
     });
     observer.observe(bar);
+    observer.observe(scroller, { box: 'border-box' });
+    if (transcriptRef.current) observer.observe(transcriptRef.current);
     return () => observer.disconnect();
-  }, [chat?.id, chat?.hasNewerTurns]);
+  }, [host?.id, chat?.id, chat?.hasNewerTurns, isLiveConnected]);
 
   const allTurns = chat?.turns ?? [];
   const hasNewerTurns = Boolean(chat?.hasNewerTurns);
@@ -365,6 +370,15 @@ export function ChatPane({
     isRunning && !chat?.awaitingRemoteTurn && !hasNewerTurns && tailVisibleTurn && tailVisibleTurn.id === allTurns[allTurns.length - 1]?.id
   );
   const hasMoreAbove = hiddenLocalTurns > 0 || Boolean(chat?.hasOlderTurns);
+
+  useLayoutEffect(() => {
+    if (!showScrollBottom || !host || !chat) return;
+    const historyReader = { hostId: host.id, chatId: chat.id };
+    useAppStore.setState({ historyReader });
+    return () => {
+      if (useAppStore.getState().historyReader === historyReader) useAppStore.setState({ historyReader: null });
+    };
+  }, [host?.id, chat?.id, showScrollBottom]);
 
   const handleLoadOlder = useCallback(() => {
     if (!chat) return;
@@ -498,6 +512,12 @@ export function ChatPane({
     const prevTop = lastScrollTopRef.current;
     lastScrollTopRef.current = curTop;
 
+    // Scroll events from our last write can arrive after the next part of a
+    // reply has increased scrollHeight. Only moving upwards leaves live follow.
+    if (!hasNewerTurns && pinnedToBottomRef.current && curTop >= prevTop && !readingAnchorRef.current) {
+      return;
+    }
+
     const distanceFromBottom = el.scrollHeight - curTop - el.clientHeight;
     const isNearBottom = !hasNewerTurns && distanceFromBottom < 80;
     pinnedToBottomRef.current = isNearBottom;
@@ -550,7 +570,10 @@ export function ChatPane({
     if (renderWindow > INITIAL_RENDER_WINDOW) {
       setRenderWindow(INITIAL_RENDER_WINDOW);
     }
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    // Jump directly even when distant rows are still height placeholders.
+    // A smooth scroll would target their old size and fight resize updates.
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
   };
 
   const handleSubmit = () => {
@@ -564,6 +587,7 @@ export function ChatPane({
     pinnedToBottomRef.current = true;
     readingAnchorRef.current = null;
     jumpToBottomPendingRef.current = Boolean(chat?.hasNewerTurns);
+    setShowScrollBottom(false);
     if (renderWindow > INITIAL_RENDER_WINDOW) {
       setRenderWindow(INITIAL_RENDER_WINDOW);
     }
@@ -1005,6 +1029,7 @@ export function ChatPane({
         ref={scrollRef}
         data-chat-scroll
         onScroll={handleStreamScroll}
+        style={{ overflowAnchor: showScrollBottom || hasNewerTurns ? 'auto' : 'none' }}
         className="flex-1 overflow-y-auto overflow-x-hidden quiet-scroll px-3 sm:px-5 pt-16 pb-28"
         onClick={() => modelPopOpen && setModelPopOpen(false)}
       >
@@ -1151,7 +1176,7 @@ export function ChatPane({
           </div>
         ) : (
           /* Real Active Multi-Turn Conversation */
-          <div key={JSON.stringify([host.id, chat.id])} className="max-w-[740px] w-full mx-auto space-y-4 dsh-tab-enter">
+          <div ref={transcriptRef} key={JSON.stringify([host.id, chat.id])} className="max-w-[740px] w-full mx-auto space-y-4 dsh-tab-enter">
             {(chat.historyRequest?.kind === 'open' || chat.historyRequest?.kind === 'resume') && !chat.turns.length && (
               <div role="status" className="flex items-center justify-center gap-2 py-6 text-xs dsh-text-sec">
                 <span className="quiet-arc" style={{ width: 12, height: 12 }} />
@@ -1218,7 +1243,7 @@ export function ChatPane({
                       <span>正在加载后续对话…</span>
                     </>
                   ) : (
-                    <span>继续加载后续对话（下方已自动回收）</span>
+                    <span>继续加载后续对话</span>
                   )}
                 </button>
               </div>

@@ -38,6 +38,7 @@ describe('two clients on the same session', () => {
   });
   afterEach(() => {
     flushPendingStreamDeltas();
+    app.setState({ historyReader: null });
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -236,6 +237,31 @@ describe('two clients on the same session', () => {
     expect(rpc).toHaveBeenCalledOnce();
   });
 
+  it.each([true, false])('keeps a reader on their page across a burst of remote turns, with disk offsets %s', async (persisted) => {
+    if (persisted) setup({ turns: [{ ...current().turns[0]!, entryStart: 0, entryEnd: 2 }] });
+    const saved = current().turns;
+    const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue({
+      ...snapshot, entries: snapshot.entries.slice(2), startEntryIndex: 2,
+      turnRanges: [{ start: 2, end: 4 }], hasNewer: true, totalTurns: 131
+    });
+    app.setState({ historyReader: { hostId: 'h', chatId: 'a' } });
+    for (let n = 0; n < 130; n++) {
+      emit(n * 4 + 1, 'agent_start');
+      if (n % 2 === 0) user(n * 4 + 2, 'second');
+      emit(n * 4 + 3, 'message_delta', { delta: 'remote' });
+      emit(n * 4 + 4, 'agent_end');
+    }
+    expect(rpc).not.toHaveBeenCalled();
+    expect(current().turns).toBe(saved);
+    expect(current()).toMatchObject({ hasNewerTurns: true, status: 'idle', lastEventSeq: 520 });
+    await state().loadNewerTurns('a');
+    const expected = persisted ? { afterEntryIndex: 2 } : { firstTurn: 2 };
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining(expected) }));
+    expect(current().turns.map(t => t.reply)).toEqual(['saved', 'remote']);
+    expect(current()).toMatchObject({ hasNewerTurns: true, newestEntryIndex: 4, totalTurns: 131 });
+    expect(current().nextHistoryTurn).toBeUndefined();
+  });
+
   it('leaves the reading window in place until the user jumps back to latest', async () => {
     setup({ hasNewerTurns: true, newestEntryIndex: 2 });
     const rpc = vi.spyOn(liveTransport, 'rpc').mockResolvedValue(snapshot);
@@ -249,6 +275,28 @@ describe('two clients on the same session', () => {
     expect(rpc).not.toHaveBeenCalled();
     await state().jumpToLatestTurns('a');
     expect(current().turns.map(t => t.reply)).toEqual(['saved', 'remote']);
+  });
+
+  it('rejects an unrelated tail returned by a legacy Host without a forward turn cursor', async () => {
+    setup({ hasNewerTurns: true, nextHistoryTurn: 2 });
+    const saved = current().turns;
+    vi.spyOn(liveTransport, 'rpc').mockResolvedValue({
+      ...snapshot, totalTurns: 150, turnRanges: [{ start: 0, end: 2 }, { start: 2, end: 4 }]
+    });
+    await state().loadNewerTurns('a');
+    expect(current().turns).toBe(saved);
+    expect(current()).toMatchObject({ hasNewerTurns: true, nextHistoryTurn: 2, loadingNewerTurns: false });
+    expect(state().showToast).toHaveBeenCalledWith(expect.stringContaining('回到最新对话'));
+  });
+
+  it('does not pause a different host with a matching session ID', () => {
+    app.setState({ historyReader: { hostId: 'elsewhere', chatId: 'a' } });
+    emit(1, 'agent_start');
+    user(2, 'another');
+    emit(3, 'message_delta', { delta: 'incoming' });
+    emit(4, 'agent_end');
+    expect(current().turns.at(-1)).toMatchObject({ userText: 'another', reply: 'incoming' });
+    expect(current().hasNewerTurns).toBeFalsy();
   });
 
   it('does not duplicate the local prompt echo and gives an in-run follow-up its own turn', () => {

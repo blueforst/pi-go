@@ -1,5 +1,6 @@
 // Exercise retained Pi transcripts through the actual browser, Host, and Relay.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -36,6 +37,65 @@ function writeReply(file, title, reply) {
 function writeTable(file, count) {
   const rows = Array.from({ length: count }, (_, i) => '| ' + (i + 1) + ' | **项目 ' + (i + 1) + '** | OK | `v1` | 42 |');
   return writeReply(file, '表格分页检查', ['| 序号 | 项目名称 | 状态 | 版本 | 数值 |', '|---|---|---|---|---|', ...rows].join('\n'));
+}
+
+function writeLegacyHistory(file) {
+  const rows = [];
+  for (let i = 1; i <= 76; i++) {
+    for (const [role, content] of [['user', '滚动位置检查 ' + i], ['assistant', '第 ' + i + ' 轮回复']]) {
+      rows.push(JSON.stringify({ type: 'message', timestamp: new Date().toISOString(), message: { role, content } }));
+    }
+  }
+  appendFileSync(file, rows.join('\n') + '\n');
+}
+
+async function checkFollow(page, host, sessionId, width) {
+  await page.locator('.dsh-session-tile').getByText(/滚动位置检查/).first().click();
+  const scroll = page.locator('[data-chat-scroll]');
+  const last = scroll.locator('[data-turn-id]').last();
+  const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+  const atBottom = async () => {
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-chat-scroll]');
+      return el && el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+    });
+  };
+  await last.getByText('第 76 轮回复').waitFor();
+  await atBottom();
+  for (let i = 1; i <= 4; i++) {
+    const text = '连续发送 ' + i;
+    await page.locator('textarea.dsh-composer-input').fill(text);
+    await button('发送').click();
+    await last.locator('code').getByText(text, { exact: true }).first().waitFor();
+    await atBottom();
+  }
+
+  // Cross a full tail page while the reader is several turns above the end.
+  await scroll.evaluate(el => { el.scrollTop -= 900; });
+  await button('回到底部').waitFor();
+  const anchor = await scroll.evaluate(el => {
+    const y = el.getBoundingClientRect().top + 200;
+    const row = [...el.querySelectorAll('[data-turn-id]')].find(r => r.getBoundingClientRect().bottom > y);
+    return { id: row.dataset.turnId, top: row.getBoundingClientRect().top };
+  });
+  for (let i = 1; i <= 43; i++) {
+    await host.dispatchRpc({
+      method: 'sessions.prompt', id: randomUUID(), operationId: randomUUID(),
+      params: { sessionId, text: '跨设备发送 ' + i }
+    }, 'history-peer');
+  }
+  await button('回到最新对话').waitFor();
+  const row = scroll.locator('[data-turn-id="' + anchor.id + '"]');
+  const drift = await row.evaluate((el, top) => Math.abs(el.getBoundingClientRect().top - top), anchor.top);
+  assert(drift < 3, 'remote turns shifted the reading position by ' + drift);
+  const before = await scroll.locator('[data-turn-id]').count();
+  await scroll.evaluate(el => { el.scrollTop += 500; });
+  await scroll.locator('.dsh-user-bubble').filter({ hasText: /^跨设备发送 1$/ }).waitFor();
+  assert.equal(await scroll.locator('[data-turn-id]').count(), before + 40);
+  await button('回到最新对话').click();
+  await last.locator('.dsh-user-bubble').filter({ hasText: /^跨设备发送 43$/ }).waitFor();
+  await atBottom();
+  console.log('PASS', width + 'px live follow, 43 remote turns, reading position, forward page and jump to latest');
 }
 
 async function checkList(page, width, count) {
@@ -175,6 +235,8 @@ export async function checkChatHistory(browser, host, width, until) {
   const id = 'chat-history-' + width;
   const file = host.indexer.createSessionFile(id, host.store.listWorkspaces()[0].path);
   writeTranscript(file);
+  const followFile = host.indexer.createSessionFile(id + '-follow', host.store.listWorkspaces()[0].path);
+  writeLegacyHistory(followFile);
   const changeFile = host.indexer.createSessionFile(id + '-changes', host.store.listWorkspaces()[0].path);
   const count = process.argv.includes('--large') ? 1603 : 67;
   writeFileChanges(changeFile, count);
@@ -209,6 +271,8 @@ export async function checkChatHistory(browser, host, width, until) {
     await page.goto(pairLink);
     await page.getByRole('button', { name: '连接并绑定宿主机' }).click();
     await page.getByText(/已连接宿主机|已连接，部分 Pi 配置读取失败/).first().waitFor();
+    if (width < 700) await page.getByTitle('展开侧边栏').first().click();
+    await checkFollow(page, host, id + '-follow', width);
     if (width < 700) await page.getByTitle('展开侧边栏').first().click();
     await checkTable(page, width, tableRows, table);
     if (width < 700) await page.getByTitle('展开侧边栏').first().click();
@@ -299,6 +363,7 @@ export async function checkChatHistory(browser, host, width, until) {
     unlinkSync(listFile);
     unlinkSync(tableFile);
     unlinkSync(changeFile);
+    unlinkSync(followFile);
     unlinkSync(file);
   }
 }

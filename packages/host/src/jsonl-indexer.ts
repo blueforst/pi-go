@@ -23,7 +23,7 @@ function previewOf(text: string, limit: number): string {
   return text.length > limit ? Buffer.from(text.slice(0, limit)).toString('utf8') : text;
 }
 
-type PageOptions = Omit<Extract<ClientRpcRequest, { method: 'sessions.get' }>['params'], 'sessionId' | 'streamId' | 'lastSeq'> & { firstTurn?: number };
+type PageOptions = Omit<Extract<ClientRpcRequest, { method: 'sessions.get' }>['params'], 'sessionId' | 'streamId' | 'lastSeq'>;
 
 export type DeleteSessionFileResult =
   | { status: 'deleted'; filePath: string }

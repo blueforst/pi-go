@@ -46,3 +46,17 @@ it('keeps turn keys unique when a real entry already uses the next fallback suff
   expect(turns.map(t => t.userText)).toEqual(['a', 'a-1', 'a', 'a-2']);
   expect(new Set(turns.map(t => t.id)).size).toBe(4);
 });
+
+it('keeps the same legacy turns mounted when another device shifts the history window', () => {
+  const entry = { type: 'message', message: { role: 'user', content: 'again' } };
+  const page = (start: number) => parseSessionEntries([entry, entry, { ...entry, id: 'offset-4' }], {
+    idPrefix: 'p' + start,
+    turnRanges: [start, start + 4, start + 8].map(i => ({ start: i, end: i + 4 }))
+  }).turns.map(t => t.id);
+  const before = page(0);
+  const after = page(4);
+  expect(before[1]).toBe(after[0]);
+  expect(before[0]).not.toBe(after[0]);
+  expect(after[2]).toBe('t-offset-4');
+  expect(new Set(after).size).toBe(3);
+});

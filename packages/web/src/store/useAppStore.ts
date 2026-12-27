@@ -223,8 +223,9 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
     ? original.lastEventSeq : undefined;
   const beforeEntryIndex = original.oldestEntryIndex;
   const afterEntryIndex = original.newestEntryIndex;
+  const firstTurn = newer && afterEntryIndex === undefined ? original.nextHistoryTurn : undefined;
   if (older && (!original.hasOlderTurns || beforeEntryIndex === undefined || beforeEntryIndex <= 0)) return;
-  if (newer && (!original.hasNewerTurns || afterEntryIndex === undefined || afterEntryIndex < 0)) return;
+  if (newer && (!original.hasNewerTurns || (afterEntryIndex ?? firstTurn ?? -1) < 0)) return;
   const request: HistoryRequest = { kind, generation };
   setState({
     hosts: initial.hosts.map(h => h !== initialHost ? h : {
@@ -270,7 +271,7 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
         compactToolResults: true,
         ...(resumeSeq && resumeSeq > 0 ? { lastSeq: resumeSeq, streamId: original.lastEventStreamId } : {}),
         ...(older ? { beforeEntryIndex } : {}),
-        ...(newer ? { afterEntryIndex } : {})
+        ...(newer ? (firstTurn !== undefined ? { firstTurn } : { afterEntryIndex }) : {})
       }
     });
     const requestedChat = current();
@@ -306,7 +307,12 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
       });
     }
     if (!Array.isArray(res.entries)) throw new Error('宿主机未返回会话记录');
-    const start = res.startEntryIndex ?? (newer ? afterEntryIndex! : 0);
+    if (firstTurn !== undefined && (res.startEntryIndex === undefined || res.endEntryIndex === undefined ||
+        !res.hasNewer && firstTurn - 1 + (res.turnRanges?.length ?? 0) !== res.totalTurns)) {
+      // A legacy host may ignore firstTurn and send an unrelated tail page.
+      throw new Error('宿主机无法从当前轮继续加载，请回到最新对话');
+    }
+    const start = res.startEntryIndex ?? (newer ? afterEntryIndex ?? 0 : 0);
     const end = res.endEntryIndex ?? (older ? beforeEntryIndex : newer ? afterEntryIndex : undefined);
     const { turns, compactionCount } = parseSessionEntries(res.entries, {
       idPrefix: (newer ? 'n' : 'p') + start,
@@ -334,7 +340,7 @@ async function loadHistory(chatId: string, kind: HistoryRequest['kind']): Promis
         loaded: true,
         turns: local.length ? [...turns, ...local] : turns,
         hasOlderTurns: Boolean(res.hasMore && start > 0), oldestEntryIndex: start,
-        hasNewerTurns: false, newestEntryIndex: undefined,
+        hasNewerTurns: false, newestEntryIndex: undefined, nextHistoryTurn: undefined,
         totalTurns: (res.totalTurns ?? turns.length) + local.length,
         compactionCount: res.totalCompactions ?? compactionCount
       };
@@ -629,6 +635,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   usageRevision: 0,
   activeHostId: '',
   activeChatId: null,
+  historyReader: null,
   blankWsId: '',
   sidebarWorkspaceId: null,
   sidebarFilter: 'all',
@@ -1431,6 +1438,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                                             loadingOlderTurns: false,
                                             hasNewerTurns: false,
                                             newestEntryIndex: undefined,
+                                            nextHistoryTurn: undefined,
                                             loadingNewerTurns: false,
                                             totalTurns
                                           }
@@ -1646,6 +1654,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                       awaitingRemoteTurn: undefined,
                       hasNewerTurns: false,
                       newestEntryIndex: undefined,
+                      nextHistoryTurn: undefined,
                       loadingNewerTurns: false,
                       ...(c.totalTurns !== undefined ? { totalTurns: c.totalTurns + 1 } : {}),
                       turns: hadReclaimedBottom ? [nextTurn] : [...c.turns, nextTurn]
@@ -1913,6 +1922,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                     status: 'idle',
                     queuedMsg: null,
                     hasNewerTurns: false,
+                    nextHistoryTurn: undefined,
                     newestEntryIndex:
                       typeof res?.remainingEntries === 'number' ? res.remainingEntries : c.newestEntryIndex,
                     totalTurns: typeof res?.remainingTurns === 'number' ? res.remainingTurns : c.totalTurns,
@@ -2518,6 +2528,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                     oldestEntryIndex: resumedPrevChat!.oldestEntryIndex,
                     hasNewerTurns: resumedPrevChat!.hasNewerTurns,
                     newestEntryIndex: resumedPrevChat!.newestEntryIndex,
+                    nextHistoryTurn: resumedPrevChat!.nextHistoryTurn,
                     totalTurns: resumedPrevChat!.totalTurns,
                     awaitingRemoteTurn: resumedPrevChat!.awaitingRemoteTurn ||
                       (resumedPrevChat!.status === 'idle' && c.status === 'running'),
@@ -2720,7 +2731,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ...c, status: 'idle', loaded: false, turns: [], queuedMsg: null, awaitingRemoteTurn: undefined,
             historyRequest: undefined, historyError: undefined,
             hasOlderTurns: undefined, oldestEntryIndex: undefined, loadingOlderTurns: false,
-            hasNewerTurns: undefined, newestEntryIndex: undefined, loadingNewerTurns: false,
+            hasNewerTurns: undefined, newestEntryIndex: undefined, nextHistoryTurn: undefined, loadingNewerTurns: false,
             totalTurns: typeof ev.remainingTurns === 'number' ? ev.remainingTurns : undefined,
             lastEventSeq: undefined, lastEventStreamId: undefined,
             seenStreamIds: c.lastEventStreamId
@@ -2854,7 +2865,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    const updated = applyLiveEvent(freshChat, ev, seqPatch, get().activeChatId === sessionId, delta);
+    const { activeChatId, historyReader } = get();
+    const active = activeChatId === sessionId;
+    const reading = active && historyReader?.hostId === connectedId && historyReader.chatId === sessionId;
+    const updated = applyLiveEvent(freshChat, ev, seqPatch, active, delta, reading);
     if (updated !== freshChat) {
       set(s => ({
         hosts: s.hosts.map(h => {

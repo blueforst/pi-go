@@ -82,12 +82,22 @@ export function appendStreamDelta(last: ChatTurn, reply: string, thinking: strin
  * replay and pending user actions remain the responsibility of the store. */
 export function applyLiveEvent(
   c: ChatItem, ev: SessionEventMessage['event'], nextSeqPatch: Partial<StreamCursor>, active: boolean,
-  delta: StreamDelta | null
+  delta: StreamDelta | null, readingHistory: boolean
 ): ChatItem {
   const evType = ev.type;
   if (evType === 'agent_start' && c.status !== 'running') {
+    // Local prompts already set status to running. A different device can
+    // keep sending while we read, so hold this page and page forward on demand.
+    const end = c.turns.at(-1)?.entryEnd;
+    const holdPage = readingHistory && c.loaded && c.turns.length && !c.hasNewerTurns &&
+      c.historyRequest?.kind !== 'latest' && (end !== undefined || c.totalTurns !== undefined);
     return { ...c, ...nextSeqPatch, status: 'running', awaitingRemoteTurn: true,
-      unread: c.unread || !active };
+      unread: c.unread || !active,
+      ...(holdPage ? {
+        hasNewerTurns: true, newestEntryIndex: end,
+        nextHistoryTurn: end === undefined ? c.totalTurns! + 1 : undefined
+      } : {})
+    };
   }
   const msg = evType === 'message_start' ? ev.message as Record<string, unknown> | undefined : undefined;
   if (msg?.role === 'user' && c.loaded && !c.hasNewerTurns && c.status === 'running') {

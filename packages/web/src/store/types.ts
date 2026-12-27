@@ -111,6 +111,7 @@ export interface ChatItem {
   loadingOlderTurns?: boolean;
   hasNewerTurns?: boolean;
   newestEntryIndex?: number;
+  nextHistoryTurn?: number;
   loadingNewerTurns?: boolean;
   totalTurns?: number;
   lastEventSeq?: number;
@@ -218,6 +219,7 @@ export interface AppState {
   attachmentRecall: boolean;
   activeHostId: string;
   activeChatId: string | null;
+  historyReader: { hostId: string; chatId: string } | null;
   blankWsId: string;
   sidebarWorkspaceId: string | null;
   sidebarFilter: 'all' | 'running' | 'unread';

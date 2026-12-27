@@ -599,6 +599,8 @@ export type ClientRpcRequest =
         maxEntries?: number;
         beforeEntryIndex?: number;
         afterEntryIndex?: number;
+        /** One-based forward cursor for live turns without a persisted entry index. */
+        firstTurn?: number;
         compactToolResults?: boolean;
         /** Return pagination boundaries without decoding or sending message bodies. */
         rangesOnly?: boolean;

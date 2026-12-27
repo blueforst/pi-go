@@ -81,8 +81,14 @@ export function parseSessionEntries(
   let compactionCount = 0;
   const prefix = opts?.idPrefix ? `${opts.idPrefix}-` : '';
   const usedIds = new Set<string>();
-  const nextTurnId = (entryId: unknown): string => {
-    const raw = typeof entryId === 'string' && entryId.trim() ? `t-${entryId.trim()}` : `t-${prefix}${seq++}`;
+  const nextTurnId = (entryId: unknown, start?: number): string => {
+    // Legacy entries may have no Pi ID. The file offset survives a moving
+    // history window, while a page-local sequence would remount every row.
+    const raw = typeof entryId === 'string' && entryId.trim()
+      ? `t-${entryId.trim()}`
+      : start !== undefined && Number.isSafeInteger(start) && start >= 0
+        ? `offset-${start}`
+        : `t-${prefix}${seq++}`;
     let id = raw;
     while (usedIds.has(id)) id = `${raw}-${seq++}`;
     usedIds.add(id);
@@ -119,7 +125,7 @@ export function parseSessionEntries(
       const range = opts?.turnRanges?.[userTurnIdx++];
       const userEntryId = typeof e.id === 'string' && e.id.trim() ? e.id.trim() : undefined;
       current = {
-        id: nextTurnId(e.id),
+        id: nextTurnId(e.id, range?.start),
         ...(userEntryId ? { userEntryId } : {}),
         userText: text,
         steps: [],
@@ -137,7 +143,7 @@ export function parseSessionEntries(
           opts?.turnRanges?.[0]?.start ??
           (typeof opts?.endEntryIndex === 'number' ? opts.endEntryIndex : undefined);
         current = {
-          id: nextTurnId(e.id),
+          id: nextTurnId(e.id, leadStart),
           userText: '',
           steps: [],
           reply: '',

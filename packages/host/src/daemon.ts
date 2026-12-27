@@ -1491,8 +1491,9 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.get': {
-        const { sessionId, lastSeq, streamId, beforeEntryIndex, afterEntryIndex } = req.params;
-        const backfill = typeof beforeEntryIndex === 'number' || typeof afterEntryIndex === 'number';
+        const { sessionId, lastSeq, streamId, beforeEntryIndex, afterEntryIndex, firstTurn } = req.params;
+        const backfill = typeof beforeEntryIndex === 'number' || typeof afterEntryIndex === 'number' ||
+          typeof firstTurn === 'number';
         const resume = !backfill && typeof lastSeq === 'number';
         if (resume) {
           const replay = this.pool.replay(sessionId, lastSeq, streamId);
