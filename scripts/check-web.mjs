@@ -538,7 +538,7 @@ try {
       }
       const onlyUploads = process.argv.includes('--attachments');
       if (!onlyUploads && !onlyUsage) {
-        await checkChatHistory(browser, host, width);
+        await checkChatHistory(browser, host, width, until);
         await until(() => host.peers.size === 0 && relay.clients.size === 0, 'history disconnect');
       }
       if (onlyHistory) continue;

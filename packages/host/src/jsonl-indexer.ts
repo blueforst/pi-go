@@ -11,7 +11,7 @@ import { extractLatestCtxStatusEntry } from './magic-context.js';
 import path from 'node:path';
 import {
   attachmentSummary, readPiUsage, type ClientRpcRequest, type SessionSummary,
-  type SessionTreeResult, type WorkspaceRecord
+  type SessionTreeResult, type SessionUsageSummary, type WorkspaceRecord
 } from '@pi-go/protocol';
 
 export type { ResolvedSessionFile, SessionFileLookupResult } from './session-lookup.js';
@@ -234,10 +234,35 @@ interface CachedSummaryInfo extends SessionListing {
   inode: string;
   validEntries: number;
   totalCompactions: number;
+  usage: SessionUsageSummary;
   latestStatus: ReturnType<typeof extractLatestCtxStatusEntry>;
   turnStarts?: TurnOffset[];
   boundary?: Buffer;
   sig: string;
+}
+
+function emptyUsage(): SessionUsageSummary {
+  return {
+    totalInput: 0, totalOutput: 0, cacheRead: 0, cacheWrite: 0,
+    totalTokens: 0, totalCost: 0, latestInput: 0, turnCount: 0
+  };
+}
+
+/** The paged history and full tree must agree about partial and cached turns. */
+function countMessage(totals: SessionUsageSummary, message: NonNullable<ParsedSessionEntry['message']>) {
+  if (message.role === 'user') totals.turnCount++;
+  if (message.role !== 'assistant') return;
+  const usage = readPiUsage(message.usage);
+  if (!usage) return;
+  totals.totalInput += usage.input;
+  totals.totalOutput += usage.output;
+  totals.cacheRead += usage.cacheRead;
+  totals.cacheWrite += usage.cacheWrite;
+  totals.totalTokens += usage.totalTokens;
+  totals.totalCost += usage.cost ?? 0;
+  const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
+  if (prompt > 0) totals.latestInput = prompt;
+  return usage;
 }
 
 // Sidebar snapshots never retain offsets, boundary buffers or tool results.
@@ -272,14 +297,6 @@ interface CachedTreeState {
   sessionId: string;
   validEntries: number;
   totalNodes: number;
-  totalInput: number;
-  totalOutput: number;
-  cacheRead: number;
-  cacheWrite: number;
-  totalTokens: number;
-  totalCost: number;
-  latestInput: number;
-  turnCount: number;
   tailNodes: RawTreeNode[];
   /** Stores only nodes with depth > 0 so linear chains consume zero map entries. */
   depthById: Map<string, number>;
@@ -623,6 +640,7 @@ export class ReadOnlySessionIndexer {
       id: path.basename(file, '.jsonl'), cwd: '', title: '', preview: '',
       isSubagent: false, messageCount: 0, validEntries: 0, totalEntries: 0,
       totalCompactions: 0, latestStatus: null, ...prev,
+      usage: prev ? { ...prev.usage } : emptyUsage(),
       turnStarts, inode, sig, updatedAt: stat.mtime.toISOString(), sizeBytes: stat.size
     };
     // Drop the old cache entry before extending its offsets in place. Failed
@@ -664,6 +682,7 @@ export class ReadOnlySessionIndexer {
         result.latestStatus = extractLatestCtxStatusEntry([entry]) ?? result.latestStatus;
       } else if (entry.type === 'message' && entry.message) {
         result.messageCount++;
+        countMessage(result.usage, entry.message);
         const isUser = entry.message.role === 'user';
         if (isUser) {
           const id = typeof entry.id === 'string' ? entry.id.trim() : '';
@@ -1359,9 +1378,18 @@ export class ReadOnlySessionIndexer {
     return this.treeFromFile(sessionId, this.findSessionFile(sessionId));
   }
 
-  async buildSessionTreeAsync(sessionId: string, signal?: AbortSignal) {
+  async buildSessionTreeAsync(sessionId: string, signal?: AbortSignal, summaryOnly = false): Promise<SessionTreeResult> {
     const lookup = await this.lookup.forRead(sessionId, signal);
-    return this.treeFromFile(sessionId, this.checkedFile(sessionId, lookup));
+    const file = this.checkedFile(sessionId, lookup);
+    if (!summaryOnly) return this.treeFromFile(sessionId, file);
+    // The sidebar and history already index the entire file. A usage
+    // inspector needs neither a second pass nor a cache of branch links.
+    const info = file ? this.metadata(file, fs.statSync(file)) : null;
+    return {
+      sessionId, nodes: [],
+      usage: info ? { ...info.usage } : emptyUsage(),
+      totalCompactions: info?.totalCompactions ?? 0
+    };
   }
 
   private treeFromFile(sessionId: string, match: string | null): SessionTreeResult {
@@ -1369,16 +1397,7 @@ export class ReadOnlySessionIndexer {
       return {
         sessionId,
         nodes: [],
-        usage: {
-          totalInput: 0,
-          totalOutput: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 0,
-          totalCost: 0,
-          latestInput: 0,
-          turnCount: 0
-        },
+        usage: emptyUsage(),
         totalNodes: 0,
         truncated: false
       };
@@ -1426,14 +1445,7 @@ export class ReadOnlySessionIndexer {
 
     let validEntries = prev?.validEntries ?? 0;
     let totalNodes = prev?.totalNodes ?? 0;
-    let totalInput = prev?.totalInput ?? 0;
-    let totalOutput = prev?.totalOutput ?? 0;
-    let cacheRead = prev?.cacheRead ?? 0;
-    let cacheWrite = prev?.cacheWrite ?? 0;
-    let totalTokens = prev?.totalTokens ?? 0;
-    let totalCost = prev?.totalCost ?? 0;
-    let latestInput = prev?.latestInput ?? 0;
-    let turnCount = prev?.turnCount ?? 0;
+    const totals = prev ? { ...prev.result.usage } : emptyUsage();
     const tailNodes: RawTreeNode[] = prev?.tailNodes ?? [];
     const depthById = prev?.depthById ?? new Map<string, number>();
     const childrenMap = prev?.childrenMap ?? new Map<string, number>();
@@ -1484,20 +1496,8 @@ export class ReadOnlySessionIndexer {
 
       if (e.type === 'message' && e.message) {
         const role = e.message.role || 'unknown';
-        if (role === 'user') turnCount += 1;
+        const usage = countMessage(totals, e.message);
         const previewText = extractPreviewFromContent(e.message.content, 90, true, role === 'user');
-        const msgObj = e.message as Record<string, unknown>;
-        const usage = role === 'assistant' ? readPiUsage(msgObj.usage) : undefined;
-        if (usage) {
-          totalInput += usage.input;
-          totalOutput += usage.output;
-          cacheRead += usage.cacheRead;
-          cacheWrite += usage.cacheWrite;
-          totalTokens += usage.totalTokens;
-          totalCost += usage.cost ?? 0;
-          const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
-          if (prompt > 0) latestInput = prompt;
-        }
 
         pushNode({
           id: nodeId,
@@ -1550,16 +1550,7 @@ export class ReadOnlySessionIndexer {
     const result = {
       sessionId,
       nodes,
-      usage: {
-        totalInput,
-        totalOutput,
-        cacheRead,
-        cacheWrite,
-        totalTokens,
-        totalCost,
-        latestInput,
-        turnCount
-      },
+      usage: totals,
       totalNodes,
       truncated
     };
@@ -1598,14 +1589,6 @@ export class ReadOnlySessionIndexer {
           sessionId,
           validEntries,
           totalNodes,
-          totalInput,
-          totalOutput,
-          cacheRead,
-          cacheWrite,
-          totalTokens,
-          totalCost,
-          latestInput,
-          turnCount,
           tailNodes,
           depthById,
           childrenMap,

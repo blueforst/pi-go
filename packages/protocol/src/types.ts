@@ -473,8 +473,11 @@ export interface SessionUsageSummary {
 
 export interface SessionTreeResult {
   sessionId: string;
+  /** Empty when the client only requested cumulative usage. */
   nodes: SessionTreeNode[];
   usage: SessionUsageSummary;
+  /** Count across the entire session, even when older tree nodes are omitted. */
+  totalCompactions?: number;
   totalNodes?: number;
   truncated?: boolean;
 }
@@ -601,7 +604,7 @@ export type ClientRpcRequest =
         rangesOnly?: boolean;
       };
     }
-  | { id: string; method: 'sessions.tree'; params: { sessionId: string } }
+  | { id: string; method: 'sessions.tree'; params: { sessionId: string; summaryOnly?: boolean } }
   | { id: string; method: 'sessions.ctxStatus'; params?: { sessionId?: string; workspaceId?: string; refresh?: boolean } }
   | { id: string; method: 'plugins.magicContext.getConfig' }
   | {

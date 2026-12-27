@@ -157,6 +157,7 @@ export interface ParsedSessionEntry {
   message?: {
     role?: string;
     content?: unknown;
+    usage?: unknown;
     provider?: string;
     model?: string;
   };

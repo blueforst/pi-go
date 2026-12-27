@@ -31,7 +31,7 @@ export function SessionUsage({ tab, hostId, chat, model }: UsageProps) {
   useEffect(() => {
     if (!hostId || !sessionId || isPendingChatId(sessionId)) return;
     if (running && lastCompaction.current === compactionCount) return;
-    void run({ method: 'sessions.tree', params: { sessionId } },
+    void run({ method: 'sessions.tree', params: { sessionId, summaryOnly: true } },
       () => { lastCompaction.current = compactionCount; },
       () => { lastCompaction.current = null; });
   }, [hostId, sessionId, running, totalTurns, compactionCount, run]);
@@ -50,7 +50,7 @@ export function SessionUsage({ tab, hostId, chat, model }: UsageProps) {
   const context = tab === 'context';
   const compactions = treeData?.nodes.filter(node => node.type === 'compaction') ?? [];
   const latest = compactions.at(-1);
-  const compacted = Math.max(compactionCount, compactions.length);
+  const compacted = Math.max(compactionCount, treeData?.totalCompactions ?? compactions.length);
   const rate = cacheHitRate === undefined ? '—' : cacheHitRate + '%';
   const meterLimit = model?.contextWindow || fallbackContextWindow;
 

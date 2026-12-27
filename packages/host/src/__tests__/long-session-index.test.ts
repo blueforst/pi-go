@@ -24,6 +24,39 @@ describe('Long session resource bounds', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('serves totals from a loaded page without scanning the tree, including old compactions and appends', async () => {
+    const assistant = (usage: unknown) => JSON.stringify({
+      type: 'message', message: { role: 'assistant', content: 'private answer', usage }
+    });
+    const compact = JSON.stringify({ type: 'compaction', summary: 'private context' });
+    const tool = JSON.stringify({ type: 'message', message: { role: 'toolResult', content: 'tool output' } });
+    fs.writeFileSync(file, [
+      header, user('first'), assistant({ input: 11, cacheRead: 20, cacheWrite: 3, output: 4, cost: { total: 0.5 } }),
+      compact, ...Array(450).fill(tool), user('second'), assistant({ output: 6 }), ''
+    ].join('\n'));
+    const summary = () => indexer.buildSessionTreeAsync('s', undefined, true);
+    indexer.readSessionPage('s', { tailTurns: 1 });
+    const read = vi.spyOn(fs, 'readSync');
+    const first = await summary();
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
+    expect(indexer['treeCache'].size).toBe(0);
+    expect(first).toMatchObject({
+      sessionId: 's', nodes: [], totalCompactions: 1,
+      usage: { totalInput: 11, totalOutput: 10, cacheRead: 20, cacheWrite: 3,
+        totalTokens: 44, totalCost: 0.5, latestInput: 34, turnCount: 2 }
+    });
+    expect(JSON.stringify(first)).not.toContain('private');
+    expect(indexer.buildSessionTree('s').usage).toEqual(first.usage);
+    fs.appendFileSync(file, [compact, user('third'), assistant({ input: 43, output: 7 }), ''].join('\n'));
+    const next = await summary();
+    expect(next).toMatchObject({ totalCompactions: 2, usage: { totalTokens: 94, latestInput: 43, turnCount: 3 } });
+    expect(next.usage).toEqual(indexer.buildSessionTree('s').usage);
+    expect(first.usage.totalTokens).toBe(44);
+    fs.writeFileSync(file, [header, user('after rewind'), ''].join('\n'));
+    expect(await summary()).toMatchObject({ totalCompactions: 0, usage: { totalTokens: 0, turnCount: 1 } });
+  });
+
   it('ignores non-event stdout without advancing the replay cursor or worker progress', () => {
     const events: unknown[] = [];
     const pool = new SessionPool({ indexer, forceMock: true, onEvent: (_, e) => events.push(e.event) });

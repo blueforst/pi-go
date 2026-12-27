@@ -1505,7 +1505,7 @@ export class PiGoHostDaemon {
       }
 
       case 'sessions.tree':
-        return this.indexer.buildSessionTreeAsync(req.params.sessionId, this.shutdown.signal);
+        return this.indexer.buildSessionTreeAsync(req.params.sessionId, this.shutdown.signal, req.params.summaryOnly === true);
 
       case 'sessions.ctxStatus': {
         const sid = req.params?.sessionId;

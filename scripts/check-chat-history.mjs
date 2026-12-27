@@ -171,7 +171,7 @@ async function checkFileChanges(page, width, count) {
   assert(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
 }
 
-export async function checkChatHistory(browser, host, width) {
+export async function checkChatHistory(browser, host, width, until) {
   const id = 'chat-history-' + width;
   const file = host.indexer.createSessionFile(id, host.store.listWorkspaces()[0].path);
   writeTranscript(file);
@@ -190,6 +190,19 @@ export async function checkChatHistory(browser, host, width) {
   page.on('pageerror', error => errors.push(error.message));
   const { pairLink } = host.startPairWindow(90);
   page.setDefaultTimeout(8000);
+  const dispatch = host.dispatchRpc;
+  const legacy = width < 700;
+  let usageReply;
+  host.dispatchRpc = async function (request, ...rest) {
+    if (request.method !== 'sessions.tree' || request.params.sessionId !== id) {
+      return dispatch.call(this, request, ...rest);
+    }
+    // An older Host accepts the request but still returns a full tree.
+    const req = legacy ? { ...request, params: { sessionId: id } } : request;
+    const result = await dispatch.call(this, req, ...rest);
+    usageReply = { requested: request.params.summaryOnly, nodes: result.nodes.length, total: result.usage.totalTokens };
+    return result;
+  };
   try {
     const origin = new URL(pairLink).origin;
     await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -253,6 +266,10 @@ export async function checkChatHistory(browser, host, width) {
     const totals = last.getByTitle(/2 次模型调用，共 240 Token，输入 110，输出 40，缓存读取 80，缓存写入 10/);
     await totals.click();
     await page.getByText('会话累计用量', { exact: true }).waitFor();
+    await until(() => usageReply, 'cumulative session usage');
+    assert.equal(usageReply.requested, true);
+    assert.equal(usageReply.total, 240);
+    assert.equal(usageReply.nodes === 0, !legacy);
     await page.getByText('240 Token', { exact: true }).waitFor();
     await page.getByText('40%', { exact: true }).first().waitFor();
     await page.getByRole('button', { name: '上下文', exact: true }).filter({ visible: true }).first().click();
@@ -277,6 +294,7 @@ export async function checkChatHistory(browser, host, width) {
     console.error('History view failed at', width, (await page.locator('body').innerText()).slice(-360));
     throw err;
   } finally {
+    host.dispatchRpc = dispatch;
     await context.close();
     unlinkSync(listFile);
     unlinkSync(tableFile);
