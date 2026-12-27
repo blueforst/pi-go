@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { createClientHello, generateIdentityKeyPair, parsePairingLink } from '@pi-go/protocol';
+import { completeClientHandshake, createClientHello, generateIdentityKeyPair, parsePairingLink } from '@pi-go/protocol';
 import { PiGoHostDaemon } from '../daemon.js';
 import { HostStore } from '../store.js';
 
@@ -112,22 +112,79 @@ describe('Host connection lifecycle', () => {
     expect(host['peers'].size).toBe(1);
   });
 
-  it('stops queuing a multi-frame response when a direct client falls behind mid-message', async () => {
+  async function directChannel() {
     const { host, open } = await start();
     const identity = generateIdentityKeyPair();
     const connId = 'large-reply';
-    const { hello } = createClientHello({ connId, hostId: host.config.identity.id, identity });
+    const { hello, ephemeral } = createClientHello({ connId, hostId: host.config.identity.id, identity });
     host.store.addOrUpdateDevice({ id: identity.id, publicKey: identity.publicKey, name: 'desktop', platform: 'web' });
     const client = await open();
     client.send(JSON.stringify(hello));
-    await once(client, 'message');
+    const [raw] = await once(client, 'message');
+    const channel = completeClientHandshake({ hello, clientEphemeral: ephemeral, ack: JSON.parse(raw.toString()) });
     const peer = host['peers'].get(connId)!;
+    return { host, peer, channel, client, connId };
+  }
+
+  it('paces a large response across writes and preserves the order of subsequent messages', async () => {
+    const { host, peer, channel, client } = await directChannel();
+    const send = vi.spyOn(peer.directWs!, 'send');
+    const received: unknown[] = [];
+    client.on('message', (data, binary) => {
+      if (!binary) return;
+      const msg = channel.decryptJson(data as Buffer);
+      if (msg) received.push(msg);
+    });
+    const first = { type: 'rpc_response', id: 'first', ok: true, data: '文件内容'.repeat(170_000) } as const;
+    const second = { type: 'rpc_response', id: 'next', ok: true, data: 'ok' } as const;
+    host['sendToPeer'](peer, first);
+    host['sendToPeer'](peer, second);
+    const initial = send.mock.calls.length;
+    await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 4000 });
+    expect(received).toEqual([first, second]);
+    expect(initial).toBeGreaterThan(0);
+    expect(initial).toBeLessThan(send.mock.calls.length);
+    expect(client.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('stops queuing a multi-frame response when a direct client falls behind mid-message', async () => {
+    const { host, peer, connId } = await directChannel();
     const socket = peer.directWs!;
     const send = vi.spyOn(socket, 'send');
     vi.spyOn(socket, 'bufferedAmount', 'get').mockImplementation(() => send.mock.calls.length ? 32 * 1024 * 1024 : 0);
     host['sendToPeer'](peer, { type: 'rpc_response', id: 'large', ok: true, data: 'x'.repeat(540_000) });
     expect(send).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(host['peers'].has(connId)).toBe(false));
+  });
+
+  it('drops the remaining frames and unread pages when a recipient is replaced mid-transfer', async () => {
+    const { host, peer, connId } = await directChannel();
+    const writer = host['writerFor'](peer)!;
+    const send = vi.spyOn(peer.directWs!, 'send');
+    const nextRead = vi.fn(async () => {});
+    const first = writer.readPage(peer.channel, async () => {
+      host['sendToPeer'](peer, { type: 'rpc_response', id: 'first', ok: true, data: 'x'.repeat(2_000_000) });
+      host['sendToPeer'](peer, { type: 'rpc_response', id: 'small', ok: true, data: 'ok' });
+    });
+    const second = writer.readPage(peer.channel, nextRead);
+    await first;
+    const initial = send.mock.calls.length;
+    expect(initial).toBeGreaterThan(0);
+    host['peers'].delete(connId);
+    await second;
+    expect(send).toHaveBeenCalledTimes(initial);
+    expect(nextRead).not.toHaveBeenCalled();
+  });
+
+  it('keeps the page queue usable when a read fails', async () => {
+    const { host, peer } = await directChannel();
+    const writer = host['writerFor'](peer)!;
+    const nextRead = vi.fn(async () => {});
+    const failed = writer.readPage(peer.channel, async () => { throw new Error('missing history'); });
+    const next = writer.readPage(peer.channel, nextRead);
+    await expect(failed).rejects.toThrow('missing history');
+    await next;
+    expect(nextRead).toHaveBeenCalledTimes(1);
   });
 
   it.each(['timer', 'wake'] as const)('expires a pending approval even if the client remains online (%s)', async mode => {

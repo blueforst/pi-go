@@ -11,10 +11,9 @@ const SHARED_QUEUE_BYTES = 64 * 1024 * 1024;
  * one frame would leave the receiver with an incomplete message. Reset only
  * the congested connection so peers can reconnect and resume from history.
  */
-export function sendSocketFrame(ws: WebSocket, frame: string | Uint8Array, link: 'client' | 'shared' = 'client'): boolean {
+export function checkSocketCapacity(ws: WebSocket, size: number, link: 'client' | 'shared'): boolean {
   if (ws.readyState !== ws.OPEN) return false;
   const limit = link === 'shared' ? SHARED_QUEUE_BYTES : CLIENT_QUEUE_BYTES;
-  const size = typeof frame === 'string' ? Buffer.byteLength(frame) : frame.byteLength;
   const queued = ws.bufferedAmount;
   if (queued + size > limit) {
     // close() queues the close handshake behind the stalled writes.
@@ -22,7 +21,16 @@ export function sendSocketFrame(ws: WebSocket, frame: string | Uint8Array, link:
     ws.terminate();
     return false;
   }
-  ws.send(frame, { binary: typeof frame !== 'string' });
+  return true;
+}
+
+export function sendSocketFrame(
+  ws: WebSocket, frame: string | Uint8Array, link: 'client' | 'shared' = 'client',
+  onWritten?: (error?: Error) => void
+): boolean {
+  const size = typeof frame === 'string' ? Buffer.byteLength(frame) : frame.byteLength;
+  if (!checkSocketCapacity(ws, size, link)) return false;
+  ws.send(frame, { binary: typeof frame !== 'string' }, onWritten);
   return true;
 }
 

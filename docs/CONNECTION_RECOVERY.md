@@ -65,4 +65,6 @@
 
 在仓库根目录执行 `pnpm build` 和 `node --import tsx scripts/check-multi-client.mjs` 可复测两台客户端同时配对、单端断线补齐、长会话前后翻页、撤回与再次发言。脚本只连接本机临时 Relay 和 Host，使用模拟 Pi 回复。测试数据在进程退出前清理。
 
+发送队列上限约束的是积压的字节数。大回复由 Host 分批发送，每批最多 4 帧，等写入完成后再继续。同一连接上的历史页请求会先排队，轮到时再读正文。执行 `node --import tsx scripts/check-multi-client.mjs --large` 可额外验证两台设备并发读取含 72 MiB 单条回复的会话，测试过程中会使用较多内存。
+
 已安装 Pi 和 Chromium 时，还可执行 `pnpm check:live-chat`。测试使用真实 Pi CLI 和本机模拟模型服务，覆盖图片、文件读取、流式回复中断、重连后的消息与用量核对。

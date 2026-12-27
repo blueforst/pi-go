@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import { closeSocketServer, monitorSocket, sendSocketFrame } from '@pi-go/protocol/node';
+import { closeSocketServer, monitorSocket } from '@pi-go/protocol/node';
+import { PeerWriter } from './peer-writer.js';
 import {
   acceptClientHello,
   affectsHostUsage,
@@ -29,7 +30,6 @@ import {
   PAIR_APPROVAL_TIMEOUT_MS,
   randomBytes,
   unwrapRelayBinary,
-  wrapRelayBinary,
   type ClientRpcRequest,
   type HandshakeInitMessage,
   type HostDiskUsageResult,
@@ -159,6 +159,7 @@ export class PiGoHostDaemon {
   private readonly sessionMutations = new Set<string>();
   private readonly checkingAttachments = new Set<string>();
   private readonly peers = new Map<string, ActivePeer>();
+  private readonly writers = new WeakMap<WebSocket, PeerWriter>();
   private readonly pendingPairs = new Map<string, {
     request: PendingPairRequest;
     expiresAt: number;
@@ -1231,16 +1232,23 @@ export class PiGoHostDaemon {
     this.onPairRequest?.(pendingReq);
   }
 
-  private sendToPeer(peer: ActivePeer, msg: HostRpcMessage): void {
+  private writerFor(peer: ActivePeer): PeerWriter | undefined {
     // A long-running RPC may finish after the peer was revoked or replaced.
     if (this.peers.get(peer.connId) !== peer) return;
     const relay = peer.via === 'relay';
     const ws = relay ? this.relayWs : peer.directWs;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    for (const frame of peer.channel.encryptJson(msg)) {
-      const packet = relay ? wrapRelayBinary(peer.connId, frame) : frame;
-      if (!sendSocketFrame(ws, packet, relay ? 'shared' : 'client')) break;
+    let writer = this.writers.get(ws);
+    if (!writer) {
+      writer = new PeerWriter(ws, relay ? 'shared' : 'client',
+        channel => this.peers.get(channel.connId)?.channel === channel);
+      this.writers.set(ws, writer);
     }
+    return writer;
+  }
+
+  private sendToPeer(peer: ActivePeer, msg: HostRpcMessage): void {
+    this.writerFor(peer)?.send(peer.channel, msg);
   }
 
   private broadcastToPeers(msg: HostRpcMessage): void {
@@ -1260,9 +1268,13 @@ export class PiGoHostDaemon {
     }
     if (!req) return; // partial chunk, waiting for remaining chunks
 
-    try {
+    const respond = async () => {
       const data = await this.dispatchRpc(req, peer.clientPubKey);
       this.sendToPeer(peer, { type: 'rpc_response', id: req.id, ok: true, data });
+    };
+    try {
+      if (req.method === 'sessions.get') await this.writerFor(peer)?.readPage(peer.channel, respond);
+      else await respond();
     } catch (err) {
       this.sendToPeer(peer, {
         type: 'rpc_response',

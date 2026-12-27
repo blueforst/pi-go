@@ -2,7 +2,7 @@
 // Real loopback relay, Host, pairing and JSONL files. Pi generation alone is mocked.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -126,6 +126,32 @@ async function main() {
     await until(() => idle() && chat().turns.at(-1).userText === 'after rewind', 'new stream after rewind');
     assert.equal(chat().totalTurns, count);
     console.log('PASS rewind, peer history and next prompt');
+
+    if (process.argv.includes('--large')) {
+      // One indivisible turn exceeds the shared socket's 64 MiB queue.
+      // A healthy connection must stream it, even with another read queued.
+      const id = 'large-response';
+      const file = host.indexer.createSessionFile(id, cwd);
+      const size = 72 * 1024 * 1024;
+      const add = (role, content) => appendFileSync(file, JSON.stringify({
+        type: 'message', id: role, message: { role, content }
+      }) + '\n');
+      add('user', 'large response');
+      add('assistant', 'x'.repeat(size) + '完成');
+      const read = async transport => {
+        const page = await transport.rpc({
+          method: 'sessions.get', params: { sessionId: id, tailTurns: 1, maxEntries: 240, compactToolResults: true }
+        }, { timeoutMs: 60_000 });
+        const answer = page.entries.at(-1).message.content;
+        assert.equal(answer.length, size + 2);
+        assert(answer.endsWith('完成'));
+      };
+      const socket = host.relayWs;
+      await Promise.all([read(wire), read(peer)]);
+      assert.equal(host.relayWs, socket);
+      assert(wire.isConnected && peer.isConnected);
+      console.log('PASS concurrent 72 MiB replies over the original shared socket');
+    }
   } finally {
     peer.disconnect();
     wire.disconnect();

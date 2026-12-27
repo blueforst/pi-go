@@ -199,14 +199,20 @@ export class E2EEChannel {
   }
 
   encryptBytes(plaintext: Uint8Array): Uint8Array[] {
+    return Array.from(this.encryptFrames(plaintext));
+  }
+
+  /** Produce frames on demand so the writer can wait for a previous batch
+   * to drain, or stop work when its recipient disconnects. */
+  *encryptFrames(plaintext: Uint8Array): Generator<Uint8Array> {
     const chunks = splitIntoChunks(plaintext);
     const msgId = this.nextMsgId++;
     const frameType = chunks.length > 1 ? FrameType.E2EE_CHUNK : FrameType.E2EE_DATA;
-    return chunks.map((chunk, chunkIndex) => {
+    for (const [chunkIndex, chunk] of chunks.entries()) {
       this.sendSeq += 1n;
       const aad = buildFrameAad(this.hostId, this.deviceId, this.connId, this.sendSeq);
       const ciphertext = encryptAead(this.sendKey, this.sendSalt, this.sendSeq, aad, chunk);
-      return encodeWireFrame(
+      yield encodeWireFrame(
         {
           frameType,
           seq: this.sendSeq,
@@ -216,7 +222,7 @@ export class E2EEChannel {
         },
         ciphertext
       );
-    });
+    }
   }
 
   encryptJson(payload: unknown): Uint8Array[] {
