@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import {
   isNewerVersion,
   resolveRelayUpdateUrl,
-  sanitizeUpdateReleaseId,
   sha256Hex,
   validateRelayTrustedManifest,
   verifyUpdateManifest,
@@ -15,45 +14,17 @@ import {
   type UpdateManifestPayload
 } from '@pi-go/protocol';
 import { extractTarGzSafely } from './tarball.js';
+import { ReleaseStateManager, sanitizeReleaseId, type HostReleaseSlot } from './release-state.js';
+export { ReleaseStateManager, sanitizeReleaseId, type HostReleaseSlot, type HostReleaseState } from './release-state.js';
 
 export const HOST_UPDATE_EXIT_CODE = 42;
 const MAX_HOST_BUNDLE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_UPDATE_POLL_MS = 15 * 60 * 1000;
 const IDLE_WAIT_POLL_MS = 3_000;
 
-export interface HostReleaseSlot {
-  releaseId: string;
-  version: string;
-  buildId: string;
-  /** Relative path from `<releasesDir>/<releaseId>` to CLI entry (e.g. `packages/host/dist/cli.js`) */
-  entryPath: string;
-  installedAt: string;
-  sha256: string;
-}
-
-export interface HostReleaseState {
-  active?: HostReleaseSlot;
-  previous?: HostReleaseSlot;
-  pending?: HostReleaseSlot;
-  bootAttempt: number;
-  rollbackFrom?: string;
-  updatedAt: string;
-}
-
 export interface HostReleaseIdentity {
   version: string;
   buildId: string;
-}
-
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, filePath);
-}
-
-export function sanitizeReleaseId(version: string, buildId: string): string {
-  return sanitizeUpdateReleaseId(version, buildId);
 }
 
 export function readHostReleaseIdentity(): HostReleaseIdentity {
@@ -86,72 +57,6 @@ export function readHostReleaseIdentity(): HostReleaseIdentity {
   }
   const buildId = process.env.PI_GO_HOST_BUILD_ID?.trim() || 'builtin';
   return { version, buildId };
-}
-
-export class ReleaseStateManager {
-  readonly releasesDir: string;
-  readonly statePath: string;
-
-  constructor(configDir: string) {
-    this.releasesDir = path.join(configDir, 'releases');
-    this.statePath = path.join(this.releasesDir, 'state.json');
-  }
-
-  load(): HostReleaseState {
-    try {
-      if (fs.existsSync(this.statePath)) {
-        const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8')) as Partial<HostReleaseState>;
-        return {
-          ...(parsed.active ? { active: parsed.active } : {}),
-          ...(parsed.previous ? { previous: parsed.previous } : {}),
-          ...(parsed.pending ? { pending: parsed.pending } : {}),
-          bootAttempt: typeof parsed.bootAttempt === 'number' && Number.isFinite(parsed.bootAttempt) ? parsed.bootAttempt : 0,
-          ...(parsed.rollbackFrom ? { rollbackFrom: parsed.rollbackFrom } : {}),
-          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString()
-        };
-      }
-    } catch {
-      // treat corrupted state as fresh fallback to builtin
-    }
-    return { bootAttempt: 0, updatedAt: new Date().toISOString() };
-  }
-
-  save(state: HostReleaseState): void {
-    writeJsonAtomic(this.statePath, { ...state, updatedAt: new Date().toISOString() });
-  }
-
-  getSlotDir(releaseId: string): string {
-    return path.join(this.releasesDir, releaseId);
-  }
-
-  resolveEntryPath(slot: HostReleaseSlot): string {
-    const slotDir = path.resolve(this.getSlotDir(slot.releaseId));
-    const entry = path.resolve(slotDir, slot.entryPath);
-    if (!entry.startsWith(slotDir + path.sep)) {
-      throw new Error(`Invalid entryPath outside release directory: ${slot.entryPath}`);
-    }
-    return entry;
-  }
-
-  pruneOldReleases(keepIds: Set<string>): void {
-    try {
-      if (!fs.existsSync(this.releasesDir)) return;
-      for (const entry of fs.readdirSync(this.releasesDir)) {
-        if (entry === 'state.json' || entry.startsWith('.staging-')) continue;
-        if (keepIds.has(entry)) continue;
-        const full = path.join(this.releasesDir, entry);
-        try {
-          if (fs.statSync(full).isDirectory()) {
-            fs.rmSync(full, { recursive: true, force: true });
-          }
-        } catch {
-          // ignore cleanup failure
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
 }
 
 export interface HostUpdaterOptions {
@@ -245,6 +150,7 @@ export class HostUpdater {
     const trustMode = this.getTrustMode();
     const canTrust = this.canTrustUpdates();
     const releaseState = this.releases.load();
+    const lastError = releaseState.readError ?? this.lastError;
     const effectiveState: HostUpdateState =
       !canTrust && (this.state === 'idle' || this.state === 'disabled') ? 'disabled' : this.state;
 
@@ -257,13 +163,13 @@ export class HostUpdater {
       trustMode,
       relayManaged: Boolean(this.relayPolicy),
       ...(this.relayPolicy ? { relayPolicyMode: this.relayPolicy.hostUpdateMode } : {}),
-      state: effectiveState,
+      state: releaseState.readError ? 'error' : effectiveState,
       ...(this.availableVersion ? { availableVersion: this.availableVersion } : {}),
       ...(this.availableBuildId ? { availableBuildId: this.availableBuildId } : {}),
       ...(this.availableNotes ? { availableNotes: this.availableNotes } : {}),
       ...(this.stagedSlot ? { stagedVersion: this.stagedSlot.version, stagedBuildId: this.stagedSlot.buildId } : {}),
       ...(this.lastCheckedAt ? { lastCheckedAt: this.lastCheckedAt } : {}),
-      ...(this.lastError ? { lastError: this.lastError } : {}),
+      ...(lastError ? { lastError } : {}),
       ...(releaseState.rollbackFrom ? { rollbackFrom: releaseState.rollbackFrom } : {}),
       activeWorkerCount: this.opts.getActiveWorkerCount()
     };
@@ -371,7 +277,7 @@ export class HostUpdater {
   }
 
   private async checkRelease(apply: boolean, force: boolean, expected: HostReleaseSlot | null): Promise<HostUpdateStatus> {
-    if (this.stopped || this.state === 'restarting') return this.getStatus();
+    if (this.stopped || this.state === 'restarting' || this.releases.load().readError) return this.getStatus();
     if (!this.inFlightCheck) {
       this.inFlightCheck = this.runCheckForUpdate(force).finally(() => {
         this.inFlightCheck = null;
@@ -506,7 +412,7 @@ export class HostUpdater {
     }
 
     // Already staged this exact build?
-    if (this.stagedSlot && fs.existsSync(this.releases.resolveEntryPath(this.stagedSlot))) {
+    if (this.stagedSlot && this.releases.isInstalled(this.stagedSlot)) {
       this.state = 'staged';
       this.emitStatus();
       return this.getStatus();
@@ -574,13 +480,15 @@ export class HostUpdater {
     tarGzBytes: Uint8Array
   ): HostReleaseSlot {
     fs.mkdirSync(this.releases.releasesDir, { recursive: true, mode: 0o700 });
-    const stagingDir = path.join(this.releases.releasesDir, `.staging-${releaseId}-${process.pid}-${Date.now()}`);
-    const finalDir = this.releases.getSlotDir(releaseId);
-
+    const stagingRoot = fs.mkdtempSync(path.join(this.releases.releasesDir, '.staging-'));
+    const stagingDir = path.join(stagingRoot, 'next');
+    const backup = path.join(stagingRoot, 'previous');
+    let retainBackup = false;
     try {
       extractTarGzSafely(tarGzBytes, stagingDir, { maxTotalBytes: MAX_HOST_BUNDLE_BYTES });
       const entryCandidates = ['packages/host/dist/cli.js', 'dist/cli.js', 'entry.mjs'];
-      const foundEntry = entryCandidates.find((rel) => fs.existsSync(path.join(stagingDir, rel)));
+      const foundEntry = entryCandidates.find(rel =>
+        fs.lstatSync(path.join(stagingDir, rel), { throwIfNoEntry: false })?.isFile());
       if (!foundEntry) {
         throw new Error('更新包缺少可执行入口文件 (packages/host/dist/cli.js)');
       }
@@ -595,27 +503,38 @@ export class HostUpdater {
       };
       fs.writeFileSync(path.join(stagingDir, 'release.json'), JSON.stringify(releaseMeta, null, 2) + '\n', { mode: 0o644 });
 
-      if (fs.existsSync(finalDir)) {
-        fs.rmSync(finalDir, { recursive: true, force: true });
+      const current = sanitizeReleaseId(this.currentIdentity.version, this.currentIdentity.buildId);
+      const state = this.releases.loadForUpdate();
+      const finalDir = this.releases.getSlotDir(releaseId);
+      const replace = fs.lstatSync(finalDir, { throwIfNoEntry: false });
+      if (replace) {
+        const old = this.releases.installed(releaseId);
+        if (!old || old.buildId !== buildId || old.version !== version ||
+            releaseId === current || releaseId === state.active?.releaseId || releaseId === state.pending?.releaseId ||
+            (releaseId === state.previous?.releaseId && old.sha256 !== sha256)) {
+          throw new Error('Host 更新目录已被占用，已保留原文件，请检查构建号');
+        }
+        fs.renameSync(finalDir, backup);
       }
-      fs.renameSync(stagingDir, finalDir);
-
-      // Keep active, previous, pending, and newly staged release directories
-      const st = this.releases.load();
-      const keep = new Set<string>([releaseId]);
-      if (st.active) keep.add(st.active.releaseId);
-      if (st.previous) keep.add(st.previous.releaseId);
-      if (st.pending) keep.add(st.pending.releaseId);
-      this.releases.pruneOldReleases(keep);
-
-      return releaseMeta;
-    } catch (err) {
       try {
-        fs.rmSync(stagingDir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup error
+        fs.renameSync(stagingDir, finalDir);
+      } catch (error) {
+        if (replace) {
+          try {
+            fs.renameSync(backup, finalDir);
+          } catch {
+            retainBackup = true;
+            throw new Error(`无法恢复旧版 Host，原文件保留在 ${backup}`, { cause: error });
+          }
+        }
+        throw error;
       }
-      throw err;
+      this.releases.pruneOldReleases(new Set([current, releaseId]));
+      return releaseMeta;
+    } finally {
+      if (!retainBackup) {
+        try { fs.rmSync(stagingRoot, { recursive: true, force: true }); } catch { /* best effort */ }
+      }
     }
   }
 
@@ -656,7 +575,9 @@ export class HostUpdater {
       // Persist pending only at the last idle check, immediately before stopping.
       if (!this.canRestart(slot, force)) return;
       try {
-        const prevState = this.releases.load();
+        const prevState = this.releases.loadForUpdate();
+        if (prevState.pending) throw new Error('另一版本正在等待启动确认，请稍后重试');
+        if (!this.releases.isInstalled(slot)) throw new Error('已下载的版本发生变化，请重新检查更新');
         this.releases.save({
           ...(prevState.active ? { active: prevState.active, previous: prevState.active } : {}),
           pending: slot,

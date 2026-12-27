@@ -142,3 +142,127 @@ it('reports a disk failure while committing the restart without taking the daemo
   expect(restart).not.toHaveBeenCalled();
   updater.stop();
 });
+
+function installed(releases: ReleaseStateManager, buildId: string) {
+  const slot = {
+    releaseId: '1.0.0-' + buildId, version: '1.0.0', buildId, entryPath: 'entry.mjs',
+    installedAt: new Date().toISOString(), sha256: 'a'.repeat(64)
+  };
+  const dir = releases.getSlotDir(slot.releaseId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify(slot));
+  fs.writeFileSync(releases.resolveEntryPath(slot), 'process.exit(0)');
+  return slot;
+}
+
+it.each([
+  '{"active":',
+  '[]',
+  '{"active":{"releaseId":"../bad"},"bootAttempt":0}',
+  '{"bootAttempt":-2}'
+])('preserves installed slots and refuses to update over invalid release state (%s)', async raw => {
+  const { updater, restart } = setup();
+  const releases = updater.releases;
+  const previous = installed(releases, 'previous');
+  fs.writeFileSync(releases.statePath, raw);
+  await updater.applyStagedUpdate({ force: true });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(fs.existsSync(releases.resolveEntryPath(previous))).toBe(true);
+  expect(fs.readFileSync(releases.statePath, 'utf8')).toBe(raw);
+  expect(updater.getStatus()).toMatchObject({ state: 'error', lastError: expect.stringContaining('state.json') });
+  expect(restart).not.toHaveBeenCalled();
+  updater.stop();
+});
+
+it('does not lose the last known good slot if state is damaged before the final idle check', async () => {
+  const { updater, restart } = setup();
+  const releases = updater.releases;
+  const active = installed(releases, 'old');
+  releases.save({ active, bootAttempt: 0, updatedAt: active.installedAt });
+  expect((await updater.applyStagedUpdate()).state).toBe('restarting');
+  fs.writeFileSync(releases.statePath, 'truncated');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(fs.readFileSync(releases.statePath, 'utf8')).toBe('truncated');
+  expect(restart).not.toHaveBeenCalled();
+  expect(updater.getStatus().state).toBe('error');
+  updater.stop();
+});
+
+it('can serve from the builtin Host while keeping an unreadable release registry for repair', async () => {
+  const releases = new ReleaseStateManager(root);
+  fs.mkdirSync(releases.releasesDir);
+  fs.writeFileSync(releases.statePath, 'interrupted write');
+  const builtinEntryPath = path.join(root, 'builtin.mjs');
+  fs.writeFileSync(builtinEntryPath, 'process.exit(0)');
+  const events: SupervisorEvent[] = [];
+  await runHostSupervisor({ configDir: root, builtinEntryPath, onEvent: e => events.push(e) });
+  expect(events).toEqual([expect.objectContaining({ type: 'spawn', releaseId: 'builtin' })]);
+  expect(() => releases.save({ bootAttempt: 0, updatedAt: new Date().toISOString() })).toThrow('state.json');
+  expect(fs.readFileSync(releases.statePath, 'utf8')).toBe('interrupted write');
+});
+
+it('rechecks a staged entry after acknowledgement and can retry the same build', async () => {
+  const { updater, restart } = setup();
+  expect((await updater.applyStagedUpdate()).state).toBe('restarting');
+  const entry = path.join(updater.releases.getSlotDir('2.0.0-next'), 'entry.mjs');
+  fs.unlinkSync(entry);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(restart).not.toHaveBeenCalled();
+  expect(updater.getStatus().state).toBe('error');
+  expect(updater.releases.load().pending).toBeUndefined();
+  expect((await updater.applyStagedUpdate()).state).toBe('restarting');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(fs.existsSync(entry)).toBe(true);
+  expect(restart).toHaveBeenCalledTimes(1);
+  updater.stop();
+});
+
+it('restores an earlier download if committing a replacement fails', async () => {
+  const first = setup();
+  await first.updater.checkForUpdate({ applyIfAvailable: false });
+  first.updater.stop();
+  const { updater } = setup();
+  const dir = updater.releases.getSlotDir('2.0.0-next');
+  const original = fs.renameSync;
+  const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (path.basename(String(from)) === 'next' && to === dir) throw new Error('disk full');
+    return original(from, to);
+  });
+  const result = await updater.checkForUpdate({ applyIfAvailable: false });
+  spy.mockRestore();
+  expect(result).toMatchObject({ state: 'error', lastError: expect.stringContaining('disk full') });
+  expect(fs.readFileSync(path.join(dir, 'entry.mjs'), 'utf8')).toBe('process.exit(0)');
+  expect(fs.readdirSync(updater.releases.releasesDir)).toEqual(['2.0.0-next']);
+  updater.stop();
+});
+
+it('prunes only recognizable unreferenced releases', async () => {
+  const { updater } = setup();
+  const releases = updater.releases;
+  const active = installed(releases, 'old');
+  const previous = installed(releases, 'previous');
+  const expired = installed(releases, 'expired');
+  releases.save({ active, previous, bootAttempt: 0, updatedAt: active.installedAt });
+  const other = path.join(releases.releasesDir, 'manual-backup');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'release.json'), JSON.stringify(expired));
+  expect((await updater.checkForUpdate({ applyIfAvailable: false })).state).toBe('staged');
+  expect(fs.existsSync(other)).toBe(true);
+  expect(fs.existsSync(releases.resolveEntryPath(active))).toBe(true);
+  expect(fs.existsSync(releases.resolveEntryPath(previous))).toBe(true);
+  expect(fs.existsSync(releases.resolveEntryPath(expired))).toBe(false);
+  updater.stop();
+});
+
+it('leaves a colliding user directory untouched when staging a release', async () => {
+  const { updater, restart } = setup();
+  const dir = updater.releases.getSlotDir('2.0.0-next');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'preserve');
+  await updater.applyStagedUpdate();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(fs.readFileSync(path.join(dir, 'notes.txt'), 'utf8')).toBe('preserve');
+  expect(updater.getStatus().state).toBe('error');
+  expect(restart).not.toHaveBeenCalled();
+  updater.stop();
+});

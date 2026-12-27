@@ -74,6 +74,7 @@ async function main(): Promise<void> {
     }
     const id = readHostReleaseIdentity();
     const rel = new ReleaseStateManager(store.configDir).load();
+    if (rel.readError) console.warn(`[pi-go] ${rel.readError}`);
     const keyCount = (cfg.updatePublicKeys ?? []).length;
     const trustMode = keyCount > 0 ? `signed (${keyCount} key(s))` : cfg.relayUrl && cfg.relaySecret ? 'relay-trusted (SHA-256)' : 'disabled';
     console.log(`Current Version  : v${id.version} (${id.buildId})`);

@@ -31,6 +31,8 @@ Relay 对更新包支持单段 HTTP 断点续传。使用反向代理时，请�
 
 如果 Relay 日志中出现 `HUB_POLICY_UNAVAILABLE`，自动更新会暂停，已有连接仍可继续使用。请先备份并修复 `RELAY_DATA_DIR/policy.json`，未指定数据目录时检查 `UPDATES_DIR/.hub/policy.json`，再重启 Relay。管理接口保存策略失败时会返回错误。若自动熔断触发时磁盘不可写，暂停仍在当前进程内生效，重启前需检查磁盘及策略文件。
 
+如果 Host 提示无法读取 `releases/state.json`，请先备份宿主机配置目录中的 `releases/`，检查权限和磁盘，再从备份恢复状态文件。损坏期间 Host 会暂停更新并保留原文件，Supervisor 重新启动时可以使用内置 Host。恢复后可用 `pi-go update status` 确认当前版本和回滚版本，再重新检查更新。
+
 批量命令省略 `--hosts` 会面向所有在线机器。指定目标时请填写非空 ID 列表，空列表或格式错误的请求会被拒绝。
 
 ---
