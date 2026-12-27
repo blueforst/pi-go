@@ -33,6 +33,45 @@ afterEach(() => {
 });
 
 describe('Host usage background reader', () => {
+  it('shares a single worker reply for concurrent readers of one range, without caching completed results', async () => {
+    const { readers, service } = setup();
+    const requests = Array.from({ length: 48 }, () => service.report('all', true));
+    const reader = readers[0]!;
+    expect(reader.sent).toHaveLength(1);
+    reader.complete(0);
+    const results = await Promise.all(requests);
+    expect(new Set(results).size).toBe(1);
+    const again = service.report('all');
+    expect(reader.sent).toHaveLength(2);
+    reader.complete(1);
+    expect(await again).not.toBe(results[0]);
+    await service.close();
+  });
+
+  it('keeps refresh and invalidation boundaries when older requests finish late', async () => {
+    const { readers, service } = setup();
+    const initial = service.report(30);
+    const manual = service.report(30, true);
+    const joined = service.report(30);
+    service.invalidate();
+    const latest = service.report(30);
+    const reader = readers[0]!;
+    expect(reader.sent).toMatchObject([
+      { refresh: false, invalidated: false }, { refresh: true, invalidated: false },
+      { refresh: false, invalidated: true }
+    ]);
+    reader.complete(1);
+    expect(await joined).toBe(await manual);
+    reader.complete(0);
+    expect(await initial).not.toBe(await manual);
+    const current = service.report(30);
+    expect(reader.sent).toHaveLength(3);
+    reader.complete(2);
+    expect(await current).toBe(await latest);
+    expect(await latest).not.toBe(await manual);
+    await service.close();
+  });
+
   it('starts lazily, matches out-of-order results, and retires only an idle reader', async () => {
     vi.useFakeTimers();
     const { readers, service } = setup();
@@ -90,5 +129,19 @@ describe('Host usage background reader', () => {
     await expect(aborted).rejects.toThrow(/已中断/);
     expect(old.terminate).toHaveBeenCalledOnce();
     expect(readers[1]!.terminate).toHaveBeenCalledOnce();
+  });
+
+  it('rejects every waiter on a failed transfer and lets the next reader retry the same range', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { readers, service } = setup();
+    const requests = Promise.allSettled([service.report(7), service.report(7)]);
+    const old = readers[0]!;
+    old.emit('messageerror', new Error('reply could not be cloned'));
+    expect((await requests).map(r => r.status)).toEqual(['rejected', 'rejected']);
+    const retry = service.report(7);
+    old.complete(0);
+    readers[1]!.complete(0);
+    await expect(retry).resolves.toEqual({ range: 7 });
+    await service.close();
   });
 });

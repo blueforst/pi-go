@@ -15,6 +15,7 @@ export type UsageReply = { id: number } & ({ data: HostUsageReport } | { error: 
 export type UsageReader = Pick<HostUsageIndex, 'report' | 'invalidate'> & { close?(): Promise<void> };
 
 interface Pending {
+  range: UsageRange;
   resolve: (report: HostUsageReport) => void;
   reject: (error: Error) => void;
 }
@@ -29,6 +30,9 @@ export class UsageService implements UsageReader {
   private worker?: Worker;
   private idle?: NodeJS.Timeout;
   private readonly pending = new Map<number, Pending>();
+  // Keep completed results in the worker only. Concurrent clients can
+  // share one structured clone of the same in-flight report.
+  private readonly reads = new Map<UsageRange, { id: number; refresh: boolean; result: Promise<HostUsageReport> }>();
   private nextId = 0;
   private dirty = false;
 
@@ -36,23 +40,29 @@ export class UsageService implements UsageReader {
 
   invalidate() {
     this.dirty = true;
+    this.reads.clear();
   }
 
   async report(range: UsageRange = 30, refresh = false): Promise<HostUsageReport> {
     if (!USAGE_RANGES.includes(range)) throw new Error('无效的使用统计时间范围');
+    const current = this.reads.get(range);
+    if (current && (!refresh || current.refresh)) return current.result;
+
     const worker = this.worker ?? this.open();
     clearTimeout(this.idle);
     worker.ref();
     const id = ++this.nextId;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      try {
-        worker.postMessage({ id, range, refresh, invalidated: this.dirty } satisfies UsageRequest);
-        this.dirty = false;
-      } catch (error) {
-        this.fail(worker, error);
-      }
+    const result = new Promise<HostUsageReport>((resolve, reject) => {
+      this.pending.set(id, { range, resolve, reject });
     });
+    this.reads.set(range, { id, refresh, result });
+    try {
+      worker.postMessage({ id, range, refresh, invalidated: this.dirty } satisfies UsageRequest);
+      this.dirty = false;
+    } catch (error) {
+      this.fail(worker, error);
+    }
+    return result;
   }
 
   private open() {
@@ -62,6 +72,7 @@ export class UsageService implements UsageReader {
       const pending = this.pending.get(reply.id);
       if (worker !== this.worker || !pending) return;
       this.pending.delete(reply.id);
+      if (this.reads.get(pending.range)?.id === reply.id) this.reads.delete(pending.range);
       if ('error' in reply) pending.reject(new Error(reply.error));
       else pending.resolve(reply.data);
       if (!this.pending.size) {
@@ -71,6 +82,7 @@ export class UsageService implements UsageReader {
       }
     });
     worker.on('error', error => this.fail(worker, error));
+    worker.on('messageerror', error => this.fail(worker, error));
     worker.on('exit', code => this.fail(worker, new Error('exit ' + code)));
     return worker;
   }
@@ -85,6 +97,7 @@ export class UsageService implements UsageReader {
     clearTimeout(this.idle);
     const worker = this.worker;
     this.worker = undefined;
+    this.reads.clear();
     for (const { reject } of this.pending.values()) reject(new Error('使用统计已中断，请重试'));
     this.pending.clear();
     await worker?.terminate();
