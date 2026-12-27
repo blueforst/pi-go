@@ -187,7 +187,8 @@ export class PiGoHostDaemon {
       configDir: this.store.configDir,
       execRunner: opts.piExecRunner,
       getShutdownSignal: () => this.shutdown.signal,
-      canActivate: () => !this.stopping && this.pool.busyWorkerCount === 0
+      canActivate: () => !this.stopping && this.pool.busyWorkerCount === 0,
+      onActivated: () => this.pool.recycleIdleWorkers()
     });
     this.pool = new SessionPool({
       maxWorkers: this.config.maxConcurrentWorkers,

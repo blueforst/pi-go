@@ -31,8 +31,9 @@ function fixture(install: (where: string) => void | Promise<void>, latest = '1.1
     await install(prefix);
     return { stdout: 'installed', stderr: '' };
   });
-  const manager = new PiRuntimeManager({ configDir: root, desktopRuntimeDir, execRunner, canActivate });
-  return { root, manager, desktopPi, execRunner };
+  const onActivated = vi.fn();
+  const manager = new PiRuntimeManager({ configDir: root, desktopRuntimeDir, execRunner, canActivate, onActivated });
+  return { root, manager, desktopPi, execRunner, onActivated };
 }
 
 afterEach(() => {
@@ -121,8 +122,19 @@ describe('managed Pi activation', () => {
     expect(fs.existsSync(manager.managedDir)).toBe(false);
   });
 
+  it('refreshes workers after publishing the new bin and before asynchronous cleanup', async () => {
+    const { manager, onActivated } = fixture(where => { writePi(where, '1.12.0'); });
+    const bin = writePi(manager.managedDir, '1.11.0');
+    const cleanup = vi.spyOn(fs.promises, 'rm');
+    const seen: string[] = [];
+    onActivated.mockImplementation(() => seen.push(fs.readFileSync(bin, 'utf8')));
+    expect(await manager.installOrUpdate()).toMatchObject({ ok: true });
+    expect(seen).toEqual(['1.12.0']);
+    expect(onActivated.mock.invocationCallOrder[0]).toBeLessThan(cleanup.mock.invocationCallOrder[0]!);
+  });
+
   it('restores the prior runtime if activation fails after moving the old directory', async () => {
-    const { manager, root } = fixture(where => { writePi(where, '1.12.0'); });
+    const { manager, root, onActivated } = fixture(where => { writePi(where, '1.12.0'); });
     const old = writePi(manager.managedDir, '1.11.0');
     const original = fs.renameSync;
     const rename = vi.spyOn(fs, 'renameSync')
@@ -131,6 +143,7 @@ describe('managed Pi activation', () => {
       .mockImplementation(original);
     const result = await manager.installOrUpdate();
     expect(rename).toHaveBeenCalledTimes(3);
+    expect(onActivated).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('disk locked') });
     expect(fs.readFileSync(old, 'utf8')).toBe('1.11.0');
     expect(fs.readdirSync(root).sort()).toEqual(['desktop', 'pi-runtime']);

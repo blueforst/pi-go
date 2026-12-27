@@ -95,7 +95,8 @@ export function recoverRuntime(destination: string, installing?: string) {
  * moving the active directory and publishing the replacement or rolling back. */
 export async function installRuntime<T>(
   destination: string,
-  prepare: (stage: string) => Promise<T>
+  prepare: (stage: string) => Promise<T>,
+  activation?: { canActivate?: () => boolean; onActivated?: () => void }
 ): Promise<T> {
   const root = path.dirname(destination);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -113,6 +114,7 @@ export async function installRuntime<T>(
     const result = await prepare(next);
     const replace = entry(destination);
     if (replace && !replace.isDirectory()) throw new Error('Pi 托管路径不是普通目录，已保留原安装');
+    if (activation?.canActivate?.() === false) throw new Error('有会话开始运行，未切换 Pi，请在会话结束后重试');
     if (replace) fs.renameSync(destination, backup);
     try {
       fs.renameSync(next, destination);
@@ -126,6 +128,14 @@ export async function installRuntime<T>(
         }
       }
       throw error;
+    }
+    // From the last idle check through the worker refresh, do not yield
+    // to another prompt. Cleanup of the old npm tree can take seconds.
+    try {
+      activation?.onActivated?.();
+    } catch (err) {
+      // The new directory is already live. Do not report a failed install.
+      console.warn('[pi-go] Pi 已更新，刷新会话进程失败', String(err));
     }
     return result;
   } finally {

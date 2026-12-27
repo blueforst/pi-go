@@ -39,7 +39,13 @@ try {
   for (const version of ['1.1.0', '1.2.0', '1.2.1', '1.3.0']) {
     const manifest = { name, version, bin: { pi: './cli.js' } };
     const reported = version === '1.2.1' ? '1.1.0' : version;
-    const body = version === '1.2.0' ? 'process.exitCode = 1;' : 'console.log(' + JSON.stringify(reported) + ');';
+    const body = version === '1.2.0' ? 'process.exitCode = 1;' : `
+const version = ${JSON.stringify(reported)};
+if (process.argv.includes('--version')) console.log(version);
+else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, type: command } = JSON.parse(line);
+  console.log(JSON.stringify({ id, command, type: 'response', success: true, data: { version, pid: process.pid } }));
+});`;
     const bytes = packTarGz([
       { path: 'package/package.json', content: Buffer.from(JSON.stringify(manifest)) },
       { path: 'package/cli.js', mode: 0o755, content: Buffer.from('#!/usr/bin/env node\n' + body + '\n') }
@@ -119,8 +125,30 @@ try {
     for (let i = 0; i < 60 && staged(); i++) await delay(50);
     assert(!staged(), 'cleanup after ' + phase);
   }
-  const last = await install('latest');
-  assert(last.ok, last.error);
+  const previous = await install('1.1.0');
+  assert(previous.ok, previous.error);
+  const live = new PiGoHostDaemon({
+    store: new HostStore(root), piConfig: new PiConfigManager(join(root, 'agent')),
+    indexer: new ReadOnlySessionIndexer(join(root, 'sessions')), forceMockPi: false
+  });
+  try {
+    const state = (create = false) => live.pool.sendRpc('upgrade', root, { type: 'get_state' }, { create });
+    const upgrade = version => live.dispatchRpc({
+      id: version, method: 'host.updatePi', params: { packageSpec: name + '@' + version }
+    });
+    const before = await state(true);
+    assert.equal(before.version, '1.1.0');
+    assert.equal((await upgrade('1.2.0')).ok, false);
+    assert.deepEqual(await state(), before, 'a failed install interrupted an idle session');
+    const result = await upgrade('latest');
+    assert(result.ok, result.error);
+    const after = await state();
+    assert.equal(after.version, '1.3.0', 'an existing session still runs the previous Pi');
+    assert.notEqual(after.pid, before.pid);
+    console.log('PASS', process.platform, 'existing session uses the new Pi only after a successful upgrade');
+  } finally {
+    await live.stop();
+  }
   await checkActive('1.3.0');
   const daemon = new PiGoHostDaemon({
     store: new HostStore(root),

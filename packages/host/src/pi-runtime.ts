@@ -26,6 +26,7 @@ export interface PiRuntimeManagerOptions {
   desktopRuntimeDir?: string;
   execRunner?: ExecRunner;
   canActivate?: () => boolean;
+  onActivated?: () => void;
   getShutdownSignal?: () => AbortSignal;
 }
 
@@ -57,7 +58,7 @@ export class PiRuntimeManager {
   readonly desktopPiDir: string;
   private readonly exec: ExecRunner;
   private readonly pending = new Set<Promise<ExecRunnerResult>>();
-  private readonly canActivate: () => boolean;
+  private readonly activation: Pick<PiRuntimeManagerOptions, 'canActivate' | 'onActivated'>;
   private inFlightUpdate: { spec: string; result: Promise<PiUpdateResult> } | null = null;
 
   constructor(opts: PiRuntimeManagerOptions) {
@@ -76,7 +77,7 @@ export class PiRuntimeManager {
         this.pending.delete(task);
       }
     };
-    this.canActivate = opts.canActivate ?? (() => true);
+    this.activation = { canActivate: opts.canActivate, onActivated: opts.onActivated };
   }
 
   /** Let cancelled commands exit and release their staging directories
@@ -200,7 +201,7 @@ export class PiRuntimeManager {
     if (this.inFlightUpdate) {
       return this.inFlightUpdate.spec === spec ? this.inFlightUpdate.result : failed('正在安装其他版本的 Pi，请稍后重试');
     }
-    if (!this.canActivate()) return failed('请等待正在运行的会话结束后再更新 Pi');
+    if (this.activation.canActivate?.() === false) return failed('请等待正在运行的会话结束后再更新 Pi');
     const result = this.runInstallOrUpdate(cmd, spec).finally(() => { this.inFlightUpdate = null; });
     this.inFlightUpdate = { spec, result };
     return result;
@@ -232,9 +233,8 @@ export class PiRuntimeManager {
         const expected = packageSpec.match(/@v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/)?.[1];
         if (expected && expected !== currentVersion) throw new Error(`期望 Pi v${expected}，实际为 v${currentVersion}`);
         verifyInstalledPackage(stage, packageSpec, currentVersion);
-        if (!this.canActivate()) throw new Error('有会话开始运行，未切换 Pi，请在会话结束后重试');
         return { currentVersion, binaryPath: path.join(this.managedDir, path.relative(stage, bin)) };
-      });
+      }, this.activation);
       return { ok: true, packageSpec, previousVersion, output, ...installed };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
