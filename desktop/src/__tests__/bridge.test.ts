@@ -77,7 +77,7 @@ describe('@pi-go/desktop bridge', () => {
 
     const progress: number[] = [];
     await bridge.downloadAppUpdate(info!, (p) => progress.push(p));
-    expect(progress).toEqual([10, 100]);
+    expect(progress).toEqual([100]);
     expect(invoke).toHaveBeenCalledWith('download_app_update', {
       version: '0.2.0',
       url: 'https://43.133.239.138/pi-go/updates/desktop/Pi-Go-0.2.0.dmg',
@@ -85,6 +85,8 @@ describe('@pi-go/desktop bridge', () => {
       expectedSize: pkg.byteLength
     });
 
+    manifest.payload.notes = 'changed after signing';
+    await expect(bridge.checkAppUpdate('https://relay.example')).rejects.toThrow(/清单无效/);
     await bridge.installAppUpdateAndRestart();
     expect(invoke).toHaveBeenCalledWith('install_app_update_and_restart');
   });

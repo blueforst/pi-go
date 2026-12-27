@@ -53,7 +53,7 @@ describe('Desktop routing', () => {
   });
 
   it('validates the Windows artifact and sends its size and checksum to native code', async () => {
-    const invoke = vi.fn(async () => 'windows-x86_64');
+    const invoke = vi.fn(async (cmd: string) => cmd === 'begin_app_update' ? { id: 4, offset: 0 } : 'windows-x86_64');
     vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } });
     const source = 'https://relay.example/desk';
     const entry = { url: '/updates/desktop/setup.exe', size: 42, sha256: 'a'.repeat(64), minRuntimeVersion: '0.1.0' };
@@ -66,12 +66,17 @@ describe('Desktop routing', () => {
     const bridge = detectPlatformBridge();
     const update = await bridge.checkAppUpdate!(source);
     const url = source + entry.url;
-    expect(fetchManifest).toHaveBeenCalledWith(source + '/updates/desktop/manifest.json', { cache: 'no-store' });
+    expect(fetchManifest).toHaveBeenCalledWith(source + '/updates/desktop/manifest.json',
+      expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }));
     expect(update).toMatchObject({ available: true, downloadUrl: url, size: entry.size, platformKey: 'windows-x86_64' });
+    fetchManifest.mockResolvedValueOnce(new Response(new Uint8Array(42)));
     await bridge.downloadAppUpdate!(update!);
-    expect(invoke).toHaveBeenCalledWith('download_app_update', {
-      version: payload.version, url, expectedSha256: entry.sha256, expectedSize: entry.size
+    expect(invoke).toHaveBeenCalledWith('begin_app_update', {
+      version: payload.version, url, expectedSha256: entry.sha256, expectedSize: entry.size, restart: false
     });
+    expect(invoke).toHaveBeenCalledWith('append_app_update', new Uint8Array(42),
+      { headers: { 'x-pigo-id': '4', 'x-pigo-offset': '0' } });
+    expect(invoke).toHaveBeenCalledWith('finish_app_update', { id: 4 });
     entry.minRuntimeVersion = '99.0.0';
     expect(await bridge.checkAppUpdate!(source)).toBeNull();
     entry.size = 0.5;

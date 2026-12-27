@@ -28,7 +28,14 @@ export interface ClientUpdateStatus {
   minNativeVersion?: string;
   lastCheckedAt?: string;
   lastError?: string;
+  failureStage?: 'check' | 'download' | 'install';
   nativeInfo?: NativeAppUpdateInfo;
+}
+
+export function clientUpdateError(stage: ClientUpdateStatus['failureStage']): string {
+  if (stage === 'download') return '更新包下载失败';
+  if (stage === 'install') return '安装更新失败';
+  return '检查更新失败';
 }
 
 export function getClientVersionInfo(): { version: string; buildId: string } {
@@ -81,7 +88,15 @@ export async function runClientUpdateCheck(params: {
     currentBuildId,
     platform,
     phase: 'checking',
-    lastError: undefined
+    lastError: undefined,
+    failureStage: undefined,
+    availableVersion: undefined,
+    availableBuildId: undefined,
+    notes: undefined,
+    nativeInfo: undefined,
+    progressPct: undefined,
+    downloadUrl: undefined,
+    minNativeVersion: undefined
   };
   params.onStatus(base);
 
@@ -101,6 +116,7 @@ export async function runClientUpdateCheck(params: {
     return out;
   }
 
+  let downloading: ClientUpdateStatus | undefined;
   try {
     // 1. Web / PWA: compare `/version.json` on Relay origin
     if (platform === 'web' || !params.bridge.checkAppUpdate) {
@@ -182,19 +198,23 @@ export async function runClientUpdateCheck(params: {
 
     // Auto-download in the background so clicking the update icon immediately installs & restarts
     if (params.bridge.downloadAppUpdate && !info.downloaded) {
-      params.onStatus({
+      downloading = {
         ...base,
         phase: 'downloading',
         availableVersion: info.version,
         availableBuildId: info.buildId,
         notes: info.notes,
-        progressPct: 5,
+        progressPct: 0,
         downloadUrl: info.downloadUrl,
         nativeInfo: info,
         lastCheckedAt: checkedAt
-      });
+      };
+      params.onStatus(downloading);
       await params.bridge.downloadAppUpdate(info, (pct) => {
-        params.onStatus({ progressPct: Math.max(0, Math.min(100, Math.round(pct))) });
+        const progressPct = Math.max(0, Math.min(99, Math.floor(pct)));
+        if (!downloading || !Number.isFinite(pct) || progressPct === downloading.progressPct) return;
+        downloading = { ...downloading, progressPct };
+        params.onStatus({ progressPct });
       });
     }
 
@@ -213,8 +233,9 @@ export async function runClientUpdateCheck(params: {
     return ready;
   } catch (err) {
     const out: ClientUpdateStatus = {
-      ...base,
+      ...(downloading ?? base),
       phase: 'error',
+      failureStage: downloading ? 'download' : 'check',
       lastCheckedAt: new Date().toISOString(),
       lastError: err instanceof Error ? err.message : String(err)
     };
@@ -250,6 +271,7 @@ export async function applyReadyClientUpdate(params: {
   } catch (err) {
     params.onStatus({
       phase: 'error',
+      failureStage: 'install',
       lastError: err instanceof Error ? err.message : String(err)
     });
     throw err;

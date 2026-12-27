@@ -22,7 +22,7 @@ impl Download {
     ) -> Result<Output, String> {
         let timeout = match self {
             Self::HostManifest => 20,
-            Self::AppUpdate => 300,
+            Self::AppUpdate => 1800,
             Self::HostBundle | Self::Dependency => 180,
         };
         let dependency = matches!(self, Self::Dependency);
@@ -48,6 +48,20 @@ impl Download {
             cmd.args(["--write-out", "%{http_code}"]);
         } else {
             cmd.arg("--fail");
+        }
+        if matches!(self, Self::AppUpdate) {
+            cmd.args([
+                "--connect-timeout",
+                "15",
+                "--speed-limit",
+                "1",
+                "--speed-time",
+                "30",
+                "--max-redirs",
+                "6",
+                "--write-out",
+                "%{http_code}",
+            ]);
         }
         if dependency {
             cmd.args([

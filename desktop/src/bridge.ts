@@ -1,10 +1,6 @@
 import { Channel } from '@tauri-apps/api/core';
+import { checkDesktopUpdate, downloadDesktopUpdate, type DesktopUpdateInfo } from '../../packages/web/src/lib/desktopUpdate';
 import {
-  compareSemver,
-  isNewerVersion,
-  resolveRelayUpdateUrl,
-  validateRelayTrustedManifest,
-  verifyUpdateManifest,
   type DesktopEnvProbe,
   type DesktopEnvStatus,
   type DesktopInstallResult,
@@ -13,9 +9,7 @@ import {
   type LocalHostStatus,
   type LocalPairing,
   type LocalPiInstaller,
-  type IdentityKeyPair,
-  type SignedUpdateManifest,
-  type UpdateArtifactEntry
+  type IdentityKeyPair
 } from '@pi-go/protocol';
 
 export const DEFAULT_LOCAL_HOST_PORT = 7788;
@@ -24,18 +18,7 @@ export type {
   DesktopEnvStatus, DesktopInstallResult, LocalHostStatus, LocalPairing
 } from '@pi-go/protocol';
 
-export interface DesktopUpdateInfo {
-  available: boolean;
-  version: string;
-  buildId?: string;
-  notes?: string;
-  mode: 'native';
-  platformKey?: string;
-  downloadUrl?: string;
-  sha256?: string;
-  size?: number;
-  downloaded?: boolean;
-}
+export type { DesktopUpdateInfo };
 
 export interface DesktopBridgeOptions {
   deviceName?: string;
@@ -45,7 +28,7 @@ export interface DesktopBridgeOptions {
   fetchImpl?: typeof fetch;
 }
 
-export type TauriInvoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+export type TauriInvoke = typeof import('@tauri-apps/api/core').invoke;
 
 export interface DesktopNativeBridge {
   readonly kind: 'desktop-tauri';
@@ -135,64 +118,8 @@ export function createDesktopBridge(
         globalInstall: Boolean(params?.globalInstall)
       });
     },
-    async checkAppUpdate(relayUrl: string): Promise<DesktopUpdateInfo | null> {
-      const target = await invoke<string>('desktop_update_target').catch(() => '');
-      const manifestUrl = resolveRelayUpdateUrl(relayUrl, '/updates/desktop/manifest.json');
-      const res = await fetchImpl(manifestUrl, { cache: 'no-store' });
-      if (res.status === 404) return null;
-      if (!res.ok) throw new Error(`Desktop update check failed: HTTP ${res.status}`);
-      const raw = (await res.json()) as SignedUpdateManifest;
-
-      const trustedKeys = (opts.trustedPublicKeys ?? []).map((k) => k.trim()).filter(Boolean);
-      if (trustedKeys.length > 0) {
-        const verified = verifyUpdateManifest(raw, trustedKeys, 'desktop');
-        if (!verified.ok) {
-          throw new Error(`Desktop update signature verification failed: ${verified.error}`);
-        }
-      }
-
-      const checked = validateRelayTrustedManifest(raw, 'desktop');
-      if (!checked.ok) throw new Error('Invalid desktop update manifest: ' + checked.error);
-      const { payload } = checked.manifest;
-      const newer = isNewerVersion(payload.version, appVersion, payload.buildId, appBuildId);
-      if (!newer) {
-        return { available: false, version: payload.version, buildId: payload.buildId, mode: 'native' };
-      }
-
-      const platforms = payload.platforms ?? {};
-      const entry: UpdateArtifactEntry | undefined =
-        (target && platforms[target]) || payload.artifact;
-      if (!entry) return null;
-
-      if (entry.minRuntimeVersion && compareSemver(appVersion, entry.minRuntimeVersion) < 0) {
-        return null;
-      }
-
-      return {
-        available: true,
-        version: payload.version,
-        buildId: payload.buildId,
-        notes: payload.notes,
-        mode: 'native',
-        platformKey: target || undefined,
-        downloadUrl: resolveRelayUpdateUrl(relayUrl, entry.url),
-        sha256: entry.sha256,
-        size: entry.size
-      };
-    },
-    async downloadAppUpdate(info: DesktopUpdateInfo, onProgress?: (pct: number) => void): Promise<void> {
-      if (!info.downloadUrl || !info.sha256) {
-        throw new Error('Missing desktop update download URL or SHA-256 digest');
-      }
-      onProgress?.(10);
-      await invoke('download_app_update', {
-        version: info.version,
-        url: info.downloadUrl,
-        expectedSha256: info.sha256,
-        expectedSize: info.size
-      });
-      onProgress?.(100);
-    },
+    checkAppUpdate: relayUrl => checkDesktopUpdate(invoke, relayUrl, appVersion, appBuildId, opts),
+    downloadAppUpdate: (info, onProgress) => downloadDesktopUpdate(invoke, info, onProgress, fetchImpl),
     async installAppUpdateAndRestart(): Promise<void> {
       await invoke('install_app_update_and_restart');
     }

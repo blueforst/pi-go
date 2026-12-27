@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_update;
 mod command_capture;
 mod dependencies;
 mod desktop_env;
@@ -12,6 +13,7 @@ mod runtime_setup;
 mod startup_diagnostics;
 mod versions;
 
+use app_update::DesktopUpdateState;
 use command_capture::CancelToken;
 use local_host::{LocalHostState, LocalHostStatus, LocalPairing};
 use serde::Serialize;
@@ -20,7 +22,6 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Manager, State};
 
@@ -40,16 +41,6 @@ fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     }
     #[cfg(not(windows))]
     command
-}
-
-struct StagedDesktopUpdate {
-    file_path: PathBuf,
-    sha256: String,
-    _dir: tempfile::TempDir,
-}
-
-struct DesktopUpdateState {
-    staged: Mutex<Option<StagedDesktopUpdate>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -438,160 +429,6 @@ fn compute_file_sha256(path: &Path) -> Result<String, String> {
 }
 
 #[tauri::command(async)]
-fn download_app_update(
-    state: State<'_, DesktopUpdateState>,
-    version: String,
-    url: String,
-    expected_sha256: String,
-    expected_size: u64,
-) -> Result<String, String> {
-    if expected_sha256.len() != 64
-        || !expected_sha256.bytes().all(|c| c.is_ascii_hexdigit())
-        || expected_size == 0
-    {
-        return Err("无效的更新包大小或 SHA-256".into());
-    }
-    let clean_url = url.trim();
-    if !(clean_url.starts_with("https://") || clean_url.starts_with("http://")) {
-        return Err("Update URL must be http(s)".to_string());
-    }
-    let safe_ver: String = version
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let filename = clean_url
-        .split('?')
-        .next()
-        .and_then(|u| u.rsplit('/').next())
-        .filter(|s| !s.is_empty() && !s.contains(".."))
-        .unwrap_or("pi-go-update.bin");
-
-    if filename.contains(['\\', ':']) {
-        return Err("Invalid installer filename".into());
-    }
-    #[cfg(windows)]
-    if !matches!(
-        filename.to_ascii_lowercase().rsplit('.').next(),
-        Some("exe" | "msi")
-    ) {
-        return Err("Windows 更新包必须为 .exe 或 .msi".into());
-    }
-    let updates_dir = tempfile::Builder::new()
-        .prefix("pi-go-update-")
-        .tempdir()
-        .map_err(|e| format!("Failed to prepare update directory: {e}"))?;
-    let dest = updates_dir
-        .path()
-        .join(format!("pi-go-{safe_ver}-{filename}"));
-    let tmp = updates_dir.path().join("download.part");
-
-    let status = download::Download::AppUpdate
-        .fetch(clean_url, &tmp, expected_size, &CancelToken::default())?
-        .status;
-    if !status.success() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Update download failed with status: {status}"));
-    }
-
-    if std::fs::metadata(&tmp).map_err(|e| e.to_string())?.len() != expected_size {
-        return Err("更新包大小与清单不符".into());
-    }
-    let actual_sha = compute_file_sha256(&tmp)?;
-    if actual_sha != expected_sha256.trim().to_ascii_lowercase() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!(
-            "Update SHA-256 mismatch: expected {}, got {}",
-            expected_sha256, actual_sha
-        ));
-    }
-
-    let _ = std::fs::remove_file(&dest);
-    std::fs::rename(&tmp, &dest)
-        .map_err(|e| format!("Failed to finalize downloaded update: {e}"))?;
-
-    let mut guard = state.staged.lock().unwrap();
-    *guard = Some(StagedDesktopUpdate {
-        file_path: dest.clone(),
-        sha256: actual_sha,
-        _dir: updates_dir,
-    });
-    Ok(dest.to_string_lossy().to_string())
-}
-
-#[tauri::command(async)]
-fn install_app_update_and_restart(
-    app: tauri::AppHandle,
-    state: State<'_, DesktopUpdateState>,
-) -> Result<(), String> {
-    let mut guard = state.staged.lock().unwrap();
-    let staged = guard
-        .as_ref()
-        .ok_or("No downloaded desktop update is staged")?;
-    let file_path = &staged.file_path;
-    if compute_file_sha256(file_path)? != staged.sha256 {
-        return Err("下载的更新包已更改，请重新检查更新".into());
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(file_path)
-            .spawn()
-            .map_err(|e| format!("Failed to open macOS update package: {e}"))?;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(appimage) = std::env::var("APPIMAGE") {
-            let current = PathBuf::from(&appimage);
-            let backup = PathBuf::from(format!("{appimage}.bak"));
-            let _ = std::fs::remove_file(&backup);
-            let _ = std::fs::rename(&current, &backup);
-            std::fs::copy(file_path, &current)
-                .map_err(|e| format!("Failed to replace AppImage: {e}"))?;
-            let _ = Command::new("chmod").args(["+x"]).arg(&current).status();
-            Command::new(&current)
-                .spawn()
-                .map_err(|e| format!("Failed to relaunch updated AppImage: {e}"))?;
-        } else {
-            Command::new("xdg-open")
-                .arg(file_path)
-                .spawn()
-                .map_err(|e| format!("Failed to open Linux update package: {e}"))?;
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let mut installer = if file_path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
-        {
-            let mut command = Command::new("msiexec.exe");
-            command.arg("/i").arg(file_path);
-            command
-        } else {
-            Command::new(file_path)
-        };
-        installer
-            .spawn()
-            .map_err(|e| format!("Failed to launch Windows installer: {e}"))?;
-    }
-
-    // The external installer may still be opening its input after the app exits.
-    let _ = guard.take().unwrap()._dir.keep();
-    drop(guard);
-    app.exit(0);
-    Ok(())
-}
-
-#[tauri::command(async)]
 fn local_host_status(state: State<'_, LocalHostState>) -> LocalHostStatus {
     state.status()
 }
@@ -661,9 +498,7 @@ fn pick_local_directory() -> Option<String> {
 fn main() {
     tauri::Builder::default()
         .manage(LocalHostState::default())
-        .manage(DesktopUpdateState {
-            staged: Mutex::new(None),
-        })
+        .manage(DesktopUpdateState::default())
         .invoke_handler(tauri::generate_handler![
             local_host_status,
             pair_local_host,
@@ -671,8 +506,11 @@ fn main() {
             stop_local_host,
             pick_local_directory,
             desktop_update_target,
-            download_app_update,
-            install_app_update_and_restart,
+            app_update::begin_app_update,
+            app_update::append_app_update,
+            app_update::finish_app_update,
+            app_update::download_app_update,
+            app_update::install_app_update_and_restart,
             desktop_env::desktop_env_status,
             desktop_env::desktop_pi_latest_version,
             runtime_setup::install_local_host,
@@ -683,6 +521,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let state = window.state::<LocalHostState>();
+                window.state::<DesktopUpdateState>().cancel.cancel();
                 state.active_install.cancel(None);
                 state.stop();
             }

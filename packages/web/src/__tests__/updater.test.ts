@@ -94,6 +94,37 @@ describe('@pi-go/web client self-updater', () => {
     expect(installAppUpdateAndRestart).toHaveBeenCalledTimes(1);
   });
 
+  it('identifies the failed step, keeps the relevant build and clears stale state on the next check', async () => {
+    const relayUrl = 'https://relay.example/test';
+    const bridge = makeBridge({
+      kind: 'desktop-tauri',
+      checkAppUpdate: async () => ({
+        available: true, version: '0.1.0', buildId: 'next', notes: 'build notes', mode: 'native', size: 42
+      }),
+      downloadAppUpdate: async (_, progress) => {
+        progress?.(40);
+        throw new Error('network timeout');
+      }
+    });
+    const state = createInitialClientUpdateStatus('desktop-tauri');
+    const onStatus = (patch: Partial<ClientUpdateStatus>) => { Object.assign(state, patch); };
+    const failed = await runClientUpdateCheck({ relayUrl, bridge, onStatus });
+    expect(failed).toEqual(state);
+    expect(failed).toMatchObject({
+      phase: 'error', failureStage: 'download', progressPct: 40, lastError: 'network timeout',
+      availableBuildId: 'next', notes: 'build notes', nativeInfo: { size: 42 }
+    });
+    bridge.checkAppUpdate = async () => { throw new Error('manifest timeout'); };
+    await runClientUpdateCheck({ relayUrl, bridge, onStatus });
+    expect(state).toMatchObject({
+      phase: 'error', failureStage: 'check', lastError: 'manifest timeout',
+      nativeInfo: undefined, availableBuildId: undefined, notes: undefined, progressPct: undefined
+    });
+    bridge.installAppUpdateAndRestart = async () => { throw new Error('installer missing'); };
+    await expect(applyReadyClientUpdate({ status: { ...state, phase: 'ready' }, bridge, onStatus })).rejects.toThrow();
+    expect(state).toMatchObject({ phase: 'error', failureStage: 'install', lastError: 'installer missing' });
+  });
+
   it('surfaces native_required on Mobile when minNativeVersion exceeds shell without trying OTA download', async () => {
     const downloadAppUpdate = vi.fn();
     const bridge = makeBridge({

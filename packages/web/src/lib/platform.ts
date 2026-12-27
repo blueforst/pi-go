@@ -1,10 +1,8 @@
 import { relayAddress } from './connectionAddress';
 import {
-  compareSemver,
   generateIdentityKeyPair,
   isNewerVersion,
   resolveRelayUpdateUrl,
-  validateRelayTrustedManifest,
   type DesktopEnvProbe,
   type DesktopEnvStatus,
   type DesktopInstallResult,
@@ -73,7 +71,7 @@ const IDENTITY_STORAGE_KEY = 'pigo_device_identity_v1';
 
 interface TauriInternalsLike {
   transformCallback?: unknown;
-  invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  invoke?: typeof import('@tauri-apps/api/core').invoke;
 }
 
 interface CapacitorUpdaterPluginLike {
@@ -168,45 +166,13 @@ export function initNativeBridge(): void {
           packageSpec: opts?.packageSpec ?? null,
           globalInstall: Boolean(opts?.globalInstall)
         }),
-      checkAppUpdate: async (relayUrl: string): Promise<NativeAppUpdateInfo | null> => {
-        const target = await tauriInvoke<string>('desktop_update_target').catch(() => '');
-        const res = await fetch(resolveRelayUpdateUrl(relayUrl, '/updates/desktop/manifest.json'), {
-          cache: 'no-store'
-        });
-        if (res.status === 404) return null;
-        if (!res.ok) throw new Error(`桌面端检查更新失败 (HTTP ${res.status})`);
-        const checked = validateRelayTrustedManifest(await res.json(), 'desktop');
-        if (!checked.ok) throw new Error('桌面端更新清单无效，' + checked.error);
-        const { payload } = checked.manifest;
-        if (!isNewerVersion(payload.version, appVersion, payload.buildId, appBuildId)) {
-          return { available: false, version: payload.version, buildId: payload.buildId, mode: 'native' };
-        }
-        const entry = (target && payload.platforms?.[target]) || payload.artifact;
-        if (!entry || (entry.minRuntimeVersion && compareSemver(appVersion, entry.minRuntimeVersion) < 0)) return null;
-        return {
-          available: true,
-          version: payload.version,
-          buildId: payload.buildId,
-          notes: payload.notes,
-          mode: 'native',
-          platformKey: target || undefined,
-          downloadUrl: resolveRelayUpdateUrl(relayUrl, entry.url),
-          sha256: entry.sha256,
-          size: entry.size
-        };
+      checkAppUpdate: async relayUrl => {
+        const { checkDesktopUpdate } = await import('./desktopUpdate');
+        return checkDesktopUpdate(tauriInvoke, relayUrl, appVersion, appBuildId);
       },
-      downloadAppUpdate: async (info: NativeAppUpdateInfo, onProgress?: (pct: number) => void) => {
-        if (!info.downloadUrl || !info.sha256) {
-          throw new Error('缺少桌面端更新包下载地址或 SHA-256 校验值');
-        }
-        onProgress?.(10);
-        await tauriInvoke('download_app_update', {
-          version: info.version,
-          url: info.downloadUrl,
-          expectedSha256: info.sha256,
-          expectedSize: info.size
-        });
-        onProgress?.(100);
+      downloadAppUpdate: async (info, onProgress) => {
+        const { downloadDesktopUpdate } = await import('./desktopUpdate');
+        return downloadDesktopUpdate(tauriInvoke, info, onProgress);
       },
       installAppUpdateAndRestart: async () => {
         await tauriInvoke('install_app_update_and_restart');

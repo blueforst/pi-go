@@ -41,6 +41,7 @@ import {
 import { createStreamDeltas, streamChat, streamChatIndex, streamDelta } from './streamDeltas';
 import {
   applyReadyClientUpdate,
+  clientUpdateError,
   createInitialClientUpdateStatus,
   runClientUpdateCheck
 } from '../lib/updater';
@@ -740,7 +741,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else if (res.phase === 'native_required') {
         get().showToast(`发现新版本 v${res.availableVersion}（需升级原生安装包）`);
       } else if (res.phase === 'error') {
-        get().showToast(`检查更新失败：${res.lastError || '网络异常'}`);
+        get().showToast(res.lastError || clientUpdateError(res.failureStage));
       } else {
         get().showToast(`当前已是最新版本 v${res.currentVersion}`);
       }

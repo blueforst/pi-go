@@ -1,8 +1,8 @@
 import { useAppFields } from '../../store/useAppFields';
+import { ClientUpdateCard } from './ClientUpdateCard';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { useEffect, useState } from 'react';
 import {
-  ArrowCircleDown,
   ArrowCircleUp,
   ArrowClockwise,
   CaretRight,
@@ -17,11 +17,11 @@ import { PiPackageField, usePiPackage } from './PiPackageField';
 
 export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void }) {
   const {
-    clientUpdate, hostUpdate, checkClientUpdate, applyClientUpdate, fetchHostUpdateStatus,
+    clientUpdate, hostUpdate, fetchHostUpdateStatus,
     checkHostUpdate, applyHostUpdate, setHostAutoUpdate, hostPiInfo, hostPiLoading, hostPiUpdating,
     hostPiOutput, fetchHostPiInfo, updateHostPi, connectedHostId
   } = useAppFields(
-    'clientUpdate', 'hostUpdate', 'checkClientUpdate', 'applyClientUpdate',
+    'clientUpdate', 'hostUpdate',
     'fetchHostUpdateStatus', 'checkHostUpdate', 'applyHostUpdate', 'setHostAutoUpdate',
     'hostPiInfo', 'hostPiLoading', 'hostPiUpdating', 'hostPiOutput', 'fetchHostPiInfo',
     'updateHostPi', 'connectedHostId'
@@ -54,17 +54,6 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
     error: '更新异常'
   };
 
-  const clientActionLabel =
-    clientUpdate.phase === 'native_required'
-      ? clientUpdate.downloadUrl
-        ? '下载新版本安装包'
-        : '需要更新原生客户端'
-      : clientUpdate.platform === 'desktop-tauri'
-        ? '点击安装并重启'
-        : clientUpdate.platform === 'mobile-capacitor'
-          ? '立即应用热更新'
-          : '刷新加载新版本';
-
   return (
     <div className="space-y-3">
       <div className="dsh-glass-card rounded-[16px] p-4 text-center space-y-2">
@@ -76,100 +65,7 @@ export function UpdatesPage({ onOpenRelayAdmin }: { onOpenRelayAdmin: () => void
         </div>
       </div>
 
-      {/* Client Update Card */}
-      <div className="space-y-1.5">
-        <div className="px-3 text-[12.5px] font-medium dsh-text-sec">客户端更新（经由 Relay 分发）</div>
-        <div className="dsh-glass-card rounded-[16px] p-3.5 space-y-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-semibold">
-                {clientUpdate.phase === 'ready'
-                  ? `新版本 v${clientUpdate.availableVersion} 已就绪`
-                  : clientUpdate.phase === 'downloading'
-                    ? `正在后台下载 v${clientUpdate.availableVersion} (${clientUpdate.progressPct ?? 0}%)`
-                    : clientUpdate.phase === 'native_required'
-                      ? `发现新版本 v${clientUpdate.availableVersion}（需升级原生壳）`
-                      : clientUpdate.phase === 'checking'
-                        ? '正在向 Relay 检查更新…'
-                        : clientUpdate.phase === 'installing'
-                          ? '正在应用更新…'
-                          : clientUpdate.phase === 'error'
-                            ? '检查更新失败'
-                            : `当前版本 v${clientUpdate.currentVersion}`}
-              </div>
-              <div className="text-[11.5px] dsh-text-ter mt-0.5">
-                {clientUpdate.platform === 'desktop-tauri'
-                  ? '桌面端检测到更新后会自动后台下载并校验 SHA-256，点击即可安装并重启。'
-                  : clientUpdate.platform === 'mobile-capacitor'
-                    ? '移动端支持从 Relay 热更新 Web 资源包（启动失败自动回滚）；原生壳升级时提供 APK/商店入口。'
-                    : 'Web / PWA 端通过 Relay 的 /version.json 自动感知发版，点击刷新即可加载最新版本。'}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => void checkClientUpdate({ silent: false })}
-              disabled={clientUpdate.phase === 'checking' || clientUpdate.phase === 'downloading'}
-              className="dsh-key-btn h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
-            >
-              <ArrowClockwise
-                size={13}
-                className={clientUpdate.phase === 'checking' ? 'animate-spin' : ''}
-              />
-              <span>检查更新</span>
-            </button>
-          </div>
-
-          {clientUpdate.phase === 'downloading' && (
-            <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--dsh-pill-bg)' }}>
-              <div
-                className="h-full rounded-full transition-all"
-                style={{
-                  width: `${clientUpdate.progressPct ?? 10}%`,
-                  background: 'var(--dsh-accent)'
-                }}
-              />
-            </div>
-          )}
-
-          {clientUpdate.notes && (
-            <div
-              className="text-xs rounded-xl px-3 py-2 dsh-text-sec whitespace-pre-wrap"
-              style={{ background: 'var(--dsh-pill-bg)' }}
-            >
-              {clientUpdate.notes}
-            </div>
-          )}
-
-          {clientUpdate.lastError && (
-            <div
-              className="text-xs rounded-xl px-3 py-2 flex items-start gap-1.5"
-              style={{
-                color: 'var(--dsh-err)',
-                background: 'color-mix(in srgb, var(--dsh-err) 10%, transparent)'
-              }}
-            >
-              <WarningCircle size={14} className="shrink-0 mt-0.5" />
-              <span className="break-all">{clientUpdate.lastError}</span>
-            </div>
-          )}
-
-          {(clientUpdate.phase === 'ready' || clientUpdate.phase === 'native_required') && (
-            <button
-              type="button"
-              onClick={() => void applyClientUpdate()}
-              className="w-full h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 pressable"
-              style={{ background: 'var(--dsh-accent)' }}
-            >
-              {clientUpdate.phase === 'native_required' ? (
-                <ArrowCircleDown size={15} />
-              ) : (
-                <ArrowCircleUp size={15} weight="fill" />
-              )}
-              <span>{clientActionLabel}</span>
-            </button>
-          )}
-        </div>
-      </div>
+      <ClientUpdateCard />
 
       {/* Host Daemon Self-Update Card */}
       <div className="space-y-1.5">
