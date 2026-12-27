@@ -589,6 +589,10 @@ export class PiGoTransport {
               ? '当前设备已被宿主机吊销，请重新配对'
               : '宿主机已断开连接或设备已被吊销';
           this.rejectAttempt(ws, params.callbacks, reported, reason);
+        } else if (msg.reason === 'host_replaced') {
+          // Older Relays keep the Host online without a new presence edge.
+          teardownHostChannel('宿主机连接已更换，正在重连', true);
+          startTrustedReconnectHandshake();
         } else {
           // Trusted host temporarily disconnected/restarted: keep Relay WS open and auto-reconnect on host_presence
           teardownHostChannel('宿主机已离线，等待重连', true);
@@ -761,6 +765,9 @@ export class PiGoTransport {
       } else if (msg.type === 'peer_disconnected' && (!this.connId || msg.connId === this.connId)) {
         if (msg.reason === 'revoked') {
           this.rejectAttempt(ws, params.callbacks, reported, '当前设备已被宿主机吊销，请重新配对');
+        } else if (msg.reason === 'host_replaced') {
+          teardownHostChannel('宿主机连接已更换，正在重连', true);
+          startHostHandshake();
         } else {
           // Keep Relay WS open so when the Host comes back online via host_presence we auto-reconnect
           teardownHostChannel('宿主机已离线，等待重连', true);

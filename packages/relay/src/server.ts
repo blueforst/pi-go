@@ -679,11 +679,14 @@ export class PiGoRelayServer {
           return;
         }
         const prev = this.hosts.get(msg.hostId);
+        const reconnect = new Set<ClientSession>();
         if (prev && prev.ws !== ws) {
           this.hub.failPendingCommandsForHost(msg.hostId, '宿主机已重新连接');
+          this.shortCodes.clearHost(msg.hostId);
           for (const [connId, route] of [...this.routes.entries()]) {
             if (route.hostId === msg.hostId) {
               sendJson(route.client.ws, { type: 'peer_disconnected', connId, reason: 'host_replaced' });
+              reconnect.add(route.client);
               route.client.conns.delete(connId);
               this.routes.delete(connId);
             }
@@ -720,7 +723,7 @@ export class PiGoRelayServer {
             buildId: hostUpdate.buildId
           });
         }
-        this.broadcastHostPresence(msg.hostId, true);
+        this.broadcastHostPresence(msg.hostId, true, reconnect);
         if (msg.telemetry) {
           this.scheduleHubActions();
         }
@@ -1068,31 +1071,23 @@ export class PiGoRelayServer {
     };
   }
 
-  private broadcastHostPresence(hostId: string, online: boolean): void {
+  private broadcastHostPresence(hostId: string, online: boolean, reconnect?: ReadonlySet<ClientSession>): void {
     const host = this.hosts.get(hostId);
     for (const client of this.clients) {
       if (!client.authenticated || !client.clientPubKey) continue;
       const trustedOnline = online && Boolean(host && host.allowedClientPubKeys.has(client.clientPubKey));
       const wasKnownOnline = client.knownOnlineHostIds.has(hostId);
-      if (trustedOnline) {
-        if (client.discover && host) {
-          client.watchedHostIds.add(hostId);
-          if (!wasKnownOnline) {
-            client.knownOnlineHostIds.add(hostId);
-            sendJson(client.ws, {
-              type: 'host_presence',
-              hostId,
-              online: true,
-              host: this.toDiscoveredHost(host)
-            });
-          }
-          continue;
-        }
+      if (trustedOnline && host) {
+        if (client.discover) client.watchedHostIds.add(hostId);
         if (!client.watchedHostIds.has(hostId)) continue;
-        if (!wasKnownOnline) {
-          client.knownOnlineHostIds.add(hostId);
-          sendJson(client.ws, { type: 'host_presence', hostId, online: true });
-        }
+        // A replacement invalidated active routes without an offline edge.
+        // Older clients wait for an online signal to start a new handshake.
+        if (wasKnownOnline && !reconnect?.has(client)) continue;
+        client.knownOnlineHostIds.add(hostId);
+        sendJson(client.ws, {
+          type: 'host_presence', hostId, online: true,
+          ...(client.discover ? { host: this.toDiscoveredHost(host) } : {})
+        });
         continue;
       }
       if (!wasKnownOnline) continue;

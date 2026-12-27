@@ -364,6 +364,64 @@ describe('@pi-go/relay ShortCodeGuard & blind E2EE relay', () => {
     expect(await peerDiscP).toEqual({ type: 'peer_disconnected', connId, reason: 'revoked' });
   });
 
+  it('wakes only clients whose trusted routes were replaced, in disconnect then online order', async () => {
+    relay = new PiGoRelayServer({ port: 0, host: '127.0.0.1', relaySecret: 'test' });
+    const { port } = await relay.start();
+    const base = `ws://127.0.0.1:${port}/ws/`;
+    const host = generateIdentityKeyPair();
+    const device = generateIdentityKeyPair();
+    const register = async (name: string, trusted = true) => {
+      const ws = await openWs(base + 'host');
+      openSockets.push(ws);
+      const registered = nextJson(ws);
+      ws.send(JSON.stringify({
+        type: 'host_register', hostId: host.id, hostName: name, hostSignPub: host.publicKey,
+        relaySecret: 'test', allowedClientPubKeys: trusted ? [device.publicKey] : []
+      }));
+      expect(await registered).toMatchObject({ type: 'host_registered' });
+      return ws;
+    };
+    const first = await register('first');
+    const watch = async () => {
+      const ws = await openWs(base + 'client');
+      openSockets.push(ws);
+      const challenge = nextJson<{ nonce: string }>(ws);
+      ws.send(JSON.stringify({ type: 'client_presence_init', clientPubKey: device.publicKey, hostIds: [], discover: true }));
+      const { nonce } = await challenge;
+      const signature = signB64(utf8ToBytes(`pigo-presence-v1|${nonce}|${device.publicKey}`), device.privateKey);
+      const snapshot = nextJson(ws);
+      ws.send(JSON.stringify({ type: 'client_presence_auth', signature }));
+      expect(await snapshot).toMatchObject({ type: 'presence_snapshot', onlineHostIds: [host.id] });
+      const events: RelayServerToClientMessage[] = [];
+      ws.on('message', data => events.push(JSON.parse(data.toString())));
+      return { ws, events };
+    };
+    const active = await watch();
+    const observer = await watch();
+    const connect = async (server: WebSocket, connId: string) => {
+      const { hello } = createClientHello({ connId, hostId: host.id, identity: device });
+      const connected = nextJson(server);
+      active.ws.send(JSON.stringify({ type: 'client_connect_host', connId, hostId: host.id, hello }));
+      expect(await connected).toMatchObject({ type: 'client_connected', connId });
+    };
+    await connect(first, 'one');
+    relay.shortCodes.register(host.id, 'old-link', 60, 2);
+    const second = await register('second');
+    await vi.waitFor(() => expect(active.events).toHaveLength(2));
+    expect(active.events).toMatchObject([
+      { type: 'peer_disconnected', connId: 'one', reason: 'host_replaced' },
+      { type: 'host_presence', hostId: host.id, online: true, host: { hostName: 'second' } }
+    ]);
+    expect(relay.shortCodes.lookup('old-link', 'local').ok).toBe(false);
+    await connect(second, 'two');
+    await register('replacement without device', false);
+    const offline = { type: 'host_presence', hostId: host.id, online: false };
+    await vi.waitFor(() => expect(observer.events).toEqual([offline]));
+    await vi.waitFor(() => expect(active.events.slice(2)).toEqual([
+      { type: 'peer_disconnected', connId: 'two', reason: 'host_replaced' }, offline
+    ]));
+  });
+
   it('serves /version.json, signed manifests, Tauri latest.json, blocks path traversal, and broadcasts update_available over WS', async () => {
     const fs = await import('node:fs');
     const os = await import('node:os');

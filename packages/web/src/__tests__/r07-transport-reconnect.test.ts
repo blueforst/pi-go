@@ -577,6 +577,53 @@ describe('R07: Relay disconnect cleans up pending RPCs and target Host coming on
     expect(transport.state).toBe('disconnected');
   });
 
+  it.each(['paired', 'returning'])('resumes a %s client on Host replacement even without a new presence event', async mode => {
+    const host = generateIdentityKeyPair();
+    const identity = generateIdentityKeyPair();
+    const callbacks = { onConnected: vi.fn(), onDisconnected: vi.fn() };
+    const relayUrl = 'ws://relay.test';
+    const channels = new Map<string, E2EEChannel>();
+    FakeRelaySocket.hosts.set(host.id, {
+      identity: host, online: true, channels,
+      rpcHandler: req => req.method === 'workspaces.list' ? 'hang' : { ok: true, data: { hostId: host.id } }
+    });
+    const transport = new PiGoTransport();
+    try {
+      if (mode === 'paired') {
+        await transport.pair({
+          relayUrl, credentialHash: 'a'.repeat(64), identity, deviceName: 'Web', platform: 'web', callbacks
+        });
+      } else {
+        await transport.connectTrustedViaRelay({
+          relayUrl, hostId: host.id, expectedHostSignPub: host.publicKey, identity, watchedHostIds: [host.id], callbacks
+        });
+      }
+      await vi.waitFor(() => expect(transport.isConnected).toBe(true));
+      const socket = FakeRelaySocket.instances[0]!;
+      const handshakes = socket.connectHostCalls.length;
+      const connId = [...socket.routes.keys()][0]!;
+      const pending = transport.rpc({ method: 'workspaces.list' }).catch(err => err);
+      socket.routes.delete(connId);
+      channels.delete(connId);
+      socket.emitJson({ type: 'peer_disconnected', connId, reason: 'host_replaced' });
+      expect(socket.connectHostCalls).toHaveLength(handshakes + 1);
+      // A newer Relay also notifies watching clients. This must be idempotent.
+      FakeRelaySocket.setHostOnline(host.id, true);
+      expect(await pending).toBeInstanceOf(Error);
+      await vi.waitFor(() => expect(transport.isConnected).toBe(true));
+      expect(callbacks.onConnected).toHaveBeenCalledTimes(2);
+      expect(callbacks.onDisconnected).toHaveBeenCalledOnce();
+      expect(FakeRelaySocket.instances).toHaveLength(1);
+      expect(socket.connectHostCalls).toHaveLength(handshakes + 1);
+      expect(socket.routes.size).toBe(1);
+      expect(socket.routes.has(connId)).toBe(false);
+      expect(await transport.rpc({ method: 'host.info' })).toEqual({ hostId: host.id });
+      expect(transport.pendingCount).toBe(0);
+    } finally {
+      transport.disconnect();
+    }
+  });
+
   it('distinguishes device revocation from temporary offline: closes socket and does not auto-reconnect after revocation', async () => {
     const hostIdObj = generateIdentityKeyPair();
     const clientIdObj = generateIdentityKeyPair();
