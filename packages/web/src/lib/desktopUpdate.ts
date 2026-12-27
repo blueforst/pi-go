@@ -40,13 +40,14 @@ export async function checkDesktopUpdate(
       : validateRelayTrustedManifest(raw, 'desktop');
     if (!checked.ok) throw new Error('桌面端更新清单无效，' + checked.error);
     const { payload } = checked.manifest;
-    if (!isNewerVersion(payload.version, version, payload.buildId, buildId)) {
-      return { available: false, version: payload.version, buildId: payload.buildId, mode: 'native' };
-    }
     const entry = payload.platforms?.[target] ?? payload.artifact;
     if (!entry || (entry.minRuntimeVersion && compareSemver(version, entry.minRuntimeVersion) < 0)) return null;
+    const candidate = entry.buildId ?? payload.buildId;
+    if (!isNewerVersion(payload.version, version, candidate, buildId)) {
+      return { available: false, version: payload.version, buildId: candidate, mode: 'native' };
+    }
     return {
-      available: true, version: payload.version, buildId: payload.buildId, notes: payload.notes,
+      available: true, version: payload.version, buildId: candidate, notes: payload.notes,
       mode: 'native', platformKey: target, downloadUrl: resolveRelayUpdateUrl(relay, entry.url),
       sha256: entry.sha256, size: entry.size
     };

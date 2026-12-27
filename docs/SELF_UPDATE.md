@@ -103,3 +103,15 @@ pnpm hub hub-rollback --ssh ubuntu@your-relay-server --target host
   - 共用同一本地配置目录的 Host 会检查是否已有进程在安装 Pi。安装意外中断后，下次启动会恢复已移走的旧版本，或保留已经就位的新版。Host 只处理带有自身安装标记的临时目录。若旧版备份、待安装文件和当前版本同时存在，会保留三者供人工核对。
 
 
+
+## 发布桌面安装包
+
+使用 `pnpm --filter @pi-go/desktop tauri:build` 或 `tauri:build:windows-gnu` 后，安装包旁会生成同名的 `.pigo.json`，记录当前构建号和文件哈希。把两个文件保存在一起。Windows 请发布 NSIS 的 `*-setup.exe` 或 MSI。不同平台可以使用各自的构建号。
+
+下面的命令把清单和安装包写入本地目录。执行前确认没有设置 `PI_GO_RELAY_SSH` 或 `PI_GO_RELAY_URL`，这两个变量会启用远程上传。
+
+```sh
+pnpm release:update publish-desktop --platform windows-x86_64 --file ./Pi-Go_0.1.0_x64-setup.exe --out ./updates
+```
+
+发布脚本会检查安装包和元数据是否一致，再使用带内容哈希的文件名。这样相同版本号的两次构建可以分别缓存。旧包缺少元数据时，请传入 `--build-id`，值取自该客户端的「关于与更新」页。清单与客户端构建号不同会导致重复提示更新。

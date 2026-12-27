@@ -10,7 +10,7 @@
  *   keygen          [--out <path>]
  *   bundle-host     (local-only archive embedded by the desktop build)
  *   publish-host    [--key <path>] [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--build-id <id>] [--notes "..."]
- *   publish-desktop [--key <path>] --platform <os-arch> --file <artifact> [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--native-sig "..."] [--notes "..."]
+ *   publish-desktop [--key <path>] --platform <os-arch> --file <artifact> [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--build-id <id>] [--native-sig "..."] [--notes "..."]
  *   publish-mobile  [--key <path>] [--out ./updates] [--ssh user@host | --relay <url> --secret <sec>] [--version <ver>] [--min-native <ver>] [--bundle <zip>] [--apk <apk>] [--ios-url <url>] [--notes "..."]
  *
  * Relay Host Hub Commands (`--ssh` reads remote ~/pi-go/.env without any local secret;
@@ -32,7 +32,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { execSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
@@ -42,7 +42,7 @@ import {
   sha256Hex,
   signUpdateManifest
 } from '../packages/protocol/dist/index.js';
-import { packTarGz } from '../packages/host/dist/tarball.js';
+import { defaultBuildId } from './build-id.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -61,19 +61,6 @@ function writeJsonAtomic(filePath, data, mode = 0o644) {
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode });
   fs.renameSync(tmp, filePath);
-}
-
-function defaultBuildId() {
-  let sha = '';
-  try {
-    sha = execSync('git rev-parse --short HEAD', { cwd: repoRoot, stdio: ['ignore', 'pipe', 'ignore'] })
-      .toString('utf8')
-      .trim();
-  } catch {
-    sha = '';
-  }
-  const stamp = Math.floor(Date.now() / 1000).toString(36);
-  return sha ? `${sha}-${stamp}` : `rel-${stamp}`;
 }
 
 function loadOptionalSigningKey(keyPath) {
@@ -251,7 +238,8 @@ async function sshRelayFetchJson(transport, apiPath, init = {}) {
       parsed = { ok: false, error: text || `HTTP ${status}` };
     }
     if (!Number.isFinite(status) || status < 200 || status >= 300) {
-      throw new Error(`Relay ${method} ${apiPath} via SSH failed (HTTP ${statusStr}): ${parsed?.error || text}`);
+      const error = new Error(`Relay ${method} ${apiPath} via SSH failed (HTTP ${statusStr}): ${parsed?.error || text}`);
+      throw Object.assign(error, { status });
     }
     return parsed;
   } finally {
@@ -286,7 +274,8 @@ async function relayFetchJson(transport, apiPath, init = {}) {
     parsed = { ok: false, error: text || `HTTP ${res.status}` };
   }
   if (!res.ok) {
-    throw new Error(`Relay ${init.method || 'GET'} ${apiPath} failed (HTTP ${res.status}): ${parsed?.error || text}`);
+    const error = new Error(`Relay ${init.method || 'GET'} ${apiPath} failed (HTTP ${res.status}): ${parsed?.error || text}`);
+    throw Object.assign(error, { status: res.status });
   }
   return parsed;
 }
@@ -450,7 +439,7 @@ function cmdKeygen(args) {
   console.log('In default self-hosted Relay-trusted mode, Hosts automatically trust updates from their Relay.');
 }
 
-function buildHostBundle(versionOverride, buildId) {
+async function buildHostBundle(versionOverride, buildId) {
   const hostPkgPath = path.join(repoRoot, 'packages/host/package.json');
   const protoPkgPath = path.join(repoRoot, 'packages/protocol/package.json');
   const hostPkg = readJson(hostPkgPath);
@@ -501,12 +490,13 @@ function buildHostBundle(versionOverride, buildId) {
     });
   }
 
+  const { packTarGz } = await import('../packages/host/dist/tarball.js');
   return { archiveBytes: packTarGz(entries), version, buildId };
 }
 
 // Do not use publish-host here. A developer may have production SSH/Relay credentials in the environment.
-function cmdBundleHost() {
-  const { archiveBytes } = buildHostBundle(undefined, process.env.PI_GO_BUILD_ID?.trim() || defaultBuildId());
+async function cmdBundleHost() {
+  const { archiveBytes } = await buildHostBundle(undefined, process.env.PI_GO_BUILD_ID?.trim() || defaultBuildId());
   const outDir = path.join(repoRoot, 'desktop', 'build');
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, 'host.tar.gz'), archiveBytes);
@@ -520,7 +510,7 @@ async function cmdPublishHost(args) {
   const writeLocal = Boolean(outArg || transport.mode === 'none');
   const outRoot = path.resolve(outArg || path.join(repoRoot, 'updates'));
 
-  const { archiveBytes, version, buildId } = buildHostBundle(getArg(args, '--version'), getArg(args, '--build-id') || defaultBuildId());
+  const { archiveBytes, version, buildId } = await buildHostBundle(getArg(args, '--version'), getArg(args, '--build-id') || defaultBuildId());
   const notes = getArg(args, '--notes');
   const safeVer = version.replace(/[^0-9A-Za-z._-]/g, '_');
   const safeBuild = buildId.replace(/[^0-9A-Za-z._-]/g, '_');
@@ -581,40 +571,55 @@ async function cmdPublishDesktop(args) {
   if (!fs.existsSync(srcFile)) throw new Error(`Artifact not found: ${srcFile}`);
 
   const desktopPkg = readJson(path.join(repoRoot, 'desktop/package.json'));
-  const version = getArg(args, '--version') || desktopPkg.version || '0.1.0';
-  const buildId = getArg(args, '--build-id') || defaultBuildId();
+  const bytes = fs.readFileSync(srcFile);
+  const sha256 = sha256Hex(bytes);
+  const sidecar = srcFile + '.pigo.json';
+  const embedded = fs.existsSync(sidecar) ? readJson(sidecar) : undefined;
+  if (embedded && (embedded.sha256 !== sha256 || !embedded.buildId || !embedded.version)) {
+    throw new Error('Desktop metadata does not match the installer: ' + sidecar);
+  }
+  const version = getArg(args, '--version') || embedded?.version || desktopPkg.version || '0.1.0';
+  const knownId = getArg(args, '--build-id') || embedded?.buildId || process.env.PI_GO_BUILD_ID?.trim();
+  if (!knownId) {
+    console.warn('No embedded build metadata. Supply --build-id from About to prevent repeat updates at the same version.');
+  }
+  const buildId = knownId || defaultBuildId();
+  if (embedded && (embedded.version !== version || embedded.buildId !== buildId)) {
+    throw new Error('Version or build ID differs from the embedded desktop build');
+  }
   const notes = getArg(args, '--notes');
   const nativeSig = getArg(args, '--native-sig');
 
   const outDir = path.join(outRoot, 'desktop');
-  const fileName = path.basename(srcFile);
-  const bytes = fs.readFileSync(srcFile);
+  // Relay artifacts are immutable. A same-version rebuild needs a distinct URL.
+  const base = path.basename(srcFile).replace(/[^A-Za-z0-9._+-]/g, '_').replace(/\.{2,}/g, '_');
+  const fileName = sha256.slice(0, 16) + '-' + base.slice(-160);
 
-  let platforms = {};
   const manifestPath = path.join(outDir, 'manifest.json');
-  if (transport.mode !== 'none') {
+  let previous;
+  if (transport.mode === 'none') {
+    if (fs.existsSync(manifestPath)) previous = readJson(manifestPath);
+  } else {
     try {
-      const prev = await relayFetchJson(transport, '/updates/desktop/manifest.json');
-      if (prev?.payload?.version === version && prev?.payload?.platforms) {
-        platforms = { ...prev.payload.platforms };
-      }
-    } catch {
-      // start fresh
-    }
-  } else if (fs.existsSync(manifestPath)) {
-    try {
-      const prev = readJson(manifestPath);
-      if (prev?.payload?.version === version && prev?.payload?.platforms) {
-        platforms = { ...prev.payload.platforms };
-      }
-    } catch {
-      // start fresh
+      previous = await relayFetchJson(transport, '/updates/desktop/manifest.json');
+      if (!previous?.payload?.version) throw new Error('Invalid previous desktop manifest');
+    } catch (err) {
+      // A transient failure must not erase another platform's release.
+      if (err.status !== 404) throw err;
     }
   }
 
+  const platforms = Object.create(null);
+  if (previous?.payload?.version === version) {
+    // Migrate older manifests before replacing their shared build ID.
+    for (const [name, entry] of Object.entries(previous.payload.platforms ?? {})) {
+      platforms[name] = { buildId: previous.payload.buildId, ...entry };
+    }
+  }
   platforms[platform] = {
     url: `/updates/desktop/${fileName}`,
-    sha256: sha256Hex(bytes),
+    sha256,
+    buildId,
     size: bytes.byteLength,
     ...(nativeSig ? { nativeSignature: nativeSig } : {})
   };
@@ -919,7 +924,7 @@ async function main() {
   const cmd = args[0];
 
   if (cmd === 'keygen') cmdKeygen(args.slice(1));
-  else if (cmd === 'bundle-host') cmdBundleHost();
+  else if (cmd === 'bundle-host') await cmdBundleHost();
   else if (cmd === 'publish-host') await cmdPublishHost(args.slice(1));
   else if (cmd === 'publish-desktop') await cmdPublishDesktop(args.slice(1));
   else if (cmd === 'publish-mobile') await cmdPublishMobile(args.slice(1));

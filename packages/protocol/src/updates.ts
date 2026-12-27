@@ -7,6 +7,8 @@ export type UpdateTarget = 'host' | 'web' | 'desktop' | 'mobile';
 export const UPDATE_TARGETS: readonly UpdateTarget[] = ['host', 'web', 'desktop', 'mobile'] as const;
 
 export interface UpdateArtifactEntry {
+  /** The embedded build of this platform, when platforms ship separately. */
+  buildId?: string;
   /** Relative path under Relay `/updates/...` or absolute http(s) URL */
   url: string;
   /** Lowercase hex SHA-256 of the artifact bytes */
@@ -316,6 +318,7 @@ function isValidArtifactEntry(v: unknown): v is UpdateArtifactEntry {
     typeof obj.size === 'number' &&
     Number.isSafeInteger(obj.size) &&
     obj.size > 0 &&
+    (obj.buildId === undefined || (typeof obj.buildId === 'string' && obj.buildId.trim().length > 0)) &&
     (obj.minRuntimeVersion === undefined || typeof obj.minRuntimeVersion === 'string')
   );
 }
