@@ -19,6 +19,12 @@ Pi-Go 将自托管 `@pi-go/relay` 作为 **Host 控制中枢（Control Hub）** 
 | **Desktop (Tauri v2)** | `/updates/desktop/manifest.json` + `/updates/desktop/latest.json` | 检测到对应平台（`darwin-aarch64` / `linux-x86_64` / `windows-x86_64` 等）新版后自动后台下载并校验 SHA-256 → 顶栏/侧栏亮起更新图标 → 点击自动安装并重启。 |
 | **Mobile (Capacitor / PWA)** | `/updates/mobile/manifest.json` + Web bundle `.zip`（+ 可选 Android `.apk` / iOS 商店链接） | 兼容当前原生壳时自动后台下载 Web OTA 包，点击秒切新版本（10s 内未上报 `notifyAppReady` 自动回滚）；若 `minNativeVersion` 提高则引导下载 APK 或跳转 TestFlight/App Store。 |
 
+## 切换宿主机时的更新来源
+
+Web 和 PWA 从当前网页所在的部署目录检查版本。桌面端和移动原生壳优先使用当前宿主机的 Relay，直连本机或尚未选择宿主机时使用设置里保存的默认地址。启动时先恢复绑定，再检查更新。
+
+切换到另一个 Relay 会清除旧的更新提示。新连接建立后，客户端会检查新来源。仍在返回的旧清单、下载进度和完成通知都会被忽略。Windows 的 WebView2 会取消原来的流式下载。桌面端安装前会核对所选更新包的 SHA-256，并重新校验本地文件。
+
 ## 远程升级前的检查
 
 Relay 对更新包支持单段 HTTP 断点续传。使用反向代理时，请转发 `Range`，并保留上游的 `206`、`Content-Range` 和跨域响应头。测试时对已发布的安装包请求 `Range: bytes=0-9`，应返回 10 字节和以 `bytes 0-9/` 开头的范围。清单始终整份返回。

@@ -116,7 +116,10 @@ impl Package {
         Ok(self)
     }
 
-    fn prepare_install(&self) -> Result<PathBuf, String> {
+    fn prepare_install(&self, expected_sha256: Option<&str>) -> Result<PathBuf, String> {
+        if expected_sha256.is_some_and(|hash| !hash.eq_ignore_ascii_case(&self.artifact.sha256)) {
+            return Err(STALE.into());
+        }
         let path = self.installer();
         self.artifact.verify(&path)?;
         // An update can wait for days before the user clicks Install.
@@ -176,15 +179,15 @@ impl Updates {
         self.id
     }
 
+    // Use the same revalidation for the WebView stream and native transfers.
+    fn verified(&self, artifact: &Artifact) -> bool {
+        self.staged
+            .as_ref()
+            .is_some_and(|p| p.artifact == *artifact && artifact.verify(&p.installer()).is_ok())
+    }
+
     fn begin(&mut self, artifact: Artifact, restart: bool) -> Result<Transfer, String> {
-        // Periodic checks can see the same build many times before the user
-        // chooses to install it. Never keep downloading a valid staged file.
-        if !restart
-            && self
-                .staged
-                .as_ref()
-                .is_some_and(|p| p.artifact == artifact && artifact.verify(&p.installer()).is_ok())
-        {
+        if !restart && self.verified(&artifact) {
             return Ok(Transfer {
                 id: self.id,
                 offset: artifact.size,
@@ -323,6 +326,9 @@ pub(super) fn download_app_update(
     let artifact = Artifact::new(version, url, expected_sha256, expected_size)?;
     let (package, id) = {
         let mut updates = state.updates.lock().unwrap();
+        if updates.verified(&artifact) {
+            return Ok(());
+        }
         let package = Package::new(updates.cache.as_deref(), artifact)?;
         updates.partial = None;
         (package, updates.next())
@@ -349,10 +355,11 @@ pub(super) fn download_app_update(
 pub(super) fn install_app_update_and_restart(
     app: tauri::AppHandle,
     state: State<'_, DesktopUpdateState>,
+    expected_sha256: Option<String>,
 ) -> Result<(), String> {
     let mut updates = state.updates.lock().unwrap();
     let staged = updates.staged.as_ref().ok_or("请先下载更新包")?;
-    let file_path = &staged.prepare_install()?;
+    let file_path = &staged.prepare_install(expected_sha256.as_deref())?;
 
     #[cfg(target_os = "macos")]
     {
@@ -448,13 +455,33 @@ mod tests {
             .unwrap();
         update_cache::sweep(root.path());
         fs::write(staged.installer(), b"def").unwrap();
-        assert!(staged.prepare_install().is_err());
+        assert!(staged.prepare_install(Some(SHA)).is_err());
         fs::write(staged.installer(), b"abc").unwrap();
-        let installer = staged.prepare_install().unwrap();
+        assert_eq!(
+            staged.prepare_install(Some(&"0".repeat(64))).unwrap_err(),
+            STALE
+        );
+        let installer = staged.prepare_install(Some(&SHA.to_uppercase())).unwrap();
         let _ = staged.dir.keep();
         drop(staged.lease);
         update_cache::sweep(root.path());
         assert_eq!(fs::read(installer).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn native_rechecks_do_not_redownload_or_reuse_a_different_package() {
+        let mut updates = Updates::default();
+        let id = updates.begin(artifact(), false).unwrap().id;
+        updates.append(id, 0, b"abc").unwrap();
+        updates.finish(id).unwrap();
+        assert!(updates.verified(&artifact()));
+        let other = Artifact {
+            url: "https://other.example/update.exe".into(),
+            ..artifact()
+        };
+        assert!(!updates.verified(&other));
+        fs::write(updates.staged.as_ref().unwrap().installer(), b"bad").unwrap();
+        assert!(!updates.verified(&artifact()));
     }
 
     #[test]

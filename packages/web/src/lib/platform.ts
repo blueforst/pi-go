@@ -61,8 +61,8 @@ export interface PlatformBridge {
   repairLocalDependencies?: LocalDependencyInstaller;
   installLocalHost?: LocalHostInstaller;
   installOrUpdateLocalPi?: LocalPiInstaller;
-  checkAppUpdate?: (relayUrl: string) => Promise<NativeAppUpdateInfo | null>;
-  downloadAppUpdate?: (info: NativeAppUpdateInfo, onProgress?: (pct: number) => void) => Promise<void>;
+  checkAppUpdate?: (relayUrl: string, signal?: AbortSignal) => Promise<NativeAppUpdateInfo | null>;
+  downloadAppUpdate?: (info: NativeAppUpdateInfo, onProgress?: (pct: number) => void, signal?: AbortSignal) => Promise<void>;
   installAppUpdateAndRestart?: (info?: NativeAppUpdateInfo) => Promise<void>;
   notifyAppReady?: () => Promise<void>;
   defaultRelayUrl(): string;
@@ -167,16 +167,16 @@ export function initNativeBridge(): void {
           packageSpec: opts?.packageSpec ?? null,
           globalInstall: Boolean(opts?.globalInstall)
         }),
-      checkAppUpdate: async relayUrl => {
+      checkAppUpdate: async (relayUrl, signal) => {
         const { checkDesktopUpdate } = await import('./desktopUpdate');
-        return checkDesktopUpdate(tauriInvoke, relayUrl, appVersion, appBuildId);
+        return checkDesktopUpdate(tauriInvoke, relayUrl, appVersion, appBuildId, { signal });
       },
-      downloadAppUpdate: async (info, onProgress) => {
+      downloadAppUpdate: async (info, onProgress, signal) => {
         const { downloadDesktopUpdate } = await import('./desktopUpdate');
-        return downloadDesktopUpdate(tauriInvoke, info, onProgress);
+        return downloadDesktopUpdate(tauriInvoke, info, onProgress, fetch, signal);
       },
-      installAppUpdateAndRestart: async () => {
-        await tauriInvoke('install_app_update_and_restart');
+      installAppUpdateAndRestart: async info => {
+        await tauriInvoke('install_app_update_and_restart', { expectedSha256: info?.sha256 });
       }
     };
     return;

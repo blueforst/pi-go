@@ -39,12 +39,8 @@ import {
   applyLiveEvent, evaluateStreamSeq, MAX_SEEN_STREAM_IDS, newLiveTurnId
 } from './liveSession';
 import { createStreamDeltas, streamChat, streamChatIndex, streamDelta } from './streamDeltas';
-import {
-  applyReadyClientUpdate,
-  clientUpdateError,
-  createInitialClientUpdateStatus,
-  runClientUpdateCheck
-} from '../lib/updater';
+import { createInitialClientUpdateStatus } from '../lib/updater';
+import { createClientUpdates } from './clientUpdates';
 import type {
   ChatTurn,
   ChatItem,
@@ -608,7 +604,7 @@ async function saveSessionEdit(
   }
 }
 
-export const useAppStore = create<AppState>((set, get) => ({
+export const useAppStore = create<AppState>((set, get, api) => ({
   ...createInterfacePreferences(set),
 
   leftPref: 'auto',
@@ -680,8 +676,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Restore saved hosts and reconnect with their trusted identities.
     const saved = loadSavedHosts();
-    void get().checkClientUpdate({ silent: true });
-    if (saved.length === 0) return;
+    if (saved.length === 0) {
+      void get().checkClientUpdate({ silent: true });
+      return;
+    }
 
     const restoredHosts: HostItem[] = saved.map((h) => ({
       id: h.hostId,
@@ -700,6 +698,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeHostId: restoredHosts[0]!.id
     });
 
+    void get().checkClientUpdate({ silent: true });
     const first = saved[0]!;
     // The desktop owns the local process. Wait for the user to start it instead
     // of opening a failing socket and backing off for up to 30 seconds.
@@ -722,67 +721,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().connectSavedHost(first.hostId);
   },
 
-  checkClientUpdate: async (opts) => {
-    const prev = get().clientUpdate;
-    if (prev.phase === 'checking' || prev.phase === 'downloading' || prev.phase === 'installing') {
-      return;
-    }
-    const activeHost = get().hosts.find((h) => h.id === get().activeHostId);
-    const targetRelayUrl = relayAddress(activeHost?.relayUrl || '') || get().relayUrl || platformBridge.defaultRelayUrl();
-    if (!targetRelayUrl && platformBridge.kind !== 'web') {
-      if (!opts?.silent) get().showToast('请先配置自托管 Relay 地址');
-      return;
-    }
-    const res = await runClientUpdateCheck({
-      relayUrl: targetRelayUrl,
-      bridge: platformBridge,
-      onStatus: (patch) => {
-        set((s) => ({
-          clientUpdate: { ...s.clientUpdate, ...patch }
-        }));
-      }
-    });
-    if (!opts?.silent) {
-      if (res.phase === 'ready') {
-        get().showToast(`发现新版本 v${res.availableVersion}，点击更新图标即可生效`);
-      } else if (res.phase === 'native_required') {
-        get().showToast(`发现新版本 v${res.availableVersion}（需升级原生安装包）`);
-      } else if (res.phase === 'error') {
-        get().showToast(res.lastError || clientUpdateError(res.failureStage));
-      } else {
-        get().showToast(`当前已是最新版本 v${res.currentVersion}`);
-      }
-    }
-  },
-
-  applyClientUpdate: async () => {
-    const cur = get().clientUpdate;
-    if (cur.phase === 'native_required') {
-      if (cur.downloadUrl && typeof window !== 'undefined') {
-        window.open(cur.downloadUrl, '_blank', 'noopener');
-      } else {
-        get().openSettings('about');
-      }
-      return;
-    }
-    if (cur.phase !== 'ready') {
-      await get().checkClientUpdate({ silent: false });
-      return;
-    }
-    try {
-      await applyReadyClientUpdate({
-        status: cur,
-        bridge: platformBridge,
-        onStatus: (patch) => {
-          set((s) => ({
-            clientUpdate: { ...s.clientUpdate, ...patch }
-          }));
-        }
-      });
-    } catch (err) {
-      get().showToast(`安装更新失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
+  ...createClientUpdates(api, platformBridge),
 
   handleRelayUpdateSignal: (evt) => {
     const kind = platformBridge.kind;
@@ -2599,6 +2538,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
 
       if (resumedChatId) void loadHistory(resumedChatId, 'resume');
+      // A first pairing or a switch to a different Relay invalidates the
+      // old package. Reconnects to the same route keep their previous check.
+      const update = get().clientUpdate;
+      if (platformBridge.kind !== 'web' && update.phase === 'idle' && !update.lastCheckedAt) {
+        void get().checkClientUpdate({ silent: true });
+      }
 
       if (saved && provRes.warnings?.length) {
         get().showToast('已连接，部分 Pi 配置读取失败，请查看「模型」设置');

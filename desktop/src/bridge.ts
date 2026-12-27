@@ -48,9 +48,9 @@ export interface DesktopNativeBridge {
   getDesktopPiLatestVersion: DesktopPiVersionCheck;
   installLocalHost: LocalHostInstaller;
   installOrUpdateLocalPi: LocalPiInstaller;
-  checkAppUpdate: (relayUrl: string) => Promise<DesktopUpdateInfo | null>;
-  downloadAppUpdate: (info: DesktopUpdateInfo, onProgress?: (pct: number) => void) => Promise<void>;
-  installAppUpdateAndRestart: () => Promise<void>;
+  checkAppUpdate: (relayUrl: string, signal?: AbortSignal) => Promise<DesktopUpdateInfo | null>;
+  downloadAppUpdate: (info: DesktopUpdateInfo, onProgress?: (pct: number) => void, signal?: AbortSignal) => Promise<void>;
+  installAppUpdateAndRestart: (info?: DesktopUpdateInfo) => Promise<void>;
 }
 
 /**
@@ -118,10 +118,11 @@ export function createDesktopBridge(
         globalInstall: Boolean(params?.globalInstall)
       });
     },
-    checkAppUpdate: relayUrl => checkDesktopUpdate(invoke, relayUrl, appVersion, appBuildId, opts),
-    downloadAppUpdate: (info, onProgress) => downloadDesktopUpdate(invoke, info, onProgress, fetchImpl),
-    async installAppUpdateAndRestart(): Promise<void> {
-      await invoke('install_app_update_and_restart');
+    checkAppUpdate: (relayUrl, signal) => checkDesktopUpdate(invoke, relayUrl, appVersion, appBuildId, { ...opts, signal }),
+    downloadAppUpdate: (info, onProgress, signal) => downloadDesktopUpdate(invoke, info, onProgress, fetchImpl, signal),
+    async installAppUpdateAndRestart(info): Promise<void> {
+      if (info?.sha256) await invoke('install_app_update_and_restart', { expectedSha256: info.sha256 });
+      else await invoke('install_app_update_and_restart');
     }
   };
 }

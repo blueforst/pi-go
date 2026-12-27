@@ -54,6 +54,25 @@ afterEach(() => {
 });
 
 describe('Windows WebView2 updater', () => {
+  it('stops mid-stream on a Relay change without retry, fallback or staging', async () => {
+    vi.useFakeTimers();
+    const app = harness();
+    const source = new AbortController();
+    const cancel = vi.fn();
+    app.get.mockResolvedValueOnce(new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('abc')); }, cancel
+    })));
+    const transfer = downloadDesktopUpdate(app.invoke, details, undefined, app.get, source.signal);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(app.sizes).toEqual([3]);
+    source.abort();
+    await expect(transfer).rejects.toThrow('已取消更新下载');
+    expect(app.get).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(app.commands).toEqual(['begin_app_update', 'append_app_update']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('retries an incomplete body from the acknowledged offset and only reports completion after native verification', async () => {
     vi.useFakeTimers();
     const app = harness();

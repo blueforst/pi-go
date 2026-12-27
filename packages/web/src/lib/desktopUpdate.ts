@@ -22,12 +22,14 @@ const IDLE_MS = 30_000;
 
 export async function checkDesktopUpdate(
   invoke: Invoke, relay: string, version: string, buildId: string,
-  { fetchImpl = fetch, trustedPublicKeys }: { fetchImpl?: typeof fetch; trustedPublicKeys?: string[] } = {}
+  { fetchImpl = fetch, trustedPublicKeys, signal }: {
+    fetchImpl?: typeof fetch; trustedPublicKeys?: string[]; signal?: AbortSignal
+  } = {}
 ): Promise<DesktopUpdateInfo | null> {
   const target = await invoke<string>('desktop_update_target');
   try {
     const url = resolveRelayUpdateUrl(relay, '/updates/desktop/manifest.json');
-    const raw = await fetchUpdateManifest(url, { fetchImpl, credentials: 'omit' });
+    const raw = await fetchUpdateManifest(url, { fetchImpl, credentials: 'omit', signal });
     if (raw === undefined) return null;
     const keys = trustedPublicKeys?.map(key => key.trim()).filter(Boolean);
     const checked = keys?.length
@@ -61,16 +63,23 @@ class NetworkError extends Error {
 
 async function streamPackage(
   invoke: Invoke, url: string, size: number, transfer: Transfer,
-  restart: () => Promise<Transfer>, progress: (offset: number) => void, fetchImpl: typeof fetch
+  restart: () => Promise<Transfer>, progress: (offset: number) => void, fetchImpl: typeof fetch, signal?: AbortSignal
 ): Promise<void> {
   const controller = new AbortController();
-  const abort = () => controller.abort();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const abort = () => {
+    controller.abort();
+    void reader?.cancel().catch(() => {});
+  };
+  signal?.addEventListener('abort', abort, { once: true });
   const deadline = setTimeout(abort, 30 * 60_000);
   // Bound time without data, not the duration of a slow but healthy transfer.
   async function network<T>(request: () => Promise<T>, allowNative = false) {
     const timer = setTimeout(abort, IDLE_MS);
     try {
-      return await request();
+      const result = await request();
+      if (controller.signal.aborted) throw new Error();
+      return result;
     } catch {
       if (controller.signal.aborted) throw new NetworkError('下载更新包超时，请检查网络和 Relay 状态后重试');
       throw new NetworkError('更新包下载中断，请检查网络后重试', allowNative);
@@ -113,13 +122,15 @@ async function streamPackage(
       throw new Error('更新包大小与清单不符，请检查 Relay 上的安装包');
     }
     if (!response.body) throw new NetworkError('当前系统无法接收更新包', true);
-    const reader = response.body.getReader();
+    const body = response.body.getReader();
+    reader = body;
     progress(transfer.offset);
     while (true) {
-      const { value, done } = await network(() => reader.read());
+      const { value, done } = await network(() => body.read());
       if (done) break;
       if (value.byteLength > size - transfer.offset) throw new Error('更新包超过清单指定的大小');
       for (let i = 0; i < value.byteLength; i += MAX_CHUNK) {
+        if (signal?.aborted) throw new Error('已取消更新下载');
         const chunk = value.subarray(i, i + MAX_CHUNK);
         await invoke('append_app_update', chunk, {
           headers: { 'x-pigo-id': String(transfer.id), 'x-pigo-offset': String(transfer.offset) }
@@ -131,21 +142,29 @@ async function streamPackage(
     if (transfer.offset < size) throw new NetworkError('更新包下载不完整，请重试');
   } finally {
     clearTimeout(deadline);
-    controller.abort();
+    signal?.removeEventListener('abort', abort);
+    abort();
+    reader?.releaseLock();
   }
 }
 
 export async function downloadDesktopUpdate(
   invoke: Invoke, info: Pick<DesktopUpdateInfo, 'version' | 'platformKey' | 'downloadUrl' | 'sha256' | 'size'>,
-  progress?: (pct: number) => void, fetchImpl: typeof fetch = fetch
+  progress?: (pct: number) => void, fetchImpl: typeof fetch = fetch, signal?: AbortSignal
 ): Promise<void> {
+  const ensureActive = () => {
+    if (signal?.aborted) throw new Error('已取消更新下载');
+  };
+  ensureActive();
   const { version, downloadUrl: url, size, sha256 } = info;
   if (!url || !sha256 || !size || !Number.isSafeInteger(size) || size < 1) {
     throw new Error('缺少有效的桌面端更新包地址、大小或 SHA-256 校验值');
   }
   const artifact = { version, url, expectedSha256: sha256, expectedSize: size };
   const native = async () => {
+    ensureActive();
     await invoke('download_app_update', artifact);
+    ensureActive();
     progress?.(100);
   };
   if (!info.platformKey?.startsWith('windows-') || typeof ReadableStream === 'undefined') return native();
@@ -154,6 +173,7 @@ export async function downloadDesktopUpdate(
   // manifest and installer. Rust owns the partial file across manual retries.
   const begin = (restart: boolean) => invoke<Transfer>('begin_app_update', { ...artifact, restart });
   const transfer = await begin(false);
+  ensureActive();
   if (transfer.verified) return progress?.(100);
   let last = -1;
   const report = (offset: number) => {
@@ -165,9 +185,11 @@ export async function downloadDesktopUpdate(
   };
   report(transfer.offset);
   for (let attempt = 0; transfer.offset < size; attempt++) {
+    ensureActive();
     try {
-      await streamPackage(invoke, url, size, transfer, () => begin(true), report, fetchImpl);
+      await streamPackage(invoke, url, size, transfer, () => begin(true), report, fetchImpl, signal);
     } catch (err) {
+      ensureActive();
       if (!(err instanceof NetworkError)) throw err;
       // Some separately hosted packages lack CORS headers. Only fall back
       // before receiving any data, never after a partial or invalid response.
@@ -176,6 +198,8 @@ export async function downloadDesktopUpdate(
       await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 500));
     }
   }
+  ensureActive();
   await invoke('finish_app_update', { id: transfer.id });
+  ensureActive();
   progress?.(100);
 }

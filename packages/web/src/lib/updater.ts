@@ -76,6 +76,7 @@ export async function runClientUpdateCheck(params: {
   currentVersion?: string;
   currentBuildId?: string;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
   onStatus: (patch: Partial<ClientUpdateStatus>) => void;
 }): Promise<ClientUpdateStatus> {
   const defaults = getClientVersionInfo();
@@ -83,6 +84,7 @@ export async function runClientUpdateCheck(params: {
   const currentBuildId = params.currentBuildId ?? defaults.buildId;
   const platform = params.bridge.kind;
   const fetchImpl = params.fetchImpl ?? fetch;
+  const { signal } = params;
 
   const base: ClientUpdateStatus = {
     currentVersion,
@@ -99,6 +101,8 @@ export async function runClientUpdateCheck(params: {
     downloadUrl: undefined,
     minNativeVersion: undefined
   };
+  const cancelled = (): ClientUpdateStatus => ({ ...base, phase: 'idle' });
+  if (signal?.aborted) return cancelled();
   params.onStatus(base);
 
   const relayBase =
@@ -122,7 +126,8 @@ export async function runClientUpdateCheck(params: {
     // 1. Web / PWA: compare `/version.json` on Relay origin
     if (platform === 'web' || !params.bridge.checkAppUpdate) {
       const url = resolveRelayUpdateUrl(relayBase, '/version.json');
-      const remote = await fetchUpdateManifest(url, { fetchImpl }) as Partial<WebVersionInfo> | undefined;
+      const remote = await fetchUpdateManifest(url, { fetchImpl, signal }) as Partial<WebVersionInfo> | undefined;
+      if (signal?.aborted) return cancelled();
       const checkedAt = new Date().toISOString();
       if (!remote?.version || !remote.buildId) {
         const out: ClientUpdateStatus = { ...base, phase: 'idle', lastCheckedAt: checkedAt };
@@ -156,7 +161,8 @@ export async function runClientUpdateCheck(params: {
     }
 
     // 2. Desktop (Tauri) / Mobile (Capacitor) via native bridge
-    const info = await params.bridge.checkAppUpdate(relayBase);
+    const info = await params.bridge.checkAppUpdate(relayBase, signal);
+    if (signal?.aborted) return cancelled();
     const checkedAt = new Date().toISOString();
     if (!info || !info.available) {
       const out: ClientUpdateStatus = {
@@ -202,12 +208,20 @@ export async function runClientUpdateCheck(params: {
         lastCheckedAt: checkedAt
       };
       params.onStatus(downloading);
-      await params.bridge.downloadAppUpdate(info, (pct) => {
-        const progressPct = Math.max(0, Math.min(99, Math.floor(pct)));
-        if (!downloading || !Number.isFinite(pct) || progressPct === downloading.progressPct) return;
-        downloading = { ...downloading, progressPct };
-        params.onStatus({ progressPct });
-      });
+      if (signal?.aborted) return cancelled();
+      let active = true;
+      try {
+        await params.bridge.downloadAppUpdate(info, (pct) => {
+          if (!active || signal?.aborted || !downloading || !Number.isFinite(pct)) return;
+          const progressPct = Math.max(0, Math.min(99, Math.floor(pct)));
+          if (progressPct === downloading.progressPct) return;
+          downloading = { ...downloading, progressPct };
+          params.onStatus({ progressPct });
+        }, signal);
+      } finally {
+        active = false;
+      }
+      if (signal?.aborted) return cancelled();
     }
 
     const ready: ClientUpdateStatus = {
@@ -224,6 +238,7 @@ export async function runClientUpdateCheck(params: {
     params.onStatus(ready);
     return ready;
   } catch (err) {
+    if (signal?.aborted) return cancelled();
     const out: ClientUpdateStatus = {
       ...(downloading ?? base),
       phase: 'error',

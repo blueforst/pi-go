@@ -89,6 +89,8 @@ describe('@pi-go/desktop bridge', () => {
     await expect(bridge.checkAppUpdate('https://relay.example')).rejects.toThrow(/清单无效/);
     await bridge.installAppUpdateAndRestart();
     expect(invoke).toHaveBeenCalledWith('install_app_update_and_restart');
+    await bridge.installAppUpdateAndRestart(info!);
+    expect(invoke).toHaveBeenCalledWith('install_app_update_and_restart', { expectedSha256: sha256Hex(pkg) });
   });
 
   it('forwards local environment probe, Host install, and Pi kernel install/update commands to Tauri IPC', async () => {
