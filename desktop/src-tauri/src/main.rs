@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_update;
+#[cfg(target_os = "linux")]
+mod appimage;
 mod command_capture;
 mod dependencies;
 mod desktop_env;

@@ -363,25 +363,23 @@ pub(super) fn install_app_update_and_restart(
     }
 
     #[cfg(target_os = "linux")]
-    {
-        if let Ok(appimage) = std::env::var("APPIMAGE") {
-            let current = PathBuf::from(&appimage);
-            let backup = PathBuf::from(format!("{appimage}.bak"));
-            let _ = std::fs::remove_file(&backup);
-            let _ = std::fs::rename(&current, &backup);
-            std::fs::copy(file_path, &current)
-                .map_err(|e| format!("Failed to replace AppImage: {e}"))?;
-            let _ = Command::new("chmod").args(["+x"]).arg(&current).status();
-            Command::new(&current)
-                .spawn()
-                .map_err(|e| format!("Failed to relaunch updated AppImage: {e}"))?;
-        } else {
-            Command::new("xdg-open")
-                .arg(file_path)
-                .spawn()
-                .map_err(|e| format!("Failed to open Linux update package: {e}"))?;
-        }
-    }
+    let external_installer = if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        super::appimage::replace_and_launch(
+            Path::new(&appimage),
+            file_path,
+            |path| staged.artifact.verify(path),
+            |path| Command::new(path).spawn().map(drop),
+        )?;
+        false
+    } else {
+        Command::new("xdg-open")
+            .arg(file_path)
+            .spawn()
+            .map_err(|e| format!("Failed to open Linux update package: {e}"))?;
+        true
+    };
+    #[cfg(not(target_os = "linux"))]
+    let external_installer = true;
 
     #[cfg(target_os = "windows")]
     {
@@ -411,7 +409,12 @@ pub(super) fn install_app_update_and_restart(
     }
 
     // The external installer may still be opening its input after the app exits.
-    let _ = updates.staged.take().unwrap().dir.keep();
+    let package = updates.staged.take().unwrap();
+    if external_installer {
+        let _ = package.dir.keep();
+    } else {
+        drop(package);
+    }
     drop(updates);
     app.exit(0);
     Ok(())
